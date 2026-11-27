@@ -55,6 +55,7 @@ dependencies = [
     { name = "dbt-core" },
     { name = "dbt-duckdb" },
     { name = "duckdb" },
+    { name = "requests" },
 ]
 
 [package.dev-dependencies]
@@ -68,6 +69,7 @@ requires-dist = [
     { name = "dbt-core", specifier = ">=1.10" },
     { name = "dbt-duckdb", specifier = ">=1.10" },
     { name = "duckdb", specifier = ">=1.1" },
+    { name = "requests", specifier = ">=2.31" },
 ]
 
 [package.metadata.requires-dev]
