@@ -7,6 +7,7 @@ dependencies = [
     "duckdb>=1.1",
     "dbt-core>=1.10",
     "dbt-duckdb>=1.10",
+    "requests>=2.31",
 ]
 
 [dependency-groups]
@@ -24,3 +25,4 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
