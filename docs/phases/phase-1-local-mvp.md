@@ -44,5 +44,5 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 
 - Does the sync need a cursor? The runner keeps nothing between runs. The simplest design fetches the last 50 every hour and lets `make load` remove the duplicates. A stored cursor would need read access to the bucket. Decide in week 3 and record it in an ADR, along with the key that makes re-runs safe.
 - Does `make load` read S3 directly, or mirror the bucket to a local folder first? Decide in week 3.
-- Can the same track have two plays with the same `played_at`? Check on real data before choosing the key for `raw.plays_api`.
+- What is the key for `raw.plays_api`? A live response on 2026-11-28 had two different tracks with the same `played_at`, so `played_at` alone isn't enough ([data-sources.md](../data-sources.md)). `played_at` plus the track ID is the candidate. Confirm it when `make load` is built.
 - Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly. See [data-sources.md](../data-sources.md).

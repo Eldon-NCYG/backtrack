@@ -28,6 +28,19 @@ Phase 1 uses the Web API only. The export arrives in phase 2 as a backfill ([ADR
 }
 ```
 
+### What a live response showed
+
+Checked against my own account on 2026-11-28, looking at field names, types and cursor behaviour only.
+
+- `after` is exclusive: asking for plays after a given `played_at` doesn't return that play again.
+- `cursors.after` equals the newest `played_at` in the response, as Unix milliseconds.
+- When there is nothing to return, the response is `"items": []` with `"cursors": null` and `"next": null`. It is not an error.
+- Two different tracks can carry the same `played_at`, to the millisecond. `played_at` alone can't identify a play. `played_at` plus the track ID can.
+- `context` is null on some plays.
+- Refreshing the access token doesn't return a new refresh token, so the stored one stays valid until it expires.
+
+`make fake` generates responses with these same traits, from invented tracks. See `ingestion/fake_api.py`.
+
 ### Access and limits
 
 Checked against Spotify's developer docs on 2026-11-25. Spotify tightened development mode in February 2026, so re-check before relying on anything not listed here.
