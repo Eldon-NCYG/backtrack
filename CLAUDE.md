@@ -63,7 +63,7 @@ Each phase page explains that phase for me to study from and to explain in an in
 
 **For each stage or tool, in about 5 to 8 lines:** what it does, why this tool over the alternative, how it is set up in this project, where it lives in the repo, and whether it is built yet. Explain a concept in one line at most, or link to the Learning Log entry that covers it. Also keep the page's short lists of known limits and open questions, and point to the README's list of ADRs for decisions.
 
-**When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision is made, an open question is answered. A step that changes nothing the page describes leaves it alone. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
+**When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision changes how a stage works, an open question is answered. A step that changes nothing the page describes leaves it alone. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
 
 The repo spec in `docs/phases/` stays the source of truth for scope and acceptance criteria. The phase page explains it and must not contradict it.
 

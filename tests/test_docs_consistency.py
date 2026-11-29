@@ -340,6 +340,7 @@ def test_claude_md_caps_each_learning_log_entry_at_a_few_short_bullets():
     log = _section(notes, "### The learning log")
     assert "3 to 5 bullets" in log
     assert "one or two sentences" in log
+    assert "each labelled" in log
     # The cap shortens new entries; it doesn't license rewriting old ones.
     assert "never rewrite or delete" in log
     # The old wording set no limit.
@@ -351,12 +352,19 @@ def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
     phase = _section(notes, "### The phase pages")
     for phrase in (
         "every stage and tool",
-        "about 5 to 8 lines",
+        # The colon ends the cap, so "5 to 8 lines or more" fails.
+        "about 5 to 8 lines:",
         "what it does",
         "why this tool",
         "how it is set up",
+        "where it lives in the repo",
         "whether it is built yet",
+        "known limits and open questions",
+        "README's list of ADRs",
         "same step that changes what it describes",
+        # Decisions live in ADRs; the page changes only when one changes a stage.
+        "a decision changes how a stage works",
+        "source of truth",
         "edit it in place",
         "keep its status lines current",
         "must not contradict",
@@ -371,6 +379,7 @@ def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
     # A rule for every Notion page, so it sits above the per-page sections.
     shared = notes.split("### ")[0]
+    assert "Keep every page short" in shared
     assert "rather than repeat it" in shared
     assert "no change-history callouts" in shared
 
