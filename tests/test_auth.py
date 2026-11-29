@@ -1,7 +1,11 @@
 """Tests for the auth helper. No network, no real credentials."""
 
+import socket
 import stat
+import threading
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import urlopen
 
 import pytest
 
@@ -84,7 +88,8 @@ def test_authorize_url_asks_for_one_scope_and_carries_the_state():
     url = build_authorize_url("fake-client-id", "http://127.0.0.1:8888/callback", STATE)
 
     params = parse_qs(urlsplit(url).query)
-    assert params["scope"] == [SCOPE]
+    # Spelled out, not the SCOPE constant: widening the scope must fail this test.
+    assert params["scope"] == ["user-read-recently-played"]
     assert params["state"] == [STATE]
     assert params["response_type"] == ["code"]
     assert params["redirect_uri"] == ["http://127.0.0.1:8888/callback"]
@@ -152,3 +157,76 @@ def test_a_failed_token_exchange_names_the_error_and_no_credential(fake_run, mon
     for secret in FAKE_SECRETS.values():
         assert secret not in message + printed.out + printed.err
     assert not fake_run.exists()
+
+
+def test_a_response_with_no_refresh_token_stops_and_writes_nothing(fake_run, monkeypatch, capsys):
+    tokens = {"access_token": FAKE_SECRETS["access_token"], "scope": SCOPE}
+    monkeypatch.setattr(auth.requests, "post", lambda *args, **kwargs: FakeResponse(200, tokens))
+
+    with pytest.raises(SystemExit) as stopped:
+        auth.main()
+
+    printed = capsys.readouterr()
+    for secret in FAKE_SECRETS.values():
+        assert secret not in str(stopped.value) + printed.out + printed.err
+    assert not fake_run.exists()
+
+
+def test_a_failed_api_check_prints_the_status_and_error_name_only(capsys):
+    token = FAKE_SECRETS["access_token"]
+    body = {"error": {"status": 401, "message": "Invalid access token"}, "echo": token}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(auth.requests, "get", lambda *args, **kwargs: FakeResponse(401, body))
+        auth.check_api(token)
+
+    printed = capsys.readouterr().out
+    assert "HTTP 401 (Invalid access token)" in printed
+    assert token not in printed
+
+
+class UnreadableResponse:
+    status_code = 502
+
+    def json(self) -> dict:
+        raise ValueError("not JSON")
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        # The token endpoint sends a string, the Web API sends an object.
+        (FakeResponse(400, {"error": "invalid_grant", "error_description": "x"}), "invalid_grant"),
+        (FakeResponse(401, {"error": {"status": 401, "message": "Bad token"}}), "Bad token"),
+        (FakeResponse(500, {"unexpected": "shape"}), "unknown"),
+        (UnreadableResponse(), "unreadable response"),
+    ],
+)
+def test_error_name_is_the_short_name_never_the_whole_body(response, expected):
+    assert auth.error_name(response) == expected
+
+
+def test_the_callback_server_returns_the_code_and_logs_no_request(monkeypatch, capsys):
+    # Python's HTTP server logs each request line by default, and the callback's
+    # request line contains the code. This runs the real server to prove it stays quiet.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    redirect_uri = f"http://127.0.0.1:{port}/callback"
+    code = FAKE_SECRETS["code"]
+
+    def browser(_url: str) -> None:
+        def visit() -> None:
+            # A browser asks for the icon too. The server must turn that away and keep waiting.
+            with pytest.raises(HTTPError):
+                urlopen(f"http://127.0.0.1:{port}/favicon.ico", timeout=5)
+            urlopen(f"{redirect_uri}?code={code}&state={STATE}", timeout=5).close()
+
+        threading.Thread(target=visit, daemon=True).start()
+
+    monkeypatch.setattr(auth.webbrowser, "open", browser)
+
+    assert auth.wait_for_code("https://example.test/authorize", redirect_uri, STATE) == code
+
+    printed = capsys.readouterr()
+    assert code not in printed.out + printed.err
+    assert "GET " not in printed.err
