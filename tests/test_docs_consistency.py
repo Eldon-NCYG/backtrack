@@ -1,7 +1,8 @@
-"""The docs must agree on the phase plan recorded in ADR 0004.
+"""The docs must agree on the phase plan recorded in ADR 0004 and ADR 0005.
 
-Phase 1 is built on the Spotify Web API. The export is a phase 2 backfill. These tests fail
-if a doc, a diagram or the env template drifts back to the old order.
+Phase 1 is built on the Spotify Web API, and its hourly sync runs on GitHub Actions and
+lands in S3. The export is a phase 2 backfill. These tests fail if a doc, a diagram or the
+env template drifts back to an older plan.
 """
 
 import json
@@ -59,16 +60,29 @@ def _mermaid_dashed(text: str) -> dict[str, bool]:
     return {node_id: css == ":::p2" for node_id, css in nodes}
 
 
+def _non_adr_docs() -> list[Path]:
+    """Every doc that describes the current plan. The ADRs are left out: they record old plans."""
+    paths = [
+        ROOT / "README.md",
+        ROOT / "CLAUDE.md",
+        ROOT / "dashboard" / "README.md",
+        ROOT / "docs" / "architecture.excalidraw",
+        *sorted((ROOT / "docs").rglob("*.md")),
+    ]
+    checked = [path for path in paths if "adr" not in path.parts]
+    assert len(checked) > 8
+    return checked
+
+
 def test_phase_1_is_built_on_the_api_and_leaves_the_export_out():
     spec = _read(PHASE_1)
     goal = next(line for line in spec.splitlines() if line.startswith("**Goal:**"))
     assert "from the Spotify Web API alone" in goal
-    assert "on my laptop" in goal
+    assert "whether or not my laptop is on" in goal
     assert "export" not in goal.lower()
 
     scope = _section(spec, "## Scope")
     assert "`raw.plays_api`" in scope
-    assert re.search(r"launchd runs .* hourly", scope)
     assert "export" not in scope.lower()
 
     out_of_scope = _section(spec, "## Out of scope").splitlines()
@@ -88,10 +102,42 @@ def test_phase_2_holds_the_export_backfill_and_june_2022():
     assert "`raw.plays_export`" in scope
     assert "unions export and API" in scope
     assert "export wins" in scope
-    # The sync is built in phase 1. Phase 2 only moves it off the laptop.
+    # The sync is built in phase 1, and already runs in the cloud there.
     assert "`raw.plays_api`" not in scope
 
     assert "June 2022" in _section(spec, "## Done when")
+
+
+def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
+    spec = _read(PHASE_1)
+    scope = _section(spec, "## Scope")
+    cloud = _table_row(scope, "2")
+    assert "Terraform" in cloud[2]
+    assert "aws-setup.md" in cloud[2]
+    sync = _table_row(scope, "3")
+    assert sync[1] == "Sync"
+    assert "GitHub Actions" in sync[2]
+    assert "S3" in sync[2]
+    assert "logs say nothing about plays" in sync[2]
+    assert "MotherDuck" in _section(spec, "## Out of scope")
+
+    # Phase 2 keeps the rest of the cloud work, and no longer creates the bucket.
+    phase_2_scope = _section(_read(PHASE_2), "## Scope")
+    assert "MotherDuck" in phase_2_scope
+    assert "Dagster" in phase_2_scope
+    assert "S3 raw zone created" not in phase_2_scope
+
+    architecture = _read("docs/architecture.md")
+    assert "S3" in _table_row(architecture, "Raw zone")[1]
+    assert "GitHub Actions" in _table_row(architecture, "Scheduling")[1]
+    assert "ADR 0005" in _read("CLAUDE.md")
+
+
+def test_no_doc_still_runs_the_sync_on_the_laptop():
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8").lower()
+        for stale in ("launchd", "laptop sync", "sync on my laptop"):
+            assert stale not in text, f"{path.name}: {stale}"
 
 
 def test_docs_agree_on_which_source_belongs_to_which_phase():
@@ -133,16 +179,7 @@ def test_no_doc_still_carries_the_export_first_wording():
         r"hourly sync \(phase 2\)",
         r"API sync in phase 2",
     ]
-    paths = [
-        ROOT / "README.md",
-        ROOT / "CLAUDE.md",
-        ROOT / "dashboard" / "README.md",
-        ROOT / "docs" / "architecture.excalidraw",
-        *sorted((ROOT / "docs").rglob("*.md")),
-    ]
-    checked = [path for path in paths if "adr" not in path.parts]
-    assert len(checked) > 8
-    for path in checked:
+    for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for pattern in stale:
             assert not re.search(pattern, text, re.IGNORECASE), f"{path.name}: {pattern}"
@@ -202,6 +239,67 @@ def test_adr_0004_records_the_decision_and_adr_0003_points_to_it():
     assert "moved from phase 1 to phase 2" in note
 
     assert "docs/adr/0004-api-first-mvp.md" in _section(_read("README.md"), "## Key decisions")
+
+
+def test_adr_0005_records_the_cloud_sync_and_its_guardrails():
+    adr = _read("docs/adr/0005-cloud-sync-in-phase-1.md")
+    assert "**Status:** accepted" in adr
+    # AWS budgets alert. They do not cap spend, and the ADR must say so.
+    assert "no spending cap" in _section(adr, "## Context")
+
+    decision = _section(adr, "## Decision")
+    assert "GitHub Actions" in decision
+    assert "S3" in decision
+    assert "stay local" in decision
+
+    guardrails = _section(adr, "## Guardrails")
+    for phrase in (
+        "OIDC",
+        "`s3:PutObject`",
+        "`main` branch",
+        "read-only",
+        "delete permission",
+        "blocks all public access",
+        "logs on a public repo are public",
+        "monthly AWS budget",
+        "budget action",
+        "dry runs first",
+    ):
+        assert phrase in guardrails, phrase
+
+    assert _section(adr, "## Alternatives considered").strip()
+    assert _section(adr, "## Consequences").strip()
+
+    adr_0004 = _read("docs/adr/0004-api-first-mvp.md").splitlines()
+    changed_by = next(line for line in adr_0004 if line.startswith("- **Changed by:**"))
+    assert "0005-cloud-sync-in-phase-1.md" in changed_by
+
+    key_decisions = _section(_read("README.md"), "## Key decisions")
+    assert "docs/adr/0005-cloud-sync-in-phase-1.md" in key_decisions
+
+
+def test_runbooks_and_env_template_cover_the_aws_setup():
+    runbook = _read("docs/runbooks/aws-setup.md")
+    for phrase in (
+        "MFA",
+        "IAM Identity Center",
+        "OIDC",
+        "`s3:PutObject`",
+        "`terraform plan`",
+        "US$5",
+        "dry run",
+    ):
+        assert phrase in runbook, phrase
+
+    assert "GitHub Actions secrets" in _read("docs/runbooks/spotify-api-setup.md")
+
+    env = _read(".env.example")
+    phase_1 = env.partition("# Phase 2")[0]
+    assert re.search(r"^AWS_PROFILE=", phase_1, re.MULTILINE)
+    assert re.search(r"^RAW_BUCKET=$", phase_1, re.MULTILINE)
+    # Sign-in is short-lived. A long-lived key must never have a slot in the template.
+    assert "AWS_ACCESS_KEY_ID" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
 
 
 def test_env_example_puts_spotify_in_phase_1_and_the_export_in_phase_2():

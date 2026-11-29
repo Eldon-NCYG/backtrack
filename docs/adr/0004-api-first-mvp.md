@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-25
 - **Changes:** the phase order in the original plan. [ADR 0003](0003-full-refresh-export-loader.md) still stands, for a loader that now arrives in phase 2.
+- **Changed by:** [ADR 0005](0005-cloud-sync-in-phase-1.md). The sync runs on GitHub Actions and lands in S3, not on my laptop. The API-first order is unchanged.
 
 ## Context
 
