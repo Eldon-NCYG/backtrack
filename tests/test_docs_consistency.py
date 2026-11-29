@@ -338,3 +338,19 @@ def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
 
     redirect = re.search(r"^SPOTIFY_REDIRECT_URI=(.*)$", _read(".env.example"), re.MULTILINE)
     assert redirect and redirect.group(1) == "http://127.0.0.1:8888/callback"
+
+
+def test_docs_record_what_the_live_response_showed():
+    # The fake generator and the loader's key both rest on these findings.
+    live = _section(_read("docs/data-sources.md"), "### What a live response showed")
+    assert "`after` is exclusive" in live
+    assert "`cursors.after` equals the newest `played_at`" in live
+    assert '`"cursors": null`' in live
+    assert "Two different tracks can carry the same `played_at`" in live
+    assert "`context` is null on some plays" in live
+    assert "`make fake`" in live
+
+    # The phase spec must not still ask a question the live check answered.
+    questions = _section(_read(PHASE_1), "## Open questions")
+    assert "two different tracks with the same `played_at`" in questions
+    assert "Check on real data before choosing the key" not in questions
