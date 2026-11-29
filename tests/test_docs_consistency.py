@@ -278,6 +278,34 @@ def test_adr_0005_records_the_cloud_sync_and_its_guardrails():
     assert "docs/adr/0005-cloud-sync-in-phase-1.md" in key_decisions
 
 
+def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
+    adr = _read("docs/adr/0006-sync-keeps-no-cursor.md")
+    assert "**Status:** accepted" in adr
+    # The reason is the workflow's write-only role, so the ADR must point at it.
+    assert "0005-cloud-sync-in-phase-1.md" in _section(adr, "## Context")
+
+    decision = _section(adr, "## Decision")
+    assert "keeps no cursor" in decision
+    assert "last 50 plays" in decision
+    assert "as delivered" in decision
+    assert "never reads, compares or overwrites" in decision
+
+    assert "`s3:GetObject`" in _section(adr, "## Alternatives considered")
+    consequences = _section(adr, "## Consequences")
+    assert "`played_at` plus the track ID" in consequences
+    assert "Measure a real response's size" in consequences
+
+    key_decisions = _section(_read("README.md"), "## Key decisions")
+    assert "docs/adr/0006-sync-keeps-no-cursor.md" in key_decisions
+    assert "adr/0006-sync-keeps-no-cursor.md" in _read("docs/architecture.md")
+
+    # No doc may still treat the cursor as undecided.
+    questions = _section(_read(PHASE_1), "## Open questions")
+    assert "Does the sync need a cursor" not in questions
+    assert "0006-sync-keeps-no-cursor.md" in questions
+    assert "open question" not in _read("docs/architecture.md").lower()
+
+
 def test_runbooks_and_env_template_cover_the_aws_setup():
     runbook = _read("docs/runbooks/aws-setup.md")
     for phrase in (
