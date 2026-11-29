@@ -1,28 +1,36 @@
 name: ci
 
+# Checks every pull request, and main after each merge. The hourly sync runs
+# whatever is on main, so this is the gate between a change and that job.
+# CI uses no secrets and never touches AWS: anything it builds comes from fake data.
 on:
   pull_request:
   push:
     branches: [main]
 
+# The job's token can read the repo and nothing else.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      # Fail if uv.lock is out of date with pyproject.toml, instead of quietly rewriting it.
+      UV_LOCKED: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Actions are pinned to a commit, not a tag: a tag can be moved to point at other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
+          persist-credentials: false
+      # uv reads .python-version and installs Python 3.12 if the runner doesn't have it.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
       - name: Install
         run: make setup
       - name: Lint
         run: make lint
       - name: Unit tests
         run: make test
-      # CI never sees real listening data: it builds everything from a fake export
-      - name: Build warehouse from a fake export
-        run: |
-          make fake
-          make load
-          make build

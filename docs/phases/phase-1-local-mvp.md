@@ -1,32 +1,48 @@
 # Phase 1: local MVP
 
-**Goal:** build the whole pipeline on my laptop from the Spotify export alone, and answer "what was I listening to in June 2022?"
+**Goal:** collect my plays from the Spotify Web API alone, every hour whether or not my laptop is on, build the rest of the pipeline on my laptop, and answer "what have I been listening to this week?"
 
-**Estimate:** about 5 weeks, part time.
+**Estimate:** about 6 weeks, part time.
+
+The API can't see anything older than the last 50 plays, so history from before the first sync waits for the export in [phase 2](phase-2-automated-cloud.md). Why the API goes first: [ADR 0004](../adr/0004-api-first-mvp.md). Why the sync runs in the cloud while everything else stays local: [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md).
 
 ## Scope
 
 | Week | Deliverable | Acceptance criteria |
 |---|---|---|
-| 1 | Skeleton | Repo, Makefile, DuckDB, dbt project, CI passing on a fake export. *(Scaffolded.)* |
-| 2 | Backfill | `make load` builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. |
-| 3 | Staging | `stg_plays` with UTC and NZ time and a 30-second stream flag. Tests on keys, nulls and accepted values. |
-| 4 | Marts | `int_sessions`, `fct_plays`, `fct_sessions`, `dim_date`, `mart_monthly_top`, each with its grain documented and tested. |
-| 5 | Dashboard | Evidence running locally with time machine, eras and habits pages. README updated. |
+| 1 | Skeleton and access | Repo, Makefile, DuckDB, dbt project, CI passing on fake API responses. Fake data has its own raw zone and warehouse, so it can never mix with real plays. Spotify developer app created and a refresh token in `.env` ([runbook](../runbooks/spotify-api-setup.md)). |
+| 2 | Cloud raw zone | AWS account locked down, and the raw bucket, the workflow's role and the budget created with Terraform, all to the guardrails in ADR 0005 ([runbook](../runbooks/aws-setup.md)). The runbook's checks pass: the bucket isn't public, the workflow's role can upload and do nothing else, my laptop can read and can't delete, and the budget exists with its alerts. |
+| 3 | Sync | A scheduled GitHub Actions workflow runs `make sync` every hour and lands each API response in the S3 raw zone. `make load` builds `raw.plays_api` from the raw zone. Re-running either adds nothing new. A transient API error is retried within the run, and a run that still fails exits non-zero. The workflow's logs say nothing about plays, and credentials are never printed. |
+| 4 | Staging | `stg_plays` with UTC and NZ time. Tests on keys, nulls and accepted values. |
+| 5 | Marts | `int_sessions`, `fct_plays`, `fct_sessions`, `dim_date`, `mart_monthly_top`, each with its grain documented and tested. |
+| 6 | Dashboard | Evidence running locally with recent plays, habits and data health pages. README updated. |
 
 ## Done when
 
-From a fresh clone, `make setup && make all` builds every model from the export, and the dashboard shows what I played in June 2022.
+From a fresh clone, `make setup && make fake && make all` builds every model from fake API data. The hourly sync has run for a week without me touching it, with my laptop off for part of it, and after `make all` the dashboard shows what I played yesterday.
+
+## Known limits
+
+- **Gaps.** The API only holds the last 50 plays. If more than 50 tracks play between two syncs, the oldest are gone. The sync doesn't depend on my laptop, so a gap now needs the schedule to slip for about three hours of non-stop listening. That can happen: GitHub can start scheduled workflows late, and it disables schedules on a public repo after 60 days without a commit. Any sync after the first whose 50 plays are all new is flagged as a possible gap by `make load` and shown on the data health page. The phase 2 export fills these gaps.
+- **Failures and retries.** The next hourly run is the main retry. A failed sync lands nothing, and the next run fetches the same 50-play window again. Within a run, transient errors (no network, a 429 rate limit, a 5xx) are retried up to three times with a growing wait, honouring `Retry-After` on a 429. Auth errors are not retried: `invalid_grant` fails straight away and needs re-authorising by hand ([runbook](../runbooks/spotify-api-setup.md)). A run that still fails exits non-zero, and GitHub emails me about the failed workflow. The log gives the reason and nothing about plays or credentials.
+- **Freshness.** Collection is hourly, but the warehouse and the dashboard update only when I run `make all` on my laptop. The nightly cloud build is phase 2.
+- **Public logs.** This repo is public, so its Actions logs are too. The sync prints nothing about plays: no track names, counts or timestamps. `make load` prints the row count and date range on my laptop.
+- **Cost.** AWS has no spending cap. Expected spend is cents a month, held there by the limits and alerts in ADR 0005. If the budget action fires it blocks the workflow's uploads, so collection stops until I lift it.
+- **One writer.** DuckDB allows one writer at a time ([ADR 0002](../adr/0002-duckdb-as-warehouse.md)). The sync never touches the warehouse, so the only collision left is two local commands at once, such as `make load` during a `make build`. It fails cleanly: run it again.
+- **Credentials expire.** The refresh token lasts 6 months and the developer app needs Spotify Premium. See the [runbook](../runbooks/spotify-api-setup.md). The AWS sign-in on my laptop expires within hours by design: run `aws sso login` again.
 
 ## Out of scope
 
-- The Spotify API and the hourly sync (phase 2).
-- Any cloud service: S3, MotherDuck, deployment (phase 2).
-- Orchestration beyond `make` (phase 2).
-- Track metadata, genres, weather (phase 2).
-- Podcasts and audiobooks.
+- The export, and any history from before the first sync (phase 2).
+- `ms_played`, skips and the 30-second stream flag. The API doesn't return them (phase 2, from the export).
+- MotherDuck, a cloud build and a deployed dashboard (phase 2). The only cloud pieces in phase 1 are the sync workflow and its S3 bucket.
+- Orchestration beyond `make` and one scheduled workflow (phase 2).
+- Genres, weather, and track metadata beyond what the API returns with each play (phase 2).
+- Podcasts and audiobooks. The endpoint doesn't return them.
 
 ## Open questions
 
-- What does the export's earliest `ts` look like? That decides the start of `dim_date`.
-- Are there exact duplicate plays (same `ts` and track) in the export? Check during profiling and decide how `stg_plays` handles them.
+- Does the sync need a cursor? The runner keeps nothing between runs. The simplest design fetches the last 50 every hour and lets `make load` remove the duplicates. A stored cursor would need read access to the bucket. Decide in week 3 and record it in an ADR, along with the key that makes re-runs safe.
+- Does `make load` read S3 directly, or mirror the bucket to a local folder first? Decide in week 3.
+- Can the same track have two plays with the same `played_at`? Check on real data before choosing the key for `raw.plays_api`.
+- Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly. See [data-sources.md](../data-sources.md).
