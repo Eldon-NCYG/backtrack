@@ -298,14 +298,21 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert "about 0.9 GB a year" in consequences
     assert "decided when the S3 upload is built" in consequences
 
+    # Each doc says the same thing in its own words, next to its link to the ADR.
     key_decisions = _section(_read("README.md"), "## Key decisions")
-    assert "docs/adr/0006-sync-keeps-no-cursor.md" in key_decisions
-    assert "adr/0006-sync-keeps-no-cursor.md" in _read("docs/architecture.md")
+    assert (
+        "[0006](docs/adr/0006-sync-keeps-no-cursor.md): the sync keeps no cursor. "
+        "Every run saves the last 50 plays"
+    ) in key_decisions
+    assert (
+        "It keeps no cursor: every run saves the last 50 plays, and the repeats are removed "
+        "downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md))"
+    ) in _read("docs/architecture.md")
 
     # No doc may still treat the cursor as undecided.
     questions = _section(_read(PHASE_1), "## Open questions")
     assert "Does the sync need a cursor" not in questions
-    assert "0006-sync-keeps-no-cursor.md" in questions
+    assert "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))" in questions
     assert "open question" not in _read("docs/architecture.md").lower()
 
 

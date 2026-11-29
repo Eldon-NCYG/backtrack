@@ -10,13 +10,16 @@ sends once and never retries, so each piece is tested on its own.
 
 import json
 import subprocess
+import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import requests
 
-from ingestion import fake_api
+from ingestion import fake_api, raw_zone
 from ingestion import sync_recently_played as sync
 from ingestion.raw_zone import raw_path
 from ingestion.sync_recently_played import SyncError
@@ -68,6 +71,9 @@ def waits():
     return Waits()
 
 
+GAVE_UP = "Gave up after 4 attempts. Last result: "
+
+
 # Part 1: send_with_retries.
 
 
@@ -112,9 +118,8 @@ class TestSendWithRetries:
 
         assert len(send.calls) == 4
         assert waits == [2, 4, 8]
-        assert "503" in str(stopped.value)
-        assert "4" in str(stopped.value)
-        assert "body-text" not in str(stopped.value)
+        # The whole message, so nothing from the response body can be in it.
+        assert str(stopped.value) == "Gave up after 4 attempts. Last result: HTTP 503."
 
     def test_a_429_waits_as_long_as_retry_after_says(self, waits):
         ok = FakeResponse(200, {})
@@ -139,8 +144,9 @@ class TestSendWithRetries:
         assert sync.send_with_retries(send, waits.sleep) is ok
         assert waits == [2]
 
-    def test_a_429_asking_for_too_long_a_wait_gives_up_at_once(self, waits):
-        send = sender(FakeResponse(429, {}, headers={"Retry-After": "3600"}))
+    @pytest.mark.parametrize("asked", ["61", "3600"])
+    def test_a_429_asking_for_too_long_a_wait_gives_up_at_once(self, waits, asked):
+        send = sender(FakeResponse(429, {}, headers={"Retry-After": asked}))
 
         with pytest.raises(SyncError) as stopped:
             sync.send_with_retries(send, waits.sleep)
@@ -172,7 +178,7 @@ class TestSendWithRetries:
             sync.send_with_retries(send, waits.sleep)
 
         assert len(send.calls) == 4
-        assert "fake-access-token" not in str(stopped.value)
+        assert str(stopped.value) == GAVE_UP + "no answer from Spotify."
 
     def test_it_never_waits_after_the_last_attempt(self, waits):
         send = sender(*[FakeResponse(500, {}) for _ in range(4)])
@@ -182,6 +188,101 @@ class TestSendWithRetries:
 
         # Three waits for four attempts: nothing is gained by sleeping before giving up.
         assert len(waits) == 3
+
+    @pytest.mark.parametrize(
+        ("outcomes", "last"),
+        [
+            ([503, requests.Timeout(), 503, requests.Timeout()], "no answer from Spotify"),
+            ([429, requests.Timeout(), 429, 502], "HTTP 502"),
+            ([500, 500, 500, 429], "HTTP 429"),
+        ],
+    )
+    def test_the_give_up_message_names_what_happened_last(self, waits, outcomes, last):
+        send = sender(*[FakeResponse(o, {}) if isinstance(o, int) else o for o in outcomes])
+
+        with pytest.raises(SyncError) as stopped:
+            sync.send_with_retries(send, waits.sleep)
+
+        assert str(stopped.value) == f"{GAVE_UP}{last}."
+
+    def test_every_429_is_waited_for_as_long_as_it_asks(self, waits):
+        send = sender(*[FakeResponse(429, {}, headers={"Retry-After": "7"}) for _ in range(4)])
+
+        with pytest.raises(SyncError):
+            sync.send_with_retries(send, waits.sleep)
+
+        assert waits == [7, 7, 7]
+
+    def test_retry_after_on_a_503_is_not_followed(self, waits):
+        # The rule is for 429 only. A 503 could ask for an hour and tie the run up.
+        ok = FakeResponse(200, {})
+        send = sender(FakeResponse(503, {}, headers={"Retry-After": "45"}), ok)
+
+        assert sync.send_with_retries(send, waits.sleep) is ok
+        assert waits == [2]
+
+    def test_a_retry_after_of_zero_retries_without_a_pause(self, waits):
+        ok = FakeResponse(200, {})
+        send = sender(FakeResponse(429, {}, headers={"Retry-After": "0"}), ok)
+
+        assert sync.send_with_retries(send, waits.sleep) is ok
+        assert waits == [0]
+
+    @pytest.mark.parametrize("asked", ["²", "-5", "1.5", "", "  "])
+    def test_a_retry_after_that_is_not_a_plain_whole_number_uses_the_usual_wait(self, waits, asked):
+        # "²" counts as a digit to str.isdigit() and then int() refuses it.
+        ok = FakeResponse(200, {})
+        send = sender(FakeResponse(429, {}, headers={"Retry-After": asked}), ok)
+
+        assert sync.send_with_retries(send, waits.sleep) is ok
+        assert waits == [2]
+
+    def test_an_absurdly_long_retry_after_gives_up_at_once(self, waits):
+        # Python refuses to turn a number this long into an int. Don't try.
+        send = sender(FakeResponse(429, {}, headers={"Retry-After": "9" * 5000}))
+
+        with pytest.raises(SyncError, match="429"):
+            sync.send_with_retries(send, waits.sleep)
+
+        assert waits == []
+
+    def test_the_header_is_found_on_a_real_response_whatever_its_case(self, waits):
+        # A real requests.Response, not the stand-in: its headers ignore case.
+        late = requests.Response()
+        late.status_code = 429
+        late.headers["retry-after"] = "9"
+        ok = FakeResponse(200, {})
+
+        assert sync.send_with_retries(sender(late, ok), waits.sleep) is ok
+        assert waits == [9]
+
+    def test_an_answer_that_stops_half_way_is_retried(self, waits):
+        ok = FakeResponse(200, {})
+        send = sender(requests.exceptions.ChunkedEncodingError(), ok)
+
+        assert sync.send_with_retries(send, waits.sleep) is ok
+        assert waits == [2]
+
+    def test_a_request_that_cannot_be_sent_fails_at_once_without_quoting_it(self, waits):
+        # InvalidHeader's text quotes the header value, which would be the access token.
+        send = sender(requests.exceptions.InvalidHeader("Bearer fake-access-token"))
+
+        with pytest.raises(SyncError) as stopped:
+            sync.send_with_retries(send, waits.sleep)
+
+        assert len(send.calls) == 1
+        assert waits == []
+        assert str(stopped.value) == "The request could not be sent (InvalidHeader)."
+
+    def test_without_a_sleep_argument_it_really_waits(self, monkeypatch):
+        # What production does. Swap time.sleep itself, so the test doesn't take 14 seconds.
+        slept = Waits()
+        monkeypatch.setattr(sync.time, "sleep", slept.sleep)
+        ok = FakeResponse(200, {})
+        send = sender(FakeResponse(503, {}), FakeResponse(503, {}), ok)
+
+        assert sync.send_with_retries(send) is ok
+        assert slept == [2, 4]
 
 
 # Part 2: everything around the retry loop.
@@ -194,8 +295,19 @@ def send_once(monkeypatch):
 
 
 @pytest.fixture
+def slept(monkeypatch):
+    """Swap time.sleep for a list of the waits, for tests that use the real retry loop."""
+    waits = Waits()
+    monkeypatch.setattr(sync.time, "sleep", waits.sleep)
+    return waits
+
+
+@pytest.fixture
 def spotify(monkeypatch):
-    """Fake both Spotify endpoints. Tests set .token and .plays to choose the answers."""
+    """Fake both Spotify endpoints. Tests set .token and .plays to choose the answers.
+
+    Either can be one response, given every time, or a list, given one per request.
+    """
 
     class Spotify:
         token = FakeResponse(200, {"access_token": SECRETS["access_token"]})
@@ -206,13 +318,16 @@ def spotify(monkeypatch):
     fake = Spotify()
     fake.posts, fake.gets = [], []
 
+    def answer(chosen):
+        return chosen.pop(0) if isinstance(chosen, list) else chosen
+
     def post(url, **kwargs):
         fake.posts.append((url, kwargs))
-        return fake.token
+        return answer(fake.token)
 
     def get(url, **kwargs):
         fake.gets.append((url, kwargs))
-        return fake.plays
+        return answer(fake.plays)
 
     monkeypatch.setattr(sync.requests, "post", post)
     monkeypatch.setattr(sync.requests, "get", get)
@@ -236,7 +351,7 @@ class TestGetAccessToken:
         assert url == "https://accounts.spotify.com/api/token"
         assert sent["data"] == {"grant_type": "refresh_token", "refresh_token": "the-refresh"}
         assert sent["auth"] == ("fake-client-id", SECRETS["client_secret"])
-        assert sent["timeout"] > 0
+        assert 0 < sent["timeout"] <= 60
 
     def test_an_expired_refresh_token_says_to_run_make_auth(self, spotify):
         spotify.token = FakeResponse(400, {"error": "invalid_grant", "error_description": "x"})
@@ -263,12 +378,17 @@ class TestGetAccessToken:
         assert "\n" not in str(stopped.value)
         assert "odd31mname" in str(stopped.value)
 
-    @pytest.mark.parametrize("body", [{}, {"access_token": ""}, ["not", "an", "object"]])
+    @pytest.mark.parametrize(
+        "body",
+        [{}, {"access_token": ""}, {"access_token": 123}, ["not", "an", "object"], b"<html>"],
+    )
     def test_a_200_without_a_token_is_a_failure(self, spotify, body):
         spotify.token = FakeResponse(200, body)
 
-        with pytest.raises(SyncError, match="no access token"):
+        with pytest.raises(SyncError) as stopped:
             sync.get_access_token("id", "secret", "refresh")
+
+        assert str(stopped.value) == "Token refresh returned no access token."
 
 
 @pytest.mark.usefixtures("send_once")
@@ -280,7 +400,7 @@ class TestFetchRecentlyPlayed:
         assert url == "https://api.spotify.com/v1/me/player/recently-played"
         assert sent["params"] == {"limit": 50}
         assert sent["headers"] == {"Authorization": "Bearer the-access-token"}
-        assert sent["timeout"] > 0
+        assert 0 < sent["timeout"] <= 60
 
     def test_returns_the_body_byte_for_byte(self, spotify):
         # Odd spacing and key order on purpose: nothing may re-encode the response.
@@ -304,30 +424,101 @@ class TestFetchRecentlyPlayed:
         assert "\x1b" not in str(stopped.value)
         assert "\n" not in str(stopped.value)
 
+    NOT_JSON = "The response is not JSON. Not saving it."
+    NO_PLAYS = "The response has no list of plays. Not saving it."
+
     @pytest.mark.parametrize(
         ("body", "reason"),
         [
-            (b"<html>gateway error</html>", "not JSON"),
-            (b'["a", "list"]', "no list of plays"),
-            (b'{"error": "odd"}', "no list of plays"),
-            (b'{"items": "not a list"}', "no list of plays"),
+            (b"<html>gateway error</html>", NOT_JSON),
+            (b"", NOT_JSON),
+            (b"\xff\xfe not utf-8", NOT_JSON),
+            (b"[" * 100_000, NOT_JSON),  # nested too deep for the JSON reader
+            (b"null", NO_PLAYS),
+            (b'"Fake Track Name"', NO_PLAYS),
+            (b'["Fake Track Name", "2026-11-29T05:00:00.000Z"]', NO_PLAYS),
+            (b'{"error": "Fake Track Name"}', NO_PLAYS),
+            (b'{"items": "Fake Track Name"}', NO_PLAYS),
         ],
     )
     def test_a_200_that_is_not_a_list_of_plays_is_not_saved(self, spotify, body, reason):
         spotify.plays = FakeResponse(200, body)
 
-        with pytest.raises(SyncError, match=reason):
+        with pytest.raises(SyncError) as stopped:
             sync.fetch_recently_played("token")
 
-    def test_a_response_over_the_size_limit_is_not_saved(self, spotify, monkeypatch):
-        monkeypatch.setattr(sync, "MAX_BYTES", 10)
+        # The whole message: nothing from the body, which may hold plays, is quoted.
+        assert str(stopped.value) == reason
+
+    def test_an_empty_list_of_plays_is_a_good_answer(self, spotify):
         spotify.plays = FakeResponse(200, b'{"items": []}')
 
-        with pytest.raises(SyncError, match="MB"):
+        assert sync.fetch_recently_played("token") == b'{"items": []}'
+
+    @pytest.mark.parametrize("status", [201, 204, 206])
+    def test_only_a_200_is_a_good_answer(self, spotify, status):
+        spotify.plays = FakeResponse(status, b'{"items": []}')
+
+        with pytest.raises(SyncError, match=f"HTTP {status}"):
             sync.fetch_recently_played("token")
 
-    def test_the_size_limit_is_five_megabytes(self):
-        assert sync.MAX_BYTES == 5 * 1024 * 1024
+    def test_a_response_of_exactly_five_megabytes_is_kept_and_one_byte_more_is_not(self, spotify):
+        five_mb = 5 * 1024 * 1024
+        start, end = b'{"items": [], "pad": "', b'"}'
+        at_the_limit = start + b"x" * (five_mb - len(start) - len(end)) + end
+        assert len(at_the_limit) == five_mb
+
+        spotify.plays = FakeResponse(200, at_the_limit)
+        assert sync.fetch_recently_played("token") == at_the_limit
+
+        spotify.plays = FakeResponse(200, start + b"x" + at_the_limit[len(start) :])
+        with pytest.raises(SyncError) as stopped:
+            sync.fetch_recently_played("token")
+        assert str(stopped.value) == "The response is over 5 MB. Not saving it."
+
+
+class TestThroughTheRealRetryLoop:
+    """No stand-in here: the callers, the retry loop and the waits together."""
+
+    def test_an_expired_refresh_token_is_asked_about_once_and_never_retried(self, spotify, slept):
+        spotify.token = FakeResponse(400, {"error": "invalid_grant"})
+
+        with pytest.raises(SyncError, match="make auth"):
+            sync.get_access_token("id", SECRETS["client_secret"], SECRETS["refresh_token"])
+
+        assert len(spotify.posts) == 1
+        assert slept == []
+
+    def test_the_token_request_is_retried_then_given_up_on(self, spotify, slept):
+        spotify.token = FakeResponse(503, {})
+
+        with pytest.raises(SyncError) as stopped:
+            sync.get_access_token("id", SECRETS["client_secret"], SECRETS["refresh_token"])
+
+        assert len(spotify.posts) == 4
+        assert slept == [2, 4, 8]
+        assert str(stopped.value) == "Gave up after 4 attempts. Last result: HTTP 503."
+
+    def test_the_fetch_is_sent_again_unchanged_after_a_429(self, spotify, slept):
+        good = FakeResponse(200, b'{"items": []}')
+        spotify.plays = [FakeResponse(429, {}, headers={"Retry-After": "3"}), good]
+
+        assert sync.fetch_recently_played("the-access-token") == b'{"items": []}'
+
+        assert slept == [3]
+        assert len(spotify.gets) == 2
+        assert spotify.gets[0] == spotify.gets[1]
+        assert spotify.gets[1][1]["headers"] == {"Authorization": "Bearer the-access-token"}
+
+    def test_a_run_that_needs_a_retry_still_saves_one_file(self, env, spotify, slept):
+        body = a_real_shaped_body()
+        spotify.plays = [FakeResponse(503, {}), FakeResponse(200, body)]
+
+        sync.main()
+
+        assert slept == [2]
+        assert len(spotify.posts) == 1  # the token is fetched once, not once per attempt
+        assert [path.read_bytes() for path in saved_files(env)] == [body]
 
 
 class TestLand:
@@ -356,6 +547,38 @@ class TestLand:
             "20261129T050000Z.json"
         ]
 
+    def test_a_write_that_fails_half_way_leaves_nothing_behind(self, tmp_path, monkeypatch):
+        def half_a_write(self, data):
+            with open(self, "wb") as file:
+                file.write(data[: len(data) // 2])
+            raise OSError(28, "No space left on device", str(self))
+
+        monkeypatch.setattr(Path, "write_bytes", half_a_write)
+
+        with pytest.raises(SyncError) as stopped:
+            sync.land(tmp_path, self.FETCHED_AT, b'{"items": []}')
+
+        # The kind of failure only: the error's own text holds the full local path.
+        assert str(stopped.value) == "Could not save the response (OSError)."
+        assert saved_files(tmp_path) == []
+
+    def test_a_file_that_appears_at_the_last_moment_is_not_overwritten(self, tmp_path, monkeypatch):
+        # Two runs in the same second: the other one's file lands after our first check.
+        path = raw_path(tmp_path, self.FETCHED_AT)
+        real_write = Path.write_bytes
+
+        def write_then_lose_the_race(self, data):
+            real_write(self, data)
+            real_write(path, b"the other run")
+
+        monkeypatch.setattr(Path, "write_bytes", write_then_lose_the_race)
+
+        with pytest.raises(SyncError, match="already saved"):
+            sync.land(tmp_path, self.FETCHED_AT, b"this run")
+
+        assert path.read_bytes() == b"the other run"
+        assert saved_files(tmp_path) == [path]
+
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
@@ -372,9 +595,28 @@ def saved_files(root: Path) -> list[Path]:
     return [path for path in root.rglob("*") if path.is_file()]
 
 
+# 23:30 on the 29th in UTC is 12:30 on the 30th in Auckland: the dates differ.
+FETCH_INSTANT = datetime(2026, 11, 29, 23, 30, 5, 987654, tzinfo=UTC)
+AUCKLAND = ZoneInfo("Pacific/Auckland")
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Stop the clock at FETCH_INSTANT, on a machine whose local time is Auckland's."""
+
+    class StoppedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return FETCH_INSTANT.astimezone(AUCKLAND).replace(tzinfo=None)
+            return FETCH_INSTANT.astimezone(tz)
+
+    monkeypatch.setattr(sync, "datetime", StoppedClock)
+
+
 @pytest.mark.usefixtures("send_once")
 class TestMain:
-    def test_a_good_run_saves_the_response_unchanged(self, env, spotify):
+    def test_a_good_run_saves_the_response_unchanged(self, env, spotify, clock):
         body = a_real_shaped_body()
         spotify.plays = FakeResponse(200, body)
 
@@ -383,15 +625,70 @@ class TestMain:
         files = saved_files(env)
         assert len(files) == 1
         assert files[0].read_bytes() == body
-        assert files[0].relative_to(env).parts[:4] == (
-            "data",
-            "raw",
-            "spotify_api",
-            "recently_played",
+        # Named for the moment of the fetch, in UTC whatever the machine's own time zone.
+        assert files[0].relative_to(env) == Path(
+            "data/raw/spotify_api/recently_played/dt=2026-11-29/20261129T233005Z.json"
         )
-        # Named for the moment of the fetch, in UTC.
-        fetched_at = datetime.strptime(files[0].stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        assert abs((datetime.now(UTC) - fetched_at).total_seconds()) < 60
+
+    def test_each_credential_goes_to_the_request_it_belongs_in(self, env, spotify):
+        sync.main()
+
+        (_, token_request), (_, plays_request) = spotify.posts[0], spotify.gets[0]
+        assert token_request["auth"] == ("fake-client-id", SECRETS["client_secret"])
+        assert token_request["data"]["refresh_token"] == SECRETS["refresh_token"]
+        assert plays_request["headers"] == {"Authorization": f"Bearer {SECRETS['access_token']}"}
+
+    def test_the_file_is_named_for_when_spotify_answered_not_when_the_run_began(
+        self, env, spotify, monkeypatch
+    ):
+        # A slow fetch: the clock moves on while it waits and retries.
+        clock = {"now": datetime(2026, 11, 29, 23, 59, 30, tzinfo=UTC)}
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock["now"]
+
+        def slow_fetch(access_token):
+            clock["now"] = datetime(2026, 11, 30, 0, 0, 40, tzinfo=UTC)
+            return b'{"items": []}'
+
+        monkeypatch.setattr(sync, "datetime", Clock)
+        monkeypatch.setattr(sync, "fetch_recently_played", slow_fetch)
+
+        sync.main()
+
+        assert [path.name for path in saved_files(env)] == ["20261130T000040Z.json"]
+
+    def test_an_error_nobody_planned_for_is_one_short_line_not_a_traceback(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        def broken(*args):
+            raise RuntimeError(f"something with {SECRETS['access_token']} in it")
+
+        monkeypatch.setattr(sync, "land", broken)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Sync failed: unexpected RuntimeError.\n"
+
+    def test_a_raw_zone_that_cannot_be_written_to_is_one_short_line(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        (env / "blocked").write_text("a file where the raw zone's folder should be")
+        monkeypatch.setenv("RAW_ROOT", "blocked")
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.err.startswith("Sync failed: Could not save the response (")
+        assert str(env) not in printed.err
 
     def test_a_good_run_prints_nothing_about_plays_or_credentials(self, env, spotify, capsys):
         body = a_real_shaped_body()
@@ -453,11 +750,38 @@ class TestMain:
         assert name in capsys.readouterr().err
         assert spotify.posts == [] and spotify.gets == []
 
-    @pytest.mark.parametrize("raw_root", ["data/fake", "data/fake/raw", "./data/fake/raw/"])
+    def test_a_setting_that_is_only_spaces_counts_as_missing(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        monkeypatch.setenv("SPOTIFY_REFRESH_TOKEN", "   ")
+
+        with pytest.raises(SystemExit):
+            sync.main()
+
+        assert "SPOTIFY_REFRESH_TOKEN is not set" in capsys.readouterr().err
+        assert spotify.posts == []
+
+    def test_spaces_around_a_setting_are_dropped_before_it_is_used(self, env, spotify, monkeypatch):
+        monkeypatch.setenv("SPOTIFY_REFRESH_TOKEN", f" {SECRETS['refresh_token']}\n")
+
+        sync.main()
+
+        assert spotify.posts[0][1]["data"]["refresh_token"] == SECRETS["refresh_token"]
+
+    @pytest.mark.parametrize(
+        "raw_root",
+        [
+            "data/fake",
+            "data/fake/raw",
+            "./data/fake/raw/",
+            "data/raw/../fake/raw",
+            "{cwd}/data/fake",
+        ],
+    )
     def test_real_plays_are_refused_a_place_in_the_fake_raw_zone(
         self, env, spotify, capsys, monkeypatch, raw_root
     ):
-        monkeypatch.setenv("RAW_ROOT", raw_root)
+        monkeypatch.setenv("RAW_ROOT", raw_root.format(cwd=env))
 
         with pytest.raises(SystemExit) as stopped:
             sync.main()
@@ -467,6 +791,22 @@ class TestMain:
         assert spotify.posts == [] and spotify.gets == []
         assert saved_files(env) == []
 
+    def test_this_repos_fake_raw_zone_is_refused_from_any_folder(self, env, spotify, capsys):
+        # The run's folder is a temporary one, so "data/fake" there is somewhere else.
+        repo_fake_zone = Path(__file__).resolve().parents[1] / "data" / "fake" / "raw"
+
+        with pytest.raises(SyncError, match="data/fake"):
+            sync.check_raw_root(str(repo_fake_zone))
+
+    def test_a_folder_that_only_starts_with_the_same_name_is_allowed(
+        self, env, spotify, monkeypatch
+    ):
+        monkeypatch.setenv("RAW_ROOT", "data/fakeish")
+
+        sync.main()
+
+        assert len(saved_files(env / "data" / "fakeish")) == 1
+
 
 def test_short_keeps_plain_characters_and_caps_the_length():
     assert sync.short("invalid_grant") == "invalid_grant"
@@ -474,6 +814,39 @@ def test_short_keeps_plain_characters_and_caps_the_length():
     assert sync.short("\x1b[31mred\x1b[0m\nnext line") == "31mred0mnext line"
     assert len(sync.short("x" * 500)) == 80
     assert sync.short("") == "unknown"
+    # Letters from other alphabets count as letters to str.isalnum(). Plain means ASCII.
+    assert sync.short("naïve ошибка ok") == "nave  ok"
+
+
+def test_the_sync_and_the_fake_generator_share_one_path_function():
+    assert sync.raw_path is raw_zone.raw_path
+    assert fake_api.raw_path is raw_zone.raw_path
+
+    # And they use it: the same fetch time gives the same place under each root.
+    fetched_at = datetime(2026, 11, 29, 5, 0, 0, tzinfo=UTC)
+    with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as fake:
+        saved = sync.land(Path(real), fetched_at, b"{}")
+        fake_api.write_responses(Path(fake), [(fetched_at, {})])
+        (generated,) = saved_files(Path(fake))
+
+        assert saved.relative_to(real) == generated.relative_to(fake)
+
+
+def test_run_as_a_program_it_does_the_sync_not_nothing():
+    # No settings and no network: it must get as far as asking for the first setting.
+    root = Path(__file__).resolve().parents[1]
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ingestion.sync_recently_played"],
+        cwd=root,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("Sync failed: SPOTIFY_CLIENT_ID is not set.")
 
 
 def test_the_make_target_runs_the_sync(tmp_path):
