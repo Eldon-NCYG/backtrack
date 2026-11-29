@@ -319,6 +319,41 @@ def test_env_example_puts_spotify_in_phase_1_and_the_export_in_phase_2():
     assert "EXPORT_GLOB" in phase_2
 
 
+def test_claude_md_sends_every_dated_note_to_the_learning_log():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    log = _section(notes, "### The learning log")
+    assert "to the `Learning Log` page" in log
+    assert "Append only" in log
+    # The old instruction appended dated notes to the phase page.
+    assert "phase page" not in log
+    assert "No dated notes" in notes
+
+
+def test_claude_md_asks_for_phase_pages_that_explain_every_stage_and_tool():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    phase = _section(notes, "### The phase pages")
+    for phrase in (
+        "every stage and tool",
+        "what it does",
+        "why this tool",
+        "how it is set up",
+        "the concepts it relies on",
+        "whether it is built yet",
+        "edit it in place",
+        "must not contradict",
+    ):
+        assert phrase in phase, phrase
+
+
+def test_no_doc_carries_a_notion_address():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    assert "Don't put Notion URLs in this repo" in notes
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8").lower()
+        for address in ("notion.so", "notion.com", "notion.site"):
+            assert address not in text, f"{path.name}: {address}"
+
+
 def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
     sources = _read("docs/data-sources.md")
     api = sources[sources.index("## Spotify Web API") : sources.index("## Spotify extended")]
