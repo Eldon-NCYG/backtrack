@@ -335,16 +335,26 @@ def test_claude_md_sends_every_dated_note_to_the_learning_log():
     assert "append" not in phase
 
 
-def test_claude_md_asks_for_phase_pages_that_explain_every_stage_and_tool():
+def test_claude_md_caps_each_learning_log_entry_at_a_few_short_bullets():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    log = _section(notes, "### The learning log")
+    assert "3 to 5 bullets" in log
+    assert "one or two sentences" in log
+    # The cap shortens new entries; it doesn't license rewriting old ones.
+    assert "never rewrite or delete" in log
+    # The old wording set no limit.
+    assert "a few bullets" not in log
+
+
+def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
     phase = _section(notes, "### The phase pages")
     for phrase in (
         "every stage and tool",
+        "about 5 to 8 lines",
         "what it does",
         "why this tool",
         "how it is set up",
-        "the concepts it relies on",
-        "where it lives in the repo",
         "whether it is built yet",
         "same step that changes what it describes",
         "edit it in place",
@@ -352,6 +362,17 @@ def test_claude_md_asks_for_phase_pages_that_explain_every_stage_and_tool():
         "must not contradict",
     ):
         assert phrase in phase, phrase
+    # The old wording asked for the whole phase in full, concepts included.
+    assert "in full" not in phase
+    assert "the concepts it relies on" not in phase
+
+
+def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    # A rule for every Notion page, so it sits above the per-page sections.
+    shared = notes.split("### ")[0]
+    assert "rather than repeat it" in shared
+    assert "no change-history callouts" in shared
 
 
 def test_no_tracked_file_carries_a_notion_address():
