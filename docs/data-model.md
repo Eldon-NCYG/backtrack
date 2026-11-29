@@ -14,13 +14,13 @@ Column-level docs live in the dbt `.yml` files. Run `make docs` to browse them w
 
 | Model | Grain | Status |
 |---|---|---|
-| `raw.plays_api` | One row per play returned by the API | Week 2 |
-| `stg_plays` | One music play | Week 3 |
-| `int_sessions` | One play, with a session number (new session after a 30 min gap) | Week 4 |
-| `fct_plays` | One play | Week 4 |
-| `fct_sessions` | One listening session | Week 4 |
-| `dim_date` | One calendar day | Week 4 |
-| `mart_monthly_top` | One track per month, ranked | Week 4 |
+| `raw.plays_api` | One row per play returned by the API | Week 3 |
+| `stg_plays` | One music play | Week 4 |
+| `int_sessions` | One play, with a session number (new session after a 30 min gap) | Week 5 |
+| `fct_plays` | One play | Week 5 |
+| `fct_sessions` | One listening session | Week 5 |
+| `dim_date` | One calendar day | Week 5 |
+| `mart_monthly_top` | One track per month, ranked | Week 5 |
 
 Phase 1 plays come from the API only, so `stg_plays` has a single source. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` wait for phase 2.
 

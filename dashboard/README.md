@@ -1,6 +1,6 @@
 # Dashboard
 
-Evidence site, set up in phase 1 week 5. It will read only from the `marts` schema.
+Evidence site, set up in phase 1 week 6. It will read only from the `marts` schema.
 
 Planned pages:
 

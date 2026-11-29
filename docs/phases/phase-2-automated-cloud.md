@@ -8,11 +8,11 @@
 
 | Week | Deliverable | Acceptance criteria |
 |---|---|---|
-| 6 | Backfill | The export loader builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. `stg_plays` unions export and API; the export wins where they overlap. The 30-second stream flag is added. Time machine and eras dashboard pages. |
-| 7 | Cloud | S3 raw zone created with Terraform. Warehouse on MotherDuck. |
-| 8 | Enrichment | Track metadata (including ISRC) for tracks that only appear in the export, MusicBrainz genres, hourly weather. `dim_artist` as a dbt snapshot. |
-| 9 | Orchestration | The hourly sync moves from launchd on my laptop to GitHub Actions schedules (hourly sync, nightly build), then Dagster with retries, backfills and failure alerts. |
-| 10 | Ship | Public dashboard, the data health page extended to cover the export and enrichment, yearly totals reconciled against stats.fm with differences explained. |
+| 7 | Backfill | The export loader builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. `stg_plays` unions export and API; the export wins where they overlap. The 30-second stream flag is added. Time machine and eras dashboard pages. |
+| 8 | Cloud | The export's raw files join the API plays in the S3 raw zone from phase 1, uploaded after a dry run ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)). Warehouse on MotherDuck. |
+| 9 | Enrichment | Track metadata (including ISRC) for tracks that only appear in the export, MusicBrainz genres, hourly weather. `dim_artist` as a dbt snapshot. |
+| 10 | Orchestration | GitHub Actions adds a nightly build beside the hourly sync from phase 1. Then Dagster takes over both, with retries, backfills and failure alerts. |
+| 11 | Ship | Public dashboard, the data health page extended to cover the export and enrichment, yearly totals reconciled against stats.fm with differences explained. |
 
 ## Done when
 
@@ -20,7 +20,7 @@ The dashboard shows what I played in June 2022, and yesterday's plays appear on 
 
 ## Before starting
 
-Request the export a week or two before phase 1 ends, because it takes days to arrive. It must be requested after the hourly sync started, so the two overlap and the export fills any gaps the laptop sync left. See [the runbook](../runbooks/request-spotify-export.md).
+Request the export a week or two before phase 1 ends, because it takes days to arrive. It must be requested after the hourly sync started, so the two overlap and the export fills any gaps the hourly sync left. See [the runbook](../runbooks/request-spotify-export.md).
 
 ## Out of scope
 
