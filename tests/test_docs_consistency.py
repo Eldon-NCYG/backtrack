@@ -7,6 +7,7 @@ env template drifts back to an older plan.
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,7 +314,14 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     questions = _section(_read(PHASE_1), "## Open questions")
     assert "Does the sync need a cursor" not in questions
     assert "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))" in questions
-    assert "open question" not in _read("docs/architecture.md").lower()
+    # Other things may be open in the architecture doc. The cursor may not be.
+    about_the_cursor = [
+        line.lower()
+        for line in _read("docs/architecture.md").splitlines()
+        if "cursor" in line.lower()
+    ]
+    assert about_the_cursor
+    assert not any("open question" in line for line in about_the_cursor)
 
 
 def test_runbooks_and_env_template_cover_the_aws_setup():
@@ -355,6 +363,89 @@ def test_env_example_puts_spotify_in_phase_1_and_the_export_in_phase_2():
         assert active[key] == "", f"{key} must be empty in the template"
     assert "EXPORT_GLOB" not in active
     assert "EXPORT_GLOB" in phase_2
+
+
+def test_claude_md_sends_every_dated_note_to_the_learning_log():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    log = _section(notes, "### The learning log")
+    assert "to the `Learning Log` page" in log
+    assert "Append only" in log
+    # The old instruction appended dated notes to the phase page.
+    assert "phase page" not in log
+    assert "every dated note goes here" in notes
+    assert "No dated notes" in notes
+    # And nothing in the phase page instructions may ask for dated or appended notes.
+    phase = _section(notes, "### The phase pages").lower()
+    assert "dated" not in phase
+    assert "append" not in phase
+
+
+def test_claude_md_caps_each_learning_log_entry_at_a_few_short_bullets():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    log = _section(notes, "### The learning log")
+    assert "3 to 5 bullets" in log
+    assert "one or two sentences" in log
+    assert "each labelled" in log
+    # The cap shortens new entries; it doesn't license rewriting old ones.
+    assert "never rewrite or delete" in log
+    # The old wording set no limit.
+    assert "a few bullets" not in log
+
+
+def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    phase = _section(notes, "### The phase pages")
+    for phrase in (
+        "every stage and tool",
+        # The colon ends the cap, so "5 to 8 lines or more" fails.
+        "about 5 to 8 lines:",
+        "what it does",
+        "why this tool",
+        "how it is set up",
+        "where it lives in the repo",
+        "whether it is built yet",
+        "known limits and open questions",
+        "README's list of ADRs",
+        "same step that changes what it describes",
+        # Decisions live in ADRs; the page changes only when one changes a stage.
+        "a decision changes how a stage works",
+        "source of truth",
+        "edit it in place",
+        "keep its status lines current",
+        "must not contradict",
+    ):
+        assert phrase in phase, phrase
+    # The old wording asked for the whole phase in full, concepts included.
+    assert "in full" not in phase
+    assert "the concepts it relies on" not in phase
+
+
+def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    # A rule for every Notion page, so it sits above the per-page sections.
+    shared = notes.split("### ")[0]
+    assert "Keep every page short" in shared
+    assert "rather than repeat it" in shared
+    assert "no change-history callouts" in shared
+
+
+def test_no_tracked_file_carries_a_notion_address():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    assert "Don't put Notion URLs in this repo" in notes
+
+    # Every file git tracks, not only the docs: an address in code or config is just as public.
+    listed = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert len(listed) > 20
+    this_file = Path(__file__).resolve()
+    for name in listed:
+        path = ROOT / name
+        if path.resolve() == this_file or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for address in ("notion.so", "notion.com", "notion.site"):
+            assert address not in text, f"{name}: {address}"
 
 
 def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
