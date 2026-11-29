@@ -36,7 +36,9 @@ My private notes for this project live in Notion under `Personal Projects / Back
 There are two kinds of page, and they are kept apart:
 
 - **`Learning Log`:** every dated note goes here, whichever phase it belongs to. Append only.
-- **Phase pages** (currently `Phase 1: API MVP`): an in-depth explanation of that phase's architecture and tools. No dated notes. Edited in place.
+- **Phase pages** (currently `Phase 1: API MVP`): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
+
+Keep every page short. Link to an explanation that already exists rather than repeat it, and add no change-history callouts: Notion keeps page history.
 
 The privacy rules below apply in Notion too: no rows of real listening data and no credentials.
 
@@ -53,13 +55,13 @@ If the Notion tools aren't connected in a session, put the note or the page chan
 - **Decision:** the choice and the why in a line or two, linking to the ADR rather than restating it.
 - **Story seed:** a hard problem worth a STAR interview story later. Label it `Story seed`.
 
-**How:** append a dated entry (`### YYYY-MM-DD: topic`, then a few bullets) to the `Learning Log` page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
+**How:** append a dated entry (`### YYYY-MM-DD: topic`, then 3 to 5 bullets of one or two sentences each, each labelled as one of the kinds above) to the `Learning Log` page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
 
 ### The phase pages
 
-Each phase page explains that phase in full, for me to study from and to explain in an interview: the pipeline end to end, then every stage and tool in turn.
+Each phase page explains that phase for me to study from and to explain in an interview: the pipeline end to end, then every stage and tool in turn, each in a short section.
 
-**For each stage or tool, cover:** what it does, why this tool and what the alternative was, how it is set up in this project, the concepts it relies on, where it lives in the repo, and whether it is built yet. Also keep the page's lists of decisions, known limits and open questions.
+**For each stage or tool, in about 5 to 8 lines:** what it does, why this tool over the alternative, how it is set up in this project, where it lives in the repo, and whether it is built yet. Explain a concept in one line at most, or link to the Learning Log entry that covers it. Also keep the page's short lists of known limits and open questions, and point to the README's list of ADRs for decisions.
 
 **When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision is made, an open question is answered. A step that changes nothing the page describes leaves it alone. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
 
