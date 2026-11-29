@@ -7,6 +7,7 @@ env template drifts back to an older plan.
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -317,6 +318,59 @@ def test_env_example_puts_spotify_in_phase_1_and_the_export_in_phase_2():
         assert active[key] == "", f"{key} must be empty in the template"
     assert "EXPORT_GLOB" not in active
     assert "EXPORT_GLOB" in phase_2
+
+
+def test_claude_md_sends_every_dated_note_to_the_learning_log():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    log = _section(notes, "### The learning log")
+    assert "to the `Learning Log` page" in log
+    assert "Append only" in log
+    # The old instruction appended dated notes to the phase page.
+    assert "phase page" not in log
+    assert "every dated note goes here" in notes
+    assert "No dated notes" in notes
+    # And nothing in the phase page instructions may ask for dated or appended notes.
+    phase = _section(notes, "### The phase pages").lower()
+    assert "dated" not in phase
+    assert "append" not in phase
+
+
+def test_claude_md_asks_for_phase_pages_that_explain_every_stage_and_tool():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    phase = _section(notes, "### The phase pages")
+    for phrase in (
+        "every stage and tool",
+        "what it does",
+        "why this tool",
+        "how it is set up",
+        "the concepts it relies on",
+        "where it lives in the repo",
+        "whether it is built yet",
+        "same step that changes what it describes",
+        "edit it in place",
+        "keep its status lines current",
+        "must not contradict",
+    ):
+        assert phrase in phase, phrase
+
+
+def test_no_tracked_file_carries_a_notion_address():
+    notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
+    assert "Don't put Notion URLs in this repo" in notes
+
+    # Every file git tracks, not only the docs: an address in code or config is just as public.
+    listed = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert len(listed) > 20
+    this_file = Path(__file__).resolve()
+    for name in listed:
+        path = ROOT / name
+        if path.resolve() == this_file or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for address in ("notion.so", "notion.com", "notion.site"):
+            assert address not in text, f"{name}: {address}"
 
 
 def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
