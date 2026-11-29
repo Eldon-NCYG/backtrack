@@ -24,10 +24,10 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+from ingestion.raw_zone import SOURCE_DIR, raw_path
+
 # Fake data always lands here. There is no flag to point it anywhere else.
 FAKE_RAW_ROOT = Path("data/fake/raw")
-SOURCE_DIR = Path("spotify_api/recently_played")
-
 HREF = "https://api.spotify.com/v1/me/player/recently-played?limit=50"
 PAGE_SIZE = 50  # the most plays the API will ever return
 FIRST_FETCH = datetime(2026, 11, 1, tzinfo=UTC)
@@ -190,11 +190,6 @@ def build_responses(seed: int, days: int) -> list[tuple[datetime, dict]]:
         responses.append((fetched_at, build_response(plays, fetched_at)))
         fetched_at += FETCH_EVERY
     return responses
-
-
-def raw_path(root: Path, fetched_at: datetime) -> Path:
-    """Where one response lives in a raw zone: a folder per fetch date, a file per fetch."""
-    return root / SOURCE_DIR / f"dt={fetched_at:%Y-%m-%d}" / f"{fetched_at:%Y%m%dT%H%M%SZ}.json"
 
 
 def write_responses(root: Path, responses: list[tuple[datetime, dict]]) -> None:
