@@ -1,31 +1,35 @@
 # Backtrack
 
-An ELT pipeline over my lifetime Spotify listening history: raw export files → a tested star schema in DuckDB → a dashboard that answers "what was I listening to in June 2022?"
+An ELT pipeline over my Spotify listening history: an hourly API sync, backfilled from the lifetime export → a tested star schema in DuckDB → a dashboard that answers "what was I listening to in June 2022?"
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
 > Status: **Phase 1 (local MVP)** in progress. See the [roadmap](#roadmap).
+>
+> Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
+>
+> On 2026-11-27 the hourly sync moved off my laptop: it runs on GitHub Actions and lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph SRC["Sources"]
-        EXP["Spotify export<br/>lifetime JSON"]
-        API["Spotify Web API<br/>last 50 plays"]:::p2
+        API["Spotify Web API<br/>last 50 plays"]
+        EXP["Spotify export<br/>lifetime JSON"]:::p2
         ENR["MusicBrainz + Open-Meteo<br/>genres, weather"]:::p2
     end
 
     subgraph EL["Extract & load (Python)"]
-        LOAD["load_export.py<br/>full refresh"]
-        SYNC["sync_recently_played.py<br/>hourly, cursor"]:::p2
+        SYNC["sync_recently_played.py<br/>hourly, GitHub Actions"]
+        LOAD["load_export.py<br/>full refresh, backfill"]:::p2
         ENRJ["enrich.py<br/>metadata, genres, weather"]:::p2
     end
 
-    RAW[("Raw zone<br/>local folder → S3")]
+    RAW[("Raw zone<br/>S3 bucket")]
 
     subgraph WH["Warehouse: DuckDB → MotherDuck"]
-        R["raw<br/>plays_export, plays_api,<br/>tracks, artists, weather"]
+        R["raw<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
         S["staging<br/>stg_plays"]
         M["marts<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
         R -->|dbt| S -->|dbt| M
@@ -33,16 +37,16 @@ flowchart LR
 
     DASH["Evidence dashboard<br/>local → public site"]
 
-    EXP --> LOAD
     API --> SYNC
+    EXP --> LOAD
     ENR --> ENRJ
-    LOAD --> RAW
     SYNC --> RAW
+    LOAD --> RAW
     ENRJ --> RAW
     RAW --> R
     M --> DASH
 
-    ORCH["Orchestration runs every step:<br/>make (P1) → GitHub Actions → Dagster (P2)"]:::ops
+    ORCH["Orchestration:<br/>GitHub Actions sync + make (P1) → nightly build → Dagster (P2)"]:::ops
 
     classDef p2 stroke-dasharray: 5 5
     classDef ops fill:#eee,stroke:#999
@@ -50,29 +54,29 @@ flowchart LR
 
 Dashed boxes arrive in phase 2. More detail in [docs/architecture.md](docs/architecture.md).
 
-**Stack:** Python, DuckDB, Parquet, dbt, Evidence. Phase 2 adds MotherDuck, S3, Terraform, GitHub Actions and Dagster.
+**Stack:** Python, the Spotify Web API, GitHub Actions, S3, Terraform, DuckDB, Parquet, dbt, Evidence. Phase 2 adds the export backfill, MotherDuck and Dagster.
 
 **No app database:** plays are append-only history that's only analysed, so they go straight into the warehouse. See [ADR 0001](docs/adr/0001-no-app-database.md).
 
 ## Run it
 
-Needs Python 3.11+ and `make`.
+Needs [uv](https://docs.astral.sh/uv/) and `make`. uv installs the pinned Python (3.12) itself.
 
 ```bash
 make setup      # virtualenv + dependencies
-make fake       # no export yet? generate a fake one in data/export/
-make all        # load the export, then build and test every dbt model
+make fake       # no Spotify app yet? generate fake API responses (kept apart from real data)
+make all        # load the raw zone, then build and test every dbt model
 make docs       # browse lineage and table docs in your browser
 ```
 
-To use your real data, put the `Streaming_History_Audio_*.json` files from your Spotify export in `data/export/` and run `make all`. `data/` is gitignored and nothing personal is committed. How to get the export: [docs/runbooks/request-spotify-export.md](docs/runbooks/request-spotify-export.md).
+To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket and the sync workflow ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; a scheduled GitHub Actions workflow runs the sync every hour. `data/` and `.env` are gitignored and nothing personal is committed.
 
 ## Roadmap
 
 | Phase | Scope | Done when |
 |---|---|---|
-| 1. Local MVP | Export → DuckDB → dbt → local dashboard | `make all` on a fresh clone builds everything and shows June 2022 |
-| 2. Automated + cloud | Hourly API sync, S3, MotherDuck, orchestration, public dashboard | Yesterday's plays appear on the public dashboard with no manual steps |
+| 1. Local MVP | Hourly API sync (GitHub Actions → S3) → DuckDB → dbt → local dashboard | `make all` on a fresh clone builds everything from fake data, and my dashboard shows what I played yesterday |
+| 2. Backfill, automated + cloud | Lifetime export backfill, MotherDuck, orchestration, public dashboard | The dashboard shows June 2022, and yesterday's plays appear on the public dashboard with no manual steps |
 | 3. Photos | Photo metadata joined to plays | Any day shows plays and photos in order |
 | 4. Google Timeline | Places and trips joined to plays and photos | The day view shows where I was, what I played and my photos |
 | 5. Front end + other people | Timeline UI, accounts, more music services | Someone else can upload their exports and see only their own timeline |
@@ -86,6 +90,8 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 - [0001](docs/adr/0001-no-app-database.md): no app database. Plays go straight to the warehouse.
 - [0002](docs/adr/0002-duckdb-as-warehouse.md): DuckDB locally, MotherDuck in phase 2.
 - [0003](docs/adr/0003-full-refresh-export-loader.md): the export loader does a full refresh, not incremental.
+- [0004](docs/adr/0004-api-first-mvp.md): the MVP starts from the API. The export is a phase 2 backfill.
+- [0005](docs/adr/0005-cloud-sync-in-phase-1.md): the hourly sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
 
 ## Repo layout
 
@@ -93,10 +99,11 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 ingestion/     Python loaders and the fake data generator
 transform/     dbt project
 dashboard/     Evidence site
+infra/         Terraform for the AWS resources
 docs/          architecture, data model, data sources, phases, ADRs, runbooks, retros
 tests/         pytest
 ```
 
 ## Privacy
 
-This project processes personal data. Real listening data never leaves my machine or private storage. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.
+This project processes personal data. Real listening data never leaves my machine or private storage. Spotify credentials live only in `.env`, which is gitignored, and in GitHub Actions secrets. The sync's logs are public, so they say nothing about plays. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.

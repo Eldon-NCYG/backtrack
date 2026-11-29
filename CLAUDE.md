@@ -21,11 +21,32 @@ I'm building this to learn data engineering properly and to have a portfolio pro
 
 **Work in small steps.** Prefer one coherent change at a time over a large drop of code. If a task needs more than a few files, outline the plan first and wait for my go-ahead.
 
+**One pull request per change.** Every change, feature or fix gets its own short-lived branch cut from `main` and its own pull request back into `main`. Don't stack several steps on one long-lived branch, and don't save work up for one big merge at the end of a phase.
+
 **Let me drive sometimes.** When a task is a good learning exercise (a first dbt model, a window function, a test), offer to let me write it and review it, rather than writing it outright.
 
 **Flag decisions.** When there's a real choice between approaches, lay out the options with trade-offs and a recommendation. If it's a decision worth defending in an interview, suggest an ADR in `docs/adr/` and offer to draft it.
 
 **Ask before:** adding a dependency, changing the project structure, touching CI, or doing anything that costs money or touches cloud resources.
+
+## Learning notes in Notion
+
+My private notes for this project live in Notion under `Personal Projects / Backtrack`, with one sub-page per phase (currently `Phase 1: API MVP`). Find the page by title through the Notion MCP server. Don't put Notion URLs in this repo.
+
+**When:** at the end of a step (a commit-sized piece of work, or a question that took real explaining), if it taught something worth keeping. Most small changes don't. Skip those rather than pad the page.
+
+**What is worth a note:**
+
+- **Concept:** an idea I met for the first time, written in terms of how this project uses it (not a textbook definition).
+- **Gotcha:** something that broke or surprised us, and what fixed it.
+- **Decision:** the choice and the why in a line or two, linking to the ADR rather than restating it.
+- **Story seed:** a hard problem worth a STAR interview story later. Label it `Story seed`.
+
+**How:** append a dated entry (`### YYYY-MM-DD: topic`, then a few bullets) to the current phase page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
+
+The privacy rules below apply in Notion too: no rows of real listening data and no credentials.
+
+If the Notion tools aren't connected in a session, put the note in the summary and say it wasn't saved. Don't write learning notes into the repo instead.
 
 ## Project context
 
@@ -35,15 +56,18 @@ Read these before making changes:
 - `docs/phases/`: the spec for each phase. **Current phase: 1 (local MVP).** Don't build phase 2+ features unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
-- `docs/data-sources.md`: the Spotify export and API formats.
+- `docs/data-sources.md`: the Spotify API and export formats.
 - `docs/adr/`: decisions already made. Don't contradict one without saying so.
+
+**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): an hourly recently-played sync. It runs on GitHub Actions and lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan. Don't build the export loader in phase 1.
 
 ## Conventions
 
 - **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only.
 - **`user_id` on every table**, even though there is one user today. Default is `1`.
 - **Provider-neutral names:** `stg_plays` with a `source` column, not `stg_spotify_plays`. Provider IDs (Spotify URI, ISRC) are columns, not table names.
-- **Loader contract:** every loader in `ingestion/` takes raw files in, writes one raw table out, is safe to re-run, and prints row count and date range.
+- **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table, is safe to re-run, and prints row count and date range. The one exception is the sync: its Actions logs are public, so it prints nothing about plays and `make load` prints the count and date range for it.
+- **Bulk uploads:** anything bigger than the hourly sync is a dry run first. Print the file count, total size and estimated monthly cost, and upload only with an explicit confirm flag ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - **dbt layers:** `staging` (rename, cast, filter; no joins), `intermediate` (reusable logic), `marts` (facts and dimensions the dashboard reads). Document the grain of every mart in its `.yml`.
 - **Tests:** every primary key gets `unique` and `not_null` in dbt. Python logic gets pytest.
 - **SQL style:** lowercase keywords, CTEs over subqueries, one column per line in selects.
@@ -52,15 +76,23 @@ Read these before making changes:
 ## Privacy rules
 
 - Never commit anything under `data/`, any `*.duckdb` file, or `.env`.
-- Never print, log or paste rows of my real listening data into docs, tests or commit messages. Use the fake data generator (`ingestion/fake_export.py`) for examples and tests.
+- Never print, log or paste rows of my real listening data into docs, tests or commit messages. Use the fake data generator in `ingestion/` for examples and tests.
+- Never print, log or commit Spotify credentials (client secret, access token, refresh token). They live in `.env` and in GitHub Actions secrets only.
+- Never create or store a long-lived AWS access key, and never print or commit AWS credentials, Terraform state, account IDs or ARNs. Sign-in is short-lived by design ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
+- The sync workflow's logs are public. Nothing about plays goes in them: no track names, counts or timestamps.
+- The raw zone (the S3 bucket for real plays) is the only copy of plays the API has since forgotten. Never delete from it, and never run `terraform apply`, `terraform destroy` or `make clean`, without asking.
 - The export's `ip_addr` field must be dropped at load time and never stored.
 
 ## Commands
 
+The phase 1 targets. Not all exist yet: each one is added to the `Makefile` in the step that builds it.
+
 ```bash
 make setup     # create the virtualenv, install Python deps and dbt packages
-make fake      # generate a fake export in data/export/ for local development
-make load      # load the export into the warehouse (safe to re-run)
+make auth      # one-off: authorise the Spotify app and get a refresh token
+make fake      # generate fake API responses for local development and CI (kept apart from real data)
+make sync      # what the hourly workflow runs: pull recent plays from the Spotify API into the raw zone
+make load      # load the raw zone (S3 for real plays) into the warehouse (safe to re-run)
 make build     # dbt build: run and test every model
 make test      # pytest
 make lint      # ruff
@@ -72,8 +104,9 @@ make all       # load + build
 ```
 ingestion/     Python loaders (one per source) and the fake data generator
 transform/     dbt project: staging, intermediate, marts, tests
-dashboard/     Evidence site (phase 1, week 5)
+dashboard/     Evidence site (phase 1, week 6)
+infra/         Terraform for the AWS resources (phase 1, week 2)
 docs/          architecture, data model, phase specs, ADRs, runbooks, retros
 tests/         pytest
-data/          gitignored: real export and local raw zone
+data/          gitignored: local warehouse and the fake-data raw zone (and the export in phase 2)
 ```
