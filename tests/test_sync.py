@@ -2,7 +2,7 @@
 
 The file has two parts.
 
-Part 1 tests send_with_retries, the retry loop. Those tests fail until it is written.
+Part 1 tests send_with_retries, the retry loop, with a fake send() and a fake sleep().
 
 Part 2 tests everything around it. There the retry loop is swapped for a stand-in that
 sends once and never retries, so each piece is tested on its own.
@@ -68,7 +68,7 @@ def waits():
     return Waits()
 
 
-# Part 1: send_with_retries. Yours to make pass.
+# Part 1: send_with_retries.
 
 
 class TestSendWithRetries:

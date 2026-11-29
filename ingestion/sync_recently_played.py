@@ -71,7 +71,30 @@ def send_with_retries(
 
     Raises SyncError. Returns a requests.Response otherwise.
     """
-    raise NotImplementedError("send_with_retries is yours to write. See its docstring.")
+    attempts = MAX_RETRIES + 1
+    for attempt in range(attempts):
+        wait: float = WAITS[min(attempt, len(WAITS) - 1)]
+        try:
+            response = send()
+        except (requests.ConnectionError, requests.Timeout):
+            # Don't keep the exception's text: it can carry the URL and its parameters.
+            last = "no answer from Spotify"
+        else:
+            status = response.status_code
+            if status != 429 and status < 500:
+                return response
+            last = f"HTTP {status}"
+            asked = response.headers.get("Retry-After", "").strip()
+            if status == 429 and asked.isdigit():
+                if int(asked) > MAX_RETRY_AFTER:
+                    raise SyncError(
+                        f"Spotify said to wait more than {MAX_RETRY_AFTER} seconds (HTTP 429). "
+                        "Leaving it for the next run."
+                    )
+                wait = int(asked)
+        if attempt < MAX_RETRIES:
+            sleep(wait)
+    raise SyncError(f"Gave up after {attempts} attempts. Last result: {last}.")
 
 
 def short(text: str) -> str:

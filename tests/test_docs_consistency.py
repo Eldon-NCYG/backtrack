@@ -293,7 +293,10 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert "`s3:GetObject`" in _section(adr, "## Alternatives considered")
     consequences = _section(adr, "## Consequences")
     assert "`played_at` plus the track ID" in consequences
-    assert "Measure a real response's size" in consequences
+    # The size was measured on the first real run, and the gzip choice left open.
+    assert "about 100 KB for 50 plays" in consequences
+    assert "about 0.9 GB a year" in consequences
+    assert "decided when the S3 upload is built" in consequences
 
     key_decisions = _section(_read("README.md"), "## Key decisions")
     assert "docs/adr/0006-sync-keeps-no-cursor.md" in key_decisions
