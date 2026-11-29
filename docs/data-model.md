@@ -34,6 +34,7 @@ erDiagram
         int user_id
         timestamptz played_at
         string track_id FK
+        string album_id FK
         date date_day FK
         int session_id FK
         int ms_played
@@ -54,8 +55,16 @@ erDiagram
         string track_uri
         string isrc
         string track_name
-        string album_name
+        string album_id
         int duration_ms
+    }
+    dim_album {
+        string album_id PK
+        string album_name
+        string album_type
+        int release_year
+        int total_tracks
+        string album_image_url
     }
     dim_artist {
         string artist_id PK
@@ -76,6 +85,7 @@ erDiagram
     }
 
     fct_plays }o--|| dim_track : track_id
+    fct_plays }o--|| dim_album : album_id
     fct_plays }o--|| dim_date : date_day
     fct_plays }o--o| fct_sessions : session_id
     dim_track ||--o{ bridge_track_artist : track_id
@@ -83,6 +93,8 @@ erDiagram
 ```
 
 A track can have several artists, so artists join through `bridge_track_artist`. Counting plays per artist must go through the bridge carefully to avoid double counting.
+
+The album is its own dimension, one row per Spotify album, joined straight from `fct_plays` rather than through `dim_track` ([ADR 0007](adr/0007-album-as-its-own-dimension.md)). `dim_track.album_id` is there to list an album's tracks, and a test checks that it matches `fct_plays.album_id`. A deluxe and a standard edition are separate albums.
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw.
 
