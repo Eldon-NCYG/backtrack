@@ -35,12 +35,12 @@ My private notes for this project live in Notion under `Personal Projects / Back
 
 There are two kinds of page, and they are kept apart:
 
-- **`Learning Log`:** every dated note goes here, whichever phase it belongs to.
-- **Phase pages** (currently `Phase 1: API MVP`): an in-depth explanation of that phase's architecture and tools. No dated notes.
+- **`Learning Log`:** every dated note goes here, whichever phase it belongs to. Append only.
+- **Phase pages** (currently `Phase 1: API MVP`): an in-depth explanation of that phase's architecture and tools. No dated notes. Edited in place.
 
 The privacy rules below apply in Notion too: no rows of real listening data and no credentials.
 
-If the Notion tools aren't connected in a session, put the note or the page change in the summary and say it wasn't saved. Don't write learning notes into the repo instead.
+If the Notion tools aren't connected in a session, put the note or the page change in the summary and say it wasn't saved. Don't write notes or phase page content into the repo instead.
 
 ### The learning log
 
@@ -61,7 +61,7 @@ Each phase page explains that phase in full, for me to study from and to explain
 
 **For each stage or tool, cover:** what it does, why this tool and what the alternative was, how it is set up in this project, the concepts it relies on, where it lives in the repo, and whether it is built yet. Also keep the page's lists of decisions, known limits and open questions.
 
-**When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision is made, an open question is answered. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
+**When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision is made, an open question is answered. A step that changes nothing the page describes leaves it alone. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
 
 The repo spec in `docs/phases/` stays the source of truth for scope and acceptance criteria. The phase page explains it and must not contradict it.
 
