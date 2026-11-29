@@ -6,7 +6,7 @@ An ELT pipeline over my Spotify listening history: an hourly API sync, backfille
 
 > Status: **Phase 1 (local MVP)** in progress. See the [roadmap](#roadmap).
 >
-> Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The code in `ingestion/`, `transform/` and the `Makefile` still follows the old export-first plan and is being rebuilt. Until then, the commands below describe the target, not what runs today.
+> Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 >
 > On 2026-11-27 the hourly sync moved off my laptop: it runs on GitHub Actions and lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 

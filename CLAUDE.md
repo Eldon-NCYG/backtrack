@@ -21,6 +21,8 @@ I'm building this to learn data engineering properly and to have a portfolio pro
 
 **Work in small steps.** Prefer one coherent change at a time over a large drop of code. If a task needs more than a few files, outline the plan first and wait for my go-ahead.
 
+**One pull request per change.** Every change, feature or fix gets its own short-lived branch cut from `main` and its own pull request back into `main`. Don't stack several steps on one long-lived branch, and don't save work up for one big merge at the end of a phase.
+
 **Let me drive sometimes.** When a task is a good learning exercise (a first dbt model, a window function, a test), offer to let me write it and review it, rather than writing it outright.
 
 **Flag decisions.** When there's a real choice between approaches, lay out the options with trade-offs and a recommendation. If it's a decision worth defending in an interview, suggest an ADR in `docs/adr/` and offer to draft it.
@@ -57,7 +59,7 @@ Read these before making changes:
 - `docs/data-sources.md`: the Spotify API and export formats.
 - `docs/adr/`: decisions already made. Don't contradict one without saying so.
 
-**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): an hourly recently-played sync. It runs on GitHub Actions and lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The code in `ingestion/`, `transform/`, `tests/`, the `Makefile` and CI was written for the earlier export-first plan and is being rebuilt, so where code and docs disagree, the docs are the plan. Don't extend the export code in phase 1.
+**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): an hourly recently-played sync. It runs on GitHub Actions and lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan. Don't build the export loader in phase 1.
 
 ## Conventions
 
