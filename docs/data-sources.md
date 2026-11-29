@@ -9,6 +9,8 @@ Phase 1 uses the Web API only. The export arrives in phase 2 as a backfill ([ADR
 - Each item has `played_at` (UTC), a full `track` object and a `context` (playlist, album, artist, or null).
 - No `ms_played`, `skipped` or `reason_end`. Music only: the endpoint doesn't return podcast episodes.
 - Keep `track.external_ids.isrc`. It's the key for matching songs across services in phase 5.
+- Album cover art comes with every play, in `track.album.images`: URLs in several sizes, widest first. A track has no image of its own. The artists inside a play are the short version, with no images. Artist photos need `GET /artists/{id}` (phase 2, week 9).
+- Images are links to Spotify's image server, not files. Store the URL, and don't download the images: Spotify's terms forbid copying its content. Wherever a cover or artist photo is shown, keep it uncropped with nothing on top, link it to the album or artist on Spotify, and show the Spotify logo ([design guidelines](https://developer.spotify.com/documentation/design)).
 
 ```json
 {

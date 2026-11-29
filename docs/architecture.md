@@ -55,6 +55,25 @@ Dashed boxes arrive in phase 2.
 5. **Transform.** dbt models: staging (rename, cast, filter), intermediate (sessions), marts (facts and dimensions).
 6. **Serve.** An Evidence dashboard that reads only from `marts`.
 
+## From the bucket to the warehouse
+
+Steps 3 and 4 of the flow, in plain terms.
+
+The S3 bucket is the landing zone for the API calls, and the permanent archive. Every hour the sync drops Spotify's answer there, exactly as it arrived, before anything reads it. The files then wait for `make load`.
+
+- **Copied, not moved.** Loading copies the files into the warehouse. They stay in the bucket for good.
+- **The bucket is the real record.** The warehouse is a copy that can be deleted and rebuilt from the bucket at any time.
+- **Collecting and loading run on different clocks.** The sync runs every hour in the cloud, whether or not my laptop is on. The warehouse changes only when I run `make load` or `make all` by hand, so the dashboard is as fresh as my last run. Not loading for a week loses nothing: the files wait in the bucket. Phase 2 replaces the manual load with a nightly build.
+
+`make load` does four things on my laptop:
+
+1. **Signs in** to AWS with read-only access to the bucket.
+2. **Reads the files.** Each one is a single API response holding up to 50 plays.
+3. **Turns them into rows.** Every play becomes one row. A play can appear in more than one file, so repeats are dropped before the marts. Where and how is an open question in the [phase 1 spec](phases/phase-1-local-mvp.md).
+4. **Saves a table.** It writes the rows to `raw.plays_api` in the local DuckDB file, then prints how many plays there are and what dates they cover.
+
+After that, dbt works only from that table and never touches S3. With fake data the same steps read a local folder, and there is no sign-in.
+
 ## Phase 1 vs phase 2
 
 | | Phase 1 | Phase 2 |
