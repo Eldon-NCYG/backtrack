@@ -8,6 +8,10 @@ the last 50 plays at that moment, in the same layout as the real raw zone:
 
 Everything comes from a seeded random generator and a fixed start date, so the same
 seed always gives the same files. Nothing here reads RAW_ROOT or touches real plays.
+
+The path is relative, like every path the Makefile uses: run it from the repo root.
+With the default week, the data is sure to include the awkward cases a real response
+has shown (see build_plays and CONTEXT_CYCLE). A run of a day or two may miss some.
 """
 
 import argparse
@@ -15,6 +19,7 @@ import json
 import random
 import shutil
 import string
+import sys
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -137,8 +142,11 @@ def build_plays(rng: random.Random, catalogue: list[dict], days: int) -> list[di
 
     # A real response has shown two different tracks with the same played_at, to the
     # millisecond. Copy one timestamp onto the next play so the fake data has that too.
-    for earlier, later in pairwise(plays):
-        if earlier["track"]["id"] != later["track"]["id"]:
+    # The pair comes from the middle of the week, so it sits inside full responses, and
+    # from one session, so the copy doesn't move a play across a session break.
+    for earlier, later in pairwise(plays[len(plays) // 2 :]):
+        same_session = later["played_at"] - earlier["played_at"] < SESSION_BREAK
+        if same_session and earlier["track"]["id"] != later["track"]["id"]:
             later["played_at"] = earlier["played_at"]
             break
     return plays
@@ -194,22 +202,30 @@ def write_responses(root: Path, responses: list[tuple[datetime, dict]]) -> None:
     for fetched_at, response in responses:
         path = raw_path(root, fetched_at)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(response, indent=2) + "\n")
+        # Encoding and line endings are spelled out so every machine writes the same bytes.
+        path.write_text(json.dumps(response, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate fake recently-played responses.")
     parser.add_argument("--seed", type=int, default=1, help="same seed, same files (default 1)")
-    parser.add_argument("--days", type=int, default=7, help="days of listening (default 7)")
+    parser.add_argument(
+        "--days", type=int, default=7, help="days of listening (default 7; fewer may miss cases)"
+    )
     args = parser.parse_args()
     if args.days < 1:
         parser.error("--days must be at least 1")
 
     responses = build_responses(args.seed, args.days)
 
-    # Start clean, so files from an earlier run with other settings don't linger.
-    # This only ever removes the fake raw zone.
+    # The clean-up below deletes a folder. If any folder on the way to it were a symlink,
+    # the delete would follow it out of the fake raw zone, possibly into real plays.
     target = FAKE_RAW_ROOT / SOURCE_DIR
+    for folder in (FAKE_RAW_ROOT.parent, FAKE_RAW_ROOT, target.parent, target):
+        if folder.is_symlink():
+            sys.exit(f"Refusing to run: {folder} is a symlink. Fake data needs a real folder.")
+
+    # Start clean, so files from an earlier run with other settings don't linger.
     if target.exists():
         shutil.rmtree(target)
     write_responses(FAKE_RAW_ROOT, responses)
