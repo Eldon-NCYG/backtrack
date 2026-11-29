@@ -28,7 +28,7 @@ Enrichment looks up IDs the warehouse already holds in other sources, to add att
 
 | Step | Lookup | Source | Looked up for | Why |
 |---|---|---|---|---|
-| 1 | Track metadata | Spotify `GET /tracks/{id}` | Each track that only appears in the export | Export-only tracks carry a URI and names only: no ISRC, album ID, album cover or artist IDs, so they get no bridge rows. API plays already have all of it, album cover included, from phase 1. |
+| 1 | Track metadata | Spotify `GET /tracks/{id}` | Each track that only appears in the export | Export-only tracks carry a URI and names only: no ISRC, album ID, album cover or artist IDs, so they get no bridge rows, and their plays no `album_id` ([ADR 0007](../adr/0007-album-as-its-own-dimension.md)). API plays already have all of it, album cover included, from phase 1. |
 | 2 | Artist genres and images | Spotify `GET /artists/{id}` | Each artist not looked up before | The artist objects inside a play are the short version, with no genres or images. The full artist has a `genres` array and `images`, keyed on the same `artist_id` as `dim_artist`, so no matching is needed. |
 | 3 | Fallback genres | MusicBrainz: ISRC → recordings → credited artists → their genres | Only artists Spotify returns with an empty `genres` array | Spotify leaves artists it hasn't classified empty, and small artists often are. |
 | 4 | Weather | Open-Meteo historical weather API | One fixed location, by the hour | To relate listening to weather. |
