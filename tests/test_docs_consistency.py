@@ -334,6 +334,8 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
     decision = _section(adr, "## Decision")
     assert "After the plays file is saved" in decision
     assert "spotify_api/playlists/dt=<fetch date>/<fetch time>_<playlist id>.json" in decision
+    assert "A playlist with a bad answer is skipped, and the rest are still asked" in decision
+    assert "so does two minutes spent on them" in decision
     assert "The run still exits 0." in decision
     assert "leaves out the track list" in decision
     assert "A 403 or 404 means this app can't read that playlist." in decision

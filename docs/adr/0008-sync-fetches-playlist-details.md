@@ -20,7 +20,7 @@ After the plays file is saved, the same run asks for the details of each playlis
 spotify_api/playlists/dt=<fetch date>/<fetch time>_<playlist id>.json
 ```
 
-- **Plays first.** Nothing in the playlist step can change the plays file, the exit code or the success line. A lookup that fails ends the lookups for that run and prints one warning line with a short reason. The run still exits 0.
+- **Plays first.** Nothing in the playlist step can change the plays file, the exit code or the success line. A playlist with a bad answer is skipped, and the rest are still asked about. A request that gives up after its retries ends the lookups for that run, and so does two minutes spent on them. Either way one warning line gives a short reason. The run still exits 0.
 - **Details, not contents.** A `fields` filter asks for the name, description, owner, images and a few flags, and leaves out the track list. An answer over 64 KB is not saved.
 - **Unreadable playlists are skipped.** A 403 or 404 means this app can't read that playlist. Playlists made by Spotify answer 404 to an app in development mode. Nothing is saved and nothing is printed.
 - **No state.** Like the plays ([ADR 0006](0006-sync-keeps-no-cursor.md)), every run asks again and never looks at an earlier file.
