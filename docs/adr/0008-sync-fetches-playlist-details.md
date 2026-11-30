@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-30
+- **Changed by:** [ADR 0010](0010-playlist-as-its-own-dimension.md). It settles the consequence left open below: `dim_playlist` keeps the latest name (type 1).
 
 ## Context
 
