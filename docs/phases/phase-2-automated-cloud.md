@@ -58,7 +58,7 @@ Checked against each provider's docs on 2026-11-29.
 
 ### Rules carried over
 
-- **Separate from the sync.** Enrichment is its own step (`make enrich`), never part of the hourly sync. Plays can't be fetched again once the API forgets them, and artists can be looked up any time. A failed or rate-limited lookup must never stop plays from landing, and lookups could count against the same limit as the sync.
+- **Separate from the sync.** Enrichment is its own step (`make enrich`), never part of the hourly sync. Plays can't be fetched again once the API forgets them, and artists can be looked up any time. A failed or rate-limited lookup must never stop plays from landing, and lookups could count against the same limit as the sync. The one exception is playlist details, which the sync fetches itself from phase 1, after the plays are saved ([ADR 0008](../adr/0008-sync-fetches-playlist-details.md)): only the sync run knows which playlists were played, and a playlist can be renamed or deleted.
 - **Public logs.** If enrichment runs on GitHub Actions (week 10), its logs are public. Like the sync, it prints nothing about tracks or artists: no names, IDs, ISRCs or counts.
 - **What the lookups reveal.** The MusicBrainz fallback shows MusicBrainz which songs are in my history, but not when I played them. Spotify already knows.
 - **Images are URLs.** Album covers and artist photos are stored as links, never downloaded, and the public dashboard (week 11) shows them the way Spotify requires ([data-sources.md](../data-sources.md)).
@@ -84,4 +84,3 @@ Photos, location, the front end and other users (phases 3 to 5).
 - For the MusicBrainz fallback:
   - How does a MusicBrainz artist map to a Spotify `artist_id`? By position and name in the artist credits, or by the Spotify link in the artist's URL relationships (`inc=url-rels`)?
   - What happens to an ISRC with no recording, or one that returns several?
-- Should week 9 also fetch playlist names, so plays can be grouped by playlist name rather than URI? Not in scope yet. Check what development mode allows first.
