@@ -46,4 +46,4 @@ This overrides the phase 2 plan's rule for playlists only. Artist and track look
 - Playlists made by Spotify get no details. They stay a bare URI, and `dim_playlist` has to cope with a playlist that has no name.
 - Each run makes a few more requests, counted against the same development mode limits. A 429 ends the lookups for that run and never touches the plays.
 - The refresh token can now read my private playlists. It still can't change anything. `make auth` has to be run again once: a token from before this change reads public playlists only.
-- The fake data generator doesn't write playlist files yet. It needs to before `dim_playlist` can be built from fake data.
+- The fake data generator writes playlist files in the same layout, so `dim_playlist` can be built from fake data. Its three playlists cover the awkward cases: one is never readable, one is renamed part-way and one is private.

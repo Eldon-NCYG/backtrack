@@ -70,6 +70,8 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 - A playlist made by Spotify answers 404. Development mode apps can't read Spotify's editorial and algorithmic playlists, so those stay a bare URI.
 - One answer is about 700 bytes with the filter and about 218 KB without it. Unfiltered, the track list comes back under `items` (it was `tracks` before February 2026). Spotify's docs say it is only returned for playlists I own or collaborate on.
 
+`make fake` writes playlist answers with these same fields, beside its fake plays. One of its three playlists never gets an answer, one is renamed part-way through the week and one is private.
+
 ## Spotify extended streaming history (export, phase 2)
 
 - Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**. Covers the lifetime of the account and takes days to arrive. See [the runbook](runbooks/request-spotify-export.md).
