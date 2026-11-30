@@ -61,6 +61,23 @@ def _mermaid_dashed(text: str) -> dict[str, bool]:
     return {node_id: css == ":::p2" for node_id, css in nodes}
 
 
+# A Mermaid ER relationship, e.g. `fct_plays }o--|| dim_track : track_id`.
+# `..` in place of `--` draws a non-identifying one.
+_ER_JOIN = re.compile(r"^\s*\w+ [|}][o|](--|\.\.)[o|][|{] \w+ : ")
+
+
+def _er_diagram(text: str) -> str:
+    """Body of the one Mermaid erDiagram in `text`."""
+    blocks = re.findall(r"```mermaid\nerDiagram\n(.*?)```", text, re.DOTALL)
+    assert len(blocks) == 1, f"expected one mermaid erDiagram, found {len(blocks)}"
+    return blocks[0]
+
+
+def _er_joins(text: str) -> list[str]:
+    """Relationship lines of the one Mermaid erDiagram in `text`, sorted, duplicates kept."""
+    return sorted(line.strip() for line in _er_diagram(text).splitlines() if _ER_JOIN.match(line))
+
+
 def _non_adr_docs() -> list[Path]:
     """Every doc that describes the current plan. The ADRs are left out: they record old plans."""
     paths = [
@@ -223,6 +240,20 @@ def test_diagrams_draw_the_api_solid_and_the_export_dashed():
     assert len(arrows) == len(expected)
     for arrow in arrows:
         assert arrow["strokeStyle"] == style_of_box[arrow["startBinding"]["elementId"]]
+
+
+def test_readme_draws_the_same_joins_as_the_data_model_doc():
+    readme = _read("README.md")
+    section = _section(readme, "## Data model")
+    joins = _er_joins(section)
+    assert joins
+    assert joins == _er_joins(_read("docs/data-model.md"))
+    # Columns live in one place: the README draws the tables and their joins only.
+    lines = [line for line in _er_diagram(section).splitlines() if line.strip()]
+    assert all(_ER_JOIN.match(line) for line in lines), "the README diagram has more than joins"
+    assert "(docs/data-model.md)" in section
+    # The dashed-export check reads the first Mermaid block, so the flowchart stays first.
+    assert re.search(r"```mermaid\n(\w+)", readme).group(1) == "flowchart"
 
 
 def test_adr_0004_records_the_decision_and_adr_0003_points_to_it():
