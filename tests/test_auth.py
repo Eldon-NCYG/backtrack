@@ -84,12 +84,14 @@ class TestSaveToEnvFile:
         assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
-def test_authorize_url_asks_for_one_scope_and_carries_the_state():
+def test_authorize_url_asks_for_three_read_only_scopes_and_carries_the_state():
     url = build_authorize_url("fake-client-id", "http://127.0.0.1:8888/callback", STATE)
 
     params = parse_qs(urlsplit(url).query)
     # Spelled out, not the SCOPE constant: widening the scope must fail this test.
-    assert params["scope"] == ["user-read-recently-played"]
+    assert params["scope"] == [
+        "user-read-recently-played playlist-read-private playlist-read-collaborative"
+    ]
     assert params["state"] == [STATE]
     assert params["response_type"] == ["code"]
     assert params["redirect_uri"] == ["http://127.0.0.1:8888/callback"]

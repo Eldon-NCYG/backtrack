@@ -5,18 +5,24 @@ Run it with `make sync`, which loads .env first. Each run:
 1. swaps the refresh token for an access token, which lasts an hour
 2. asks Spotify for the last 50 plays
 3. saves the response, byte for byte, as one new file in the raw zone
+4. asks for the details of each playlist those plays were started from, and saves each
+   answer as its own file (ADR 0008)
 
 It keeps no cursor and never looks at earlier files (ADR 0006). Consecutive responses
 overlap, and the loader drops the repeats.
 
+Step 4 can never cost a play. The plays are saved first, and a playlist that can't be
+fetched is left for the next run: the run still succeeds.
+
 This same script will run in a GitHub Actions workflow whose logs are public. So it
-prints nothing about plays: no track names, no counts, no play times. It never prints
-a credential either. To see what a run fetched, open the file it saved.
+prints nothing about plays or playlists: no names, no IDs, no counts, no play times. It
+never prints a credential either. To see what a run fetched, open the files it saved.
 """
 
 import contextlib
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -25,8 +31,8 @@ from pathlib import Path
 
 import requests
 
-from ingestion.auth import RECENTLY_PLAYED_URL, TOKEN_URL, error_name
-from ingestion.raw_zone import raw_path
+from ingestion.auth import PLAYLIST_URL, RECENTLY_PLAYED_URL, TOKEN_URL, error_name
+from ingestion.raw_zone import playlist_path, raw_path
 
 PAGE_SIZE = 50  # the most plays the API will return
 TIMEOUT_SECONDS = 20  # how long to wait for Spotify to answer one request
@@ -37,6 +43,24 @@ WAITS = (2, 4, 8)  # seconds to wait before the first, second and third retry
 MAX_RETRY_AFTER = 60  # a 429 asking for a longer wait than this is not worth waiting for
 
 MAX_BYTES = 5 * 1024 * 1024  # a cost guard: a real response is far smaller
+
+# A playlist's details, and never its track list. Measured on 2026-11-30: one answer is
+# about 700 bytes with this filter and 218 KB without it.
+PLAYLIST_FIELDS = (
+    "id,name,description,owner,images,public,collaborative,snapshot_id,uri,external_urls"
+)
+MAX_PLAYLIST_BYTES = 64 * 1024  # so a filter Spotify ignored can't fill the bucket
+# A playlist's URI in a play's context. The ID goes into a URL and a file name, so only
+# the shape Spotify uses is accepted: 22 plain letters and digits.
+PLAYLIST_URI = re.compile(r"spotify:(?:user:[^:]*:)?playlist:([A-Za-z0-9]{22})")
+# Answers that mean "this app can't read that playlist". Playlists made by Spotify give
+# 404 to an app in development mode. Not a failure, and no retry would change it.
+UNREADABLE = (403, 404)
+# All the lookups in one run share this long. The rest are left for the next run, so a
+# slow hour can't run into the one after it.
+PLAYLIST_SECONDS = 120
+
+monotonic = time.monotonic  # a clock that only counts up; a name of its own so tests can swap it
 
 # The fake raw zone, as `make fake` sees it (relative to where it runs) and as a fixed
 # place in this repo. Real plays are refused in both.
@@ -49,6 +73,10 @@ NO_ANSWER = (requests.ConnectionError, requests.Timeout, requests.exceptions.Chu
 
 class SyncError(Exception):
     """A failed sync, with a short reason that is safe to print in a public log."""
+
+
+class PlaylistProblem(SyncError):
+    """One playlist's answer was no good. The other playlists can still be asked about."""
 
 
 def retry_after(response: requests.Response) -> int | None:
@@ -198,9 +226,50 @@ def fetch_recently_played(access_token: str) -> bytes:
     return body
 
 
-def land(root: Path, fetched_at: datetime, body: bytes) -> Path:
-    """Save one response in the raw zone. Never overwrites, never leaves half a file."""
-    path = raw_path(root, fetched_at)
+def playlist_ids(plays_body: bytes) -> list[str]:
+    """The playlists the plays in a response were started from: each once, first seen first."""
+    found: list[str] = []
+    for item in json.loads(plays_body)["items"]:
+        context = item.get("context") if isinstance(item, dict) else None
+        uri = context.get("uri") if isinstance(context, dict) else None
+        # The URI says what kind of thing it is, so the context's "type" isn't needed.
+        matched = PLAYLIST_URI.fullmatch(uri) if isinstance(uri, str) else None
+        if matched and matched[1] not in found:
+            found.append(matched[1])
+    return found
+
+
+def fetch_playlist(access_token: str, playlist_id: str) -> bytes | None:
+    """Ask for one playlist's details. Returns the body as sent, or None if it can't be read."""
+    response = send_with_retries(
+        lambda: requests.get(
+            PLAYLIST_URL + playlist_id,
+            params={"fields": PLAYLIST_FIELDS},
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=TIMEOUT_SECONDS,
+        )
+    )
+    if response.status_code in UNREADABLE:
+        return None
+    if response.status_code != 200:
+        # The status only. Spotify's message could name the playlist.
+        raise PlaylistProblem(f"Playlist request failed: HTTP {response.status_code}.")
+
+    body = response.content
+    if len(body) > MAX_PLAYLIST_BYTES:
+        limit_kb = MAX_PLAYLIST_BYTES // 1024
+        raise PlaylistProblem(f"A playlist answer is over {limit_kb} KB. Not saving it.")
+    try:
+        parsed = json.loads(body)
+    except (ValueError, RecursionError):
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise PlaylistProblem("A playlist answer is not a JSON object. Not saving it.")
+    return body
+
+
+def publish(path: Path, body: bytes) -> None:
+    """Write one file in the raw zone. Never overwrites, never leaves half a file."""
     if path.exists():
         raise SyncError("A response is already saved for this second. Not overwriting it.")
     # Write under another name first, then give the finished file its real name. A crash
@@ -223,11 +292,52 @@ def land(root: Path, fetched_at: datetime, body: bytes) -> Path:
         # Clearing up must not hide the real failure, or turn a good save into a bad one.
         with contextlib.suppress(OSError):
             partial.unlink()
+
+
+def land(root: Path, fetched_at: datetime, body: bytes) -> Path:
+    """Save one plays response in the raw zone. Returns the file it was saved as."""
+    path = raw_path(root, fetched_at)
+    publish(path, body)
     return path
 
 
-def run() -> Path:
-    """One sync, start to finish. Returns the file it saved."""
+def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | None:
+    """Save the details of each playlist the plays were started from.
+
+    Returns None when nothing went wrong, or a short reason that is safe to print. It
+    never raises: by now the plays are saved, and nothing here may turn that into a
+    failed run.
+
+    A bad answer for one playlist skips that playlist only. Anything else ends the
+    lookups: a request that gave up after its retries means Spotify is limiting or down,
+    and the next hourly run asks again anyway.
+    """
+    first_problem: str | None = None
+    deadline = monotonic() + PLAYLIST_SECONDS
+    try:
+        for playlist_id in playlist_ids(plays_body):
+            if monotonic() > deadline:
+                raise SyncError("The lookups ran out of time.")
+            try:
+                body = fetch_playlist(access_token, playlist_id)
+            except PlaylistProblem as problem:
+                first_problem = first_problem or str(problem)
+                continue
+            if body is None:
+                continue
+            # Each file is named for the moment its own answer arrived.
+            fetched_at = datetime.now(UTC).replace(microsecond=0)
+            publish(playlist_path(root, fetched_at, playlist_id), body)
+    except SyncError as problem:
+        return str(problem)
+    except Exception as problem:
+        # Only the kind of error, as in main(): its text can't be vouched for.
+        return f"Unexpected {type(problem).__name__}."
+    return first_problem
+
+
+def run() -> tuple[Path, str | None]:
+    """One sync, start to finish. Returns the plays file, and what went wrong with playlists."""
     client_id = require_env("SPOTIFY_CLIENT_ID")
     client_secret = require_env("SPOTIFY_CLIENT_SECRET")
     refresh_token = require_env("SPOTIFY_REFRESH_TOKEN")
@@ -238,12 +348,14 @@ def run() -> Path:
     # Taken once Spotify has answered. Retries can take over a minute, and the file is
     # named for the moment the plays were fetched, not the moment the run began.
     fetched_at = datetime.now(UTC).replace(microsecond=0)
-    return land(root, fetched_at, body)
+    path = land(root, fetched_at, body)
+    # Only now, with the plays on disk.
+    return path, save_playlists(root, access_token, body)
 
 
 def main() -> None:
     try:
-        path = run()
+        path, playlist_problem = run()
     except SyncError as problem:
         # A non-zero exit is what turns the workflow run red and sends the email.
         print(f"Sync failed: {problem}", file=sys.stderr)
@@ -254,6 +366,12 @@ def main() -> None:
         print(f"Sync failed: unexpected {type(problem).__name__}.", file=sys.stderr)
         sys.exit(1)
     print(f"Sync ok: saved 1 response to {path}")
+    if playlist_problem:
+        # A warning, not a failure: plays can't be fetched again and playlists can.
+        print(
+            f"Playlists: not all details were saved. {playlist_problem} The next run tries again.",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":

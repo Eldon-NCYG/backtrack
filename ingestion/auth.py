@@ -19,7 +19,10 @@ import requests
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 RECENTLY_PLAYED_URL = "https://api.spotify.com/v1/me/player/recently-played"
-SCOPE = "user-read-recently-played"
+PLAYLIST_URL = "https://api.spotify.com/v1/playlists/"  # the playlist's ID goes on the end
+# All three only read. The two playlist scopes let the sync look up a private or shared
+# playlist I played from (ADR 0008).
+SCOPE = "user-read-recently-played playlist-read-private playlist-read-collaborative"
 ENV_FILE = Path(".env")
 WAIT_SECONDS = 300
 
