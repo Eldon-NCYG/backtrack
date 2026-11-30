@@ -32,7 +32,7 @@ DAYS = 7
 # The fingerprints of build_responses(1, 7) and build_playlist_answers(1, 7).
 # See test_seed_1_still_gives_the_pinned_data.
 PINNED_DIGEST = "a1ddbf0d31f426a424ac7ee8131fdb86ff4fd372fc5a96d6edc65b10dc879ad5"
-PINNED_PLAYLIST_DIGEST = "736a034cfedcdbb599c2884567aa45aaa9acc5f4a92c10236a8bbe4a9f92b544"
+PINNED_PLAYLIST_DIGEST = "3c198ec79f175cd7ae7c7a73ad0fe6206fc5a9571c40810922787bdf3abb6bdb"
 PLAYED_AT_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 
 
@@ -94,8 +94,9 @@ def test_every_response_has_the_fields_of_a_real_one(responses):
             for artist in track["artists"]:
                 assert artist["id"] and artist["name"]
             if item["context"] is not None:
-                assert item["context"]["type"] in {"playlist", "album", "artist"}
-                assert item["context"]["uri"].startswith("spotify:")
+                kind = item["context"]["type"]
+                assert kind in {"playlist", "album", "artist"}
+                assert re.fullmatch(rf"spotify:{kind}:[A-Za-z0-9]{{22}}", item["context"]["uri"])
 
 
 def test_items_are_newest_first_and_a_busy_week_fills_the_page(responses):
@@ -278,10 +279,12 @@ def test_every_playlist_answer_has_the_fields_of_a_real_one_and_no_track_list(an
             "type",
             "uri",
         }
-        (image,) = details["images"]
-        assert set(image) == {"height", "url", "width"}
-        # Invented pictures live on a reserved domain, never on Spotify's image server.
-        assert image["url"].startswith("https://images.example/")
+        assert details["description"] is None or isinstance(details["description"], str)
+        assert len(details["images"]) <= 1
+        for image in details["images"]:
+            assert set(image) == {"height", "url", "width"}
+            # Invented pictures live on a reserved domain, never on Spotify's image server.
+            assert image["url"].startswith("https://images.example/")
 
 
 def test_each_response_gets_an_answer_for_every_readable_playlist_it_holds(responses, answers):
@@ -361,12 +364,55 @@ def test_one_answered_playlist_is_private_and_one_is_public(week):
     assert sorted(public.values()) == [False, True]
 
 
-def test_a_single_day_still_plays_from_the_renamed_playlist():
-    # The renamed playlist is the first one played from, so a short run has it too. The
-    # rename itself needs two fetches to see it, which seed 1's first day gives.
+def test_the_private_playlist_has_no_cover_and_no_description(week):
+    # Spotify's docs allow an empty image list and a null description. A loader that
+    # reads images[0] would pass on a playlist with a cover and fail on one without.
+    _, answers = week
+    private = [details for _, _, details in answers if not details["public"]]
+    public = [details for _, _, details in answers if details["public"]]
+
+    assert private and public
+    assert all(d["images"] == [] and d["description"] is None for d in private)
+    assert all(len(d["images"]) == 1 and isinstance(d["description"], str) for d in public)
+    # The plain case, an empty description, and a written one are both in the data.
+    assert {d["description"] for d in public} == {"", "Renamed part-way through the week."}
+
+
+def test_a_default_week_has_every_playlist_case_on_fifty_seeds():
+    # The comment in the generator says this isn't proven, only tested. This is the test.
+    for seed in range(50):
+        responses = build_responses(seed, DAYS)
+        answers = build_playlist_answers(seed, DAYS)
+        names = {}
+        for _, playlist_id, details in answers:
+            names.setdefault(playlist_id, set()).add(details["name"])
+
+        assert len(_playlists_played_from(responses)) == 3, seed
+        assert sorted(len(seen) for seen in names.values()) == [1, 2], seed
+
+
+def test_seed_1s_first_day_has_nine_answers_and_already_shows_the_rename():
+    # A short run is the default for some tests, so its size is written down here and
+    # not read back from the generator. Not every seed's first day has the rename.
     answers = build_playlist_answers(SEED, 1)
 
-    assert len({details["name"] for _, _, details in answers}) >= 2
+    assert len(answers) == 9
+    assert len({playlist_id for _, playlist_id, _ in answers}) == 1
+    assert len({details["name"] for _, _, details in answers}) == 2
+
+
+def test_changing_one_answer_leaves_the_others_alone():
+    answers = build_playlist_answers(SEED, DAYS)
+    _, playlist_id, first = answers[0]
+    first["owner"]["id"] = "changed"
+    first["external_urls"]["spotify"] = "changed"
+
+    others = [details for _, other_id, details in answers[1:] if other_id == playlist_id]
+    assert others
+    assert all(details["owner"]["id"] == "fake_listener" for details in others)
+    assert all(details["external_urls"]["spotify"] != "changed" for details in others)
+    # And a fresh build is untouched, so nothing was changed inside the generator.
+    assert build_playlist_answers(SEED, DAYS)[0][2]["owner"]["id"] == "fake_listener"
 
 
 def test_adr_0006_quotes_the_generators_own_numbers(responses):
@@ -428,6 +474,25 @@ def _run_main(monkeypatch, *args: str) -> None:
     fake_api.main()
 
 
+def _playlist_files_the_plays_on_disk_call_for(root: Path) -> set[Path]:
+    """The playlist files that should sit beside the plays files under root.
+
+    Worked out from the files themselves with the real sync's own function, not from
+    the generator: for each plays file, one file per playlist it holds, with the same
+    fetch time. A playlist with no file anywhere is taken to be the unreadable one.
+    """
+    plays_folder = root / "spotify_api" / "recently_played"
+    playlist_folder = root / "spotify_api" / "playlists"
+    answered = {path.stem.partition("_")[2] for path in playlist_folder.rglob("*.json")}
+    expected = set()
+    for plays_file in plays_folder.rglob("*.json"):
+        for playlist_id in sync.playlist_ids(plays_file.read_bytes()):
+            if playlist_id in answered:
+                name = f"{plays_file.stem}_{playlist_id}.json"
+                expected.add(playlist_folder / plays_file.parent.name / name)
+    return expected
+
+
 def test_main_writes_the_playlist_answers_beside_the_plays(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
 
@@ -443,6 +508,9 @@ def test_main_writes_the_playlist_answers_beside_the_plays(tmp_path, monkeypatch
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*.json")} == plays | playlists
     for path in playlists:
         assert path.parts[:5] == ("data", "fake", "raw", "spotify_api", "playlists")
+    # The same set, worked out from the plays files on disk and not from the generator.
+    assert playlists == _playlist_files_the_plays_on_disk_call_for(fake_root)
+    assert len(playlists) == 154  # seed 1's default week, written down
     # The summary says what was written, so a run with no playlist files is noticed.
     printed = capsys.readouterr().out
     assert f"Playlist answers: {len(playlists)}" in printed
@@ -539,3 +607,8 @@ def test_running_again_leaves_no_file_from_the_earlier_run(tmp_path, monkeypatch
         for fetched_at, playlist_id, _ in build_playlist_answers(1, 1)
     }
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*.json")} == expected
+    # Checked a second way, from the files themselves: nine playlist files, each beside
+    # a plays file that holds that playlist.
+    on_disk = {path.relative_to(tmp_path) for path in (tmp_path / fake_root).rglob("*_*.json")}
+    assert len(on_disk) == 9
+    assert on_disk == _playlist_files_the_plays_on_disk_call_for(fake_root)
