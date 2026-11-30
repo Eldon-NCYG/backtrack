@@ -58,6 +58,29 @@ Dashed boxes arrive in phase 2. More detail in [docs/architecture.md](docs/archi
 
 **No app database:** plays are append-only history that's only analysed, so they go straight into the warehouse. See [ADR 0001](docs/adr/0001-no-app-database.md).
 
+## Data model
+
+The target star schema, complete by the end of phase 2: one row in `fct_plays` per play, joined to the dimensions that describe it.
+
+```mermaid
+erDiagram
+    fct_plays }o--o| dim_playlist : playlist_id
+    fct_plays }o--|| dim_track : track_id
+    fct_plays }o--|| dim_album : album_id
+    fct_plays }o--|| dim_date : date_nz
+    fct_plays }o--o| fct_sessions : session_id
+    dim_track ||--o{ bridge_track_artist : track_id
+    dim_artist ||--o{ bridge_track_artist : artist_id
+    dim_album ||--o{ bridge_album_artist : album_id
+    dim_artist ||--o{ bridge_album_artist : artist_id
+```
+
+- A track or album can have several artists, so artists are reached only through the two bridges. Position 0 is the primary artist ([ADR 0009](docs/adr/0009-artists-only-through-bridges.md)).
+- A play that wasn't started from a playlist has a null `playlist_id` ([ADR 0010](docs/adr/0010-playlist-as-its-own-dimension.md)).
+- Timestamps are UTC. `date_nz` is the play's day in New Zealand and joins to `dim_date`.
+
+The columns and grains are in [docs/data-model.md](docs/data-model.md).
+
 ## Run it
 
 Needs [uv](https://docs.astral.sh/uv/) and `make`. uv installs the pinned Python (3.12) itself.
