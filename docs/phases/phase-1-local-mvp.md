@@ -13,7 +13,7 @@ The API can't see anything older than the last 50 plays, so history from before 
 | 1 | Skeleton and access | Repo, Makefile, DuckDB, dbt project, CI passing on fake API responses. Fake data has its own raw zone and warehouse, so it can never mix with real plays. Spotify developer app created and a refresh token in `.env` ([runbook](../runbooks/spotify-api-setup.md)). |
 | 2 | Cloud raw zone | AWS account locked down, and the raw bucket, the workflow's role and the budget created with Terraform, all to the guardrails in ADR 0005 ([runbook](../runbooks/aws-setup.md)). The runbook's checks pass: the bucket isn't public, the workflow's role can upload and do nothing else, my laptop can read and can't delete, and the budget exists with its alerts. |
 | 3 | Sync | A scheduled GitHub Actions workflow runs `make sync` every hour and lands each API response in the S3 raw zone. `make load` builds `raw.plays_api` from the raw zone. Re-running either adds nothing new. A transient API error is retried within the run, and a run that still fails exits non-zero. The workflow's logs say nothing about plays, and credentials are never printed. |
-| 4 | Staging | `stg_plays` with UTC and NZ time. Tests on keys, nulls and accepted values. |
+| 4 | Staging | `stg_plays` with UTC timestamps and the NZ day (`date_nz`). Tests on keys, nulls and accepted values. |
 | 5 | Marts | `int_sessions`, `fct_plays`, `fct_sessions`, `dim_date`, `mart_monthly_top`, each with its grain documented and tested. |
 | 6 | Dashboard | Evidence running locally with recent plays, habits and data health pages. README updated. |
 
