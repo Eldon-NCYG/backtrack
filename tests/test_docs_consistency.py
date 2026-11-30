@@ -344,7 +344,12 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
     assert "This overrides the phase 2 plan's rule for playlists only." in decision
     assert "0006-sync-keeps-no-cursor.md" in decision
     assert "A separate command on my laptop" in _section(adr, "## Alternatives considered")
-    assert "`make auth` has to be run again once" in _section(adr, "## Consequences")
+    consequences = _section(adr, "## Consequences")
+    assert "`make auth` has to be run again once" in consequences
+    # The fake generator caught up, so the ADR must not still say it hasn't.
+    assert "The fake data generator writes playlist files in the same layout" in consequences
+    assert "one is never readable, one is renamed part-way and one is private" in consequences
+    assert "doesn't write playlist files yet" not in adr
 
     # Each doc says the same thing in its own words, next to its link to the ADR.
     assert (
@@ -365,6 +370,7 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
     assert "leaves out the track list" in sources
     assert "`playlist-read-private` and `playlist-read-collaborative`" in sources
     assert "A playlist made by Spotify answers 404." in sources
+    assert "`make fake` writes playlist answers with these same fields" in sources
 
     # The phase 2 plan keeps its rule, and names the one exception beside it.
     (separate,) = (
