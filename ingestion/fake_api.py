@@ -18,6 +18,7 @@ may miss some.
 """
 
 import argparse
+import copy
 import json
 import random
 import shutil
@@ -47,9 +48,11 @@ TRACK_COUNT = 40
 # which the real API returns too.
 CONTEXT_CYCLE = ["playlist", "album", None, "playlist", "artist"]
 
-# The playlists, by position in build_playlists. Playlist sessions take them in turn,
-# and a week has at least seven sessions, three of them from a playlist, so the default
-# week plays from all three.
+# The playlists, by position in build_playlists. Playlist sessions take them in turn.
+# Sessions 0, 3 and 5 are the first three from a playlist, and a week has at least seven
+# sessions, so the default week plays from all three. That each then shows up in more
+# than one hourly fetch isn't proven, only tested on many seeds: missing one would take
+# 50 newer plays inside a single hour.
 RENAMED, UNREADABLE, PRIVATE = 0, 1, 2
 
 
@@ -120,7 +123,8 @@ def build_playlists(rng: random.Random) -> list[dict]:
     - RENAMED is renamed part-way through the week (see build_playlist_answers).
     - UNREADABLE never gets an answer, like a playlist made by Spotify, which answers
       404 to an app in development mode. Its details below are never written anywhere.
-    - PRIVATE has "public" set to false.
+    - PRIVATE has "public" set to false. It also has no cover and a null description.
+      Spotify's docs allow both, though my own playlists haven't shown either yet.
     """
     owner_id = "fake_listener"
     owner = {
@@ -137,7 +141,7 @@ def build_playlists(rng: random.Random) -> list[dict]:
         playlists.append(
             {
                 "collaborative": False,
-                "description": "" if number == 1 else f"Made up for tests, number {number}.",
+                "description": "",  # what most real playlists have
                 "external_urls": {"spotify": f"https://open.spotify.com/playlist/{playlist_id}"},
                 "id": playlist_id,
                 # A reserved domain, not Spotify's image server. Sizes are null in real answers.
@@ -156,14 +160,17 @@ def build_playlists(rng: random.Random) -> list[dict]:
             }
         )
     playlists[PRIVATE]["public"] = False
+    playlists[PRIVATE]["images"] = []
+    playlists[PRIVATE]["description"] = None
     return playlists
 
 
 def renamed(playlist: dict) -> dict:
-    """The same playlist after a rename: a new name, and so a new snapshot_id."""
+    """The same playlist after an edit: a new name and description, so a new snapshot_id."""
     return {
         **playlist,
         "name": f"{playlist['name']}, renamed",
+        "description": "Renamed part-way through the week.",
         # Backwards is enough to be different, and needs no extra random draw.
         "snapshot_id": playlist["snapshot_id"][::-1],
     }
@@ -314,7 +321,8 @@ def build_playlist_answers(seed: int, days: int) -> list[tuple[datetime, str, di
             answer = details[playlist_id]
             if answer is before and renamed_from is not None and fetched_at >= renamed_from:
                 answer = after
-            answers.append((fetched_at, playlist_id, answer))
+            # A copy each time, so changing one answer can't change another.
+            answers.append((fetched_at, playlist_id, copy.deepcopy(answer)))
     return answers
 
 
