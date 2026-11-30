@@ -56,6 +56,11 @@ PLAYLIST_URI = re.compile(r"spotify:(?:user:[^:]*:)?playlist:([A-Za-z0-9]{22})")
 # Answers that mean "this app can't read that playlist". Playlists made by Spotify give
 # 404 to an app in development mode. Not a failure, and no retry would change it.
 UNREADABLE = (403, 404)
+# All the lookups in one run share this long. The rest are left for the next run, so a
+# slow hour can't run into the one after it.
+PLAYLIST_SECONDS = 120
+
+monotonic = time.monotonic  # a clock that only counts up; a name of its own so tests can swap it
 
 # The fake raw zone, as `make fake` sees it (relative to where it runs) and as a fixed
 # place in this repo. Real plays are refused in both.
@@ -68,6 +73,10 @@ NO_ANSWER = (requests.ConnectionError, requests.Timeout, requests.exceptions.Chu
 
 class SyncError(Exception):
     """A failed sync, with a short reason that is safe to print in a public log."""
+
+
+class PlaylistProblem(SyncError):
+    """One playlist's answer was no good. The other playlists can still be asked about."""
 
 
 def retry_after(response: requests.Response) -> int | None:
@@ -244,18 +253,18 @@ def fetch_playlist(access_token: str, playlist_id: str) -> bytes | None:
         return None
     if response.status_code != 200:
         # The status only. Spotify's message could name the playlist.
-        raise SyncError(f"Playlist request failed: HTTP {response.status_code}.")
+        raise PlaylistProblem(f"Playlist request failed: HTTP {response.status_code}.")
 
     body = response.content
     if len(body) > MAX_PLAYLIST_BYTES:
         limit_kb = MAX_PLAYLIST_BYTES // 1024
-        raise SyncError(f"A playlist answer is over {limit_kb} KB. Not saving it.")
+        raise PlaylistProblem(f"A playlist answer is over {limit_kb} KB. Not saving it.")
     try:
         parsed = json.loads(body)
     except (ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, dict):
-        raise SyncError("A playlist answer is not a JSON object. Not saving it.")
+        raise PlaylistProblem("A playlist answer is not a JSON object. Not saving it.")
     return body
 
 
@@ -297,14 +306,26 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
 
     Returns None when nothing went wrong, or a short reason that is safe to print. It
     never raises: by now the plays are saved, and nothing here may turn that into a
-    failed run. The first failure ends the lookups, because Spotify is then most likely
-    limiting or down, and the next hourly run asks again anyway.
+    failed run.
+
+    A bad answer for one playlist skips that playlist only. Anything else ends the
+    lookups: a request that gave up after its retries means Spotify is limiting or down,
+    and the next hourly run asks again anyway.
     """
+    first_problem: str | None = None
+    deadline = monotonic() + PLAYLIST_SECONDS
     try:
         for playlist_id in playlist_ids(plays_body):
-            body = fetch_playlist(access_token, playlist_id)
+            if monotonic() > deadline:
+                raise SyncError("The lookups ran out of time.")
+            try:
+                body = fetch_playlist(access_token, playlist_id)
+            except PlaylistProblem as problem:
+                first_problem = first_problem or str(problem)
+                continue
             if body is None:
                 continue
+            # Each file is named for the moment its own answer arrived.
             fetched_at = datetime.now(UTC).replace(microsecond=0)
             publish(playlist_path(root, fetched_at, playlist_id), body)
     except SyncError as problem:
@@ -312,7 +333,7 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
     except Exception as problem:
         # Only the kind of error, as in main(): its text can't be vouched for.
         return f"Unexpected {type(problem).__name__}."
-    return None
+    return first_problem
 
 
 def run() -> tuple[Path, str | None]:
