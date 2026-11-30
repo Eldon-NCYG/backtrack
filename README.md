@@ -92,6 +92,7 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 - [0003](docs/adr/0003-full-refresh-export-loader.md): the export loader does a full refresh, not incremental.
 - [0004](docs/adr/0004-api-first-mvp.md): the MVP starts from the API. The export is a phase 2 backfill.
 - [0005](docs/adr/0005-cloud-sync-in-phase-1.md): the hourly sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
+- [0006](docs/adr/0006-sync-keeps-no-cursor.md): the sync keeps no cursor. Every run saves the last 50 plays and the repeats are removed downstream.
 - [0007](docs/adr/0007-album-as-its-own-dimension.md): the album is its own dimension, joined straight from `fct_plays`, not folded into `dim_track`.
 
 ## Repo layout

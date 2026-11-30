@@ -279,6 +279,51 @@ def test_adr_0005_records_the_cloud_sync_and_its_guardrails():
     assert "docs/adr/0005-cloud-sync-in-phase-1.md" in key_decisions
 
 
+def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
+    adr = _read("docs/adr/0006-sync-keeps-no-cursor.md")
+    assert "**Status:** accepted" in adr
+    # The reason is the workflow's write-only role, so the ADR must point at it.
+    assert "0005-cloud-sync-in-phase-1.md" in _section(adr, "## Context")
+
+    decision = _section(adr, "## Decision")
+    assert "keeps no cursor" in decision
+    assert "last 50 plays" in decision
+    assert "as delivered" in decision
+    assert "never reads, compares or overwrites" in decision
+
+    assert "`s3:GetObject`" in _section(adr, "## Alternatives considered")
+    consequences = _section(adr, "## Consequences")
+    assert "`played_at` plus the track ID" in consequences
+    # The size was measured on the first real run, and the gzip choice left open.
+    assert "about 100 KB for 50 plays" in consequences
+    assert "about 0.9 GB a year" in consequences
+    assert "decided when the S3 upload is built" in consequences
+
+    # Each doc says the same thing in its own words, next to its link to the ADR.
+    key_decisions = _section(_read("README.md"), "## Key decisions")
+    assert (
+        "[0006](docs/adr/0006-sync-keeps-no-cursor.md): the sync keeps no cursor. "
+        "Every run saves the last 50 plays"
+    ) in key_decisions
+    assert (
+        "It keeps no cursor: every run saves the last 50 plays, and the repeats are removed "
+        "downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md))"
+    ) in _read("docs/architecture.md")
+
+    # No doc may still treat the cursor as undecided.
+    questions = _section(_read(PHASE_1), "## Open questions")
+    assert "Does the sync need a cursor" not in questions
+    assert "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))" in questions
+    # Other things may be open in the architecture doc. The cursor may not be.
+    about_the_cursor = [
+        line.lower()
+        for line in _read("docs/architecture.md").splitlines()
+        if "cursor" in line.lower()
+    ]
+    assert about_the_cursor
+    assert not any("open question" in line for line in about_the_cursor)
+
+
 def test_runbooks_and_env_template_cover_the_aws_setup():
     runbook = _read("docs/runbooks/aws-setup.md")
     for phrase in (

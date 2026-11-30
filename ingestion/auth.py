@@ -120,9 +120,13 @@ def wait_for_code(authorize_url: str, redirect_uri: str, state: str) -> str:
 def error_name(response: requests.Response) -> str:
     """Spotify's short error name, never the whole response body."""
     try:
-        error = response.json().get("error", "unknown")
+        body = response.json()
     except ValueError:
         return "unreadable response"
+    if not isinstance(body, dict):
+        # JSON, but a list or a bare value: not an error object Spotify would send.
+        return "unreadable response"
+    error = body.get("error", "unknown")
     if isinstance(error, dict):
         return str(error.get("message", "unknown"))
     return str(error)
