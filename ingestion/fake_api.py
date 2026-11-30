@@ -1,20 +1,24 @@
 """Generate fake Spotify recently-played responses for development, tests and CI.
 
-Run it with `make fake`. It invents a small music catalogue and a week of listening,
-then writes what an hourly sync would have saved: one JSON file per fetch, each holding
-the last 50 plays at that moment, in the same layout as the real raw zone:
+Run it with `make fake`. It invents a small music catalogue, three playlists and a week
+of listening, then writes what an hourly sync would have saved, in the same layout as
+the real raw zone. One file per fetch holds the last 50 plays at that moment, and beside
+it is one file for each playlist those plays were started from (ADR 0008):
 
     data/fake/raw/spotify_api/recently_played/dt=YYYY-MM-DD/<fetched_at>.json
+    data/fake/raw/spotify_api/playlists/dt=YYYY-MM-DD/<fetched_at>_<playlist id>.json
 
 Everything comes from a seeded random generator and a fixed start date, so the same
 seed always gives the same files. Nothing here reads RAW_ROOT or touches real plays.
 
 The path is relative, like every path the Makefile uses: run it from the repo root.
 With the default week, the data is sure to include the awkward cases a real response
-has shown (see build_plays and CONTEXT_CYCLE). A run of a day or two may miss some.
+has shown (see build_plays, CONTEXT_CYCLE and build_playlists). A run of a day or two
+may miss some.
 """
 
 import argparse
+import copy
 import json
 import random
 import shutil
@@ -24,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from ingestion.raw_zone import SOURCE_DIR, raw_path
+from ingestion.raw_zone import PLAYLIST_DIR, SOURCE_DIR, playlist_path, raw_path
 
 # Fake data always lands here. There is no flag to point it anywhere else.
 FAKE_RAW_ROOT = Path("data/fake/raw")
@@ -43,6 +47,13 @@ TRACK_COUNT = 40
 # What each session was played from, in turn. None is a play with no context,
 # which the real API returns too.
 CONTEXT_CYCLE = ["playlist", "album", None, "playlist", "artist"]
+
+# The playlists, by position in build_playlists. Playlist sessions take them in turn.
+# Sessions 0, 3 and 5 are the first three from a playlist, and a week has at least seven
+# sessions, so the default week plays from all three. That each then shows up in more
+# than one hourly fetch isn't proven, only tested on many seeds: missing one would take
+# 50 newer plays inside a single hour.
+RENAMED, UNREADABLE, PRIVATE = 0, 1, 2
 
 
 def fake_id(rng: random.Random) -> str:
@@ -104,14 +115,79 @@ def build_catalogue(rng: random.Random) -> list[dict]:
     return tracks
 
 
-def build_context(rng: random.Random, kind: str | None) -> dict | None:
+def build_playlists(rng: random.Random) -> list[dict]:
+    """Invent the three playlists I play from, as the details a real lookup returns.
+
+    Each is here for a case the loader and dim_playlist have to cope with:
+
+    - RENAMED is renamed part-way through the week (see build_playlist_answers).
+    - UNREADABLE never gets an answer, like a playlist made by Spotify, which answers
+      404 to an app in development mode. Its details below are never written anywhere.
+    - PRIVATE has "public" set to false. It also has no cover and a null description.
+      Spotify's docs allow both, though my own playlists haven't shown either yet.
+    """
+    owner_id = "fake_listener"
+    owner = {
+        "display_name": "Fake Listener",
+        "external_urls": {"spotify": f"https://open.spotify.com/user/{owner_id}"},
+        "href": f"https://api.spotify.com/v1/users/{owner_id}",
+        "id": owner_id,
+        "type": "user",
+        "uri": f"spotify:user:{owner_id}",
+    }
+    playlists = []
+    for number in range(1, 4):
+        playlist_id = fake_id(rng)
+        playlists.append(
+            {
+                "collaborative": False,
+                "description": "",  # what most real playlists have
+                "external_urls": {"spotify": f"https://open.spotify.com/playlist/{playlist_id}"},
+                "id": playlist_id,
+                # A reserved domain, not Spotify's image server. Sizes are null in real answers.
+                "images": [
+                    {
+                        "height": None,
+                        "url": f"https://images.example/fake-playlist-{number:02d}.jpg",
+                        "width": None,
+                    }
+                ],
+                "name": f"Fake Playlist {number:02d}",
+                "owner": dict(owner),
+                "public": True,
+                "snapshot_id": "".join(rng.choices(ID_ALPHABET, k=32)),
+                "uri": f"spotify:playlist:{playlist_id}",
+            }
+        )
+    playlists[PRIVATE]["public"] = False
+    playlists[PRIVATE]["images"] = []
+    playlists[PRIVATE]["description"] = None
+    return playlists
+
+
+def renamed(playlist: dict) -> dict:
+    """The same playlist after an edit: a new name and description, so a new snapshot_id."""
+    return {
+        **playlist,
+        "name": f"{playlist['name']}, renamed",
+        "description": "Renamed part-way through the week.",
+        # Backwards is enough to be different, and needs no extra random draw.
+        "snapshot_id": playlist["snapshot_id"][::-1],
+    }
+
+
+def build_context(rng: random.Random, kind: str | None, playlist: dict) -> dict | None:
     """Where a session was played from: a playlist, an album, an artist, or nowhere."""
     if kind is None:
         return None
+    if kind == "playlist":
+        return {"type": "playlist", "uri": playlist["uri"]}
     return {"type": kind, "uri": f"spotify:{kind}:{fake_id(rng)}"}
 
 
-def build_plays(rng: random.Random, catalogue: list[dict], days: int) -> list[dict]:
+def build_plays(
+    rng: random.Random, catalogue: list[dict], playlists: list[dict], days: int
+) -> list[dict]:
     """Invent the listening: one to three sessions a day, tracks played back to back.
 
     Returns the plays oldest first. played_at is set to when each track stopped.
@@ -119,6 +195,7 @@ def build_plays(rng: random.Random, catalogue: list[dict], days: int) -> list[di
     """
     plays = []
     session_number = 0
+    playlist_sessions = 0
     free_from = FIRST_FETCH
     for day in range(days):
         midnight = FIRST_FETCH + timedelta(days=day)
@@ -129,7 +206,11 @@ def build_plays(rng: random.Random, catalogue: list[dict], days: int) -> list[di
             )
             # A session can't start until the one before it has ended, plus a break.
             clock = max(planned, free_from)
-            context = build_context(rng, CONTEXT_CYCLE[session_number % len(CONTEXT_CYCLE)])
+            kind = CONTEXT_CYCLE[session_number % len(CONTEXT_CYCLE)]
+            # Playlist sessions take the playlists in turn, starting with RENAMED.
+            playlist = playlists[playlist_sessions % len(playlists)]
+            context = build_context(rng, kind, playlist)
+            playlist_sessions += kind == "playlist"
             for _ in range(rng.randint(3, 25)):
                 track = rng.choice(catalogue)
                 listened_ms = track["duration_ms"]
@@ -174,14 +255,12 @@ def build_response(plays: list[dict], fetched_at: datetime) -> dict:
     return response
 
 
-def build_responses(seed: int, days: int) -> list[tuple[datetime, dict]]:
-    """Every hourly fetch from the fixed start date until an hour after the last play.
-
-    Returns (fetched_at, response) pairs, oldest fetch first. Consecutive responses
-    overlap: a play stays in every response until 50 newer plays push it out.
-    """
+def build_week(seed: int, days: int) -> tuple[list[tuple[datetime, dict]], list[dict]]:
+    """The hourly responses and the playlists behind them, from one seeded generator."""
     rng = random.Random(seed)
-    plays = build_plays(rng, build_catalogue(rng), days)
+    catalogue = build_catalogue(rng)
+    playlists = build_playlists(rng)
+    plays = build_plays(rng, catalogue, playlists, days)
     last_fetch = plays[-1]["played_at"] + FETCH_EVERY
 
     responses = []
@@ -189,16 +268,81 @@ def build_responses(seed: int, days: int) -> list[tuple[datetime, dict]]:
     while fetched_at <= last_fetch:
         responses.append((fetched_at, build_response(plays, fetched_at)))
         fetched_at += FETCH_EVERY
-    return responses
+    return responses, playlists
+
+
+def build_responses(seed: int, days: int) -> list[tuple[datetime, dict]]:
+    """Every hourly fetch from the fixed start date until an hour after the last play.
+
+    Returns (fetched_at, response) pairs, oldest fetch first. Consecutive responses
+    overlap: a play stays in every response until 50 newer plays push it out.
+    """
+    return build_week(seed, days)[0]
+
+
+def playlists_in(response: dict) -> list[str]:
+    """The playlist IDs in a response's plays: each once, in the order the sync asks."""
+    found = []
+    for item in response["items"]:
+        context = item["context"]
+        if context and context["type"] == "playlist":
+            playlist_id = context["uri"].rpartition(":")[2]
+            if playlist_id not in found:
+                found.append(playlist_id)
+    return found
+
+
+def build_playlist_answers(seed: int, days: int) -> list[tuple[datetime, str, dict]]:
+    """What the sync would have saved about playlists, for the same seed and days.
+
+    Returns (fetched_at, playlist id, details), oldest fetch first. Each fetch has one
+    answer for every readable playlist among its plays, so a playlist is answered again
+    every hour it stays in the last 50, as it is for real: the sync keeps no memory of
+    what it fetched before.
+
+    The rename lands half-way through the fetches that see the RENAMED playlist. Answers
+    before it carry the old name and snapshot_id, answers from it on carry the new ones.
+    """
+    responses, playlists = build_week(seed, days)
+    details = {playlist["id"]: playlist for playlist in playlists}
+    unreadable = playlists[UNREADABLE]["id"]
+    before = playlists[RENAMED]
+    after = renamed(before)
+
+    sightings = [fetched_at for fetched_at, r in responses if before["id"] in playlists_in(r)]
+    # With one sighting there is no "part-way", so the playlist keeps its first name.
+    renamed_from = sightings[len(sightings) // 2] if len(sightings) > 1 else None
+
+    answers = []
+    for fetched_at, response in responses:
+        for playlist_id in playlists_in(response):
+            if playlist_id == unreadable:
+                continue
+            answer = details[playlist_id]
+            if answer is before and renamed_from is not None and fetched_at >= renamed_from:
+                answer = after
+            # A copy each time, so changing one answer can't change another.
+            answers.append((fetched_at, playlist_id, copy.deepcopy(answer)))
+    return answers
+
+
+def write_json(path: Path, body: dict) -> None:
+    """Write one fake raw file, creating its folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Encoding and line endings are spelled out so every machine writes the same bytes.
+    path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def write_responses(root: Path, responses: list[tuple[datetime, dict]]) -> None:
     """Write each response to its own file under root."""
     for fetched_at, response in responses:
-        path = raw_path(root, fetched_at)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Encoding and line endings are spelled out so every machine writes the same bytes.
-        path.write_text(json.dumps(response, indent=2) + "\n", encoding="utf-8", newline="\n")
+        write_json(raw_path(root, fetched_at), response)
+
+
+def write_playlist_answers(root: Path, answers: list[tuple[datetime, str, dict]]) -> None:
+    """Write each playlist answer to its own file under root, as the sync does."""
+    for fetched_at, playlist_id, details in answers:
+        write_json(playlist_path(root, fetched_at, playlist_id), details)
 
 
 def main() -> None:
@@ -212,18 +356,23 @@ def main() -> None:
         parser.error("--days must be at least 1")
 
     responses = build_responses(args.seed, args.days)
+    answers = build_playlist_answers(args.seed, args.days)
 
-    # The clean-up below deletes a folder. If any folder on the way to it were a symlink,
-    # the delete would follow it out of the fake raw zone, possibly into real plays.
+    # The clean-up below deletes two folders. If any folder on the way to them were a
+    # symlink, the delete would follow it out of the fake raw zone, possibly into real plays.
     target = FAKE_RAW_ROOT / SOURCE_DIR
-    for folder in (FAKE_RAW_ROOT.parent, FAKE_RAW_ROOT, target.parent, target):
+    playlist_target = FAKE_RAW_ROOT / PLAYLIST_DIR
+    on_the_way = (FAKE_RAW_ROOT.parent, FAKE_RAW_ROOT, target.parent, playlist_target.parent)
+    for folder in (*on_the_way, target, playlist_target):
         if folder.is_symlink():
             sys.exit(f"Refusing to run: {folder} is a symlink. Fake data needs a real folder.")
 
     # Start clean, so files from an earlier run with other settings don't linger.
-    if target.exists():
-        shutil.rmtree(target)
+    for folder in (target, playlist_target):
+        if folder.exists():
+            shutil.rmtree(folder)
     write_responses(FAKE_RAW_ROOT, responses)
+    write_playlist_answers(FAKE_RAW_ROOT, answers)
 
     items = [item for _, response in responses for item in response["items"]]
     distinct = {(item["played_at"], item["track"]["id"]) for item in items}
@@ -233,6 +382,16 @@ def main() -> None:
     print(f"Plays: {len(distinct)} distinct, across {len(items)} rows in all responses")
     print(f"Date range: {played[0]} to {played[-1]}")
     print(f"Empty responses: {empty}")
+
+    played_from = {playlist_id for _, r in responses for playlist_id in playlists_in(r)}
+    answered = {playlist_id for _, playlist_id, _ in answers}
+    names = {(playlist_id, details["name"]) for _, playlist_id, details in answers}
+    print(f"Playlist answers: {len(answers)}, written to {playlist_target}")
+    print(
+        f"  {len(played_from)} playlists played from, "
+        f"{len(played_from - answered)} never readable, "
+        f"{len(names) - len(answered)} renamed part-way"
+    )
 
 
 if __name__ == "__main__":
