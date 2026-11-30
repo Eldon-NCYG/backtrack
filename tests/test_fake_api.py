@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api
+from ingestion import fake_api, raw_zone
 from ingestion.fake_api import build_responses, raw_path, write_responses
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,6 +216,16 @@ def test_raw_path_is_a_folder_per_fetch_date_and_a_file_per_fetch():
     path = raw_path(Path("root"), fetched_at)
 
     assert path == Path("root/spotify_api/recently_played/dt=2026-11-01/20261101T130000Z.json")
+
+
+def test_playlist_path_is_a_folder_per_fetch_date_and_a_file_per_fetch_and_playlist():
+    fetched_at = datetime(2026, 11, 1, 23, 59, 59, tzinfo=UTC)
+
+    path = raw_zone.playlist_path(Path("root"), fetched_at, "Mix0000000000000000001")
+
+    assert path == Path(
+        "root/spotify_api/playlists/dt=2026-11-01/20261101T235959Z_Mix0000000000000000001.json"
+    )
 
 
 def test_write_responses_saves_each_response_unchanged(tmp_path, responses):

@@ -53,6 +53,23 @@ Checked against Spotify's developer docs on 2026-11-25. Spotify tightened develo
 - Development mode no longer returns track `popularity`, or artist `popularity` and `followers`. `external_ids` (ISRC) is still returned.
 - The batch endpoints (`GET /tracks?ids=`, `GET /artists?ids=`) are gone. Lookups are one request per item.
 
+## Spotify Web API: playlist details (phase 1)
+
+A play started from a playlist carries only the playlist's URI. The sync looks up the rest, after the plays are saved ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)).
+
+- `GET /v1/playlists/{id}`, with a `fields` filter that asks for the details and leaves out the track list: `name`, `description`, `owner`, `images`, `public`, `collaborative` and `snapshot_id`.
+- Scopes: none for a public playlist. `playlist-read-private` and `playlist-read-collaborative` for my private and shared ones. Both only read.
+- `snapshot_id` changes whenever the playlist does, so it shows whether two answers describe the same version.
+- The playlist's image is a link, like an album cover. The same rules apply: store the URL, don't download it.
+
+### What a live response showed
+
+Checked against my own account on 2026-11-30, looking at status codes, sizes and field names only.
+
+- A public playlist answers 200, even with only `user-read-recently-played` granted.
+- A playlist made by Spotify answers 404. Development mode apps can't read Spotify's editorial and algorithmic playlists, so those stay a bare URI.
+- One answer is about 700 bytes with the filter and about 218 KB without it. Unfiltered, the track list comes back under `items` (it was `tracks` before February 2026). Spotify's docs say it is only returned for playlists I own or collaborate on.
+
 ## Spotify extended streaming history (export, phase 2)
 
 - Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**. Covers the lifetime of the account and takes days to arrive. See [the runbook](runbooks/request-spotify-export.md).
