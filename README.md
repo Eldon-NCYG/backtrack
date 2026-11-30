@@ -94,6 +94,7 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 - [0005](docs/adr/0005-cloud-sync-in-phase-1.md): the hourly sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
 - [0006](docs/adr/0006-sync-keeps-no-cursor.md): the sync keeps no cursor. Every run saves the last 50 plays and the repeats are removed downstream.
 - [0007](docs/adr/0007-album-as-its-own-dimension.md): the album is its own dimension, joined straight from `fct_plays`, not folded into `dim_track`.
+- [0009](docs/adr/0009-artists-only-through-bridges.md): artists are reached only through the track and album bridges. The primary artist is position 0, not a `primary_artist_id` column.
 
 ## Repo layout
 
