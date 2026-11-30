@@ -392,6 +392,55 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
     assert "run `make auth` again" in runbook
 
 
+def test_adr_0009_reaches_artists_only_through_bridges_and_the_data_model_agrees():
+    link = "adr/0009-artists-only-through-bridges.md"
+    adr = _read(f"docs/{link}")
+    assert "**Status:** accepted" in adr
+    decision = _section(adr, "## Decision")
+    assert "`bridge_track_artist`" in decision
+    assert "`bridge_album_artist`" in decision
+    assert "Position 0 is the primary artist." in decision
+    assert "exactly one position-0 row" in decision
+    assert _section(adr, "## Alternatives considered").strip()
+    assert _section(adr, "## Consequences").strip()
+
+    model = _read("docs/data-model.md")
+    erd = re.search(r"```mermaid\n(.*?)```", model, re.DOTALL).group(1)
+    assert "primary_artist_id" not in erd
+    for entity in ("bridge_track_artist", "bridge_album_artist"):
+        body = re.search(rf"{entity} \{{(.*?)\}}", erd, re.DOTALL).group(1)
+        assert "int artist_position" in body, entity
+    assert "date date_nz FK" in re.search(r"fct_plays \{(.*?)\}", erd, re.DOTALL).group(1)
+    assert "fct_plays }o--|| dim_date : date_nz" in erd
+    assert "dim_album ||--o{ bridge_album_artist : album_id" in erd
+    assert "dim_artist ||--o{ bridge_album_artist : artist_id" in erd
+    assert f"([ADR 0009]({link}))" in model
+    assert "with no local-time timestamp columns" in _section(model, "## Conventions")
+
+    key_decisions = _section(_read("README.md"), "## Key decisions")
+    assert "[0008](docs/adr/0008-sync-fetches-playlist-details.md)" in key_decisions
+    assert "[0009](docs/adr/0009-artists-only-through-bridges.md)" in key_decisions
+
+    adr_0007 = _read("docs/adr/0007-album-as-its-own-dimension.md").splitlines()
+    changed_by = next(line for line in adr_0007 if line.startswith("- **Changed by:**"))
+    assert "0009-artists-only-through-bridges.md" in changed_by
+
+
+def test_no_doc_still_names_a_dropped_artist_or_local_time_column():
+    # Dropped by the 2026-11-30 data model review. The ADRs keep them as history.
+    # `primary_artist_id` may still be named to say it's gone; the diagram check is above.
+    dropped = (
+        "artist_names",
+        "played_at_nz",
+        "started_at_nz",
+        "`*_nz` columns",
+    )
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for column in dropped:
+            assert column not in text, f"{path.relative_to(ROOT)} still names {column}"
+
+
 def test_the_docs_and_the_code_name_the_same_spotify_scopes():
     from ingestion.auth import SCOPE
 
