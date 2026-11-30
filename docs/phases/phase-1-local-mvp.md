@@ -17,6 +17,8 @@ The API can't see anything older than the last 50 plays, so history from before 
 | 5 | Marts | `int_sessions`, `fct_plays`, `fct_sessions`, `dim_date`, `mart_monthly_top`, each with its grain documented and tested. |
 | 6 | Dashboard | Evidence running locally with recent plays, habits and data health pages. README updated. |
 
+The sync script itself (`make sync`, landing in a local raw zone) was built early, in week 1, so plays could be collected by hand before the AWS setup. Week 3 adds the S3 upload and the hourly workflow around it.
+
 ## Done when
 
 From a fresh clone, `make setup && make fake && make all` builds every model from fake API data. The hourly sync has run for a week without me touching it, with my laptop off for part of it, and after `make all` the dashboard shows what I played yesterday.
@@ -42,7 +44,7 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 
 ## Open questions
 
-- Does the sync need a cursor? The runner keeps nothing between runs. The simplest design fetches the last 50 every hour and lets `make load` remove the duplicates. A stored cursor would need read access to the bucket. Decide in week 3 and record it in an ADR, along with the key that makes re-runs safe.
+- Where are the repeats removed? The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md)), so consecutive responses overlap. Either `make load` drops them, or `raw.plays_api` keeps one row per play per response and `stg_plays` drops them. Decide when `make load` is built.
 - Does `make load` read S3 directly, or mirror the bucket to a local folder first? Decide in week 3.
 - What is the key for `raw.plays_api`? A live response on 2026-11-28 had two different tracks with the same `played_at`, so `played_at` alone isn't enough ([data-sources.md](../data-sources.md)). `played_at` plus the track ID is the candidate. Confirm it when `make load` is built.
 - Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly. See [data-sources.md](../data-sources.md).

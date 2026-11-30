@@ -198,6 +198,7 @@ class UnreadableResponse:
         (FakeResponse(400, {"error": "invalid_grant", "error_description": "x"}), "invalid_grant"),
         (FakeResponse(401, {"error": {"status": 401, "message": "Bad token"}}), "Bad token"),
         (FakeResponse(500, {"unexpected": "shape"}), "unknown"),
+        (FakeResponse(502, ["json", "but", "not", "an", "object"]), "unreadable response"),
         (UnreadableResponse(), "unreadable response"),
     ],
 )
