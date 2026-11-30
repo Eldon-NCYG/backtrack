@@ -19,8 +19,8 @@ Column-level docs live in the dbt `.yml` files. Run `make docs` to browse them w
 | `int_sessions` | One play, with a session number (new session after a 30 min gap) | Week 5 |
 | `fct_plays` | One play | Week 5 |
 | `fct_sessions` | One listening session | Week 5 |
-| `dim_date` | One calendar day | Week 5 |
-| `mart_monthly_top` | One track per month, ranked | Week 5 |
+| `dim_date` | One NZ calendar day | Week 5 |
+| `mart_monthly_top` | One track per NZ month, ranked | Week 5 |
 
 Phase 1 plays come from the API only, so `stg_plays` has a single source. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` wait for phase 2.
 
@@ -37,7 +37,7 @@ erDiagram
         timestamptz played_at
         string track_id FK
         string album_id FK
-        date date_day FK
+        date date_nz FK
         int session_id FK
         int ms_played
         bool is_stream
@@ -78,6 +78,12 @@ erDiagram
     bridge_track_artist {
         string track_id FK
         string artist_id FK
+        int artist_position
+    }
+    bridge_album_artist {
+        string album_id FK
+        string artist_id FK
+        int artist_position
     }
     dim_date {
         date date_day PK
@@ -88,13 +94,15 @@ erDiagram
 
     fct_plays }o--|| dim_track : track_id
     fct_plays }o--|| dim_album : album_id
-    fct_plays }o--|| dim_date : date_day
+    fct_plays }o--|| dim_date : date_nz
     fct_plays }o--o| fct_sessions : session_id
     dim_track ||--o{ bridge_track_artist : track_id
     dim_artist ||--o{ bridge_track_artist : artist_id
+    dim_album ||--o{ bridge_album_artist : album_id
+    dim_artist ||--o{ bridge_album_artist : artist_id
 ```
 
-A track can have several artists, so artists join through `bridge_track_artist`. Counting plays per artist must go through the bridge carefully to avoid double counting.
+Tracks and albums can each have several artists, so artists join through a bridge, one row per credit ([ADR 0009](adr/0009-artists-only-through-bridges.md)). The album's artists come from its own list, not its tracks': on a compilation the album artist is "Various Artists" and the track artist is the singer. The primary artist is `artist_position = 0`, and there's no `primary_artist_id` column. Counting plays through a bridge gives one row per credit, so totals that should add up count position 0 only.
 
 The album is its own dimension, one row per Spotify album, joined straight from `fct_plays` rather than through `dim_track` ([ADR 0007](adr/0007-album-as-its-own-dimension.md)). `dim_track.album_id` is there to list an album's tracks, and a test checks that it matches `fct_plays.album_id`. A deluxe and a standard edition are separate albums.
 
@@ -105,5 +113,5 @@ The album is its own dimension, one row per Spotify album, joined straight from 
 ## Conventions
 
 - `user_id` on every table, even with one user.
-- Timestamps in UTC. `*_nz` columns hold Pacific/Auckland local time.
+- Timestamps in UTC, with no local-time timestamp columns. `date_nz`, the Pacific/Auckland day, is worked out once in staging and joins to `dim_date`. Other time zones wait until there's more than one user.
 - Provider IDs (Spotify URI, ISRC) are columns, never table names.
