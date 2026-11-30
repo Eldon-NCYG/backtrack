@@ -324,6 +324,77 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert not any("open question" in line for line in about_the_cursor)
 
 
+def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_agree():
+    link = "adr/0008-sync-fetches-playlist-details.md"
+    adr = _read(f"docs/{link}")
+    assert "**Status:** accepted" in adr
+    # Why the sync and not a later step: the workflow's role can't read the bucket.
+    assert "0005-cloud-sync-in-phase-1.md" in _section(adr, "## Context")
+
+    decision = _section(adr, "## Decision")
+    assert "After the plays file is saved" in decision
+    assert "spotify_api/playlists/dt=<fetch date>/<fetch time>_<playlist id>.json" in decision
+    assert "The run still exits 0." in decision
+    assert "leaves out the track list" in decision
+    assert "A 403 or 404 means this app can't read that playlist." in decision
+    assert "`playlist-read-private` and `playlist-read-collaborative`" in decision
+    # It breaks a rule the phase 2 plan set, and has to say so.
+    assert "This overrides the phase 2 plan's rule for playlists only." in decision
+    assert "0006-sync-keeps-no-cursor.md" in decision
+    assert "A separate command on my laptop" in _section(adr, "## Alternatives considered")
+    assert "`make auth` has to be run again once" in _section(adr, "## Consequences")
+
+    # Each doc says the same thing in its own words, next to its link to the ADR.
+    assert (
+        "[0008](docs/adr/0008-sync-fetches-playlist-details.md): the sync also saves the "
+        "details of each playlist the plays were started from. A failed lookup never fails "
+        "the run."
+    ) in _section(_read("README.md"), "## Key decisions")
+    assert (
+        "Once the plays are saved, the same run saves the details of each playlist they were "
+        f"started from, and a failed lookup never fails the run ([ADR 0008]({link}))"
+    ) in _read("docs/architecture.md")
+
+    sources = _section(
+        _read("docs/data-sources.md"), "## Spotify Web API: playlist details (phase 1)"
+    )
+    assert f"after the plays are saved ([ADR 0008]({link}))" in sources
+    assert "`GET /v1/playlists/{id}`" in sources
+    assert "leaves out the track list" in sources
+    assert "`playlist-read-private` and `playlist-read-collaborative`" in sources
+    assert "A playlist made by Spotify answers 404." in sources
+
+    # The phase 2 plan keeps its rule, and names the one exception beside it.
+    (separate,) = (
+        line
+        for line in _read(PHASE_2).splitlines()
+        if line.startswith("- **Separate from the sync.**")
+    )
+    assert "never part of the hourly sync" in separate
+    assert "The one exception is playlist details" in separate
+    assert f"([ADR 0008](../{link}))" in separate
+    assert "playlist names" not in _section(_read(PHASE_2), "## Open questions")
+    assert f"([ADR 0008](../{link}))" in _read(PHASE_1)
+
+    runbook = _read("docs/runbooks/spotify-api-setup.md")
+    assert (
+        "three permissions, all read-only: `user-read-recently-played`, "
+        "`playlist-read-private` and `playlist-read-collaborative`"
+    ) in runbook
+    assert "run `make auth` again" in runbook
+
+
+def test_the_docs_and_the_code_name_the_same_spotify_scopes():
+    from ingestion.auth import SCOPE
+
+    runbook = _read("docs/runbooks/spotify-api-setup.md")
+    sources = _read("docs/data-sources.md")
+    for scope in SCOPE.split():
+        assert f"`{scope}`" in runbook
+        assert f"`{scope}`" in sources
+    assert len(SCOPE.split()) == 3
+
+
 def test_runbooks_and_env_template_cover_the_aws_setup():
     runbook = _read("docs/runbooks/aws-setup.md")
     for phrase in (

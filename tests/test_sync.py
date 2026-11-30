@@ -304,21 +304,34 @@ def slept(monkeypatch):
 
 @pytest.fixture
 def spotify(monkeypatch):
-    """Fake both Spotify endpoints. Tests set .token and .plays to choose the answers.
+    """Fake Spotify's endpoints. Tests set .token, .plays and .playlists to choose the answers.
 
-    Either can be one response, given every time, or a list, given one per request.
+    An answer can be one response, given every time, a list, given one per request, or a
+    function, called for each request. .playlists maps a playlist ID to its answer. A
+    playlist that isn't in it answers 404, as one the app can't read does.
     """
 
     class Spotify:
         token = FakeResponse(200, {"access_token": SECRETS["access_token"]})
         plays = FakeResponse(200, {"items": [], "cursors": None, "next": None})
+        playlists: dict = {}
         posts: list = []
         gets: list = []
 
+        def playlists_asked_for(self) -> list[str]:
+            """The playlist IDs requested, in order."""
+            return [
+                url.removeprefix(sync.PLAYLIST_URL)
+                for url, _ in self.gets
+                if url.startswith(sync.PLAYLIST_URL)
+            ]
+
     fake = Spotify()
-    fake.posts, fake.gets = [], []
+    fake.posts, fake.gets, fake.playlists = [], [], {}
 
     def answer(chosen):
+        if callable(chosen):
+            return chosen()
         return chosen.pop(0) if isinstance(chosen, list) else chosen
 
     def post(url, **kwargs):
@@ -327,6 +340,8 @@ def spotify(monkeypatch):
 
     def get(url, **kwargs):
         fake.gets.append((url, kwargs))
+        if url.startswith(sync.PLAYLIST_URL):
+            return answer(fake.playlists.get(url.removeprefix(sync.PLAYLIST_URL), NOT_FOUND))
         return answer(fake.plays)
 
     monkeypatch.setattr(sync.requests, "post", post)
@@ -339,6 +354,34 @@ def a_real_shaped_body() -> bytes:
     _, response = fake_api.build_responses(seed=1, days=7)[100]
     assert len(response["items"]) == 50
     return json.dumps(response).encode()
+
+
+# Three playlist IDs shaped like Spotify's: 22 letters and digits.
+MIX, GYM, ROAD = "Mix0000000000000000001", "Gym0000000000000000002", "Road000000000000000003"
+NOT_FOUND = FakeResponse(404, {"error": {"status": 404, "message": "Resource not found"}})
+
+
+def from_playlist(playlist_id: str) -> dict:
+    return {"type": "playlist", "uri": f"spotify:playlist:{playlist_id}"}
+
+
+def plays_from(*contexts) -> bytes:
+    """A plays response with one play per context given, newest first."""
+    items = [
+        {
+            "played_at": f"2026-11-29T23:{59 - number:02d}:00.000Z",
+            "track": {"id": f"track{number}", "name": f"Fake Track {number}"},
+            "context": context,
+        }
+        for number, context in enumerate(contexts)
+    ]
+    return json.dumps({"items": items}).encode()
+
+
+def playlist_details(playlist_id: str, name: str = "Fake Playlist") -> bytes:
+    """A playlist answer as the bytes Spotify would send, with spacing a re-encode would lose."""
+    details = {"id": playlist_id, "name": name, "public": True, "owner": {"id": "fake-owner"}}
+    return json.dumps(details, indent=1).encode() + b"\n"
 
 
 @pytest.mark.usefixtures("send_once")
@@ -806,6 +849,331 @@ class TestMain:
         sync.main()
 
         assert len(saved_files(env / "data" / "fakeish")) == 1
+
+
+# Part 3: the details of the playlists the plays were started from.
+
+OK_LINE = "Sync ok: saved 1 response to data/raw/spotify_api/recently_played/"
+PLAYLIST_WARNING = "Playlists: not all details were saved. {} The next run tries again.\n"
+
+
+def playlist_files(root: Path) -> dict[str, bytes]:
+    """Each saved playlist file, as its path under the raw zone and its bytes."""
+    folder = root / "data" / "raw" / "spotify_api" / "playlists"
+    return {str(path.relative_to(folder)): path.read_bytes() for path in saved_files(folder)}
+
+
+class TestPlaylistIds:
+    def test_each_playlist_is_listed_once_in_the_order_first_seen(self):
+        body = plays_from(from_playlist(GYM), from_playlist(MIX), from_playlist(GYM))
+
+        assert sync.playlist_ids(body) == [GYM, MIX]
+
+    def test_plays_from_anywhere_else_are_left_out(self):
+        body = plays_from(
+            {"type": "album", "uri": "spotify:album:Album00000000000000001"},
+            {"type": "artist", "uri": "spotify:artist:Artist0000000000000001"},
+            None,
+            from_playlist(MIX),
+        )
+
+        assert sync.playlist_ids(body) == [MIX]
+
+    def test_the_older_uri_with_a_user_in_it_is_read_too(self):
+        body = plays_from({"type": "playlist", "uri": f"spotify:user:someone:playlist:{ROAD}"})
+
+        assert sync.playlist_ids(body) == [ROAD]
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "spotify:playlist:../../../etc/passwd",
+            "spotify:playlist:" + "A" * 21,
+            "spotify:playlist:" + "A" * 23,
+            "spotify:playlist:" + "A" * 21 + "/",
+            "spotify:playlist:" + "A" * 21 + "²",
+            "spotify:playlist:" + "A" * 22 + "?fields=tracks",
+            "spotify:playlist:" + "A" * 22 + "\n",
+            "spotify:playlist:",
+            "https://evil.example/" + "A" * 22,
+            "A" * 22,
+            None,
+            22,
+        ],
+    )
+    def test_an_id_that_is_not_shaped_like_spotifys_is_never_let_through(self, uri):
+        body = plays_from({"type": "playlist", "uri": uri}, from_playlist(MIX))
+
+        assert sync.playlist_ids(body) == [MIX]
+
+    def test_plays_with_an_odd_shape_are_skipped_not_a_crash(self):
+        items = [
+            "not a play",
+            {"played_at": "2026-11-29T23:00:00.000Z"},
+            {"context": "not a context"},
+            {"context": {"type": "playlist"}},
+            {"context": from_playlist(MIX)},
+        ]
+
+        assert sync.playlist_ids(json.dumps({"items": items}).encode()) == [MIX]
+
+
+@pytest.mark.usefixtures("send_once")
+class TestFetchPlaylist:
+    def test_it_asks_for_the_details_and_never_the_track_list(self, spotify):
+        spotify.playlists[MIX] = FakeResponse(200, playlist_details(MIX))
+
+        sync.fetch_playlist("the-access-token", MIX)
+
+        (url, request), = spotify.gets
+        assert url == f"https://api.spotify.com/v1/playlists/{MIX}"
+        assert request["headers"] == {"Authorization": "Bearer the-access-token"}
+        assert request["timeout"] == 20
+        # Spelled out: without this filter one answer was 218 KB, with it 700 bytes.
+        assert request["params"] == {
+            "fields": "id,name,description,owner,images,public,collaborative,"
+            "snapshot_id,uri,external_urls"
+        }
+
+    def test_it_returns_the_body_byte_for_byte(self, spotify):
+        body = playlist_details(MIX)
+        spotify.playlists[MIX] = FakeResponse(200, body)
+
+        assert sync.fetch_playlist("the-access-token", MIX) == body
+
+    @pytest.mark.parametrize("status", [403, 404])
+    def test_a_playlist_that_cannot_be_read_is_none_not_an_error(self, spotify, status):
+        spotify.playlists[MIX] = FakeResponse(status, {"error": {"status": status}})
+
+        assert sync.fetch_playlist("the-access-token", MIX) is None
+
+    @pytest.mark.parametrize("status", [201, 204, 400, 401, 500])
+    def test_any_other_answer_is_an_error_that_names_only_the_status(self, spotify, status):
+        spotify.playlists[MIX] = FakeResponse(status, {"error": {"message": "Secret Mixtape"}})
+
+        with pytest.raises(SyncError) as stopped:
+            sync.fetch_playlist("the-access-token", MIX)
+
+        assert str(stopped.value) == f"Playlist request failed: HTTP {status}."
+
+    @pytest.mark.parametrize("body", [b"<html>", b"[]", b'"a name"', b"null"])
+    def test_a_200_that_is_not_a_json_object_is_not_saved(self, spotify, body):
+        spotify.playlists[MIX] = FakeResponse(200, body)
+
+        with pytest.raises(SyncError) as stopped:
+            sync.fetch_playlist("the-access-token", MIX)
+
+        assert str(stopped.value) == "A playlist answer is not a JSON object. Not saving it."
+
+    def test_an_answer_of_exactly_the_size_limit_is_kept_and_one_byte_more_is_not(self, spotify):
+        # If Spotify ever ignored the filter, the track list would come back: 218 KB a time.
+        assert sync.MAX_PLAYLIST_BYTES == 64 * 1024
+        padding = sync.MAX_PLAYLIST_BYTES - len(b'{"name": ""}')
+        at_the_limit = b'{"name": "' + b"x" * padding + b'"}'
+        spotify.playlists[MIX] = FakeResponse(200, at_the_limit)
+        spotify.playlists[GYM] = FakeResponse(200, at_the_limit + b" ")
+
+        assert sync.fetch_playlist("the-access-token", MIX) == at_the_limit
+        with pytest.raises(SyncError) as stopped:
+            sync.fetch_playlist("the-access-token", GYM)
+        assert str(stopped.value) == "A playlist answer is over 64 KB. Not saving it."
+
+
+@pytest.mark.usefixtures("send_once")
+class TestMainSavesPlaylists:
+    def test_each_playlist_in_the_response_is_asked_for_once_and_saved_unchanged(
+        self, env, spotify, clock, capsys
+    ):
+        spotify.plays = FakeResponse(
+            200, plays_from(from_playlist(GYM), from_playlist(MIX), None, from_playlist(GYM))
+        )
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM, "Secret Gym Mix"))
+        spotify.playlists[MIX] = FakeResponse(200, playlist_details(MIX, "Secret Mixtape"))
+
+        sync.main()
+
+        assert spotify.playlists_asked_for() == [GYM, MIX]
+        assert playlist_files(env) == {
+            f"dt=2026-11-29/20261129T233005Z_{GYM}.json": playlist_details(GYM, "Secret Gym Mix"),
+            f"dt=2026-11-29/20261129T233005Z_{MIX}.json": playlist_details(MIX, "Secret Mixtape"),
+        }
+        assert len(saved_files(env)) == 3  # the plays file and the two playlists, no leftovers
+        # The output is the same one line as before: no playlist name, ID or count.
+        printed = capsys.readouterr()
+        assert printed.out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
+        assert printed.err == ""
+
+    def test_the_plays_are_on_disk_before_the_first_playlist_is_asked_for(self, env, spotify):
+        body = plays_from(from_playlist(MIX))
+        spotify.plays = FakeResponse(200, body)
+        on_disk = []
+
+        def answer_and_look():
+            on_disk.append([path.read_bytes() for path in saved_files(env)])
+            return FakeResponse(200, playlist_details(MIX))
+
+        spotify.playlists[MIX] = answer_and_look
+
+        sync.main()
+
+        assert on_disk == [[body]]
+
+    def test_a_playlist_that_cannot_be_read_is_skipped_without_a_word(
+        self, env, spotify, clock, capsys
+    ):
+        spotify.plays = FakeResponse(
+            200, plays_from(from_playlist(GYM), from_playlist(MIX), from_playlist(ROAD))
+        )
+        # GYM isn't listed, so it answers 404, as a playlist made by Spotify does.
+        spotify.playlists[MIX] = FakeResponse(403, {"error": {"status": 403}})
+        spotify.playlists[ROAD] = FakeResponse(200, playlist_details(ROAD))
+
+        sync.main()
+
+        assert spotify.playlists_asked_for() == [GYM, MIX, ROAD]
+        assert list(playlist_files(env)) == [f"dt=2026-11-29/20261129T233005Z_{ROAD}.json"]
+        printed = capsys.readouterr()
+        assert printed.out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
+        assert printed.err == ""
+
+    def test_a_failed_lookup_stops_the_rest_and_warns_but_the_run_still_succeeds(
+        self, env, spotify, clock, capsys
+    ):
+        body = plays_from(from_playlist(GYM), from_playlist(MIX), from_playlist(ROAD))
+        spotify.plays = FakeResponse(200, body)
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM, "Secret Gym Mix"))
+        spotify.playlists[MIX] = FakeResponse(500, {"error": {"message": "Secret Mixtape"}})
+        spotify.playlists[ROAD] = FakeResponse(200, playlist_details(ROAD))
+
+        sync.main()  # no SystemExit: the plays were saved, so the run did its job
+
+        assert spotify.playlists_asked_for() == [GYM, MIX]
+        assert list(playlist_files(env)) == [f"dt=2026-11-29/20261129T233005Z_{GYM}.json"]
+        plays_folder = env / "data/raw/spotify_api/recently_played"
+        assert (plays_folder / "dt=2026-11-29/20261129T233005Z.json").read_bytes() == body
+        printed = capsys.readouterr()
+        assert printed.out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
+        assert printed.err == PLAYLIST_WARNING.format("Playlist request failed: HTTP 500.")
+
+    def test_an_error_nobody_planned_for_in_a_lookup_cannot_fail_the_run(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        def broken(access_token, playlist_id):
+            raise RuntimeError(f"something with {access_token} and {playlist_id} in it")
+
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        monkeypatch.setattr(sync, "fetch_playlist", broken)
+
+        sync.main()
+
+        assert len(saved_files(env)) == 1
+        printed = capsys.readouterr()
+        assert printed.out.startswith(OK_LINE)
+        assert printed.err == PLAYLIST_WARNING.format("Unexpected RuntimeError.")
+
+    def test_a_playlist_file_that_cannot_be_written_warns_and_the_plays_stay_saved(
+        self, env, spotify, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        spotify.playlists[MIX] = FakeResponse(200, playlist_details(MIX, "Secret Mixtape"))
+        blocked = env / "data" / "raw" / "spotify_api" / "playlists"
+        blocked.parent.mkdir(parents=True)
+        blocked.write_text("a file where the playlists folder should be")
+
+        sync.main()
+
+        printed = capsys.readouterr()
+        assert printed.out.startswith(OK_LINE)
+        assert printed.err.startswith(
+            "Playlists: not all details were saved. Could not save the response ("
+        )
+        assert printed.err.count("\n") == 1
+        assert str(env) not in printed.err
+
+    def test_nothing_about_a_playlist_is_printed_when_a_lookup_fails(self, env, spotify, capsys):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(GYM), from_playlist(MIX)))
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM, "Secret Gym Mix"))
+        spotify.playlists[MIX] = FakeResponse(500, {"error": {"message": "Secret Mixtape"}})
+
+        sync.main()
+
+        printed = capsys.readouterr()
+        everything = printed.out + printed.err
+        for private in (GYM, MIX, "Secret", SECRETS["access_token"]):
+            assert private not in everything
+        # No count either: the only digits are the file's name and the status code.
+        assert printed.err == PLAYLIST_WARNING.format("Playlist request failed: HTTP 500.")
+
+    @pytest.mark.parametrize(
+        "contexts",
+        [
+            (),
+            (None,),
+            ({"type": "album", "uri": "spotify:album:Album00000000000000001"}, None),
+        ],
+    )
+    def test_a_response_with_no_playlist_plays_makes_no_playlist_request(
+        self, env, spotify, capsys, contexts
+    ):
+        spotify.plays = FakeResponse(200, plays_from(*contexts))
+
+        sync.main()
+
+        assert len(spotify.gets) == 1  # the plays request and nothing else
+        assert len(saved_files(env)) == 1
+        assert capsys.readouterr().err == ""
+
+    def test_a_failed_plays_fetch_never_asks_about_playlists(self, env, spotify):
+        spotify.plays = FakeResponse(500, {})
+
+        with pytest.raises(SystemExit):
+            sync.main()
+
+        assert spotify.playlists_asked_for() == []
+
+
+class TestPlaylistsThroughTheRealRetryLoop:
+    def test_a_lookup_that_needs_a_retry_is_still_saved(self, env, spotify, slept):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        spotify.playlists[MIX] = [FakeResponse(503, {}), FakeResponse(200, playlist_details(MIX))]
+
+        sync.main()
+
+        assert slept == [2]
+        assert list(playlist_files(env).values()) == [playlist_details(MIX)]
+
+    def test_a_lookup_that_keeps_failing_is_given_up_on_and_the_rest_are_left(
+        self, env, spotify, slept, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX), from_playlist(GYM)))
+        spotify.playlists[MIX] = FakeResponse(429, {})
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM))
+
+        sync.main()
+
+        assert slept == [2, 4, 8]
+        assert spotify.playlists_asked_for() == [MIX] * 4
+        assert playlist_files(env) == {}
+        assert len(saved_files(env)) == 1
+        assert capsys.readouterr().err == PLAYLIST_WARNING.format(
+            "Gave up after 4 attempts. Last result: HTTP 429."
+        )
+
+    def test_a_429_asking_for_a_long_wait_stops_the_lookups_at_once(
+        self, env, spotify, slept, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX), from_playlist(GYM)))
+        spotify.playlists[MIX] = FakeResponse(429, {}, headers={"Retry-After": "3600"})
+
+        sync.main()
+
+        assert slept == []
+        assert spotify.playlists_asked_for() == [MIX]
+        assert "Leaving it for the next run." in capsys.readouterr().err
+
+
+def test_playlist_files_get_their_place_from_the_shared_layout():
+    assert sync.playlist_path is raw_zone.playlist_path
 
 
 def test_short_keeps_plain_characters_and_caps_the_length():
