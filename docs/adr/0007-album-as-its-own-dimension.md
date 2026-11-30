@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-29
+- **Changed by:** [ADR 0009](0009-artists-only-through-bridges.md). `dim_track.primary_artist_id` is gone, so the outrigger in the last consequence no longer exists. The album decision is unchanged.
 
 ## Context
 
