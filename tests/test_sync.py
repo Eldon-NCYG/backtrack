@@ -30,6 +30,21 @@ SECRETS = {
     "access_token": "fake-access-token",
 }
 
+WHERE = "Where it happened (most recent call last):"
+
+
+@pytest.fixture(autouse=True)
+def on_ci(monkeypatch):
+    """Every test runs as if on GitHub Actions, as it does in CI, unless it asks for `laptop`."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+
+@pytest.fixture
+def laptop(monkeypatch):
+    """No CI variables set: the sync is running on my laptop."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+
 
 class FakeResponse:
     """Just enough of requests.Response for the sync: a status, headers and a body."""
@@ -719,6 +734,63 @@ class TestMain:
         assert printed.out == ""
         assert printed.err == "Sync failed: unexpected RuntimeError.\n"
 
+    def test_a_bug_on_my_laptop_also_shows_where_it_happened(
+        self, env, spotify, capsys, monkeypatch, laptop
+    ):
+        def broken(*args):
+            raise RuntimeError(f"something with {SECRETS['access_token']} in it")
+
+        monkeypatch.setattr(sync, "land", broken)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        lines = printed.err.splitlines()
+        assert lines[0] == WHERE
+        assert printed.err.count(WHERE) == 1
+        # Every frame from main() down to the bug, in that order, each with its line of code.
+        found = [printed.err.index(f", in {function}\n") for function in ("main", "run", "broken")]
+        assert found == sorted(found)
+        assert 'raise RuntimeError(f"something with' in printed.err
+        assert lines[-1] == "Sync failed: unexpected RuntimeError."
+        # Never the message: it's made at run time, and here it holds the access token.
+        assert SECRETS["access_token"] not in printed.err
+        assert "something with fake" not in printed.err
+
+    @pytest.mark.parametrize("variable", ["CI", "GITHUB_ACTIONS"])
+    def test_on_any_ci_a_bug_is_still_one_short_line(
+        self, env, spotify, capsys, monkeypatch, laptop, variable
+    ):
+        # Any value counts, even an empty one: a CI log may be public.
+        monkeypatch.setenv(variable, "")
+
+        def broken(*args):
+            raise ZeroDivisionError("division by zero")
+
+        monkeypatch.setattr(sync, "land", broken)
+
+        with pytest.raises(SystemExit):
+            sync.main()
+
+        assert capsys.readouterr().err == "Sync failed: unexpected ZeroDivisionError.\n"
+
+    def test_a_planned_failure_on_my_laptop_is_still_one_line(
+        self, env, capsys, monkeypatch, laptop
+    ):
+        monkeypatch.delenv("SPOTIFY_REFRESH_TOKEN")
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert capsys.readouterr().err == (
+            "Sync failed: SPOTIFY_REFRESH_TOKEN is not set. "
+            "Fill it in .env and run this with `make sync`.\n"
+        )
+
     def test_a_raw_zone_that_cannot_be_written_to_is_one_short_line(
         self, env, spotify, capsys, monkeypatch
     ):
@@ -1088,6 +1160,46 @@ class TestMainSavesPlaylists:
         printed = capsys.readouterr()
         assert printed.out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
         assert printed.err == PLAYLIST_WARNING.format("Unexpected RuntimeError.")
+
+    def test_a_bug_in_a_lookup_on_my_laptop_shows_where_and_the_plays_stay_saved(
+        self, env, spotify, clock, capsys, monkeypatch, laptop
+    ):
+        def broken(access_token, playlist_id):
+            raise RuntimeError(f"something with {access_token} and {playlist_id} in it")
+
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        monkeypatch.setattr(sync, "fetch_playlist", broken)
+
+        sync.main()  # no SystemExit: the plays were saved
+
+        assert len(saved_files(env)) == 1
+        printed = capsys.readouterr()
+        assert printed.out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
+        assert printed.err.splitlines()[0] == WHERE
+        assert printed.err.count(WHERE) == 1
+        found = [printed.err.index(f", in {name}\n") for name in ("save_playlists", "broken")]
+        assert found == sorted(found)
+        assert printed.err.endswith(PLAYLIST_WARNING.format("Unexpected RuntimeError."))
+        # Never the message: here it holds the access token and the playlist's ID.
+        assert SECRETS["access_token"] not in printed.err
+        assert MIX not in printed.err
+
+    @pytest.mark.parametrize("case", ["bad answer", "out of time"])
+    def test_a_planned_playlist_problem_on_my_laptop_is_still_only_the_warning(
+        self, env, spotify, capsys, monkeypatch, laptop, case
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        if case == "bad answer":
+            spotify.playlists[MIX] = FakeResponse(400, {})
+            reason = "Playlist request failed: HTTP 400."
+        else:
+            ticks = [0, 120.5]  # already past the two minutes at the first lookup
+            monkeypatch.setattr(sync, "monotonic", lambda: ticks.pop(0))
+            reason = "The lookups ran out of time."
+
+        sync.main()
+
+        assert capsys.readouterr().err == PLAYLIST_WARNING.format(reason)
 
     def test_a_playlist_file_that_cannot_be_written_warns_and_the_plays_stay_saved(
         self, env, spotify, clock, capsys
