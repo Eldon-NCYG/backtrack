@@ -17,6 +17,7 @@ fetched is left for the next run: the run still succeeds.
 This same script will run in a GitHub Actions workflow whose logs are public. So it
 prints nothing about plays or playlists: no names, no IDs, no counts, no play times. It
 never prints a credential either. To see what a run fetched, open the files it saved.
+On my laptop, a bug also prints where it happened, but never the error's message.
 """
 
 import contextlib
@@ -25,6 +26,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,6 +68,9 @@ monotonic = time.monotonic  # a clock that only counts up; a name of its own so 
 # place in this repo. Real plays are refused in both.
 FAKE_ZONE = Path("data/fake")
 REPO_FAKE_ZONE = Path(__file__).resolve().parents[1] / "data" / "fake"
+
+# Heads the frames printed for a bug on my laptop.
+WHERE = "Where it happened (most recent call last):"
 
 # Failures that mean Spotify didn't answer, or stopped part-way through answering.
 NO_ANSWER = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
@@ -149,6 +154,27 @@ def send_with_retries(
         if attempt < MAX_RETRIES:
             sleep(wait)
     raise SyncError(f"Gave up after {attempts} attempts. Last result: {last}.")
+
+
+def show_where_on_my_laptop(problem: BaseException) -> None:
+    """Print where an unplanned error happened, unless this run's log might be public.
+
+    GitHub Actions sets both CI and GITHUB_ACTIONS, and most other CI systems set CI.
+    When either is set, to any value, nothing is printed. Even on my laptop the error's
+    message is left out: it's the one part made at run time, so it can quote the access
+    token or a play. Nor are the frames of a chained error, or any local variables.
+
+    What's printed is only file names, line numbers, function names and lines of code,
+    read from the source files. So even if a public run ever had neither variable set,
+    it would print nothing about plays or credentials, as long as no credential or play
+    is ever written into the code. The file names include my home folder, so this output
+    is for my terminal, not for pasting anywhere public.
+    """
+    if "CI" in os.environ or "GITHUB_ACTIONS" in os.environ:
+        return
+    frames = traceback.extract_tb(problem.__traceback__).format()
+    print(WHERE, file=sys.stderr)
+    print("".join(frames), end="", file=sys.stderr)
 
 
 def short(text: str) -> str:
@@ -332,6 +358,7 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
         return str(problem)
     except Exception as problem:
         # Only the kind of error, as in main(): its text can't be vouched for.
+        show_where_on_my_laptop(problem)
         return f"Unexpected {type(problem).__name__}."
     return first_problem
 
@@ -362,7 +389,9 @@ def main() -> None:
         sys.exit(1)
     except Exception as problem:
         # A bug, or something nobody planned for. A traceback would go into a public log
-        # and its text can't be vouched for, so only the kind of error is named.
+        # and its text can't be vouched for, so only the kind of error is named. On my
+        # laptop, where it happened is printed first.
+        show_where_on_my_laptop(problem)
         print(f"Sync failed: unexpected {type(problem).__name__}.", file=sys.stderr)
         sys.exit(1)
     print(f"Sync ok: saved 1 response to {path}")
