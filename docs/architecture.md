@@ -53,7 +53,7 @@ Dashed boxes arrive in phase 2.
 3. **Raw zone.** A copy of every extract as delivered, partitioned by source and year or date. The one exception is the privacy rule: the export's `ip_addr` is dropped before anything lands. The warehouse can always be rebuilt from it. Real plays land in a private S3 bucket from phase 1, and fake data uses a local `data/raw/` folder. The bucket is the only copy of plays the API has since forgotten, so nothing in daily use can delete from it and versioning keeps anything that is overwritten. Access and cost guardrails: [ADR 0005](adr/0005-cloud-sync-in-phase-1.md).
 4. **Warehouse.** DuckDB, with three schemas: `raw` (written by loaders), `staging` and `marts` (written by dbt).
 5. **Transform.** dbt models: staging (rename, cast, filter), intermediate (sessions), marts (facts and dimensions).
-6. **Serve.** An Evidence dashboard that reads only from `marts`.
+6. **Serve.** An Evidence dashboard that reads only from `marts`. Its pages are planned in [dashboard/README.md](../dashboard/README.md).
 
 ## From the bucket to the warehouse
 

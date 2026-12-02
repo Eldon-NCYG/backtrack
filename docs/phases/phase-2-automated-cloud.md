@@ -8,9 +8,9 @@
 
 | Week | Deliverable | Acceptance criteria |
 |---|---|---|
-| 7 | Backfill | The export loader builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. `stg_plays` unions export and API; the export wins where they overlap. The 30-second stream flag is added. Time machine and eras dashboard pages. |
+| 7 | Backfill | The export loader builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. `stg_plays` unions export and API; the export wins where they overlap. The 30-second stream flag is added. The dashboard's period picker reaches back to the first play, which gives the time machine and eras ([dashboard plan](../../dashboard/README.md)). Plays are compared where the export and the API overlap, to see whether both count the same plays ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). |
 | 8 | Cloud | The export's raw files join the API plays in the S3 raw zone from phase 1, uploaded after a dry run ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)). Warehouse on MotherDuck. |
-| 9 | Enrichment | Track metadata (including ISRC and album cover) for tracks that only appear in the export, artist genres (Spotify first, MusicBrainz where Spotify has none) and artist images, hourly weather. `dim_artist` as a dbt snapshot. |
+| 9 | Enrichment | Track metadata (including ISRC and album cover) for tracks that only appear in the export, artist genres (Spotify first, MusicBrainz where Spotify has none) and artist images, hourly weather. `dim_artist` as a dbt snapshot. The Genres dashboard page. |
 | 10 | Orchestration | GitHub Actions adds a nightly build beside the hourly sync from phase 1. Then Dagster takes over both, with retries, backfills and failure alerts. |
 | 11 | Ship | Public dashboard, the data health page extended to cover the export and enrichment, yearly totals reconciled against stats.fm with differences explained. |
 
@@ -80,6 +80,7 @@ Photos, location, the front end and other users (phases 3 to 5).
   - Spotify and MusicBrainz name genres differently. Genre rows carry a `source` column either way. Are the two lists also mapped onto one?
   - How are several genres per artist stored: a `bridge_artist_genre` table or a list column?
   - Which artist's genres does a play count under: the primary artist's, or every credited artist's? It's the same trade-off as artist credit in [the data model](../data-model.md): counting every artist's genres means genre totals add up to more than total plays.
+  - The dashboard plan assumes about eight genre families, with each play counted under its primary artist so the shares add up to 100% ([dashboard plan](../../dashboard/README.md)). The ADR confirms or changes both.
 - Which `dim_artist` columns should start a new snapshot row? A changed genre should. A changed artist photo probably shouldn't, or every new photo becomes a new version of the artist. A dbt snapshot's `check_cols` setting chooses the columns. Any column left out keeps the value it had when the row was written, so the current photo would come from staging instead.
 - For the MusicBrainz fallback:
   - How does a MusicBrainz artist map to a Spotify `artist_id`? By position and name in the artist credits, or by the Spotify link in the artist's URL relationships (`inc=url-rels`)?
