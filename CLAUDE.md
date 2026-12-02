@@ -23,10 +23,10 @@ I'm building this to learn data engineering properly and to have a portfolio pro
 
 **One pull request per change.** Every change, feature or fix gets its own short-lived branch cut from `main` and its own pull request back into `main`. Don't stack several steps on one long-lived branch, and don't save work up for one big merge at the end of a phase.
 
-**I decide, you write the code.** I don't write code by hand. I learn by making the decisions and explaining the result back. A pipeline step is a loader, a dbt model, the infra or the dashboard.
+**I decide, you write the code.** I don't write code by hand. I learn by making the decisions and explaining the result back. A pipeline step is a part of the pipeline, such as a loader, a dbt model, the infra or the dashboard.
 
-- **Before building** a pipeline step, lay out its real choices as in **Flag decisions** below. Wait for my pick and my reason before writing the code. If there's no real choice, say so and carry on.
-- **Once the PR is open** for a new or changed pipeline step, quiz me with three to five short questions about it and correct what I get wrong. A small fix gets one question or none. If the step is worth a `Learning Log` entry, write it after the quiz, from my corrected answers, in my words where you can.
+- **Before building** a pipeline step, lay out its real choices as in **Flag decisions** below. Wait for my pick and my reason before writing the code. If there's no real choice, say so.
+- **Once the PR is open** for a new or changed pipeline step, quiz me with three to five short questions about it and correct what I get wrong. A small fix gets one question or none. If the step is worth a `Learning Log` entry, write it after the quiz, from my corrected answers, in my words where you can, and end the quiz with its `Noted in Notion:` line.
 
 **Flag decisions.** When there's a real choice between approaches, lay out the options with trade-offs and a recommendation. If it's a decision worth defending in an interview, suggest an ADR in `docs/adr/` and offer to draft it.
 

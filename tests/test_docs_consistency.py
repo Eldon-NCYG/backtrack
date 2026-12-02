@@ -607,6 +607,8 @@ def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
 def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
     work = _section(_read("CLAUDE.md"), "## How to work with me")
     assert "I don't write code by hand" in work
+    # Both bullets turn on this term, so it stays defined.
+    assert "A pipeline step is a part of the pipeline" in work
 
     def bullet(lead: str) -> str:
         found = [line for line in work.splitlines() if line.startswith(f"- **{lead}**")]
@@ -620,6 +622,7 @@ def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
         "lay out its real choices",
         # The choices come before any code.
         "Wait for my pick and my reason before writing the code",
+        "If there's no real choice, say so.",
     ):
         assert phrase in before, phrase
     after = bullet("Once the PR is open")
@@ -632,6 +635,8 @@ def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
         # corrected understanding, not a wrong answer.
         "If the step is worth a `Learning Log` entry",
         "after the quiz, from my corrected answers",
+        # The change summary is already given by then, so the quiz carries this line.
+        "end the quiz with its `Noted in Notion:` line",
     ):
         assert phrase in after, phrase
 
