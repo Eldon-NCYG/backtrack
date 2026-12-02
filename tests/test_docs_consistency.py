@@ -606,18 +606,37 @@ def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
 
 def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
     work = _section(_read("CLAUDE.md"), "## How to work with me")
+    assert "I don't write code by hand" in work
+
+    def bullet(lead: str) -> str:
+        found = [line for line in work.splitlines() if line.startswith(f"- **{lead}**")]
+        assert len(found) == 1, lead
+        return found[0]
+
+    # Each phrase is checked in its own bullet, so one can't drift into the other.
+    before = bullet("Before building")
     for phrase in (
-        "I don't write code by hand",
-        # Decide first: the choices come before any code.
+        "a pipeline step",
         "lay out its real choices",
+        # The choices come before any code.
         "Wait for my pick and my reason before writing the code",
-        # Then explain it back.
+    ):
+        assert phrase in before, phrase
+    after = bullet("Once the PR is open")
+    for phrase in (
+        "new or changed pipeline step",
         "three to five short questions",
         "correct what I get wrong",
         "A small fix gets one question or none",
-        "`Learning Log` entry from my answers",
+        # The entry keeps the Learning Log's own worth-keeping test, and records the
+        # corrected understanding, not a wrong answer.
+        "If the step is worth a `Learning Log` entry",
+        "after the quiz, from my corrected answers",
     ):
-        assert phrase in work, phrase
+        assert phrase in after, phrase
+
+
+def test_no_tracked_file_still_offers_to_let_me_write_the_code():
     # The old rule offered to let me write the code, and nothing may still ask for that.
     for name, text in _tracked_texts():
         for old in ("let me drive", "offer to let me write"):
