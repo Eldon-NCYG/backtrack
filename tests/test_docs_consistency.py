@@ -78,6 +78,22 @@ def _er_joins(text: str) -> list[str]:
     return sorted(line.strip() for line in _er_diagram(text).splitlines() if _ER_JOIN.match(line))
 
 
+def _tracked_texts() -> list[tuple[str, str]]:
+    """(name, lowercased text) of every file git tracks, except this test file."""
+    listed = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert len(listed) > 20
+    this_file = Path(__file__).resolve()
+    texts = []
+    for name in listed:
+        path = ROOT / name
+        if path.resolve() == this_file or not path.is_file():
+            continue
+        texts.append((name, path.read_text(encoding="utf-8", errors="ignore").lower()))
+    return texts
+
+
 def _non_adr_docs() -> list[Path]:
     """Every doc that describes the current plan. The ADRs are left out: they record old plans."""
     paths = [
@@ -588,21 +604,56 @@ def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
     assert "no change-history callouts" in shared
 
 
+def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
+    work = _section(_read("CLAUDE.md"), "## How to work with me")
+    assert "I don't write code by hand" in work
+    # Both bullets turn on this term, so it stays defined.
+    assert "A pipeline step is a part of the pipeline" in work
+
+    def bullet(lead: str) -> str:
+        found = [line for line in work.splitlines() if line.startswith(f"- **{lead}**")]
+        assert len(found) == 1, lead
+        return found[0]
+
+    # Each phrase is checked in its own bullet, so one can't drift into the other.
+    before = bullet("Before building")
+    for phrase in (
+        "a pipeline step",
+        "lay out its real choices",
+        # The choices come before any code.
+        "Wait for my pick and my reason before writing the code",
+        "If there's no real choice, say so.",
+    ):
+        assert phrase in before, phrase
+    after = bullet("Once the PR is open")
+    for phrase in (
+        "new or changed pipeline step",
+        "three to five short questions",
+        "correct what I get wrong",
+        "A small fix gets one question or none",
+        # The entry keeps the Learning Log's own worth-keeping test, and records the
+        # corrected understanding, not a wrong answer.
+        "If the step is worth a `Learning Log` entry",
+        "after the quiz, from my corrected answers",
+        # The change summary is already given by then, so the quiz carries this line.
+        "end the quiz with its `Noted in Notion:` line",
+    ):
+        assert phrase in after, phrase
+
+
+def test_no_tracked_file_still_offers_to_let_me_write_the_code():
+    # The old rule offered to let me write the code, and nothing may still ask for that.
+    for name, text in _tracked_texts():
+        for old in ("let me drive", "offer to let me write"):
+            assert old not in text, f"{name}: {old}"
+
+
 def test_no_tracked_file_carries_a_notion_address():
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
     assert "Don't put Notion URLs in this repo" in notes
 
     # Every file git tracks, not only the docs: an address in code or config is just as public.
-    listed = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
-    assert len(listed) > 20
-    this_file = Path(__file__).resolve()
-    for name in listed:
-        path = ROOT / name
-        if path.resolve() == this_file or not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+    for name, text in _tracked_texts():
         for address in ("notion.so", "notion.com", "notion.site"):
             assert address not in text, f"{name}: {address}"
 
