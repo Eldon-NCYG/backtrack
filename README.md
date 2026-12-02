@@ -120,6 +120,7 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 - [0008](docs/adr/0008-sync-fetches-playlist-details.md): the sync also saves the details of each playlist the plays were started from. A failed lookup never fails the run.
 - [0009](docs/adr/0009-artists-only-through-bridges.md): artists are reached only through the track and album bridges. The primary artist is position 0, not a `primary_artist_id` column.
 - [0010](docs/adr/0010-playlist-as-its-own-dimension.md): the playlist is its own type 1 dimension, with a row for every playlist played from, even one that can't be read.
+- [0011](docs/adr/0011-count-plays-not-minutes.md): the dashboard counts plays, not minutes. The API has no listen time, and the export's stops on the day it was requested.
 
 ## Repo layout
 
