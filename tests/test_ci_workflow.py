@@ -80,8 +80,10 @@ def test_terraform_job_checks_infra_without_signing_in_and_fails_on_a_stale_lock
     # plan and apply read the real account. CI never does.
     assert "plan" not in job
     assert "apply" not in job
+    assert re.search(r"^\s+persist-credentials: false$", job, re.MULTILINE)
+    assert re.search(r"^\s+terraform_wrapper: false$", job, re.MULTILINE)
     # An exact version, in the series infra/versions.tf allows.
-    version = re.search(r"terraform_version: (\d+)\.(\d+)\.\d+$", job, re.MULTILINE)
+    version = re.search(r"terraform_version: (\d+)\.(\d+)\.\d+\s*$", job, re.MULTILINE)
     assert version, "terraform_version must be an exact x.y.z"
     versions_tf = (ROOT / "infra" / "versions.tf").read_text(encoding="utf-8")
     required = re.search(r'required_version = "~> (\d+)\.(\d+)"', versions_tf)

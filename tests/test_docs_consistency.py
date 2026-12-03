@@ -510,9 +510,9 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "US$5",
         "dry run",
         # The alert inbox lives in a gitignored tfvars file, and the plan is read before apply.
-        "`terraform.tfvars`",
+        "`terraform.tfvars` is gitignored",
         "infra/terraform.tfvars.example",
-        "from `main`",
+        "then `terraform apply` from `main`",
     ):
         assert phrase in runbook, phrase
 
@@ -535,7 +535,7 @@ def test_the_laptop_signs_in_with_aws_login_and_no_doc_still_says_sso():
     assert "aws login" in _read(".env.example")
     for path in [*_non_adr_docs(), ROOT / ".env.example"]:
         text = path.read_text(encoding="utf-8")
-        for stale in ("aws sso login", "aws configure sso"):
+        for stale in ("aws sso", "aws configure sso", "sso_session"):
             assert stale not in text, f"{path.name}: {stale}"
 
 
