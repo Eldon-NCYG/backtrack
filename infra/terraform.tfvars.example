@@ -1,0 +1,2 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Terraform reads it automatically.
+alert_email = "you@example.com"

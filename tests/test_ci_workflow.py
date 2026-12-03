@@ -15,6 +15,13 @@ CODE = "\n".join(
 )
 
 
+def _jobs():
+    """Each job's name and its block of text, in file order."""
+    body = CODE.partition("\njobs:\n")[2]
+    parts = re.split(r"^  ([\w-]+):\s*$", body, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
 def test_runs_on_every_pull_request_and_on_pushes_to_main_only():
     triggers = CODE.partition("on:")[2].partition("permissions:")[0]
     # Exactly these two triggers: no schedule, no manual run, nothing that fires on comments.
@@ -48,11 +55,36 @@ def test_uses_no_secrets_and_never_signs_in_to_aws():
         assert forbidden not in lowered, forbidden
 
 
+def test_has_only_the_python_and_terraform_jobs():
+    assert list(_jobs()) == ["test", "terraform"]
+
+
 def test_runs_setup_lint_and_tests_and_fails_on_a_stale_lockfile():
-    runs = re.findall(r"run:\s*(.+)", CODE)
+    runs = re.findall(r"run:\s*(.+)", _jobs()["test"])
     assert runs == ["make setup", "make lint", "make test"]
     assert re.search(r'^\s+UV_LOCKED: "1"$', CODE, re.MULTILINE)
     # UV_LOCKED only guards the lockfile if setup is a plain `uv sync`.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     setup_recipe = makefile.partition("\nsetup:")[2].splitlines()[1]
     assert setup_recipe == "\tuv sync"
+
+
+def test_terraform_job_checks_infra_without_signing_in_and_fails_on_a_stale_lockfile():
+    job = _jobs()["terraform"]
+    runs = re.findall(r"run:\s*(.+)", job)
+    assert runs == [
+        "terraform -chdir=infra fmt -check -recursive",
+        "terraform -chdir=infra init -backend=false -input=false -lockfile=readonly",
+        "terraform -chdir=infra validate",
+    ]
+    # plan and apply read the real account. CI never does.
+    assert "plan" not in job
+    assert "apply" not in job
+    # An exact version, in the series infra/versions.tf allows.
+    version = re.search(r"terraform_version: (\d+)\.(\d+)\.\d+$", job, re.MULTILINE)
+    assert version, "terraform_version must be an exact x.y.z"
+    versions_tf = (ROOT / "infra" / "versions.tf").read_text(encoding="utf-8")
+    required = re.search(r'required_version = "~> (\d+)\.(\d+)"', versions_tf)
+    assert required
+    assert version.group(1) == required.group(1)
+    assert int(version.group(2)) >= int(required.group(2))
