@@ -19,6 +19,11 @@ def _read(name):
     return (INFRA / name).read_text(encoding="utf-8")
 
 
+def _code(text):
+    """The text without whole-line comments, so a commented-out setting can't pass."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def _blocks(text, name):
     """The bodies of every `name { ... }` block, for blocks with no nested braces."""
     return re.findall(r"^\s*" + name + r" \{\n(.*?)^\s*\}", text, re.MULTILINE | re.DOTALL)
@@ -26,13 +31,14 @@ def _blocks(text, name):
 
 def _files_git_would_commit():
     listed = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "infra"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "infra"],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=True,
-    ).stdout.split()
-    return [ROOT / path for path in listed]
+    ).stdout.split("\0")
+    # A tracked file deleted in the working tree is still listed; there is nothing to read.
+    return [ROOT / path for path in listed if path and (ROOT / path).exists()]
 
 
 def test_module_pins_terraform_and_the_aws_provider_and_commits_the_lock_file():
@@ -45,59 +51,75 @@ def test_module_pins_terraform_and_the_aws_provider_and_commits_the_lock_file():
 
     lock = _read(".terraform.lock.hcl")
     assert 'provider "registry.terraform.io/hashicorp/aws"' in lock
+    # One h1 hash per platform: the Mac, and CI's Linux runner.
+    assert lock.count('"h1:') >= 2
     assert INFRA / ".terraform.lock.hcl" in _files_git_would_commit()
 
 
 def test_provider_uses_one_region_the_admin_profile_and_tags_everything():
-    providers = _read("providers.tf")
-    assert 'region = "ap-southeast-2"' in providers
+    providers = _code(_read("providers.tf"))
+    assert re.search(r'^\s*region\s*=\s*"ap-southeast-2"', providers, re.MULTILINE)
     # A fixed profile, so a stray AWS_PROFILE can't aim Terraform at another account.
-    assert 'profile = "backtrack-admin"' in providers
-    assert re.search(r'project\s+= "backtrack"', providers)
+    assert re.search(r'^\s*profile\s*=\s*"backtrack-admin"', providers, re.MULTILINE)
+    tags = providers.partition("default_tags {")[2]
+    assert re.search(r'project\s*=\s*"backtrack"', tags)
+    assert re.search(r'managed_by\s*=\s*"terraform"', tags)
 
 
 def test_budget_is_five_dollars_a_month_and_emails_at_50_100_and_forecast_100():
-    cost = _read("cost.tf")
+    cost = _code(_read("cost.tf"))
     budget = cost.partition('resource "aws_budgets_budget"')[2].partition("\nresource ")[0]
-    assert re.search(r'budget_type\s+= "COST"', budget)
-    assert re.search(r'limit_amount\s+= "5"', budget)
-    assert re.search(r'limit_unit\s+= "USD"', budget)
-    assert re.search(r'time_unit\s+= "MONTHLY"', budget)
+    assert re.search(r'budget_type\s*=\s*"COST"', budget)
+    assert re.search(r'limit_amount\s*=\s*"5"', budget)
+    assert re.search(r'limit_unit\s*=\s*"USD"', budget)
+    assert re.search(r'time_unit\s*=\s*"MONTHLY"', budget)
+    # Every cost counts: no filter narrows what the budget sees.
+    assert "cost_filter" not in budget
+    assert "cost_types" not in budget
 
-    alerts = set()
+    alerts = []
     for block in _blocks(budget, "notification"):
-        kind = re.search(r'notification_type\s+= "(\w+)"', block).group(1)
-        threshold = int(re.search(r"threshold\s+= (\d+)", block).group(1))
-        assert re.search(r'threshold_type\s+= "PERCENTAGE"', block)
-        assert "subscriber_email_addresses = [var.alert_email]" in block
-        alerts.add((kind, threshold))
-    assert alerts == {("ACTUAL", 50), ("ACTUAL", 100), ("FORECASTED", 100)}
+        kind = re.search(r'notification_type\s*=\s*"(\w+)"', block).group(1)
+        threshold = int(re.search(r"threshold\s*=\s*(\d+)", block).group(1))
+        assert re.search(r'comparison_operator\s*=\s*"GREATER_THAN"', block)
+        assert re.search(r'threshold_type\s*=\s*"PERCENTAGE"', block)
+        assert re.search(r"subscriber_email_addresses\s*=\s*\[var\.alert_email\]", block)
+        alerts.append((kind, threshold))
+    assert sorted(alerts) == [("ACTUAL", 50), ("ACTUAL", 100), ("FORECASTED", 100)]
 
 
 def test_anomaly_detection_watches_every_service_and_emails_daily_from_one_dollar():
-    cost = _read("cost.tf")
+    cost = _code(_read("cost.tf"))
     monitor = cost.partition('resource "aws_ce_anomaly_monitor"')[2].partition("\nresource ")[0]
-    assert re.search(r'monitor_type\s+= "DIMENSIONAL"', monitor)
-    assert re.search(r'monitor_dimension\s+= "SERVICE"', monitor)
+    assert re.search(r'monitor_type\s*=\s*"DIMENSIONAL"', monitor)
+    assert re.search(r'monitor_dimension\s*=\s*"SERVICE"', monitor)
 
     subscription = cost.partition('resource "aws_ce_anomaly_subscription"')[2]
-    assert re.search(r'frequency\s+= "DAILY"', subscription)
-    assert "aws_ce_anomaly_monitor.services.arn" in subscription
-    assert re.search(r'type\s+= "EMAIL"', subscription)
-    assert re.search(r"address = var\.alert_email", subscription)
-    assert '"ANOMALY_TOTAL_IMPACT_ABSOLUTE"' in subscription
-    assert 'values        = ["1"]' in subscription
+    assert re.search(r'frequency\s*=\s*"DAILY"', subscription)
+    assert re.search(
+        r"monitor_arn_list\s*=\s*\[aws_ce_anomaly_monitor\.services\.arn\]", subscription
+    )
+    assert re.search(r'type\s*=\s*"EMAIL"', subscription)
+    assert re.search(r"address\s*=\s*var\.alert_email", subscription)
+    assert re.search(r'key\s*=\s*"ANOMALY_TOTAL_IMPACT_ABSOLUTE"', subscription)
+    assert re.search(r'match_options\s*=\s*\["GREATER_THAN_OR_EQUAL"\]', subscription)
+    assert re.search(r'values\s*=\s*\["1"\]', subscription)
 
 
 def test_alert_email_has_no_default_and_only_a_placeholder_is_committed():
-    variable = _read("variables.tf").partition('variable "alert_email"')[2]
+    variable = _code(_read("variables.tf")).partition('variable "alert_email"')[2]
     assert not re.search(r"^\s*default\s*=", variable, re.MULTILINE)
+    # A typo, or the example left unedited, fails the plan instead of sending alerts nowhere.
+    assert "validation {" in variable
+    assert 'endswith(var.alert_email, "@example.com")' in variable
     assert _read("terraform.tfvars.example").strip().endswith('alert_email = "you@example.com"')
 
 
-# A 12-digit run not inside a longer word or base64 hash (the lock file has those).
-ACCOUNT_ID = re.compile(r"(?<![A-Za-z0-9+/=])\d{12}(?![A-Za-z0-9+/=])")
+# Exactly 12 digits in a row, whatever surrounds them.
+ACCOUNT_ID = re.compile(r"(?<!\d)\d{12}(?!\d)")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Terraform writes this file: provider versions and checksums, which can hold digit runs.
+GENERATED = {".terraform.lock.hcl"}
 
 
 def test_no_file_in_infra_that_git_would_commit_names_the_account_or_an_inbox():
@@ -105,15 +127,21 @@ def test_no_file_in_infra_that_git_would_commit_names_the_account_or_an_inbox():
     assert files, "infra/ should have files to check"
     for path in files:
         text = path.read_text(encoding="utf-8")
-        assert not ACCOUNT_ID.search(text), f"{path.name}: looks like an account ID"
+        if path.name not in GENERATED:
+            assert not ACCOUNT_ID.search(text), f"{path.name}: looks like an account ID"
         assert "arn:aws" not in text, f"{path.name}: contains an ARN"
         emails = set(EMAIL.findall(text)) - {"you@example.com"}
         assert not emails, f"{path.name}: contains an email address"
 
 
 def test_the_account_check_catches_what_it_is_for():
-    assert ACCOUNT_ID.search('allowed_account_ids = ["123456789012"]')
-    assert not ACCOUNT_ID.search('"h1:ab/123456789012Q+xyz="')
+    for leak in (
+        'allowed_account_ids = ["123456789012"]',
+        "account_id=123456789012",
+        "https://console.aws.amazon.com/billing/home#/account/123456789012",
+    ):
+        assert ACCOUNT_ID.search(leak), leak
+    assert not ACCOUNT_ID.search("version = 6.74.0, build 1234567890123")
     assert EMAIL.findall('alert_email = "someone@example.org"') == ["someone@example.org"]
 
 
@@ -129,7 +157,10 @@ def _ignored(path):
         "infra/.terraform/providers/anything",
         "infra/.terraform.tfstate.lock.info",
         "infra/terraform.tfvars",
+        "infra/terraform.tfvars.json",
         "infra/plan.tfplan",
+        "infra/tfplan",
+        "infra/main.plan",
     ],
 )
 def test_state_plans_provider_downloads_and_real_tfvars_are_gitignored(path):

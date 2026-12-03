@@ -4,7 +4,7 @@ variable "alert_email" {
   # No default, so Terraform asks for it rather than send alerts nowhere.
 
   validation {
-    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
-    error_message = "alert_email must be an email address."
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email)) && !endswith(var.alert_email, "@example.com")
+    error_message = "alert_email must be a real inbox you read, not the example address."
   }
 }
