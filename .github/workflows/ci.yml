@@ -34,3 +34,27 @@ jobs:
         run: make lint
       - name: Unit tests
         run: make test
+
+  # Checks infra/ without signing in anywhere: fmt and validate read only the files.
+  # plan and apply need AWS, so they run on the laptop with the admin profile.
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          # The version on the laptop, so both check the same way.
+          terraform_version: 1.17.2
+          # The wrapper only captures output for later steps; plain terraform is enough.
+          terraform_wrapper: false
+      - name: Format
+        run: terraform -chdir=infra fmt -check -recursive
+      # -lockfile=readonly fails if the committed lock file doesn't match the pins,
+      # like UV_LOCKED for uv.lock. -backend=false: there is no state to read here.
+      - name: Init
+        run: terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+      - name: Validate
+        run: terraform -chdir=infra validate
