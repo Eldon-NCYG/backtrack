@@ -106,6 +106,115 @@ def test_anomaly_detection_watches_every_service_and_emails_daily_from_one_dolla
     assert re.search(r'values\s*=\s*\["1"\]', subscription)
 
 
+def _resource(text, kind):
+    """The text of the one `resource "<kind>"` block, up to the next top-level block."""
+    assert text.count(f'resource "{kind}"') == 1, kind
+    body = text.partition(f'resource "{kind}"')[2]
+    return re.split(r"^(?:resource|data|output) ", body, maxsplit=1, flags=re.MULTILINE)[0]
+
+
+def _all_terraform():
+    return "\n".join(_code(path.read_text(encoding="utf-8")) for path in sorted(INFRA.glob("*.tf")))
+
+
+def test_bucket_lives_in_the_account_regional_namespace_and_its_name_is_looked_up():
+    bucket = _resource(_code(_read("bucket.tf")), "aws_s3_bucket")
+    # Only this account can ever own a name in its own namespace.
+    assert re.search(r'bucket_namespace\s*=\s*"account-regional"', bucket)
+    # The name is built when Terraform runs, so the account ID is never written here.
+    assert re.search(
+        r'bucket\s*=\s*"backtrack-raw-\$\{data\.aws_caller_identity\.current\.account_id\}'
+        r'-\$\{data\.aws_region\.current\.region\}-an"',
+        bucket,
+    )
+
+
+def test_bucket_cannot_be_destroyed_or_emptied_by_terraform():
+    bucket = _resource(_code(_read("bucket.tf")), "aws_s3_bucket")
+    assert re.search(r"prevent_destroy\s*=\s*true", bucket)
+    # force_destroy would let Terraform delete every play to remove the bucket.
+    assert "force_destroy" not in _all_terraform()
+
+
+def test_bucket_blocks_all_public_access():
+    block = _resource(_code(_read("bucket.tf")), "aws_s3_bucket_public_access_block")
+    assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", block)
+    for setting in (
+        "block_public_acls",
+        "block_public_policy",
+        "ignore_public_acls",
+        "restrict_public_buckets",
+    ):
+        assert re.search(setting + r"\s*=\s*true", block), setting
+
+
+def test_bucket_keeps_every_version_and_nothing_expires():
+    versioning = _resource(_code(_read("bucket.tf")), "aws_s3_bucket_versioning")
+    assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", versioning)
+    assert re.search(r'status\s*=\s*"Enabled"', versioning)
+    # Nothing deletes from the raw zone (ADR 0005): no rule removes objects or old versions.
+    assert "expiration" not in _all_terraform()
+
+
+def test_bucket_encrypts_with_sse_s3_and_blocks_sse_c():
+    name = "aws_s3_bucket_server_side_encryption_configuration"
+    encryption = _resource(_code(_read("bucket.tf")), name)
+    assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", encryption)
+    assert re.search(r'sse_algorithm\s*=\s*"AES256"', encryption)
+    assert "kms_master_key_id" not in encryption
+    assert re.search(r"bucket_key_enabled\s*=\s*true", encryption)
+    assert re.search(r'blocked_encryption_types\s*=\s*\["SSE-C"\]', encryption)
+
+
+def test_bucket_policy_refuses_every_request_that_is_not_over_tls():
+    code = _code(_read("bucket.tf"))
+    document = code.partition('data "aws_iam_policy_document" "raw_tls_only"')[2]
+    document = re.split(r"^(?:resource|data|output) ", document, maxsplit=1, flags=re.MULTILINE)[0]
+    assert document.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Deny"', document)
+    assert re.search(r'actions\s*=\s*\["s3:\*"\]', document)
+    # The bucket and everything in it.
+    assert re.search(
+        r'resources\s*=\s*\[aws_s3_bucket\.raw\.arn, "\$\{aws_s3_bucket\.raw\.arn\}/\*"\]',
+        document,
+    )
+    # Everyone, with no exception carved out.
+    assert re.search(r'type\s*=\s*"\*"', document)
+    assert re.search(r'identifiers\s*=\s*\["\*"\]', document)
+    assert "not_principals" not in document
+    assert re.search(r'test\s*=\s*"Bool"', document)
+    assert re.search(r'variable\s*=\s*"aws:SecureTransport"', document)
+    assert re.search(r'values\s*=\s*\["false"\]', document)
+
+    policy = _resource(code, "aws_s3_bucket_policy")
+    assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", policy)
+    assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.raw_tls_only\.json", policy)
+
+
+def test_only_lifecycle_rule_aborts_unfinished_uploads_after_a_day():
+    lifecycle = _resource(_code(_read("bucket.tf")), "aws_s3_bucket_lifecycle_configuration")
+    assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", lifecycle)
+    assert lifecycle.count("rule {") == 1
+    assert re.search(r'status\s*=\s*"Enabled"', lifecycle)
+    assert re.search(r"days_after_initiation\s*=\s*1\b", lifecycle)
+    # Objects stay in S3 Standard: the cheaper classes charge minimums on small files.
+    assert "transition" not in lifecycle
+
+
+def test_no_access_logging_is_set_up_yet():
+    # Decided on 2026-12-04: one writer and one reader don't justify it. A known limit.
+    everything = _all_terraform()
+    assert "aws_s3_bucket_logging" not in everything
+    assert "aws_cloudtrail" not in everything
+
+
+def test_bucket_name_is_a_sensitive_output():
+    output = _code(_read("outputs.tf")).partition('output "raw_bucket_name"')[2]
+    assert re.search(r"value\s*=\s*aws_s3_bucket\.raw\.bucket", output)
+    # The name holds the account ID, so `terraform apply` must not print it.
+    assert re.search(r"sensitive\s*=\s*true", output)
+
+
 def test_alert_email_has_no_default_and_only_a_placeholder_is_committed():
     variable = _code(_read("variables.tf")).partition('variable "alert_email"')[2]
     assert not re.search(r"^\s*default\s*=", variable, re.MULTILINE)
