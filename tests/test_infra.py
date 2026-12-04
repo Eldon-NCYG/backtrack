@@ -20,8 +20,15 @@ def _read(name):
 
 
 def _code(text):
-    """The text without whole-line comments, so a commented-out setting can't pass."""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    """The text without comments, so a commented-out setting can't pass.
+
+    Terraform has three kinds: `#` and `//` to the end of the line, and `/* ... */`.
+    Only comments that start a line are removed, which is where a setting gets disabled.
+    """
+    text = re.sub(r"^[ \t]*/\*.*?\*/", "", text, flags=re.MULTILINE | re.DOTALL)
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(("#", "//"))
+    )
 
 
 def _blocks(text, name):
@@ -109,6 +116,8 @@ def test_anomaly_detection_watches_every_service_and_emails_daily_from_one_dolla
 def _resource(text, kind):
     """The text of the one `resource "<kind>"` block, up to the next top-level block."""
     assert text.count(f'resource "{kind}"') == 1, kind
+    # And no second one hiding in another file.
+    assert _all_terraform().count(f'resource "{kind}"') == 1, kind
     body = text.partition(f'resource "{kind}"')[2]
     return re.split(r"^(?:resource|data|output) ", body, maxsplit=1, flags=re.MULTILINE)[0]
 
@@ -127,6 +136,11 @@ def test_bucket_lives_in_the_account_regional_namespace_and_its_name_is_looked_u
         r'-\$\{data\.aws_region\.current\.region\}-an"',
         bucket,
     )
+    code = _code(_read("bucket.tf"))
+    assert 'data "aws_caller_identity" "current" {}' in code
+    assert 'data "aws_region" "current" {}' in code
+    # Nothing here builds blocks in a loop, where these tests couldn't see them.
+    assert "dynamic " not in code
 
 
 def test_bucket_cannot_be_destroyed_or_emptied_by_terraform():
@@ -160,6 +174,7 @@ def test_bucket_encrypts_with_sse_s3_and_blocks_sse_c():
     name = "aws_s3_bucket_server_side_encryption_configuration"
     encryption = _resource(_code(_read("bucket.tf")), name)
     assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", encryption)
+    assert encryption.count("rule {") == 1
     assert re.search(r'sse_algorithm\s*=\s*"AES256"', encryption)
     assert "kms_master_key_id" not in encryption
     assert re.search(r"bucket_key_enabled\s*=\s*true", encryption)
@@ -181,7 +196,10 @@ def test_bucket_policy_refuses_every_request_that_is_not_over_tls():
     # Everyone, with no exception carved out.
     assert re.search(r'type\s*=\s*"\*"', document)
     assert re.search(r'identifiers\s*=\s*\["\*"\]', document)
-    assert "not_principals" not in document
+    for loophole in ("not_principals", "not_actions", "not_resources", "policy_documents"):
+        assert loophole not in document, loophole
+    # One condition only: a second would narrow who the Deny applies to.
+    assert document.count("condition {") == 1
     assert re.search(r'test\s*=\s*"Bool"', document)
     assert re.search(r'variable\s*=\s*"aws:SecureTransport"', document)
     assert re.search(r'values\s*=\s*\["false"\]', document)
@@ -189,6 +207,10 @@ def test_bucket_policy_refuses_every_request_that_is_not_over_tls():
     policy = _resource(code, "aws_s3_bucket_policy")
     assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", policy)
     assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.raw_tls_only\.json", policy)
+    # Without this order, the first apply can fail with a conflict from S3.
+    assert re.search(
+        r"depends_on\s*=\s*\[aws_s3_bucket_public_access_block\.raw\]", policy
+    )
 
 
 def test_only_lifecycle_rule_aborts_unfinished_uploads_after_a_day():
@@ -196,6 +218,9 @@ def test_only_lifecycle_rule_aborts_unfinished_uploads_after_a_day():
     assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", lifecycle)
     assert lifecycle.count("rule {") == 1
     assert re.search(r'status\s*=\s*"Enabled"', lifecycle)
+    # The whole bucket, not one prefix.
+    assert re.search(r"^\s*filter \{\}$", lifecycle, re.MULTILINE)
+    assert "abort_incomplete_multipart_upload {" in lifecycle
     assert re.search(r"days_after_initiation\s*=\s*1\b", lifecycle)
     # Objects stay in S3 Standard: the cheaper classes charge minimums on small files.
     assert "transition" not in lifecycle
