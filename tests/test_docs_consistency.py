@@ -513,8 +513,15 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "`terraform.tfvars` is gitignored",
         "infra/terraform.tfvars.example",
         "then `terraform apply` from `main`",
+        # The bucket: how it is named, what is kept, and how to read the name back.
+        "account regional namespace",
+        "SSE-C uploads blocked",
+        "Old versions are kept for good",
+        "`terraform output -raw raw_bucket_name`",
     ):
         assert phrase in runbook, phrase
+    # No access log is a choice, so the spec owns up to it.
+    assert "**No access log.**" in _read("docs/phases/phase-1-local-mvp.md")
 
     assert "GitHub Actions secrets" in _read("docs/runbooks/spotify-api-setup.md")
 

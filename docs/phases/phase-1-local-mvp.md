@@ -31,6 +31,7 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 - **Freshness.** Collection is hourly, but the warehouse and the dashboard update only when I run `make all` on my laptop. The nightly cloud build is phase 2.
 - **Public logs.** This repo is public, so its Actions logs are too. The sync prints nothing about plays or playlists: no names, IDs, counts or timestamps. `make load` prints the row count and date range on my laptop.
 - **Cost.** AWS has no spending cap. Expected spend is cents a month, held there by the limits and alerts in ADR 0005. If the budget action fires it blocks the workflow's uploads, so collection stops until I lift it.
+- **No access log.** The bucket keeps no record of who read or wrote each object. Versioning still keeps anything overwritten. See the [runbook](../runbooks/aws-setup.md).
 - **One writer.** DuckDB allows one writer at a time ([ADR 0002](../adr/0002-duckdb-as-warehouse.md)). The sync never touches the warehouse, so the only collision left is two local commands at once, such as `make load` during a `make build`. It fails cleanly: run it again.
 - **Credentials expire.** The refresh token lasts 6 months and the developer app needs Spotify Premium. See the [runbook](../runbooks/spotify-api-setup.md). The AWS sign-in on my laptop is short-lived by design: `aws login` credentials last 12 hours and renew themselves for up to 90 days, then run `aws login` again.
 
