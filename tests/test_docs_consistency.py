@@ -509,6 +509,10 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "`terraform plan`",
         "US$5",
         "dry run",
+        # The alert inbox lives in a gitignored tfvars file, and the plan is read before apply.
+        "`terraform.tfvars` is gitignored",
+        "infra/terraform.tfvars.example",
+        "then `terraform apply` from `main`",
     ):
         assert phrase in runbook, phrase
 
@@ -521,6 +525,18 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     # Sign-in is short-lived. A long-lived key must never have a slot in the template.
     assert "AWS_ACCESS_KEY_ID" not in env
     assert "AWS_SECRET_ACCESS_KEY" not in env
+
+
+def test_the_laptop_signs_in_with_aws_login_and_no_doc_still_says_sso():
+    # The account is on AWS's new experience: `aws login`, not `aws configure sso`.
+    runbook = _read("docs/runbooks/aws-setup.md")
+    assert "aws login --profile backtrack-admin --region ap-southeast-2" in runbook
+    assert "Identity Delegated Admin" in runbook
+    assert "aws login" in _read(".env.example")
+    for path in [*_non_adr_docs(), ROOT / ".env.example"]:
+        text = path.read_text(encoding="utf-8")
+        for stale in ("aws sso", "aws configure sso", "sso_session"):
+            assert stale not in text, f"{path.name}: {stale}"
 
 
 def test_env_example_puts_spotify_in_phase_1_and_the_export_in_phase_2():

@@ -13,28 +13,36 @@ Terraform needs something to sign in with, so these steps can't be automated.
 1. Create the AWS account. Use a strong, unique password for the root user.
 2. Turn on MFA for the root user. Don't create access keys for it.
 3. In the billing preferences, turn on the Free Tier usage alerts and allow IAM access to billing information. Without the second, nothing but root can see the bill.
-4. Enable IAM Identity Center and create a user for yourself, with MFA.
-5. Give that user two permission sets on the account:
-   - `backtrack-admin`: administrator access, with the shortest session length offered. Used only to run Terraform.
-   - `backtrack-read`: added in part 2, once the bucket exists.
-6. Install the AWS CLI and run `aws configure sso` to create a profile named `backtrack-admin`. Pick one region and use it for everything.
-7. Sign out of the root user. From here on, sign in with `aws sso login --profile backtrack-admin`.
+4. Sign in through IAM Identity Center, not as root, with MFA. On AWS's new account experience, activating advanced features sets this up for you: an organization, an Identity Center instance in us-east-1 managed from an extra "Identity Delegated Admin" project, and a full-access role in your own project. Build everything in your own project, never in the Identity Delegated Admin one. Activating advanced features also removes any spend limit, which is why the budget below matters.
+5. Note your project's Region (AWS Settings, then the project's Overview). Use it for everything: the organization's `RegionFloor` policy blocks other Regions. This project uses ap-southeast-2.
+6. Install the AWS CLI (2.32 or later) and run `aws login --profile backtrack-admin --region ap-southeast-2`. A browser tab opens; sign in and pick your project. The CLI then holds credentials that last 12 hours and renew themselves for up to 90 days, so there is no key on disk.
+7. Sign out of the root user. From here on, sign in with `aws login --profile backtrack-admin`.
+
+ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses.
 
 ## Part 2: the resources (Terraform)
 
-Everything below is defined in `infra/`. Nothing is created in the console.
+Everything below is defined in `infra/`. Nothing is created in the console. It is built in four pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
 
-1. `aws sso login --profile backtrack-admin`
-2. `terraform plan` and read every line. On the first run it should list only:
-   - one S3 bucket, with public access blocked, versioning on, encryption on, a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day
-   - the GitHub OIDC provider
-   - one IAM role for the workflow, trusted only for `repo:Eldon-NCYG/backtrack:ref:refs/heads/main`, allowed only `s3:PutObject` under `raw/`
-   - the `backtrack-read` permission set: `s3:GetObject` and `s3:ListBucket` on this bucket
-   - one monthly budget of US$5 with its three email alerts, and the budget action that attaches a deny policy to the workflow's role at 100%
-   - one Cost Anomaly Detection monitor with an email subscription
-3. `terraform apply`. Check the alert email address in the output is an inbox you read.
+| PR | Adds |
+|---|---|
+| 1 | one monthly budget of US$5 with three email alerts (50% and 100% of actual spend, 100% of forecast), and one Cost Anomaly Detection monitor with a daily email of anomalies from US$1 |
+| 2 | one S3 bucket, with public access blocked, versioning on, encryption on (SSE-S3), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
+| 3 | the GitHub OIDC provider; one IAM role for the workflow, trusted only for `repo:Eldon-NCYG/backtrack:ref:refs/heads/main`, allowed only `s3:PutObject` under `raw/`; and the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
+| 4 | the `backtrack-read` permission set: `s3:GetObject` and `s3:ListBucket` on this bucket |
+
+Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
+
+For each pull request, from `infra/`:
+
+1. `aws login --profile backtrack-admin` if the last sign-in has expired. The provider always uses this profile, so another account's credentials can't be picked up by mistake.
+2. `terraform init`, then `terraform plan` and read every line. It should add only that pull request's resources and change or destroy nothing else.
+3. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 4. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
-5. Run `aws configure sso` again to add a `backtrack-read` profile. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`.
+
+After PR 4, add a `backtrack-read` sign-in profile for `make load` (how its read-only role is granted is settled in PR 4). Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`.
+
+CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 
 Ask before any `terraform apply` or `terraform destroy` after the first. The bucket is marked `prevent_destroy`: it's the only copy of plays the API has since forgotten.
 
@@ -66,7 +74,7 @@ The hourly sync is the only thing that uploads without asking. Anything bigger (
 
 - **An alert email, or a bill above a few cents:** disable the workflow (`gh workflow disable`), then look at Cost Explorer by service. S3 should be the only line.
 - **The budget action fired:** the workflow's uploads are blocked and collection has stopped. Find the cause before detaching the deny policy.
-- **A credential may have leaked:** there are no long-lived AWS keys to rotate. Revoke the Identity Center sessions, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
+- **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
 - **The schedule stopped:** GitHub disables schedules on a public repo after 60 days without a commit. Re-enable the workflow in the Actions tab.
 
 ## Rules

@@ -4,6 +4,21 @@ data/
 *.duckdb.wal
 .env
 
+# Terraform: state and plans hold account details, and tfvars holds the alert
+# email. None of it can go in a public repo. The lock file and the tfvars example
+# are committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+*.tfplan
+tfplan
+*.plan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+
 # Python
 .venv/
 __pycache__/
