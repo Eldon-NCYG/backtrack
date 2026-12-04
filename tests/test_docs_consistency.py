@@ -514,7 +514,8 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "infra/terraform.tfvars.example",
         "then `terraform apply` from `main`",
         # The bucket: how it is named, what is kept, and how to read the name back.
-        "account regional namespace",
+        "one S3 bucket in the account regional namespace",
+        "which only this account can create buckets in",
         "SSE-C uploads blocked",
         "Old versions are kept for good",
         "`terraform output -raw raw_bucket_name`",

@@ -51,8 +51,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "raw" {
     }
 
     # Bucket Keys only cut costs with KMS keys, which this bucket doesn't use.
-    # AWS's S3 security checklist turns them on either way, so a later move to
-    # KMS starts out cheap.
+    # AWS's guidance is to turn them on either way, so a later move to KMS
+    # starts out cheap.
     bucket_key_enabled = true
 
     # SSE-C is an upload encrypted with a key the uploader keeps. Lose that key and
@@ -87,8 +87,8 @@ resource "aws_s3_bucket_policy" "raw" {
   bucket = aws_s3_bucket.raw.id
   policy = data.aws_iam_policy_document.raw_tls_only.json
 
-  # S3 rejects two settings changes on one bucket at the same moment, so wait for
-  # the public access block before attaching the policy.
+  # S3 can reject a policy that arrives while the public access block is still
+  # being set, so wait for the block before attaching the policy.
   depends_on = [aws_s3_bucket_public_access_block.raw]
 }
 

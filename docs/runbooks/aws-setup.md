@@ -33,7 +33,7 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 
 About the bucket (PR 2):
 
-- **Its name** is `backtrack-raw-<account id>-<region>-an`. A name of that shape is in the account regional namespace, which only this account can create buckets in. Terraform looks the account ID up when it runs, so it is never written in this repo. The name holds the account ID, so treat it like one: never paste it into a file, a log or a pull request. Read it with `terraform output -raw raw_bucket_name`.
+- **Its name** is `backtrack-raw-<account id>-<region>-an`. A name of that shape is in the account regional namespace, which only this account can create buckets in. Terraform looks the account ID up when it runs, so it is never written in this repo. The name holds the account ID, so treat it like one: never paste it into a file, a log or a pull request. Read it with `terraform output -raw raw_bucket_name`. The output of `terraform plan` and `terraform apply` shows the name too, so never paste that output anywhere either.
 - **Old versions are kept for good.** Each sync writes a new file name, so an overwrite should never happen. If one does, the old version is the evidence. No lifecycle rule deletes a finished object or an old version.
 - **No access log yet.** Nothing records who read or wrote each object. With one writer and one reader it isn't worth the extra resources. Add S3 server access logs if that changes.
 
