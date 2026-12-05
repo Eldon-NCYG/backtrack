@@ -41,7 +41,7 @@ These are part of the decision. The setup steps are in [the runbook](../runbooks
 Expected spend is cents a month: about 720 small uploads and well under a gigabyte stored in the first year.
 
 - **Alerts.** A monthly AWS budget of US$5 emails me at 50% and 100% of actual spend, and when the forecast passes 100%. Cost Anomaly Detection is on. Both are free.
-- **A budget that acts.** At 100% a budget action attaches a deny policy to the workflow's role, which blocks its uploads until I lift it. This is the closest AWS has to a cap. It works from billing data that lags by up to a day, so it limits a problem; it doesn't prevent one.
+- **A budget that acts.** At 100% a budget action attaches a deny policy to the workflow's role, which blocks its uploads until the block is lifted: by me, or possibly by AWS when the next month's budget starts (see the [runbook](../runbooks/aws-setup.md)). This is the closest AWS has to a cap. It works from billing data that lags by up to a day, so it limits a problem; it doesn't prevent one.
 - **Limits that prevent.** The workflow's role can only write objects to one prefix, so it can't start anything that bills by the hour. The job has a 5 minute timeout. The sync refuses to upload a file over 5 MB.
 - **Everything in Terraform, in one region.** There is a reviewable list of every resource that exists, and nothing is created by hand and forgotten. The state file stays on my laptop, gitignored and backed up outside the repo, because it can't go in a public one.
 - **No storage surprises.** A lifecycle rule aborts unfinished multipart uploads after a day. Objects stay in S3 Standard, because the cheaper classes charge minimums on small files.
@@ -66,7 +66,7 @@ Expected spend is cents a month: about 720 small uploads and well under a gigaby
 - The runner keeps nothing between runs, which changes the cursor question from the phase 1 spec. A stored cursor would need read access to the bucket. The simplest design has no cursor: fetch the last 50 every hour, land the response as delivered, and let `make load` remove the duplicates. Settle it in the week 3 ADR.
 - The loader contract changes for the sync: it prints nothing about plays. `make load` prints the row count and date range.
 - A failed run is visible: GitHub emails me when a scheduled workflow fails. The retry rules in the phase 1 spec still apply within a run.
-- If the budget action fires, collection stops until I lift it. Protecting against a bill is worth a gap the export can fill.
+- If the budget action fires, collection stops until the block is lifted. Protecting against a bill is worth a gap the export can fill.
 - The refresh token lives in GitHub Actions secrets. When it expires, the fix is to re-authorise and update the secret.
 - My laptop no longer holds the only copy of the raw zone, and it needs an AWS sign-in to load. CI keeps using fake data and never touches AWS.
 - This is the first part of the project with a bill attached.

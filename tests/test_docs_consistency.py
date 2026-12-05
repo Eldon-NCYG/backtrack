@@ -527,10 +527,28 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "never add a workflow that runs on `pull_request_target`",
         "`If-None-Match: *`",
         "`terraform output -raw sync_role_arn`",
+        # The budget action: what it attaches, what it can't promise, and how to lift it.
+        "About the budget action (PR 3b)",
+        "attaches the policy `backtrack-sync-stop` to the workflow's role",
+        "through the role `backtrack-budget-action`",
+        "billing data that can be up to a day old",
+        "Terraform never attaches the policy itself",
+        "find the action under Action history and reverse it",
+        "don't count on it either way",
+        "it has not been seen firing",
     ):
         assert phrase in runbook, phrase
     # No access log is a choice, so the spec owns up to it.
-    assert "**No access log.**" in _read("docs/phases/phase-1-local-mvp.md")
+    spec = _read("docs/phases/phase-1-local-mvp.md")
+    assert "**No access log.**" in spec
+    # Neither the spec nor the ADR promises the block lasts until I lift it by hand, and
+    # the spec owns up to the action being untested.
+    assert "it has not been seen firing" in spec
+    for path in ("docs/phases/phase-1-local-mvp.md", "docs/adr/0005-cloud-sync-in-phase-1.md"):
+        assert "until I lift it" not in _read(path), path
+    assert "possibly by AWS when the next month's budget starts" in _read(
+        "docs/adr/0005-cloud-sync-in-phase-1.md"
+    )
 
     assert "GitHub Actions secrets" in _read("docs/runbooks/spotify-api-setup.md")
 
