@@ -529,8 +529,35 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "`terraform output -raw sync_role_arn`",
     ):
         assert phrase in runbook, phrase
+    # The budget action: what it attaches, what it can't promise, and how to lift it.
+    # Looked for inside its own section, so the section can't be emptied.
+    _, found, rest = runbook.partition("About the budget action (PR 3b):")
+    assert found
+    budget_action = rest.partition("\nOnce, before the first plan")[0]
+    assert budget_action != rest, "the budget action section should end before the tfvars step"
+    for phrase in (
+        "attaches the policy `backtrack-sync-stop` to the workflow's role",
+        "through the role `backtrack-budget-action`",
+        "billing data that can be up to a day old",
+        "the budget counts every charge in the account",
+        "Terraform never attaches the policy itself",
+        "find the action under Action history and reverse it",
+        "That isn't in the user guide and hasn't been seen here, so don't count on it either way",
+        "look at the role's attached policies in IAM",
+        "it has not been seen firing",
+    ):
+        assert phrase in budget_action, phrase
     # No access log is a choice, so the spec owns up to it.
-    assert "**No access log.**" in _read("docs/phases/phase-1-local-mvp.md")
+    spec = _read("docs/phases/phase-1-local-mvp.md")
+    assert "**No access log.**" in spec
+    # Neither the spec nor the ADR promises the block lasts until I lift it by hand, and
+    # the spec owns up to the action being untested.
+    assert "it has not been seen firing" in spec
+    for path in ("docs/phases/phase-1-local-mvp.md", "docs/adr/0005-cloud-sync-in-phase-1.md"):
+        assert "until I lift it" not in _read(path), path
+    assert "possibly by AWS when the next month's budget starts" in _read(
+        "docs/adr/0005-cloud-sync-in-phase-1.md"
+    )
 
     assert "GitHub Actions secrets" in _read("docs/runbooks/spotify-api-setup.md")
 

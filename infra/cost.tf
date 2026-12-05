@@ -1,6 +1,6 @@
 # Cost guardrails (ADR 0005). AWS has no spending cap: these warn, they don't stop
-# anything. The budget action that blocks the sync's uploads at 100% comes with the
-# workflow's role in a later change, because it needs the role to attach a policy to.
+# anything. The budget action that blocks the sync's uploads at 100% is in
+# budget_action.tf.
 
 resource "aws_budgets_budget" "monthly" {
   name         = "backtrack-monthly"
