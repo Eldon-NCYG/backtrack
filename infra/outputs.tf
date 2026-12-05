@@ -15,3 +15,11 @@ output "sync_role_arn" {
   # An ARN holds the account ID too.
   sensitive = true
 }
+
+output "read_role_arn" {
+  description = "The read-only role's ARN, for the backtrack-read profile on the laptop."
+  value       = aws_iam_role.read.arn
+
+  # An ARN holds the account ID too.
+  sensitive = true
+}
