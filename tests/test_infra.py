@@ -233,6 +233,125 @@ def test_no_access_logging_is_set_up_yet():
     assert "aws_cloudtrail" not in everything
 
 
+def _block(text, header):
+    """The text of the one block that starts with `header`, up to the next top-level block."""
+    assert text.count(header) == 1, header
+    body = text.partition(header)[2]
+    return re.split(
+        r"^(?:resource|data|output|locals|variable) ", body, maxsplit=1, flags=re.MULTILINE
+    )[0]
+
+
+# What GitHub puts in the token for a job on this repo's main branch. The numbers are the
+# owner's and the repo's GitHub IDs, which are public.
+GITHUB_MAIN = "repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main"
+
+
+def test_github_is_the_only_sign_in_provider_and_only_for_aws_tokens():
+    code = _code(_read("workflow_role.tf"))
+    provider = _resource(code, "aws_iam_openid_connect_provider")
+    assert re.search(r'url\s*=\s*"https://token\.actions\.githubusercontent\.com"', provider)
+    # A token GitHub made for some other service is refused.
+    assert re.search(r'client_id_list\s*=\s*\["sts\.amazonaws\.com"\]', provider)
+
+
+def test_role_trusts_only_a_job_on_this_repos_main_branch():
+    code = _code(_read("workflow_role.tf"))
+    assert re.search(r'github_sync_subject\s*=\s*"' + re.escape(GITHUB_MAIN) + '"', code)
+
+    trust = _block(code, 'data "aws_iam_policy_document" "sync_trust"')
+    assert trust.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', trust)
+    assert re.search(r'actions\s*=\s*\["sts:AssumeRoleWithWebIdentity"\]', trust)
+    # GitHub's tokens only: no AWS account, user or service can become the role.
+    assert trust.count("principals {") == 1
+    assert re.search(r'type\s*=\s*"Federated"', trust)
+    assert re.search(
+        r"identifiers\s*=\s*\[aws_iam_openid_connect_provider\.github\.arn\]", trust
+    )
+
+    conditions = _blocks(trust, "condition")
+    assert len(conditions) == trust.count("condition {") == 2
+    checked = {}
+    for condition in conditions:
+        # Exact matches only. StringLike would let a wildcard in.
+        assert re.search(r'test\s*=\s*"StringEquals"', condition)
+        variable = re.search(r'variable\s*=\s*"([^"]+)"', condition).group(1)
+        checked[variable] = re.search(r"values\s*=\s*\[(.+)\]", condition).group(1)
+    assert checked == {
+        "token.actions.githubusercontent.com:aud": '"sts.amazonaws.com"',
+        "token.actions.githubusercontent.com:sub": "local.github_sync_subject",
+    }
+
+    role = _block(code, 'resource "aws_iam_role" "sync"')
+    assert re.search(
+        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.sync_trust\.json", role
+    )
+
+
+def test_nothing_in_the_roles_file_can_widen_who_or_what():
+    code = _code(_read("workflow_role.tf"))
+    # No wildcard matching, no "everything except", no loops or merged-in policies.
+    for loophole in (
+        "StringLike",
+        "not_principals",
+        "not_actions",
+        "not_resources",
+        "policy_documents",
+        "dynamic ",
+        "managed_policy_arns",
+    ):
+        assert loophole not in code, loophole
+    # The only * in the file is the end of the raw/ prefix.
+    assert code.count("*") == 1
+    assert '"${aws_s3_bucket.raw.arn}/raw/*"' in code
+
+
+def test_role_can_only_add_files_under_raw_whose_name_is_free():
+    code = _code(_read("workflow_role.tf"))
+    upload = _block(code, 'data "aws_iam_policy_document" "sync_upload"')
+    assert upload.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', upload)
+    # One action. No read, list or delete.
+    assert re.search(r'actions\s*=\s*\["s3:PutObject"\]', upload)
+    assert re.search(r'resources\s*=\s*\["\$\{aws_s3_bucket\.raw\.arn\}/raw/\*"\]', upload)
+    # The upload must carry If-None-Match, so S3 refuses a name that is taken.
+    assert upload.count("condition {") == 1
+    assert re.search(r'test\s*=\s*"Null"', upload)
+    assert re.search(r'variable\s*=\s*"s3:if-none-match"', upload)
+    assert re.search(r'values\s*=\s*\["false"\]', upload)
+
+    attached = _block(code, 'resource "aws_iam_role_policy" "sync_upload"')
+    assert re.search(r"role\s*=\s*aws_iam_role\.sync\.id", attached)
+    assert re.search(
+        r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached
+    )
+    # That inline policy is everything Terraform gives the role.
+    everything = _all_terraform()
+    assert everything.count('resource "aws_iam_role_policy"') == 1
+    assert "aws_iam_role_policy_attachment" not in everything
+    assert "aws_iam_policy_attachment" not in everything
+
+
+def test_role_sessions_last_an_hour_at_most():
+    role = _block(_code(_read("workflow_role.tf")), 'resource "aws_iam_role" "sync"')
+    assert re.search(r"max_session_duration\s*=\s*3600\b", role)
+
+
+def test_no_long_lived_credential_is_created():
+    # ADR 0005: no AWS key anywhere. A user or an access key would be one.
+    everything = _all_terraform()
+    for kind in ("aws_iam_user", "aws_iam_access_key", "aws_iam_service_specific_credential"):
+        assert kind not in everything, kind
+
+
+def test_role_arn_is_a_sensitive_output():
+    output = _block(_code(_read("outputs.tf")), 'output "sync_role_arn"')
+    assert re.search(r"value\s*=\s*aws_iam_role\.sync\.arn", output)
+    # An ARN holds the account ID, so `terraform apply` must not print it.
+    assert re.search(r"sensitive\s*=\s*true", output)
+
+
 def test_bucket_name_is_a_sensitive_output():
     output = _code(_read("outputs.tf")).partition('output "raw_bucket_name"')[2]
     assert re.search(r"value\s*=\s*aws_s3_bucket\.raw\.bucket", output)

@@ -22,13 +22,14 @@ ADR 0005 planned a separate admin permission set used only for Terraform. On the
 
 ## Part 2: the resources (Terraform)
 
-Everything below is defined in `infra/`. Nothing is created in the console. It is built in four pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
+Everything below is defined in `infra/`. Nothing is created in the console. It is built in five pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
 
 | PR | Adds |
 |---|---|
 | 1 | one monthly budget of US$5 with three email alerts (50% and 100% of actual spend, 100% of forecast), and one Cost Anomaly Detection monitor with a daily email of anomalies from US$1 |
 | 2 | one S3 bucket in the account regional namespace, with public access blocked, versioning on, encryption on (SSE-S3, with SSE-C uploads blocked), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
-| 3 | the GitHub OIDC provider; one IAM role for the workflow, trusted only for `repo:Eldon-NCYG/backtrack:ref:refs/heads/main`, allowed only `s3:PutObject` under `raw/`; and the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
+| 3a | the GitHub OIDC provider and one IAM role for the workflow, trusted only for a job on this repo's `main` branch and allowed only `s3:PutObject` under `raw/`, and only for a file name that isn't taken |
+| 3b | the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
 | 4 | the `backtrack-read` permission set: `s3:GetObject` and `s3:ListBucket` on this bucket |
 
 About the bucket (PR 2):
@@ -36,6 +37,12 @@ About the bucket (PR 2):
 - **Its name** is `backtrack-raw-<account id>-<region>-an`. A name of that shape is in the account regional namespace, which only this account can create buckets in. Terraform looks the account ID up when it runs, so it is never written in this repo. The name holds the account ID, so treat it like one: never paste it into a file, a log or a pull request. Read it with `terraform output -raw raw_bucket_name`. The output of `terraform plan` and `terraform apply` shows the name too, so never paste that output anywhere either.
 - **Old versions are kept for good.** Each sync writes a new file name, so an overwrite should never happen. If one does, the old version is the evidence. No lifecycle rule deletes a finished object or an old version.
 - **No access log yet.** Nothing records who read or wrote each object. With one writer and one reader it isn't worth the extra resources. Add S3 server access logs if that changes.
+
+About the workflow's role (PR 3a):
+
+- **Who can use it.** GitHub gives each job a signed token, and the role accepts one subject only: `repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main`. The numbers are the owner's and the repo's GitHub IDs. Repos created after 2026-07-15 get them, so a renamed or re-registered repo can't match. Check what GitHub sends with `gh api repos/Eldon-NCYG/backtrack/actions/oidc/customization/sub`. If the repo is ever renamed or transferred, the subject changes and the role needs updating.
+- **What it can do.** Add a file under `raw/`, and only when the upload sends the `If-None-Match: *` header, which means "only if this name is free". An upload without the header is refused, and so is one whose name is taken. The role can't read, list, overwrite or delete.
+- **Its ARN** holds the account ID. Read it with `terraform output -raw sync_role_arn` when the Actions secret needs it, and never paste it anywhere else.
 
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 

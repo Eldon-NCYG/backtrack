@@ -519,6 +519,13 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "SSE-C uploads blocked",
         "Old versions are kept for good",
         "`terraform output -raw raw_bucket_name`",
+        # The workflow's role: its own pull request, who it trusts and what it may do.
+        "| 3a | the GitHub OIDC provider and one IAM role for the workflow",
+        "| 3b | the budget action",
+        "`repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main`",
+        "actions/oidc/customization/sub",
+        "`If-None-Match: *`",
+        "`terraform output -raw sync_role_arn`",
     ):
         assert phrase in runbook, phrase
     # No access log is a choice, so the spec owns up to it.
