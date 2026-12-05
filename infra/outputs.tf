@@ -7,3 +7,11 @@ output "raw_bucket_name" {
   # The name holds the account ID, so apply doesn't print it.
   sensitive = true
 }
+
+output "sync_role_arn" {
+  description = "The workflow role's ARN, for the Actions secret the sync signs in with."
+  value       = aws_iam_role.sync.arn
+
+  # An ARN holds the account ID too.
+  sensitive = true
+}
