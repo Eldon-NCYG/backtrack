@@ -27,9 +27,15 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 | PR | Adds |
 |---|---|
 | 1 | one monthly budget of US$5 with three email alerts (50% and 100% of actual spend, 100% of forecast), and one Cost Anomaly Detection monitor with a daily email of anomalies from US$1 |
-| 2 | one S3 bucket, with public access blocked, versioning on, encryption on (SSE-S3), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
+| 2 | one S3 bucket in the account regional namespace, with public access blocked, versioning on, encryption on (SSE-S3, with SSE-C uploads blocked), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
 | 3 | the GitHub OIDC provider; one IAM role for the workflow, trusted only for `repo:Eldon-NCYG/backtrack:ref:refs/heads/main`, allowed only `s3:PutObject` under `raw/`; and the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
 | 4 | the `backtrack-read` permission set: `s3:GetObject` and `s3:ListBucket` on this bucket |
+
+About the bucket (PR 2):
+
+- **Its name** is `backtrack-raw-<account id>-<region>-an`. A name of that shape is in the account regional namespace, which only this account can create buckets in. Terraform looks the account ID up when it runs, so it is never written in this repo. The name holds the account ID, so treat it like one: never paste it into a file, a log or a pull request. Read it with `terraform output -raw raw_bucket_name`. The output of `terraform plan` and `terraform apply` shows the name too, so never paste that output anywhere either.
+- **Old versions are kept for good.** Each sync writes a new file name, so an overwrite should never happen. If one does, the old version is the evidence. No lifecycle rule deletes a finished object or an old version.
+- **No access log yet.** Nothing records who read or wrote each object. With one writer and one reader it isn't worth the extra resources. Add S3 server access logs if that changes.
 
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
