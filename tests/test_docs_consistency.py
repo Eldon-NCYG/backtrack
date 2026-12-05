@@ -533,8 +533,8 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     # Looked for inside its own section, so the section can't be emptied.
     _, found, rest = runbook.partition("About the budget action (PR 3b):")
     assert found
-    budget_action = rest.partition("\nOnce, before the first plan")[0]
-    assert budget_action != rest, "the budget action section should end before the tfvars step"
+    budget_action = rest.partition("\nAbout the read-only role (PR 4):")[0]
+    assert budget_action != rest, "the budget action section should end at the read-only role's"
     for phrase in (
         "attaches the policy `backtrack-sync-stop` to the workflow's role",
         "through the role `backtrack-budget-action`",
@@ -547,8 +547,36 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "it has not been seen firing",
     ):
         assert phrase in budget_action, phrase
+    # The laptop's read-only role: what it can do, how the profile is set up, and what the
+    # design doesn't protect against. Looked for inside its own section.
+    _, found, rest = runbook.partition("About the read-only role (PR 4):")
+    assert found
+    read_role = rest.partition("\nOnce, before the first plan")[0]
+    assert read_role != rest, "the read-only role section should end before the tfvars step"
+    for phrase in (
+        "List this bucket and read its objects. It can't write, overwrite or delete",
+        "Any session of the role `aws login` signs in to, `AccountFullAccessRole`",
+        'aws configure set role_arn "$(terraform -chdir=infra output -raw read_role_arn)" '
+        "--profile backtrack-read",
+        "aws configure set source_profile backtrack-admin --profile backtrack-read",
+        "aws configure set region ap-southeast-2 --profile backtrack-read",
+        "Never `aws login --profile backtrack-read`",
+        "guards against mistakes, not a stolen session",
+    ):
+        assert phrase in read_role, phrase
+    assert "| 4 | one read-only IAM role for the laptop, `backtrack-read`" in runbook
+    assert "`backtrack-read` permission set" not in runbook
+    assert "one sign-in, and a read-only role reached through it" in _read(
+        "docs/adr/0005-cloud-sync-in-phase-1.md"
+    )
+    # The env template sends the reader to the one real sign-in.
+    env_text = _read(".env.example")
+    assert "aws login --profile backtrack-admin" in env_text
+    assert "aws login --profile <AWS_PROFILE below>" not in env_text
+    assert "Never run aws login with this profile" in env_text
     # No access log is a choice, so the spec owns up to it.
     spec = _read("docs/phases/phase-1-local-mvp.md")
+    assert "**One sign-in on the laptop.**" in spec
     assert "**No access log.**" in spec
     # Neither the spec nor the ADR promises the block lasts until I lift it by hand, and
     # the spec owns up to the action being untested.
