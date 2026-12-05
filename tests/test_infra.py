@@ -375,6 +375,15 @@ def test_no_long_lived_credential_is_created():
         assert kind not in everything, kind
 
 
+def test_every_block_opens_the_way_terraform_fmt_writes_it():
+    # These tests count blocks by the text `statement {`, `condition {` and so on. A block
+    # opened as `statement{` would be valid Terraform that none of them could see.
+    for path in sorted(INFRA.glob("*.tf")):
+        code = _code(path.read_text(encoding="utf-8"))
+        squeezed = re.findall(r'^.*[\w"]\{.*$', code, re.MULTILINE)
+        assert not squeezed, f"{path.name}: {squeezed[0].strip()}"
+
+
 def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
     code = _code(_read("budget_action.tf"))
     document = _block(code, 'data "aws_iam_policy_document" "sync_stop"')
@@ -388,7 +397,9 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
 
     policy = _resource(code, "aws_iam_policy")
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-stop"$', policy, re.MULTILINE)
-    assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.sync_stop\.json", policy)
+    assert re.search(
+        r"policy\s*=\s*data\.aws_iam_policy_document\.sync_stop\.json$", policy, re.MULTILINE
+    )
 
     # Only AWS Budgets attaches it. If Terraform did, the sync would be blocked from the
     # first apply. And if Terraform managed the role's attachments, the next apply would
@@ -434,7 +445,9 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
     role = _block(code, 'resource "aws_iam_role" "budget_action"')
     assert re.search(r'^\s*name\s*=\s*"backtrack-budget-action"$', role, re.MULTILINE)
     assert re.search(
-        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.budget_action_trust\.json", role
+        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.budget_action_trust\.json$",
+        role,
+        re.MULTILINE,
     )
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
 
@@ -458,9 +471,11 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_sync_role
     assert re.search(r"^\s*values\s*=\s*\[aws_iam_policy\.sync_stop\.arn\]$", attach, re.MULTILINE)
 
     inline = _block(code, 'resource "aws_iam_role_policy" "budget_action"')
-    assert re.search(r"role\s*=\s*aws_iam_role\.budget_action\.id", inline)
+    assert re.search(r"role\s*=\s*aws_iam_role\.budget_action\.id$", inline, re.MULTILINE)
     assert re.search(
-        r"policy\s*=\s*data\.aws_iam_policy_document\.budget_action_attach\.json", inline
+        r"policy\s*=\s*data\.aws_iam_policy_document\.budget_action_attach\.json$",
+        inline,
+        re.MULTILINE,
     )
     # No IAM action anywhere in the module but these two.
     assert sorted(set(re.findall(r'"(iam:\w+)"', _all_terraform()))) == [
@@ -473,7 +488,7 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_sync_role
 def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     code = _code(_read("budget_action.tf"))
     action = _resource(code, "aws_budgets_budget_action")
-    assert re.search(r"budget_name\s*=\s*aws_budgets_budget\.monthly\.name", action)
+    assert re.search(r"budget_name\s*=\s*aws_budgets_budget\.monthly\.name$", action, re.MULTILINE)
     assert re.search(r'action_type\s*=\s*"APPLY_IAM_POLICY"', action)
     # No one has to approve it: an email at 3am shouldn't wait for me.
     assert re.search(r'approval_model\s*=\s*"AUTOMATIC"', action)
@@ -481,17 +496,19 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     assert re.search(r'notification_type\s*=\s*"ACTUAL"', action)
     assert re.search(r'action_threshold_type\s*=\s*"PERCENTAGE"', action)
     assert re.search(r"^\s*action_threshold_value\s*=\s*100$", action, re.MULTILINE)
-    assert re.search(r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn", action)
+    assert re.search(
+        r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn$", action, re.MULTILINE
+    )
 
     # The stop policy, on the sync's role and nothing else.
     assert action.count("iam_action_definition {") == 1
-    assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn", action)
+    assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
     assert re.search(r"^\s*roles\s*=\s*\[aws_iam_role\.sync\.name\]$", action, re.MULTILINE)
     for other in ("users", "groups", "scp_action_definition", "ssm_action_definition"):
         assert other not in action, other
 
     assert action.count("subscriber {") == 1
-    assert re.search(r"address\s*=\s*var\.alert_email", action)
+    assert re.search(r"address\s*=\s*var\.alert_email$", action, re.MULTILINE)
     assert re.search(r'subscription_type\s*=\s*"EMAIL"', action)
     # The Budgets role must be able to attach the policy before the action exists.
     assert re.search(r"depends_on\s*=\s*\[aws_iam_role_policy\.budget_action\]", action)
