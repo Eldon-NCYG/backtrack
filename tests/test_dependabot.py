@@ -34,13 +34,23 @@ def test_checks_monthly_and_waits_a_week_after_a_release():
     assert re.findall(r"^\s+default-days:\s*(\S+)$", CODE, re.MULTILINE) == ["7"]
 
 
+def test_every_line_is_a_plain_key_so_none_can_hide_from_the_checks():
+    # YAML also allows quoted keys, inline {maps} and [lists]. The checks below read bare
+    # `key: value` lines only, so anything else is refused here before it can slip past them.
+    for line in CODE.splitlines():
+        if line.strip():
+            assert re.fullmatch(r" *(?:- )?[a-z-]+:(?: \S+)?", line), line
+
+
 def test_gives_dependabot_nothing_extra():
-    # Exactly these settings on the entry: no registries, no other branch, nobody auto-assigned.
+    # Exactly these settings on the entry: no registries, no other branch, nobody auto-assigned,
+    # no ignore list and no pull request limit that could quietly switch the updates off.
     assert _keys(2) == ["package-ecosystem"]
     assert _keys(4) == ["directory", "schedule", "cooldown"]
     assert _keys(6) == ["interval", "default-days"]
+    assert _keys(8) == []
     lowered = CODE.lower()
-    for forbidden in ("registries", "secrets", "token", "target-branch", "automerge"):
+    for forbidden in ("registries", "secrets", "target-branch", "reviewers", "assignees"):
         assert forbidden not in lowered, forbidden
 
 
@@ -48,7 +58,13 @@ def test_runbook_says_what_dependabot_does_and_what_it_leaves_alone():
     runbook = (ROOT / "docs" / "runbooks" / "aws-setup.md").read_text(encoding="utf-8")
     github_part = runbook.partition("## Part 3: GitHub")[2].partition("\n## ")[0]
     assert "Dependabot alerts" in github_part
-    assert "`.github/dependabot.yml`" in github_part
-    assert "once a month" in github_part
-    assert "a week old" in github_part
-    assert "Python packages" in github_part
+    # One step holds the whole description, so its parts can't drift into unrelated sentences.
+    steps = [line for line in github_part.splitlines() if "`.github/dependabot.yml`" in line]
+    assert len(steps) == 1
+    step = steps[0]
+    assert "once a month" in step
+    assert "a week old" in step
+    assert "merged by hand" in step
+    assert "Python packages and Terraform providers get no pull requests" in step
+    # That last claim holds only while GitHub's separate security update pull requests are off.
+    assert "security updates stay off" in step
