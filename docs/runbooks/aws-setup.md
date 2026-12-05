@@ -18,7 +18,7 @@ Terraform needs something to sign in with, so these steps can't be automated.
 6. Install the AWS CLI (2.32 or later) and run `aws login --profile backtrack-admin --region ap-southeast-2`. A browser tab opens; sign in and pick your project. The CLI then holds credentials that last 12 hours and renew themselves for up to 90 days, so there is no key on disk.
 7. Sign out of the root user. From here on, sign in with `aws login --profile backtrack-admin`.
 
-ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses.
+ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses. It also planned a second, read-only sign-in for `make load`. Here there is one sign-in, and a read-only role reached through it (PR 4).
 
 ## Part 2: the resources (Terraform)
 
@@ -30,7 +30,7 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 | 2 | one S3 bucket in the account regional namespace, with public access blocked, versioning on, encryption on (SSE-S3, with SSE-C uploads blocked), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
 | 3a | the GitHub OIDC provider and one IAM role for the workflow, trusted only for a job on this repo's `main` branch and allowed only `s3:PutObject` under `raw/`, and only for a file name that isn't taken |
 | 3b | the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
-| 4 | the `backtrack-read` permission set: `s3:GetObject` and `s3:ListBucket` on this bucket |
+| 4 | one read-only IAM role for the laptop, `backtrack-read`: `s3:ListBucket` on this bucket and `s3:GetObject` on its objects, and nothing else |
 
 About the bucket (PR 2):
 
@@ -52,6 +52,21 @@ About the budget action (PR 3b):
 - **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
 - **Not proven.** The action can't be test-fired without spending US$5, so it has not been seen firing. After the apply it should show as Standby, which means AWS is watching the threshold.
 
+About the read-only role (PR 4):
+
+- **What it can do.** List this bucket and read its objects. It can't write, overwrite or delete. `make load` uses it, so a bug in loading can't damage the raw zone.
+- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The workflow's role and the Budgets role can't switch into it.
+- **It isn't a second sign-in.** A second profile, `backtrack-read`, uses the `backtrack-admin` session to switch into the role. Set it up once, after the apply, from the repo root:
+
+  ```bash
+  aws configure set role_arn "$(terraform -chdir=infra output -raw read_role_arn)" --profile backtrack-read
+  aws configure set source_profile backtrack-admin --profile backtrack-read
+  aws configure set region ap-southeast-2 --profile backtrack-read
+  ```
+
+  They print nothing. The first one writes the role's ARN into `~/.aws/config`, which is outside the repo. When the sign-in expires, run `aws login --profile backtrack-admin`. Never `aws login --profile backtrack-read`: that would replace the profile with a full-access sign-in.
+- **What it doesn't protect against.** Someone holding the admin session can already do everything. The read-only role guards against mistakes, not a stolen session.
+
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
 For each pull request, from `infra/`:
@@ -61,7 +76,7 @@ For each pull request, from `infra/`:
 3. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 4. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
-After PR 4, add a `backtrack-read` sign-in profile for `make load` (how its read-only role is granted is settled in PR 4). Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`.
+After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`.
 
 CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 

@@ -310,22 +310,26 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "inline_policy",
     ):
         assert loophole not in everything, loophole
-    # Two roles in the whole module: the sync's, and the one AWS Budgets uses to block it.
-    # Each has one way in, and nothing else lets anything assume a role.
+    # Three roles in the whole module: the sync's, the one AWS Budgets uses to block it,
+    # and the laptop's read-only one. Each has one way in, and nothing else lets anything
+    # assume a role.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(roles) == ["budget_action", "sync"]
-    assert everything.count("assume_role_policy") == 2
+    assert sorted(roles) == ["budget_action", "read", "sync"]
+    assert everything.count("assume_role_policy") == 3
     assert sorted(re.findall(r'"(sts:\w+)"', everything)) == [
+        "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRoleWithWebIdentity",
     ]
-    assert everything.count("sts:") == 2
-    # Every policy document is one these tests read. A seventh would be unchecked.
+    assert everything.count("sts:") == 3
+    # Every policy document is one these tests read. A ninth would be unchecked.
     documents = re.findall(r'^data "aws_iam_policy_document" "(\w+)"', everything, re.MULTILINE)
     assert sorted(documents) == [
         "budget_action_attach",
         "budget_action_trust",
         "raw_tls_only",
+        "read_only",
+        "read_trust",
         "sync_stop",
         "sync_trust",
         "sync_upload",
@@ -354,11 +358,11 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
     assert re.search(
         r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached
     )
-    # That inline policy is everything Terraform gives the role. The only other inline
-    # policy in the module belongs to the role AWS Budgets uses.
+    # That inline policy is everything Terraform gives the role. The other two inline
+    # policies in the module belong to the Budgets role and the laptop's read-only role.
     everything = _all_terraform()
     inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(inline) == ["budget_action", "sync_upload"]
+    assert sorted(inline) == ["budget_action", "read_only", "sync_upload"]
     assert "aws_iam_role_policy_attachment" not in everything
     assert "aws_iam_policy_attachment" not in everything
 
@@ -514,6 +518,86 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     assert re.search(r"depends_on\s*=\s*\[aws_iam_role_policy\.budget_action\]", action)
     # The budget's own file says where its action lives, not that it is still to come.
     assert "is in\n# budget_action.tf." in _read("cost.tf")
+
+
+def test_read_role_trusts_only_the_role_the_laptop_signs_in_to():
+    code = _code(_read("read_role.tf"))
+    # Named once and used once, so who may read doesn't depend on who runs Terraform.
+    assert re.search(
+        r'^\s*laptop_sign_in_role\s*=\s*"managed/AccountFullAccessRole"$', code, re.MULTILINE
+    )
+    assert code.count("laptop_sign_in_role") == 2
+    # Nothing looks the caller up: applying as someone else must not change who is trusted.
+    assert "aws_iam_session_context" not in _all_terraform()
+
+    trust = _block(code, 'data "aws_iam_policy_document" "read_trust"')
+    assert trust.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', trust)
+    assert re.search(r'^\s*actions\s*=\s*\["sts:AssumeRole"\]$', trust, re.MULTILINE)
+    # That one role: not the whole account, not a service, not GitHub. The ARN is built
+    # when Terraform runs, so neither the account ID nor a whole ARN is written here.
+    assert trust.count("principals {") == 1
+    assert re.search(r'type\s*=\s*"AWS"', trust)
+    identifiers = re.search(r"^\s*identifiers\s*=\s*\[(.+)\]$", trust, re.MULTILINE).group(1)
+    assert identifiers == (
+        '"arn:${data.aws_partition.current.partition}:iam::'
+        "${data.aws_caller_identity.current.account_id}"
+        ':role/${local.laptop_sign_in_role}"'
+    )
+    assert "condition {" not in trust
+
+    role = _block(code, 'resource "aws_iam_role" "read"')
+    assert re.search(r'^\s*name\s*=\s*"backtrack-read"$', role, re.MULTILINE)
+    assert re.search(
+        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.read_trust\.json$",
+        role,
+        re.MULTILINE,
+    )
+    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
+
+
+def test_read_role_can_only_list_the_bucket_and_read_its_objects():
+    code = _code(_read("read_role.tf"))
+    document = _block(code, 'data "aws_iam_policy_document" "read_only"')
+    statements = _blocks(document, "statement")
+    assert len(statements) == document.count("statement {") == 2
+    grants = {}
+    for statement in statements:
+        assert re.search(r'effect\s*=\s*"Allow"', statement)
+        assert "condition {" not in statement
+        actions = re.search(r"^\s*actions\s*=\s*\[(.+)\]$", statement, re.MULTILINE).group(1)
+        grants[actions] = re.search(
+            r"^\s*resources\s*=\s*\[(.+)\]$", statement, re.MULTILINE
+        ).group(1)
+    # Listing is asked of the bucket, reading of the objects in it. Nothing writes or deletes.
+    assert grants == {
+        '"s3:ListBucket"': "aws_s3_bucket.raw.arn",
+        '"s3:GetObject"': '"${aws_s3_bucket.raw.arn}/*"',
+    }
+
+    inline = _block(code, 'resource "aws_iam_role_policy" "read_only"')
+    assert re.search(r"role\s*=\s*aws_iam_role\.read\.id$", inline, re.MULTILINE)
+    assert re.search(
+        r"policy\s*=\s*data\.aws_iam_policy_document\.read_only\.json$", inline, re.MULTILINE
+    )
+    # The only * in the file is "every object in the bucket".
+    assert code.count("*") == 1
+    # Every S3 action or condition key named anywhere in the module. Only the sync's role
+    # can write, and nothing can delete. `s3:*` is the bucket policy's Deny.
+    assert sorted(set(re.findall(r'"(s3:[\w*-]+)"', _all_terraform()))) == [
+        "s3:*",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:PutObject",
+        "s3:if-none-match",
+    ]
+
+
+def test_read_role_arn_is_a_sensitive_output():
+    output = _block(_code(_read("outputs.tf")), 'output "read_role_arn"')
+    assert re.search(r"value\s*=\s*aws_iam_role\.read\.arn$", output, re.MULTILINE)
+    # An ARN holds the account ID, so `terraform apply` must not print it.
+    assert re.search(r"sensitive\s*=\s*true", output)
 
 
 def test_role_arn_is_a_sensitive_output():

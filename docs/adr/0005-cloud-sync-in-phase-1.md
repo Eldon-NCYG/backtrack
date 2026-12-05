@@ -26,7 +26,7 @@ These are part of the decision. The setup steps are in [the runbook](../runbooks
 
 - **No long-lived AWS keys anywhere.** The workflow signs in with OIDC: GitHub proves to AWS which repo and branch the job is running from, and AWS hands back credentials that expire within the hour. My laptop signs in through IAM Identity Center, which also issues credentials that expire within hours.
 - **One narrow role for the workflow.** It trusts only this repo's `main` branch, so forks and pull requests can't use it. It can do one thing: `s3:PutObject` under the bucket's `raw/` prefix. It can't read, list, delete or create anything.
-- **Two sign-ins for my laptop.** A read-only one, limited to this bucket, for `make load`. An admin one used only to run Terraform.
+- **Two sign-ins for my laptop.** A read-only one, limited to this bucket, for `make load`. An admin one used only to run Terraform. As built there is one sign-in, and a read-only role reached through it, which guards against mistakes but not a stolen session (see the [runbook](../runbooks/aws-setup.md)).
 - **Nothing deletes from the raw zone.** No identity in daily use has delete permission, and bucket versioning keeps a copy of anything overwritten.
 - **The bucket** blocks all public access, refuses requests that aren't over TLS, and encrypts at rest.
 - **The root user** has MFA and no access keys, and isn't used after setup.
