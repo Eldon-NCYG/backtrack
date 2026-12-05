@@ -44,6 +44,14 @@ About the workflow's role (PR 3a):
 - **What it can do.** Add a file under `raw/`, and only when the upload sends the `If-None-Match: *` header, which means "only if this name is free". An upload without the header is refused (AccessDenied), and so is one whose name is taken (412 Precondition Failed). The role can't read, list, overwrite or delete.
 - **Its ARN** holds the account ID. Read it with `terraform output -raw sync_role_arn` when the Actions secret needs it, and never paste it anywhere else.
 
+About the budget action (PR 3b):
+
+- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the workflow's role and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused and collection stops. Nothing already in the bucket is touched.
+- **It limits, it doesn't prevent.** AWS works from billing data that can be up to a day old, so spend can pass US$5 before the block lands. It also stops only the sync: what is already stored keeps costing.
+- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on this one role. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
+- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way.
+- **Not proven.** The action can't be test-fired without spending US$5, so it has not been seen firing. After the apply it should show as Standby, which means AWS is watching the threshold.
+
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
 For each pull request, from `infra/`:
@@ -86,7 +94,7 @@ The hourly sync is the only thing that uploads without asking. Anything bigger (
 ## If something looks wrong
 
 - **An alert email, or a bill above a few cents:** disable the workflow (`gh workflow disable`), then look at Cost Explorer by service. S3 should be the only line.
-- **The budget action fired:** the workflow's uploads are blocked and collection has stopped. Find the cause before detaching the deny policy.
+- **The budget action fired:** the workflow's uploads are blocked and collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
 - **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
 - **The schedule stopped:** GitHub disables schedules on a public repo after 60 days without a commit. Re-enable the workflow in the Actions tab.
 
