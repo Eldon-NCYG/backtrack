@@ -524,6 +524,7 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "| 3b | the budget action",
         "`repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main`",
         "actions/oidc/customization/sub",
+        "never add a workflow that runs on `pull_request_target`",
         "`If-None-Match: *`",
         "`terraform output -raw sync_role_arn`",
     ):

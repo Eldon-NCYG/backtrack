@@ -257,7 +257,12 @@ def test_github_is_the_only_sign_in_provider_and_only_for_aws_tokens():
 
 def test_role_trusts_only_a_job_on_this_repos_main_branch():
     code = _code(_read("workflow_role.tf"))
-    assert re.search(r'github_sync_subject\s*=\s*"' + re.escape(GITHUB_MAIN) + '"', code)
+    assert re.search(
+        r'^\s*github_sync_subject\s*=\s*"' + re.escape(GITHUB_MAIN) + '"$', code, re.MULTILINE
+    )
+    # Defined once and used once: no second subject under a similar name.
+    assert code.count("github_sync_subject") == 2
+    assert code.count("refs/heads/") == 1
 
     trust = _block(code, 'data "aws_iam_policy_document" "sync_trust"')
     assert trust.count("statement {") == 1
@@ -291,7 +296,9 @@ def test_role_trusts_only_a_job_on_this_repos_main_branch():
 
 def test_nothing_in_the_roles_file_can_widen_who_or_what():
     code = _code(_read("workflow_role.tf"))
-    # No wildcard matching, no "everything except", no loops or merged-in policies.
+    everything = _all_terraform()
+    # No wildcard matching, no "everything except", no loops, merged-in policies or
+    # permissions written inside the role itself. Looked for in every file.
     for loophole in (
         "StringLike",
         "not_principals",
@@ -300,8 +307,12 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "policy_documents",
         "dynamic ",
         "managed_policy_arns",
+        "inline_policy",
     ):
-        assert loophole not in code, loophole
+        assert loophole not in everything, loophole
+    # One role in the whole module, and one place that lets anything assume a role.
+    assert re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE) == ["sync"]
+    assert everything.count("sts:") == 1
     # The only * in the file is the end of the raw/ prefix.
     assert code.count("*") == 1
     assert '"${aws_s3_bucket.raw.arn}/raw/*"' in code
@@ -335,7 +346,7 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
 
 def test_role_sessions_last_an_hour_at_most():
     role = _block(_code(_read("workflow_role.tf")), 'resource "aws_iam_role" "sync"')
-    assert re.search(r"max_session_duration\s*=\s*3600\b", role)
+    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
 
 
 def test_no_long_lived_credential_is_created():
@@ -353,7 +364,7 @@ def test_role_arn_is_a_sensitive_output():
 
 
 def test_bucket_name_is_a_sensitive_output():
-    output = _code(_read("outputs.tf")).partition('output "raw_bucket_name"')[2]
+    output = _block(_code(_read("outputs.tf")), 'output "raw_bucket_name"')
     assert re.search(r"value\s*=\s*aws_s3_bucket\.raw\.bucket", output)
     # The name holds the account ID, so `terraform apply` must not print it.
     assert re.search(r"sensitive\s*=\s*true", output)

@@ -24,8 +24,10 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 # Who may become the role: a job whose token was made for AWS and whose subject is
-# exactly this repo's main branch. A pull request, a fork or another branch has a
-# different subject, so it is refused. StringEquals, never StringLike: no wildcards.
+# exactly this repo's main branch. A job on another branch, in a fork, or started
+# by a pull request has a different subject, so it is refused. Any workflow file
+# on main can ask, so what gets merged to main is the real gate.
+# StringEquals, never StringLike: no wildcards.
 data "aws_iam_policy_document" "sync_trust" {
   statement {
     sid     = "GitHubMainBranchOnly"
@@ -62,8 +64,9 @@ resource "aws_iam_role" "sync" {
 
 # What the role may do: add a file under raw/, and only when the upload says
 # "only if this name is free" (the If-None-Match header). S3 then refuses a name
-# that is taken, so the workflow can't overwrite a play file even with a bug.
-# It can't read, list or delete anything.
+# that is taken (412 Precondition Failed), so the workflow can't overwrite a play
+# file even with a bug. An upload without the header is not allowed at all
+# (AccessDenied). The role can't read, list or delete anything.
 data "aws_iam_policy_document" "sync_upload" {
   statement {
     sid       = "AddNewRawFilesOnly"
