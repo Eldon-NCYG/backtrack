@@ -87,6 +87,8 @@ Ask before any `terraform apply` or `terraform destroy` after the first. The buc
 1. Store the Spotify credentials as Actions secrets ([Spotify runbook](spotify-api-setup.md)).
 2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs.
 3. In the repo's Actions settings, set the default workflow token to read-only and require approval before workflows run on pull requests from forks.
+4. Add a ruleset on `main` (Settings, Rules), named `protect-main`: require a pull request, require the `test` and `terraform` checks to pass, and block force pushes and deleting the branch, with nobody on the bypass list. The workflow's role trusts any job on `main`, so this is what stands between a push and that role. It guards against mistakes, not against someone holding my GitHub account: an admin can switch a ruleset off.
+5. Turn on Dependabot alerts (Settings, Advanced Security), so GitHub reports a known vulnerability in a locked dependency.
 
 ## Checks
 
