@@ -1,0 +1,121 @@
+# The one guardrail that acts (ADR 0005). The budget in cost.tf only emails. When the
+# month's spend passes the whole budget, AWS Budgets attaches a policy that denies
+# everything to the sync's role, so its uploads stop. It works from billing data that
+# can be a day old, so it limits a problem; it doesn't prevent one.
+#
+# Three pieces: the policy that gets attached, a role AWS Budgets uses to attach it,
+# and the action that says when.
+
+data "aws_partition" "current" {}
+
+# What gets attached. In IAM a Deny always beats an Allow, so once this is on the
+# sync's role nothing it is allowed to do works. Denying everything, not just uploads,
+# means it still covers the role if the role is ever given more.
+data "aws_iam_policy_document" "sync_stop" {
+  statement {
+    sid       = "DenyEverything"
+    effect    = "Deny"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+}
+
+# A managed policy: one that exists on its own and can be attached to a role later.
+# Terraform creates it and attaches it to nothing. Only the budget action attaches it.
+resource "aws_iam_policy" "sync_stop" {
+  name        = "backtrack-sync-stop"
+  description = "Denies everything. AWS Budgets attaches it to backtrack-sync when the monthly budget is spent."
+  policy      = data.aws_iam_policy_document.sync_stop.json
+}
+
+# Who may become the Budgets role: the AWS Budgets service, and only when it is acting
+# for a budget in this account. Without the two conditions, Budgets acting for some
+# other AWS customer could be pointed at this role (the "confused deputy" problem).
+# The budget/* form is the one AWS's Budgets guide says to use.
+data "aws_iam_policy_document" "budget_action_trust" {
+  statement {
+    sid     = "AwsBudgetsForThisAccountOnly"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["budgets.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${data.aws_partition.current.partition}:budgets::${data.aws_caller_identity.current.account_id}:budget/*"]
+    }
+  }
+}
+
+resource "aws_iam_role" "budget_action" {
+  name               = "backtrack-budget-action"
+  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync. Nothing else."
+  assume_role_policy = data.aws_iam_policy_document.budget_action_trust.json
+
+  max_session_duration = 3600
+}
+
+# What the Budgets role may do: attach or detach that one policy, on that one role.
+# AWS's example allows any policy on anything, and being able to attach any policy to
+# any role is a way to become an admin, so this is narrowed on both sides.
+data "aws_iam_policy_document" "budget_action_attach" {
+  statement {
+    sid       = "AttachOrDetachTheStopPolicyOnly"
+    effect    = "Allow"
+    actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+    resources = [aws_iam_role.sync.arn]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values   = [aws_iam_policy.sync_stop.arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "budget_action" {
+  name   = "attach-sync-stop"
+  role   = aws_iam_role.budget_action.id
+  policy = data.aws_iam_policy_document.budget_action_attach.json
+}
+
+# When: actual spend (not a forecast) passes 100% of the monthly budget. AUTOMATIC
+# means AWS runs it without waiting for me to approve. It emails the alert inbox when
+# it runs.
+resource "aws_budgets_budget_action" "stop_sync" {
+  budget_name        = aws_budgets_budget.monthly.name
+  action_type        = "APPLY_IAM_POLICY"
+  approval_model     = "AUTOMATIC"
+  notification_type  = "ACTUAL"
+  execution_role_arn = aws_iam_role.budget_action.arn
+
+  action_threshold {
+    action_threshold_type  = "PERCENTAGE"
+    action_threshold_value = 100
+  }
+
+  definition {
+    iam_action_definition {
+      policy_arn = aws_iam_policy.sync_stop.arn
+      roles      = [aws_iam_role.sync.name]
+    }
+  }
+
+  subscriber {
+    address           = var.alert_email
+    subscription_type = "EMAIL"
+  }
+
+  # The Budgets role needs its permission before the action can use it.
+  depends_on = [aws_iam_role_policy.budget_action]
+}
