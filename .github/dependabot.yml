@@ -1,0 +1,19 @@
+# Dependabot opens a pull request when an action used in .github/workflows has a newer release.
+#
+# CI pins every action to a full commit SHA, so a release can't change under it. The cost is
+# that a pin never moves by itself. This file is what moves it: each bump arrives as a pull
+# request, runs CI and is merged by hand like any other change.
+#
+# Only actions are listed. Python packages and Terraform providers get no update pull
+# requests: Dependabot alerts report a known vulnerability in them, and they are bumped by hand.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    # "/" means the workflows in .github/workflows.
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # A release is offered only once it has been public for a week, so a bad or hijacked one
+    # has time to be noticed and pulled first.
+    cooldown:
+      default-days: 7
