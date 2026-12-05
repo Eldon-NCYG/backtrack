@@ -520,25 +520,29 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     assert "is in\n# budget_action.tf." in _read("cost.tf")
 
 
-def test_read_role_trusts_only_the_sign_in_terraform_runs_as():
+def test_read_role_trusts_only_the_role_the_laptop_signs_in_to():
     code = _code(_read("read_role.tf"))
-    # The role `aws login` signs in to, looked up so its ARN is never written here.
-    session = _block(code, 'data "aws_iam_session_context" "current"')
+    # Named once and used once, so who may read doesn't depend on who runs Terraform.
     assert re.search(
-        r"^\s*arn\s*=\s*data\.aws_caller_identity\.current\.arn$", session, re.MULTILINE
+        r'^\s*laptop_sign_in_role\s*=\s*"managed/AccountFullAccessRole"$', code, re.MULTILINE
     )
+    assert code.count("laptop_sign_in_role") == 2
+    # Nothing looks the caller up: applying as someone else must not change who is trusted.
+    assert "aws_iam_session_context" not in _all_terraform()
 
     trust = _block(code, 'data "aws_iam_policy_document" "read_trust"')
     assert trust.count("statement {") == 1
     assert re.search(r'effect\s*=\s*"Allow"', trust)
     assert re.search(r'^\s*actions\s*=\s*\["sts:AssumeRole"\]$', trust, re.MULTILINE)
-    # That one role: not the whole account, not a service, not GitHub.
+    # That one role: not the whole account, not a service, not GitHub. The ARN is built
+    # when Terraform runs, so neither the account ID nor a whole ARN is written here.
     assert trust.count("principals {") == 1
     assert re.search(r'type\s*=\s*"AWS"', trust)
-    assert re.search(
-        r"^\s*identifiers\s*=\s*\[data\.aws_iam_session_context\.current\.issuer_arn\]$",
-        trust,
-        re.MULTILINE,
+    identifiers = re.search(r"^\s*identifiers\s*=\s*\[(.+)\]$", trust, re.MULTILINE).group(1)
+    assert identifiers == (
+        '"arn:${data.aws_partition.current.partition}:iam::'
+        "${data.aws_caller_identity.current.account_id}"
+        ':role/${local.laptop_sign_in_role}"'
     )
     assert "condition {" not in trust
 

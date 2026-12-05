@@ -555,10 +555,11 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     assert read_role != rest, "the read-only role section should end before the tfvars step"
     for phrase in (
         "List this bucket and read its objects. It can't write, overwrite or delete",
-        "Only the role `aws login` signs in to",
+        "Any session of the role `aws login` signs in to, `AccountFullAccessRole`",
         'aws configure set role_arn "$(terraform -chdir=infra output -raw read_role_arn)" '
         "--profile backtrack-read",
         "aws configure set source_profile backtrack-admin --profile backtrack-read",
+        "aws configure set region ap-southeast-2 --profile backtrack-read",
         "Never `aws login --profile backtrack-read`",
         "guards against mistakes, not a stolen session",
     ):
@@ -572,6 +573,7 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     env_text = _read(".env.example")
     assert "aws login --profile backtrack-admin" in env_text
     assert "aws login --profile <AWS_PROFILE below>" not in env_text
+    assert "Never run aws login with this profile" in env_text
     # No access log is a choice, so the spec owns up to it.
     spec = _read("docs/phases/phase-1-local-mvp.md")
     assert "**One sign-in on the laptop.**" in spec

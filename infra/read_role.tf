@@ -5,14 +5,15 @@
 # a second profile, backtrack-read, uses that session to switch into this role. So it
 # guards against mistakes, not against someone who already holds the admin session.
 
-# The role Terraform is running as, which is the one `aws login` signs in to. Looked
-# up when Terraform runs, so its ARN (which holds the account ID) is never written here.
-data "aws_iam_session_context" "current" {
-  arn = data.aws_caller_identity.current.arn
+locals {
+  # The role `aws login` signs in to on this account. AWS made it, and the console uses
+  # it too. Named here, so who may read doesn't depend on who happens to run Terraform.
+  laptop_sign_in_role = "managed/AccountFullAccessRole"
 }
 
-# Who may become the role: that sign-in and nothing else. Not the whole account, so
-# the sync's role and the Budgets role can't switch into it.
+# Who may become the role: any session of that sign-in role and nothing else. Not the
+# whole account, so the sync's role and the Budgets role can't switch into it. The ARN
+# is put together when Terraform runs, so the account ID is never written here.
 data "aws_iam_policy_document" "read_trust" {
   statement {
     sid     = "MyOwnSignInOnly"
@@ -21,7 +22,7 @@ data "aws_iam_policy_document" "read_trust" {
 
     principals {
       type        = "AWS"
-      identifiers = [data.aws_iam_session_context.current.issuer_arn]
+      identifiers = ["arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.laptop_sign_in_role}"]
     }
   }
 }

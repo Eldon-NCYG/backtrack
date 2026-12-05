@@ -55,7 +55,7 @@ About the budget action (PR 3b):
 About the read-only role (PR 4):
 
 - **What it can do.** List this bucket and read its objects. It can't write, overwrite or delete. `make load` uses it, so a bug in loading can't damage the raw zone.
-- **Who can use it.** Only the role `aws login` signs in to. Terraform looks that role up when it runs, so its ARN is never written in this repo. The workflow's role and the Budgets role can't switch into it.
+- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The workflow's role and the Budgets role can't switch into it.
 - **It isn't a second sign-in.** A second profile, `backtrack-read`, uses the `backtrack-admin` session to switch into the role. Set it up once, after the apply, from the repo root:
 
   ```bash
