@@ -370,8 +370,8 @@ def upload(client, bucket: str, key: str, body: bytes) -> None:
         answered = problem.response.get("ResponseMetadata", {})
         if answered.get("HTTPStatusCode") == 412:
             # The name is taken. If boto3 had already retried, it was taken by this
-            # upload's own earlier try: S3 saved it and the answer never arrived. Only
-            # this run writes this name, so there is nobody else it could have been.
+            # upload's own earlier try: S3 saved it and the answer never arrived. The
+            # workflow runs one sync at a time, so no other run is writing this name.
             if answered.get("RetryAttempts", 0) > 0:
                 return
             raise SyncError(ALREADY_SAVED) from None
@@ -410,8 +410,8 @@ def save_playlists(
     failed run.
 
     A bad answer for one playlist skips that playlist only. Anything else ends the
-    lookups: a request that gave up after its retries means Spotify is limiting or down,
-    and the next hourly run asks again anyway.
+    lookups: a request or an upload that gave up after its retries means Spotify or S3 is
+    limiting or down, and the next hourly run asks again anyway.
     """
     first_problem: str | None = None
     deadline = monotonic() + PLAYLIST_SECONDS
