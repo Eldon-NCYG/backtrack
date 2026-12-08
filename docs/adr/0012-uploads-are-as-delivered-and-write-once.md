@@ -37,5 +37,6 @@ The workflow's logs are public. AWS's error messages quote the bucket's name and
 - Two targets to keep tested. Both go through the same plays and playlist steps, and differ only in the function that saves one file.
 - The sync needs two more settings on the workflow, `RAW_BUCKET` and `AWS_REGION`. `RAW_ROOT` isn't needed there.
 - The raw zone grows by about 0.9 GB a year, plus a few small playlist objects per run. If that ever matters, compressing is a new ADR and a new prefix, not a rewrite of what is stored.
+- Reading a 412 after a retry as saved is only safe while one sync runs at a time. If two runs fetched in the same second, the second could take the first's object for its own. So the workflow must never run two syncs at once (a concurrency group, set when it is built). Two responses fetched in the same second hold the same plays, so even then nothing would be lost.
 - The upload can't be proven from my laptop, whose role is read-only by design. The first manual run of the workflow proves it.
 - Plays collected by hand in the local raw zone are not in the bucket. Uploading them is a bulk upload, so it is a dry run first (ADR 0005).

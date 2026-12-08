@@ -11,10 +11,14 @@ Part 3 tests the S3 target (SYNC_TARGET=s3). AWS is never reached: the S3 client
 real boto3 client whose calls are answered by botocore's Stubber.
 """
 
+import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,6 +26,7 @@ from zoneinfo import ZoneInfo
 import boto3
 import pytest
 import requests
+from botocore.awsrequest import AWSResponse
 from botocore.exceptions import EndpointConnectionError, NoCredentialsError
 from botocore.stub import Stubber
 
@@ -1492,7 +1497,22 @@ class StubbedS3:
 
 
 @pytest.fixture
-def s3(monkeypatch):
+def no_aws_sign_in(monkeypatch):
+    """Nothing of this machine's AWS setup reaches a client a test builds.
+
+    `make test` passes on what .env holds, AWS_PROFILE included, and boto3 reads the
+    profile when a client is built. Fake keys in the environment end its search there.
+    """
+    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+
+
+@pytest.fixture
+def s3(monkeypatch, no_aws_sign_in):
     """Swap the sync's S3 client for a stubbed one."""
     stubbed = StubbedS3()
 
@@ -1503,6 +1523,8 @@ def s3(monkeypatch):
     monkeypatch.setattr(sync, "s3_client", s3_client)
     yield stubbed
     stubbed.stubber.deactivate()
+    # An answer a test queued and the sync never asked for is an upload that didn't happen.
+    stubbed.stubber.assert_no_pending_responses()
 
 
 @pytest.fixture
@@ -1571,6 +1593,8 @@ class TestUpload:
             sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
 
         assert str(failure.value) == f"Could not upload the response ({code})."
+        # AWS's own error isn't kept on ours, so nothing can print it by accident.
+        assert failure.value.__suppress_context__ is True
 
     def test_an_error_code_is_trimmed_like_any_other_text_from_outside(self, s3):
         s3.refuses("Odd\ncode: arn:aws" + "x" * 200, 400)
@@ -1603,7 +1627,7 @@ class TestUpload:
             sync.upload(raising_client(problem), BUCKET, PLAYS_KEY, b"{}")
 
         assert str(failure.value) == f"Could not upload the response ({type(problem).__name__})."
-        assert failure.value.__cause__ is None  # nothing of the original to print by accident
+        assert failure.value.__suppress_context__ is True
 
 
 @pytest.mark.usefixtures("send_once", "clock")
@@ -1664,6 +1688,7 @@ class TestMainUploadsToS3:
         sync.main()
 
         assert uploaded == [[PLAYS_KEY]]
+        assert len(s3.puts) == 2
 
     def test_a_playlist_upload_that_fails_is_a_warning_and_the_run_still_succeeds(
         self, s3_env, spotify, s3, capsys
@@ -1764,10 +1789,40 @@ class TestMainUploadsToS3:
 
         assert capsys.readouterr().err.startswith("Sync failed: SPOTIFY_CLIENT_ID is not set.")
 
-    def test_a_target_it_does_not_know_fails_before_any_request_and_is_not_echoed(
+    def test_a_local_raw_zone_in_the_settings_changes_nothing_about_an_upload(
         self, s3_env, spotify, s3, capsys, monkeypatch
     ):
-        monkeypatch.setenv("SYNC_TARGET", "S3-bucket-typo")
+        # My laptop's .env has RAW_ROOT. The switch decides, and spaces around it don't matter.
+        monkeypatch.setenv("RAW_ROOT", "data/raw")
+        monkeypatch.setenv("SYNC_TARGET", " s3 ")
+        s3.saves()
+
+        sync.main()
+
+        assert s3.keys() == [PLAYS_KEY]
+        assert saved_files(s3_env) == []
+        assert capsys.readouterr().out == S3_OK_LINE
+
+    def test_a_client_that_cannot_be_built_fails_before_anything_is_asked_of_spotify(
+        self, s3_env, spotify, capsys, monkeypatch
+    ):
+        def no_client(region):
+            raise ValueError(f"no such region, and by the way the bucket is {BUCKET}")
+
+        monkeypatch.setattr(sync, "s3_client", no_client)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert capsys.readouterr().err == "Sync failed: unexpected ValueError.\n"
+        assert spotify.posts == [] and spotify.gets == []
+
+    @pytest.mark.parametrize("target", ["S3", "s3-bucket-typo", f"s3://{BUCKET}", "true"])
+    def test_a_target_it_does_not_know_fails_before_any_request_and_is_not_echoed(
+        self, s3_env, spotify, s3, capsys, monkeypatch, target
+    ):
+        monkeypatch.setenv("SYNC_TARGET", target)
 
         with pytest.raises(SystemExit) as stopped:
             sync.main()
@@ -1824,15 +1879,16 @@ def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
     root = Path(__file__).resolve().parents[1]
     role = (root / "infra" / "workflow_role.tf").read_text()
 
-    assert f'"${{aws_s3_bucket.raw.arn}}/{raw_zone.S3_ROOT.as_posix()}/*"' in role
+    # The one statement that allows an upload, and the only place it may go.
+    allowed = re.search(
+        r'effect\s*=\s*"Allow"\s*actions\s*=\s*\["s3:PutObject"\]\s*resources\s*=\s*\[(.+?)\]', role
+    )
+    assert allowed
+    assert allowed.group(1) == f'"${{aws_s3_bucket.raw.arn}}/{raw_zone.S3_ROOT.as_posix()}/*"'
 
 
-def test_the_s3_client_retries_three_times_in_all_and_never_waits_long(monkeypatch):
-    # Building a client looks for credentials. Give it fake ones, so it never asks further.
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
-
+@pytest.mark.usefixtures("no_aws_sign_in")
+def test_the_s3_client_retries_three_times_in_all_and_never_waits_long():
     client = sync.s3_client(REGION)
 
     config = client.meta.config
@@ -1842,3 +1898,87 @@ def test_the_s3_client_retries_three_times_in_all_and_never_waits_long(monkeypat
     assert config.retries["total_max_attempts"] == 3
     assert config.connect_timeout == 5
     assert config.read_timeout == 20
+
+
+# The tests above tell the stub how many retries there were. These go through boto3's own
+# retry code: only the HTTP send is replaced, so each attempt gets the next canned answer.
+
+
+class Body(io.BytesIO):
+    """An HTTP body the way botocore reads one."""
+
+    def stream(self, **kwargs):
+        yield self.read()
+
+
+def s3_error(status: int, code: str) -> tuple[int, bytes]:
+    xml = f"<Error><Code>{code}</Code><Message>{AWS_MESSAGE}</Message></Error>"
+    return status, xml.encode()
+
+
+@pytest.fixture
+def s3_over_fake_http(monkeypatch, no_aws_sign_in):
+    """The sync's own S3 client, retries and all. Returns a function that queues answers."""
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)  # boto3 waits between attempts
+    client = sync.s3_client(REGION)
+    answers: list[tuple[int, bytes]] = []
+    sent: list[str] = []
+
+    def send(request, **kwargs):
+        header = request.headers["If-None-Match"]
+        sent.append(header.decode() if isinstance(header, bytes) else header)
+        status, body = answers.pop(0)
+        return AWSResponse(request.url, status, {}, Body(body))
+
+    client.meta.events.register_first("before-send.s3.PutObject", send)
+
+    def queue(*queued):
+        answers.extend(queued)
+        return client, sent
+
+    return queue
+
+
+class TestUploadThroughBoto3sOwnRetries:
+    def test_a_412_after_a_failed_attempt_counts_as_saved(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(
+            s3_error(500, "InternalError"), s3_error(412, "PreconditionFailed")
+        )
+
+        sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert sent == ["*", "*"]  # the retry is write-once too
+
+    def test_a_412_on_the_first_attempt_is_not_retried_and_fails(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(412, "PreconditionFailed"), (200, b""))
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == ALREADY_SAVED
+        assert len(sent) == 1
+
+    def test_an_error_that_keeps_coming_is_given_three_attempts_in_all(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(*[s3_error(503, "SlowDown")] * 4)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == "Could not upload the response (SlowDown)."
+        assert len(sent) == sync.S3_ATTEMPTS == 3
+
+    def test_an_upload_that_works_on_the_second_attempt_is_saved(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(500, "InternalError"), (200, b""))
+
+        sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert len(sent) == 2
+
+    def test_a_refusal_is_not_retried(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(403, "AccessDenied"), (200, b""))
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == "Could not upload the response (AccessDenied)."
+        assert len(sent) == 1
