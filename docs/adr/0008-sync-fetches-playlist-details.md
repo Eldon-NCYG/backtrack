@@ -42,7 +42,7 @@ This overrides the phase 2 plan's rule for playlists only. Artist and track look
 
 - The sync does more in the one step that can't be redone. Two things hold that in check: the plays are on disk before the first lookup, and the playlist step never raises. A test covers each.
 - A failing lookup is not a red run. It shows as a warning line in the log, and later as playlists without a name on the data health page.
-- The raw zone gains many small files: a handful per run, about 700 bytes each, so tens of megabytes and tens of thousands of objects a year. Bundling a run's answers into one file can be decided with gzip, when the S3 upload is built.
+- The raw zone gains many small files: a handful per run, about 700 bytes each, so tens of megabytes and tens of thousands of objects a year. They stay one object per answer, not bundled ([ADR 0012](0012-uploads-are-as-delivered-and-write-once.md)).
 - Because every run saves the details again, the raw zone records a playlist's name over time. Whether `dim_playlist` keeps the latest name or every version is decided when it is modelled.
 - Playlists made by Spotify get no details. They stay a bare URI, and `dim_playlist` has to cope with a playlist that has no name.
 - Each run makes a few more requests, counted against the same development mode limits. A 429 ends the lookups for that run and never touches the plays.

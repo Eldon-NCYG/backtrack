@@ -76,7 +76,7 @@ For each pull request, from `infra/`:
 3. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 4. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
-After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`.
+After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`. Leave `SYNC_TARGET` empty there: only the workflow uploads.
 
 CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 
@@ -85,7 +85,7 @@ Ask before any `terraform apply` or `terraform destroy` after the first. The buc
 ## Part 3: GitHub
 
 1. Store the Spotify credentials as Actions secrets ([Spotify runbook](spotify-api-setup.md)).
-2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs.
+2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs. The sync uploads when the workflow gives it three settings: `SYNC_TARGET=s3`, the bucket name as `RAW_BUCKET`, and `AWS_REGION` ([ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md)).
 3. In the repo's Actions settings, set the default workflow token to read-only and require approval before workflows run on pull requests from forks.
 4. Add a ruleset on `main` (Settings, Rules), named `protect-main`: require a pull request, require the `test` and `terraform` checks to pass, and block force pushes and deleting the branch, with nobody on the bypass list. The workflow's role trusts any job on `main`, so this is what stands between a push and that role. It guards against mistakes, not against someone holding my GitHub account: an admin can switch a ruleset off.
 5. Turn on Dependabot alerts (Settings, Advanced Security), so GitHub reports a known vulnerability in a locked dependency.
@@ -99,7 +99,7 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 | Open any object's URL in a browser, signed out | Access denied |
 | `aws s3 ls` on the bucket with the `backtrack-read` profile | Lists the objects |
 | `aws s3 rm` on any object with the `backtrack-read` profile | Access denied |
-| Trigger the sync workflow by hand | Goes green and one new object appears under `raw/` |
+| Trigger the sync workflow by hand | Goes green and a new plays object appears under `raw/`, plus one for each playlist played from |
 | Read that run's log | Nothing about plays, no bucket name, no ARN |
 | Trigger the workflow by hand from a branch other than `main` | The job can't assume the role |
 | The Budgets page | One US$5 budget, three alerts, one action |
