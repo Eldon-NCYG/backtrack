@@ -341,10 +341,11 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert "`s3:GetObject`" in _section(adr, "## Alternatives considered")
     consequences = _section(adr, "## Consequences")
     assert "`played_at` plus the track ID" in consequences
-    # The size was measured on the first real run, and the gzip choice left open.
+    # The size was measured on the first real run. The gzip choice it left open is made.
     assert "about 100 KB for 50 plays" in consequences
     assert "about 0.9 GB a year" in consequences
-    assert "decided when the S3 upload is built" in consequences
+    assert "decided when the S3 upload is built" not in consequences
+    assert "uploaded as delivered, without gzip ([ADR 0012](" in consequences
 
     # Each doc says the same thing in its own words, next to its link to the ADR.
     key_decisions = _section(_read("README.md"), "## Key decisions")
@@ -471,6 +472,47 @@ def test_adr_0009_reaches_artists_only_through_bridges_and_the_data_model_agrees
     adr_0007 = _read("docs/adr/0007-album-as-its-own-dimension.md").splitlines()
     changed_by = next(line for line in adr_0007 if line.startswith("- **Changed by:**"))
     assert "0009-artists-only-through-bridges.md" in changed_by
+
+
+def test_adr_0012_records_how_the_sync_uploads_and_the_docs_agree():
+    name = "0012-uploads-are-as-delivered-and-write-once.md"
+    adr = _read(f"docs/adr/{name}")
+    assert "**Status:** accepted" in adr
+    # It answers what two earlier ADRs left open, inside the limits of a third.
+    context = _section(adr, "## Context")
+    for earlier in ("0005-cloud-sync-in-phase-1.md", "0006-sync-keeps-no-cursor.md", "0008-"):
+        assert earlier in context
+
+    decision = _section(adr, "## Decision")
+    assert "no gzip" in decision
+    assert "one object per plays response and per playlist answer" in decision
+    assert "`If-None-Match: *`" in decision
+    assert "`SYNC_TARGET=s3`" in decision
+    assert "three attempts in all" in decision
+    assert "never prints AWS's message" in decision
+    alternatives = _section(adr, "## Alternatives considered")
+    for rejected in ("Gzip each file", "AWS CLI step", "`RAW_BUCKET` is set", "S3 only"):
+        assert rejected in alternatives
+
+    # The two ADRs that deferred to this one now point at it.
+    for deferred in ("0006-sync-keeps-no-cursor.md", "0008-sync-fetches-playlist-details.md"):
+        consequences = _section(_read(f"docs/adr/{deferred}"), "## Consequences")
+        assert f"([ADR 0012]({name}))" in consequences
+        assert "when the S3 upload is built" not in consequences
+
+    assert f"[0012](docs/adr/{name}): the sync uploads each response to S3 as delivered" in (
+        _section(_read("README.md"), "## Key decisions")
+    )
+    assert f"([ADR 0012](adr/{name}))" in _read("docs/architecture.md")
+    assert f"([ADR 0012](../adr/{name}))" in _read(PHASE_1)
+    assert f"([ADR 0012](../adr/{name}))" in _read("docs/runbooks/aws-setup.md")
+
+    # The switch is in the env template, empty, so a laptop never uploads by accident.
+    assert re.search(r"^SYNC_TARGET=$", _read(".env.example"), re.MULTILINE)
+    # And the code reads the settings the docs name.
+    sync = _read("ingestion/sync_recently_played.py")
+    for setting in ('"SYNC_TARGET"', '"RAW_BUCKET"', '"AWS_REGION"'):
+        assert setting in sync
 
 
 def test_no_doc_still_names_a_dropped_artist_or_local_time_column():
