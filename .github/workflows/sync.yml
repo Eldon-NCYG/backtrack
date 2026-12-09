@@ -15,8 +15,9 @@ permissions:
   contents: read
   id-token: write
 
-# One sync at a time: a second run waits for the first. Two runs in the same second
-# could each take the other's upload for its own (ADR 0012).
+# One sync at a time. A run started while another is going waits for it, and at most
+# one waits: GitHub drops an older waiting run for a newer one. Two runs in the same
+# second could each take the other's upload for its own (ADR 0012).
 concurrency:
   group: sync
   cancel-in-progress: false

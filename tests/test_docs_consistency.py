@@ -842,7 +842,7 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
     assert "has no `environment`" in decision
     assert "15 minutes" in decision
     assert "A GitHub environment limited to `main`" in _section(adr, "## Alternatives considered")
-    assert "A workflow on any branch I push can read the Spotify secrets." in (
+    assert "A workflow on any branch I push can read all five secrets" in (
         _section(adr, "## Consequences")
     )
 
