@@ -58,7 +58,7 @@ If the Notion tools aren't connected in a session, put the note or the page chan
 - **Decision:** the choice and the why in a line or two, linking to the ADR rather than restating it.
 - **Story seed:** a hard problem worth a STAR interview story later. Label it `Story seed`.
 
-**How:** append a dated entry (`### YYYY-MM-DD: topic`, then 3 to 5 bullets of one or two sentences each, each labelled as one of the kinds above) to the `Learning Log` page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
+**How:** append a dated entry (`### YYYY-MM-DD: topic`, then one or two bullets of one line each, each labelled as one of the kinds above) to the `Learning Log` page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
 
 ### The phase pages
 
