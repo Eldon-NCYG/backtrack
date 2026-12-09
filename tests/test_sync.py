@@ -981,15 +981,33 @@ class TestMain:
         assert len(saved_files(env / "data")) == 1
         assert saved_files(env) == saved_files(env / "data")  # and nowhere else
 
-    def test_the_fake_raw_zone_is_refused_for_its_own_reason(
+    def test_this_repos_fake_raw_zone_is_refused_for_its_own_reason(
         self, env, spotify, capsys, monkeypatch
     ):
-        monkeypatch.setenv("RAW_ROOT", "data/fake/raw")
+        # From a temporary folder this repo's fake raw zone is outside data/ as well. The
+        # reason given is the one that says what went wrong.
+        repo_fake_zone = Path(__file__).resolve().parents[1] / "data" / "fake" / "raw"
+        monkeypatch.setenv("RAW_ROOT", str(repo_fake_zone))
 
         with pytest.raises(SystemExit):
             sync.main()
 
         assert "Real plays can't go in the fake raw zone." in capsys.readouterr().err
+
+    def test_a_link_inside_the_data_folder_that_leads_out_of_it_is_refused(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        (env / "outside").mkdir()
+        (env / "data").mkdir()
+        (env / "data" / "link").symlink_to(env / "outside", target_is_directory=True)
+        monkeypatch.setenv("RAW_ROOT", "data/link/raw")
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert "RAW_ROOT must be a folder inside data/." in capsys.readouterr().err
+        assert saved_files(env) == []
 
 
 # Part 3: the details of the playlists the plays were started from.
@@ -1863,12 +1881,13 @@ class TestMainUploadsToS3:
         self, s3_env, spotify, s3, capsys, monkeypatch
     ):
         # A value the local target refuses. An upload has no use for it, so it is not checked.
-        monkeypatch.setenv("RAW_ROOT", "/somewhere/outside/data")
+        monkeypatch.setenv("RAW_ROOT", str(s3_env / "outside-data"))
         s3.saves()
 
         sync.main()
 
         assert s3.keys() == [PLAYS_KEY]
+        assert saved_files(s3_env) == []
         assert capsys.readouterr().out == S3_OK_LINE
 
     def test_a_client_that_cannot_be_built_fails_before_anything_is_asked_of_spotify(
