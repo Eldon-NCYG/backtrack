@@ -822,3 +822,11 @@ def test_docs_record_what_the_live_response_showed():
     questions = _section(_read(PHASE_1), "## Open questions")
     assert "two different tracks with the same `played_at`" in questions
     assert "Check on real data before choosing the key" not in questions
+
+
+def test_env_example_says_the_local_raw_zone_must_be_inside_data():
+    template = _read(".env.example")
+    assert "Must be a folder inside data/, which git ignores." in template
+    assert re.search(r"^RAW_ROOT=data/raw$", template, re.MULTILINE)
+    # The same rule, in the words the sync fails with.
+    assert "RAW_ROOT must be a folder inside data/." in _read("ingestion/sync_recently_played.py")
