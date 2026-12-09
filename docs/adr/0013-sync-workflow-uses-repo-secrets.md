@@ -15,7 +15,7 @@ The five secrets are repo secrets: `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`,
 
 The workflow is built in two steps. First it runs only when started by hand, which proves the role and the upload. The hourly schedule and the heartbeat follow in their own change.
 
-It runs one sync at a time, and a job is stopped after 15 minutes. A run that uses every retry takes about ten.
+It runs one sync at a time. A run started during another waits, and GitHub keeps at most one waiting. A job is stopped after 15 minutes. A run that uses every retry takes about ten.
 
 ## Alternatives considered
 
@@ -25,7 +25,7 @@ It runs one sync at a time, and a job is stopped after 15 minutes. A run that us
 
 ## Consequences
 
-- A workflow on any branch I push can read the Spotify secrets. It can't use the AWS role: AWS refuses any job that isn't on `main`. A pull request from a fork gets no secrets at all.
+- A workflow on any branch I push can read all five secrets, the two that hold the account ID included. It can't use the AWS role: AWS refuses any job that isn't on `main`. A pull request from a fork gets no secrets at all.
 - What I merge and what I push are the gate. The ruleset on `main` guards the first. Nothing guards the second but me.
 - Moving to an environment later is a change to the trust policy's subject and one `terraform apply`. It is worth doing if anyone else ever gets push access.
 - The Spotify secrets reach only the step that runs the sync. Packages are installed before the job signs in to AWS, and from no cache.

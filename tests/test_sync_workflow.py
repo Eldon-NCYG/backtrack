@@ -108,6 +108,15 @@ def test_it_uses_exactly_five_secrets_and_names_nothing_about_the_account():
         "SYNC_ROLE_ARN",
     ]
     assert CODE.count("secrets.") == 5  # each used once
+    # And in no other spelling. This looks at every line that isn't a comment, whole: a
+    # "#" inside a quoted value is not a comment to YAML, so nothing can hide behind one.
+    lines = [line for line in WORKFLOW.splitlines() if not line.lstrip().startswith("#")]
+    spelled = re.findall(r"\$\{\{ secrets\.(\w+) \}\}", "\n".join(lines))
+    assert sorted(spelled) == SECRETS
+    assert len(re.findall(r"secrets", "\n".join(lines), re.IGNORECASE)) == 5
+    # The job's own token is a credential too, and nothing here needs it.
+    for forbidden in ("github.token", "GITHUB_TOKEN"):
+        assert forbidden not in WORKFLOW, forbidden
     # Comments included: the whole file is public.
     assert "arn:aws" not in WORKFLOW
     assert "backtrack-raw-" not in WORKFLOW
@@ -130,3 +139,20 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     plays = 2 * one_request + one_upload  # the token, the plays, their upload
     playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
     assert plays + playlists < 15 * 60 - 120  # two minutes kept for setup and sign-in
+
+
+def test_the_job_runs_on_githubs_machine_and_no_step_can_be_skipped_or_forgiven():
+    assert re.findall(r"^\s+runs-on: (.+)$", CODE, re.MULTILINE) == ["ubuntu-latest"]
+    # A step that may fail quietly or be skipped would turn a broken sync green. A
+    # container or a service is more code running beside the secrets. Inputs are text a
+    # person types into a job that holds them.
+    for forbidden in (
+        "continue-on-error",
+        "if:",
+        "container:",
+        "services:",
+        "inputs:",
+        "defaults:",
+        "self-hosted",
+    ):
+        assert forbidden not in CODE, forbidden
