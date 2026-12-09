@@ -939,7 +939,25 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
     alternatives = _section(adr, "## Alternatives considered")
     for rejected in ("**Every hour,**", "**Every 15 minutes:**"):
         assert rejected in alternatives, rejected
-    assert "about 1.8 GB a year" in _section(adr, "## Consequences")
+    consequences = _section(adr, "## Consequences")
+    assert "about 1.8 GB a year" in consequences
+
+    # The room the ADR claims, worked out: the gap after some dropped runs in a row is
+    # the cadence times that number plus one, and plays are lost once it passes the
+    # 50-play window.
+    def survives(window_minutes: int, every_minutes: int) -> int:
+        return window_minutes // every_minutes - 1
+
+    three_minute_tracks, two_minute_tracks = 50 * 3, 50 * 2
+    assert "150 minutes of non-stop listening at three minutes a track" in adr
+    assert survives(three_minute_tracks, 30) == 4
+    assert "four dropped runs in a row lose nothing and a fifth loses plays" in consequences
+    assert survives(two_minute_tracks, 30) == 2
+    assert "two dropped runs in a row lose nothing and a third loses plays" in consequences
+    assert (survives(three_minute_tracks, 60), survives(two_minute_tracks, 60)) == (1, 0)
+    assert "one dropped run at three-minute tracks and none at two-minute tracks" in alternatives
+    assert survives(three_minute_tracks, 15) == 9
+    assert "nine dropped runs in a row at three-minute tracks" in alternatives
 
     # ADR 0005 chose hourly. It points here, and so does the index.
     assert f"**Changed by:** [ADR 0014]({ADR_0014})" in (
@@ -950,19 +968,22 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
     assert f"`make sync` every 30 minutes ([ADR 0014](../adr/{ADR_0014}))" in spec
     assert "The schedule never runs at :00" in spec
 
-    # No doc, and no comment in the sync or its workflow, still gives the old cadence.
-    # The ADRs are left out: the older ones record the hourly plan.
+    # No doc, no workflow and no comment in the sync still gives the old cadence, in any
+    # wording. The ADRs are left out: the older ones record the hourly plan. Three uses
+    # are not about the cadence: phase 2's hourly weather, the cron's "of every hour",
+    # and the runbook's "every hour it's down".
     stale = re.compile(
-        r"hourly,? (API |recently-played )?(sync|workflow|run|schedule|GitHub)"
-        r"|every hour (the sync|whether)"
-        r"|sync(s it| runs)? (every hour|hourly)"
-        r"|runs? (the sync|`make sync`) (every hour|hourly)"
-        r"|collection is hourly",
+        r"\bhourly\b(?! weather)"
+        r"|\b(once an|each|per) hour\b"
+        r"|(?<!of )\bevery hour\b(?! it's down)",
         re.IGNORECASE,
     )
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    assert len(workflows) >= 2
     checked = [
         *_non_adr_docs(),
-        ROOT / ".github" / "workflows" / "sync.yml",
+        *workflows,
+        ROOT / ".env.example",
         ROOT / "ingestion" / "sync_recently_played.py",
     ]
     for path in checked:

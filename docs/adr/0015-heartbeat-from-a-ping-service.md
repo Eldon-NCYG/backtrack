@@ -6,7 +6,7 @@
 
 ## Context
 
-The failures most likely to lose plays are not failed runs. GitHub can start a scheduled run late, drop it, or disable the schedule on a public repo after 60 days without activity. None of those turns a run red, so GitHub's failure email never comes.
+The failures most likely to lose plays are not failed runs. GitHub can start a scheduled run late, drop it, or disable the schedule on a public repo after 60 days without activity in the repo. The sync's uploads to S3 don't count as activity. None of those turns a run red, so GitHub's failure email never comes.
 
 A heartbeat covers that. The job sends a signal each time it succeeds, and something outside the job alerts when the signals stop. It reports silence, which a failure email can't.
 
@@ -33,6 +33,8 @@ A ping service outside GitHub and AWS (Healthchecks.io) expects a ping every 30 
 ## Consequences
 
 - Anything that stops a sync from succeeding raises the same alert: a late, dropped or disabled schedule, a failing run, an expired refresh token, or the budget action blocking uploads.
+- Two dropped runs in a row raise no alert. A third usually does, a few minutes before the fourth run's ping would clear it.
+- A run started by hand pings too, so it can hide a stopped schedule for up to two hours.
 - It proves the run went green, not that a file landed. They are the same in practice: a failed upload fails the run.
 - The workflow has six secrets, not the five in [ADR 0013](0013-sync-workflow-uses-repo-secrets.md). A workflow on any branch I push can read this one too. All it allows is sending pings in the sync's place.
 - The service is an account outside Terraform, set up by hand. Its free tier may change.
