@@ -879,9 +879,9 @@ def test_the_readme_has_no_roadmap_and_no_list_of_decisions():
     assert "#roadmap" not in readme
     assert "#key-decisions" not in readme
     # It can still cite an ADR where a sentence needs one. It doesn't list them.
-    listed = re.findall(r"^- \[\d{4}\]\(", readme, re.MULTILINE)
+    listed = re.findall(r"^\s*[-*] \[[^\]]*\]\((?:docs/)?adr/", readme, re.MULTILINE)
     assert not listed
-    assert not re.search(r"^\| \d\. .* \|$", readme, re.MULTILINE), "a roadmap row is still there"
+    assert not re.search(r"^\| \d\. .*\|\s*$", readme, re.MULTILINE), "a roadmap row is still there"
 
 
 def test_the_adr_index_lists_every_adr_once_with_a_link_that_resolves():
@@ -910,5 +910,4 @@ def test_the_roadmap_lives_beside_the_phase_specs_and_nothing_points_at_the_read
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         assert "(#roadmap)" not in text, path.name
-        assert "README.md#roadmap" not in text, path.name
-        assert "README.md#key-decisions" not in text, path.name
+        assert not re.search(r"README(\.md)?#(roadmap|key-decisions)", text), path.name
