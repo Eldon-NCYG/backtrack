@@ -1,23 +1,34 @@
 """Tests for the sync. No network and no real credentials: Spotify is faked throughout.
 
-The file has two parts.
+The file has three parts.
 
 Part 1 tests send_with_retries, the retry loop, with a fake send() and a fake sleep().
 
 Part 2 tests everything around it. There the retry loop is swapped for a stand-in that
 sends once and never retries, so each piece is tested on its own.
+
+Part 3 tests the S3 target (SYNC_TARGET=s3). AWS is never reached: the S3 client is a
+real boto3 client whose calls are answered by botocore's Stubber.
 """
 
+import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import boto3
 import pytest
 import requests
+from botocore.awsrequest import AWSResponse
+from botocore.exceptions import EndpointConnectionError, NoCredentialsError
+from botocore.stub import Stubber
 
 from ingestion import fake_api, raw_zone
 from ingestion import sync_recently_played as sync
@@ -646,6 +657,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", SECRETS["client_secret"])
     monkeypatch.setenv("SPOTIFY_REFRESH_TOKEN", SECRETS["refresh_token"])
     monkeypatch.setenv("RAW_ROOT", "data/raw")
+    # `make test` passes on whatever .env holds. The local target is the default.
+    monkeypatch.delenv("SYNC_TARGET", raising=False)
     return tmp_path
 
 
@@ -1429,3 +1442,543 @@ def test_the_make_target_runs_the_sync(tmp_path):
     )
 
     assert result.stdout.strip() == "python -m ingestion.sync_recently_played"
+
+
+# Part 3: the S3 target.
+
+BUCKET = "fake-raw-bucket"
+REGION = "ap-southeast-2"
+# The kind of text AWS puts in an error message. None of it may reach the log.
+AWS_MESSAGE = (
+    "User: arn:aws:sts::000000000000:assumed-role/fake-sync/run is not authorized to "
+    f"perform: s3:PutObject on resource: arn:aws:s3:::{BUCKET}/raw/spotify_api"
+)
+NEVER_PRINTED = (BUCKET, "arn:aws", "000000000000", "raw/", "spotify_api", "dt=", "not authorized")
+PLAYS_KEY = "raw/spotify_api/recently_played/dt=2026-11-29/20261129T233005Z.json"
+S3_OK_LINE = "Sync ok: saved 1 response.\n"
+ALREADY_SAVED = "A response is already saved for this second. Not overwriting it."
+
+
+class StubbedS3:
+    """A real boto3 S3 client that can't reach AWS. Tests queue the answers it gives.
+
+    .puts holds the parameters of every put_object call, in order. .regions holds the
+    region each time the sync asked for a client.
+    """
+
+    def __init__(self):
+        self.client = boto3.client(
+            "s3", region_name=REGION, aws_access_key_id="fake", aws_secret_access_key="fake"
+        )
+        self.puts: list[dict] = []
+        self.regions: list[str] = []
+        self.client.meta.events.register_first(
+            "provide-client-params.s3.PutObject",
+            lambda params, **_: self.puts.append(dict(params)),
+        )
+        self.stubber = Stubber(self.client)
+        self.stubber.activate()
+
+    def saves(self, times: int = 1) -> None:
+        for _ in range(times):
+            self.stubber.add_response("put_object", {"ETag": '"fake-etag"'})
+
+    def refuses(self, code: str, status: int, retries: int = 0, message: str = AWS_MESSAGE) -> None:
+        self.stubber.add_client_error(
+            "put_object",
+            service_error_code=code,
+            service_message=message,
+            http_status_code=status,
+            response_meta={"RetryAttempts": retries},
+        )
+
+    def keys(self) -> list[str]:
+        return [put["Key"] for put in self.puts]
+
+
+@pytest.fixture
+def no_aws_sign_in(monkeypatch):
+    """Nothing of this machine's AWS setup reaches a client a test builds.
+
+    `make test` passes on what .env holds, AWS_PROFILE included, and boto3 reads the
+    profile when a client is built. Fake keys in the environment end its search there.
+    """
+    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+
+
+@pytest.fixture
+def s3(monkeypatch, no_aws_sign_in):
+    """Swap the sync's S3 client for a stubbed one."""
+    stubbed = StubbedS3()
+
+    def s3_client(region):
+        stubbed.regions.append(region)
+        return stubbed.client
+
+    monkeypatch.setattr(sync, "s3_client", s3_client)
+    yield stubbed
+    stubbed.stubber.deactivate()
+    # An answer a test queued and the sync never asked for is an upload that didn't happen.
+    stubbed.stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def s3_env(env, monkeypatch):
+    """The settings the hourly workflow gives the sync: the S3 target and no local raw zone."""
+    monkeypatch.setenv("SYNC_TARGET", "s3")
+    monkeypatch.setenv("RAW_BUCKET", BUCKET)
+    monkeypatch.setenv("AWS_REGION", REGION)
+    monkeypatch.delenv("RAW_ROOT")
+    return env
+
+
+def raising_client(problem: Exception):
+    """A stand-in S3 client whose upload fails before AWS answers."""
+
+    class Client:
+        def put_object(self, **kwargs):
+            raise problem
+
+    return Client()
+
+
+class TestUpload:
+    def test_it_is_one_write_once_put_of_the_bytes_unchanged(self, s3):
+        body = a_real_shaped_body()
+        s3.saves()
+
+        sync.upload(s3.client, BUCKET, PLAYS_KEY, body)
+
+        assert s3.puts == [
+            {
+                "Bucket": BUCKET,
+                "Key": PLAYS_KEY,
+                "Body": body,
+                "ContentType": "application/json",
+                # Without this header the workflow's role is refused. With it, S3 refuses
+                # a name that is taken, so an upload can add but never overwrite.
+                "IfNoneMatch": "*",
+            }
+        ]
+        s3.stubber.assert_no_pending_responses()
+
+    def test_a_name_that_is_taken_is_never_overwritten(self, s3):
+        s3.refuses("PreconditionFailed", 412)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == ALREADY_SAVED
+        assert len(s3.puts) == 1  # no second try of its own
+
+    def test_a_412_after_a_retry_means_the_first_try_landed(self, s3):
+        # S3 saved the object, the answer was lost, and boto3 sent the same upload again.
+        s3.refuses("PreconditionFailed", 412, retries=1)
+
+        sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
+
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [("AccessDenied", 403), ("SlowDown", 503), ("InternalError", 500), ("ExpiredToken", 400)],
+    )
+    def test_a_refused_upload_names_the_error_code_and_never_aws_own_words(self, s3, code, status):
+        s3.refuses(code, status, retries=2)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == f"Could not upload the response ({code})."
+        # AWS's own error isn't kept on ours, so nothing can print it by accident.
+        assert failure.value.__suppress_context__ is True
+
+    def test_an_error_code_is_trimmed_like_any_other_text_from_outside(self, s3):
+        s3.refuses("Odd\ncode: arn:aws" + "x" * 200, 400)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert "\n" not in str(failure.value)
+        assert ":" not in str(failure.value)
+        assert len(str(failure.value)) < 120
+
+    def test_an_error_with_no_code_is_still_a_short_safe_line(self, s3):
+        s3.refuses("", 400)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(s3.client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == "Could not upload the response (unknown)."
+
+    @pytest.mark.parametrize(
+        "problem",
+        [
+            # Its text holds the address, and the address holds the bucket's name.
+            EndpointConnectionError(endpoint_url=f"https://{BUCKET}.s3.{REGION}.amazonaws.com/raw/"),
+            NoCredentialsError(),
+        ],
+    )
+    def test_no_answer_from_aws_names_only_the_kind_of_failure(self, problem):
+        with pytest.raises(SyncError) as failure:
+            sync.upload(raising_client(problem), BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == f"Could not upload the response ({type(problem).__name__})."
+        assert failure.value.__suppress_context__ is True
+
+
+@pytest.mark.usefixtures("send_once", "clock")
+class TestMainUploadsToS3:
+    def test_a_good_run_uploads_the_response_unchanged_and_says_nothing_of_where(
+        self, s3_env, spotify, s3, capsys
+    ):
+        body = a_real_shaped_body()
+        spotify.plays = FakeResponse(200, body)
+        s3.saves()
+
+        sync.main()
+
+        assert [(put["Bucket"], put["Key"], put["Body"]) for put in s3.puts] == [
+            (BUCKET, PLAYS_KEY, body)
+        ]
+        assert s3.puts[0]["IfNoneMatch"] == "*"
+        assert s3.regions == [REGION]
+        assert saved_files(s3_env) == []  # nothing is left on the runner's disk
+        printed = capsys.readouterr()
+        assert printed.out == S3_OK_LINE
+        assert printed.err == ""
+
+    def test_playlist_answers_are_uploaded_after_the_plays_each_as_its_own_object(
+        self, s3_env, spotify, s3, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(GYM), from_playlist(MIX)))
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM, "Secret Gym Mix"))
+        spotify.playlists[MIX] = FakeResponse(200, playlist_details(MIX, "Secret Mixtape"))
+        s3.saves(3)
+
+        sync.main()
+
+        assert s3.keys() == [
+            PLAYS_KEY,
+            f"raw/spotify_api/playlists/dt=2026-11-29/20261129T233005Z_{GYM}.json",
+            f"raw/spotify_api/playlists/dt=2026-11-29/20261129T233005Z_{MIX}.json",
+        ]
+        assert s3.puts[1]["Body"] == playlist_details(GYM, "Secret Gym Mix")
+        assert all(put["IfNoneMatch"] == "*" for put in s3.puts)
+        printed = capsys.readouterr()
+        assert printed.out == S3_OK_LINE
+        assert printed.err == ""
+
+    def test_the_plays_are_uploaded_before_the_first_playlist_is_asked_for(
+        self, s3_env, spotify, s3
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(MIX)))
+        uploaded = []
+
+        def answer_and_look():
+            uploaded.append(s3.keys())
+            return FakeResponse(200, playlist_details(MIX))
+
+        spotify.playlists[MIX] = answer_and_look
+        s3.saves(2)
+
+        sync.main()
+
+        assert uploaded == [[PLAYS_KEY]]
+        assert len(s3.puts) == 2
+
+    def test_a_playlist_upload_that_fails_is_a_warning_and_the_run_still_succeeds(
+        self, s3_env, spotify, s3, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(GYM)))
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM))
+        s3.saves()
+        s3.refuses("AccessDenied", 403)
+
+        sync.main()  # exits 0: no SystemExit
+
+        printed = capsys.readouterr()
+        assert printed.out == S3_OK_LINE
+        assert printed.err == PLAYLIST_WARNING.format(
+            "Could not upload the response (AccessDenied)."
+        )
+        for text in NEVER_PRINTED:
+            assert text not in printed.out + printed.err
+
+    def test_a_plays_upload_that_fails_exits_non_zero_and_asks_for_no_playlists(
+        self, s3_env, spotify, s3, capsys
+    ):
+        spotify.plays = FakeResponse(200, plays_from(from_playlist(GYM)))
+        spotify.playlists[GYM] = FakeResponse(200, playlist_details(GYM))
+        s3.refuses("AccessDenied", 403)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert spotify.playlists_asked_for() == []
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Sync failed: Could not upload the response (AccessDenied).\n"
+        for text in NEVER_PRINTED:
+            assert text not in printed.err
+
+    def test_a_response_already_saved_for_this_second_fails_the_run(
+        self, s3_env, spotify, s3, capsys
+    ):
+        s3.refuses("PreconditionFailed", 412)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert capsys.readouterr().err == f"Sync failed: {ALREADY_SAVED}\n"
+
+    def test_an_upload_that_landed_on_a_lost_first_try_is_a_good_run(
+        self, s3_env, spotify, s3, capsys
+    ):
+        s3.refuses("PreconditionFailed", 412, retries=1)
+
+        sync.main()
+
+        printed = capsys.readouterr()
+        assert printed.out == S3_OK_LINE
+        assert printed.err == ""
+
+    def test_no_sign_in_to_aws_is_one_short_line_without_the_bucket(
+        self, s3_env, spotify, capsys, monkeypatch
+    ):
+        problem = EndpointConnectionError(endpoint_url=f"https://{BUCKET}.s3.amazonaws.com/")
+        monkeypatch.setattr(sync, "s3_client", lambda region: raising_client(problem))
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.err == (
+            "Sync failed: Could not upload the response (EndpointConnectionError).\n"
+        )
+        assert BUCKET not in printed.out + printed.err
+
+    @pytest.mark.parametrize("missing", ["RAW_BUCKET", "AWS_REGION"])
+    def test_a_missing_s3_setting_fails_before_anything_is_asked_of_spotify(
+        self, s3_env, spotify, s3, capsys, monkeypatch, missing
+    ):
+        monkeypatch.delenv(missing)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert capsys.readouterr().err.startswith(f"Sync failed: {missing} is not set.")
+        assert spotify.posts == [] and spotify.gets == []
+        assert s3.puts == []
+
+    def test_the_spotify_settings_are_still_asked_for_first(
+        self, s3_env, spotify, capsys, monkeypatch
+    ):
+        monkeypatch.delenv("SPOTIFY_CLIENT_ID")
+        monkeypatch.delenv("RAW_BUCKET")
+
+        with pytest.raises(SystemExit):
+            sync.main()
+
+        assert capsys.readouterr().err.startswith("Sync failed: SPOTIFY_CLIENT_ID is not set.")
+
+    def test_a_local_raw_zone_in_the_settings_changes_nothing_about_an_upload(
+        self, s3_env, spotify, s3, capsys, monkeypatch
+    ):
+        # My laptop's .env has RAW_ROOT. The switch decides, and spaces around it don't matter.
+        monkeypatch.setenv("RAW_ROOT", "data/raw")
+        monkeypatch.setenv("SYNC_TARGET", " s3 ")
+        s3.saves()
+
+        sync.main()
+
+        assert s3.keys() == [PLAYS_KEY]
+        assert saved_files(s3_env) == []
+        assert capsys.readouterr().out == S3_OK_LINE
+
+    def test_a_client_that_cannot_be_built_fails_before_anything_is_asked_of_spotify(
+        self, s3_env, spotify, capsys, monkeypatch
+    ):
+        def no_client(region):
+            raise ValueError(f"no such region, and by the way the bucket is {BUCKET}")
+
+        monkeypatch.setattr(sync, "s3_client", no_client)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert capsys.readouterr().err == "Sync failed: unexpected ValueError.\n"
+        assert spotify.posts == [] and spotify.gets == []
+
+    @pytest.mark.parametrize("target", ["S3", "s3-bucket-typo", f"s3://{BUCKET}", "true"])
+    def test_a_target_it_does_not_know_fails_before_any_request_and_is_not_echoed(
+        self, s3_env, spotify, s3, capsys, monkeypatch, target
+    ):
+        monkeypatch.setenv("SYNC_TARGET", target)
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.err == "Sync failed: SYNC_TARGET must be `local` or `s3`.\n"
+        assert spotify.posts == [] and spotify.gets == []
+        assert s3.puts == [] and s3.regions == []
+
+
+@pytest.mark.usefixtures("send_once", "clock")
+class TestTheLocalTargetIsTheDefault:
+    @pytest.mark.parametrize("target", [None, "", "local", " local "])
+    def test_without_the_switch_the_sync_lands_on_disk_and_builds_no_s3_client(
+        self, env, spotify, capsys, monkeypatch, target
+    ):
+        if target is not None:
+            monkeypatch.setenv("SYNC_TARGET", target)
+        # Set on my laptop for `make load`. On their own they must not turn the upload on.
+        monkeypatch.setenv("RAW_BUCKET", BUCKET)
+        monkeypatch.setenv("AWS_REGION", REGION)
+        built = []
+        monkeypatch.setattr(sync, "s3_client", built.append)
+
+        sync.main()
+
+        assert built == []
+        assert [path.relative_to(env) for path in saved_files(env)] == [
+            Path("data/raw/spotify_api/recently_played/dt=2026-11-29/20261129T233005Z.json")
+        ]
+        assert capsys.readouterr().out == OK_LINE + "dt=2026-11-29/20261129T233005Z.json\n"
+
+
+def test_s3_keys_use_the_shared_layout_under_the_prefix_the_role_may_write_to():
+    fetched_at = datetime(2026, 11, 29, 5, 0, 0, tzinfo=UTC)
+
+    assert raw_path(raw_zone.S3_ROOT, fetched_at).as_posix() == (
+        "raw/spotify_api/recently_played/dt=2026-11-29/20261129T050000Z.json"
+    )
+    assert raw_zone.playlist_path(raw_zone.S3_ROOT, fetched_at, GYM).as_posix() == (
+        f"raw/spotify_api/playlists/dt=2026-11-29/20261129T050000Z_{GYM}.json"
+    )
+    # The same place under its root as a file `make fake` writes.
+    with tempfile.TemporaryDirectory() as fake:
+        fake_api.write_responses(Path(fake), [(fetched_at, {})])
+        (generated,) = saved_files(Path(fake))
+        assert raw_path(raw_zone.S3_ROOT, fetched_at).relative_to(raw_zone.S3_ROOT) == (
+            generated.relative_to(fake)
+        )
+
+
+def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
+    root = Path(__file__).resolve().parents[1]
+    role = (root / "infra" / "workflow_role.tf").read_text()
+
+    # The one statement that allows an upload, and the only place it may go.
+    allowed = re.search(
+        r'effect\s*=\s*"Allow"\s*actions\s*=\s*\["s3:PutObject"\]\s*resources\s*=\s*\[(.+?)\]', role
+    )
+    assert allowed
+    assert allowed.group(1) == f'"${{aws_s3_bucket.raw.arn}}/{raw_zone.S3_ROOT.as_posix()}/*"'
+
+
+@pytest.mark.usefixtures("no_aws_sign_in")
+def test_the_s3_client_retries_three_times_in_all_and_never_waits_long():
+    client = sync.s3_client(REGION)
+
+    config = client.meta.config
+    assert client.meta.service_model.service_name == "s3"
+    assert client.meta.region_name == REGION
+    assert config.retries["mode"] == "standard"
+    assert config.retries["total_max_attempts"] == 3
+    assert config.connect_timeout == 5
+    assert config.read_timeout == 20
+
+
+# The tests above tell the stub how many retries there were. These go through boto3's own
+# retry code: only the HTTP send is replaced, so each attempt gets the next canned answer.
+
+
+class Body(io.BytesIO):
+    """An HTTP body the way botocore reads one."""
+
+    def stream(self, **kwargs):
+        yield self.read()
+
+
+def s3_error(status: int, code: str) -> tuple[int, bytes]:
+    xml = f"<Error><Code>{code}</Code><Message>{AWS_MESSAGE}</Message></Error>"
+    return status, xml.encode()
+
+
+@pytest.fixture
+def s3_over_fake_http(monkeypatch, no_aws_sign_in):
+    """The sync's own S3 client, retries and all. Returns a function that queues answers."""
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)  # boto3 waits between attempts
+    client = sync.s3_client(REGION)
+    answers: list[tuple[int, bytes]] = []
+    sent: list[str] = []
+
+    def send(request, **kwargs):
+        header = request.headers["If-None-Match"]
+        sent.append(header.decode() if isinstance(header, bytes) else header)
+        status, body = answers.pop(0)
+        return AWSResponse(request.url, status, {}, Body(body))
+
+    client.meta.events.register_first("before-send.s3.PutObject", send)
+
+    def queue(*queued):
+        answers.extend(queued)
+        return client, sent
+
+    return queue
+
+
+class TestUploadThroughBoto3sOwnRetries:
+    def test_a_412_after_a_failed_attempt_counts_as_saved(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(
+            s3_error(500, "InternalError"), s3_error(412, "PreconditionFailed")
+        )
+
+        sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert sent == ["*", "*"]  # the retry is write-once too
+
+    def test_a_412_on_the_first_attempt_is_not_retried_and_fails(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(412, "PreconditionFailed"), (200, b""))
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == ALREADY_SAVED
+        assert len(sent) == 1
+
+    def test_an_error_that_keeps_coming_is_given_three_attempts_in_all(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(*[s3_error(503, "SlowDown")] * 4)
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == "Could not upload the response (SlowDown)."
+        assert len(sent) == sync.S3_ATTEMPTS == 3
+
+    def test_an_upload_that_works_on_the_second_attempt_is_saved(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(500, "InternalError"), (200, b""))
+
+        sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert len(sent) == 2
+
+    def test_a_refusal_is_not_retried(self, s3_over_fake_http):
+        client, sent = s3_over_fake_http(s3_error(403, "AccessDenied"), (200, b""))
+
+        with pytest.raises(SyncError) as failure:
+            sync.upload(client, BUCKET, PLAYS_KEY, b"{}")
+
+        assert str(failure.value) == "Could not upload the response (AccessDenied)."
+        assert len(sent) == 1

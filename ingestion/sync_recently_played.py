@@ -8,6 +8,10 @@ Run it with `make sync`, which loads .env first. Each run:
 4. asks for the details of each playlist those plays were started from, and saves each
    answer as its own file (ADR 0008)
 
+The raw zone is a local folder (RAW_ROOT) unless SYNC_TARGET=s3, which only the hourly
+workflow sets. Then each file is uploaded to the S3 bucket instead, as delivered, with a
+write that can add an object but never replace one (ADR 0012).
+
 It keeps no cursor and never looks at earlier files (ADR 0006). Consecutive responses
 overlap, and the loader drops the repeats.
 
@@ -31,10 +35,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import boto3
 import requests
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from ingestion.auth import PLAYLIST_URL, RECENTLY_PLAYED_URL, TOKEN_URL, error_name
-from ingestion.raw_zone import playlist_path, raw_path
+from ingestion.raw_zone import S3_ROOT, playlist_path, raw_path
 
 PAGE_SIZE = 50  # the most plays the API will return
 TIMEOUT_SECONDS = 20  # how long to wait for Spotify to answer one request
@@ -61,6 +68,19 @@ UNREADABLE = (403, 404)
 # All the lookups in one run share this long. The rest are left for the next run, so a
 # slow hour can't run into the one after it.
 PLAYLIST_SECONDS = 120
+
+# Where a run saves what it fetched. `local` is a folder, RAW_ROOT. `s3` is the bucket.
+TARGETS = ("local", "s3")
+
+# Upload rules. boto3 does the retrying: it knows which AWS errors are worth another try.
+S3_ATTEMPTS = 3  # the first try and up to two more
+S3_CONNECT_SECONDS = 5
+S3_READ_SECONDS = 20
+
+ALREADY_SAVED = "A response is already saved for this second. Not overwriting it."
+
+# Saves one file of the raw zone, given its place in the layout and its bytes.
+Save = Callable[[Path, bytes], None]
 
 monotonic = time.monotonic  # a clock that only counts up; a name of its own so tests can swap it
 
@@ -297,7 +317,7 @@ def fetch_playlist(access_token: str, playlist_id: str) -> bytes | None:
 def publish(path: Path, body: bytes) -> None:
     """Write one file in the raw zone. Never overwrites, never leaves half a file."""
     if path.exists():
-        raise SyncError("A response is already saved for this second. Not overwriting it.")
+        raise SyncError(ALREADY_SAVED)
     # Write under another name first, then give the finished file its real name. A crash
     # mid-write then leaves a .partial file the loader ignores, not a broken .json.
     partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
@@ -308,9 +328,7 @@ def publish(path: Path, body: bytes) -> None:
         # and a link refuses to. So two runs in the same second can't overwrite each other.
         os.link(partial, path)
     except FileExistsError:
-        raise SyncError(
-            "A response is already saved for this second. Not overwriting it."
-        ) from None
+        raise SyncError(ALREADY_SAVED) from None
     except OSError as problem:
         # Only the kind of failure: its text holds the full path on this machine.
         raise SyncError(f"Could not save the response ({type(problem).__name__}).") from None
@@ -320,14 +338,71 @@ def publish(path: Path, body: bytes) -> None:
             partial.unlink()
 
 
-def land(root: Path, fetched_at: datetime, body: bytes) -> Path:
-    """Save one plays response in the raw zone. Returns the file it was saved as."""
+def s3_client(region: str):
+    """An S3 client for the uploads.
+
+    It finds its own sign-in. On the hourly workflow that is the short-lived credentials
+    GitHub's OIDC token was swapped for. No credential passes through this code.
+    """
+    config = Config(
+        retries={"mode": "standard", "total_max_attempts": S3_ATTEMPTS},
+        connect_timeout=S3_CONNECT_SECONDS,
+        read_timeout=S3_READ_SECONDS,
+    )
+    return boto3.client("s3", region_name=region, config=config)
+
+
+def upload(client, bucket: str, key: str, body: bytes) -> None:
+    """Add one object to the raw zone in S3. Never overwrites.
+
+    One PutObject with If-None-Match: S3 refuses it with a 412 if the name is taken. The
+    workflow's role is allowed nothing else, so the sync can't check first or read back.
+    """
+    try:
+        client.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=body,
+            ContentType="application/json",
+            IfNoneMatch="*",
+        )
+    except ClientError as problem:
+        answered = problem.response.get("ResponseMetadata", {})
+        if answered.get("HTTPStatusCode") == 412:
+            # The name is taken. If boto3 had already retried, it was taken by this
+            # upload's own earlier try: S3 saved it and the answer never arrived. The
+            # workflow runs one sync at a time, so no other run is writing this name.
+            if answered.get("RetryAttempts", 0) > 0:
+                return
+            raise SyncError(ALREADY_SAVED) from None
+        # Only AWS's short code, such as AccessDenied. Its message quotes the bucket's
+        # name and the role's ARN, and both hold the account ID.
+        code = short(str(problem.response.get("Error", {}).get("Code", "")))
+        raise SyncError(f"Could not upload the response ({code}).") from None
+    except BotoCoreError as problem:
+        # No sign-in, or no answer. Only the kind: its text can hold the bucket's address.
+        raise SyncError(f"Could not upload the response ({type(problem).__name__}).") from None
+
+
+def uploader(client, bucket: str) -> Save:
+    """A save function that uploads to the bucket. A file's place in the layout is its key."""
+
+    def save(path: Path, body: bytes) -> None:
+        upload(client, bucket, path.as_posix(), body)
+
+    return save
+
+
+def land(root: Path, fetched_at: datetime, body: bytes, save: Save | None = None) -> Path:
+    """Save one plays response in the raw zone. Returns the place it was saved at."""
     path = raw_path(root, fetched_at)
-    publish(path, body)
+    (save or publish)(path, body)
     return path
 
 
-def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | None:
+def save_playlists(
+    root: Path, access_token: str, plays_body: bytes, save: Save | None = None
+) -> str | None:
     """Save the details of each playlist the plays were started from.
 
     Returns None when nothing went wrong, or a short reason that is safe to print. It
@@ -335,8 +410,8 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
     failed run.
 
     A bad answer for one playlist skips that playlist only. Anything else ends the
-    lookups: a request that gave up after its retries means Spotify is limiting or down,
-    and the next hourly run asks again anyway.
+    lookups: a request or an upload that gave up after its retries means Spotify or S3 is
+    limiting or down, and the next hourly run asks again anyway.
     """
     first_problem: str | None = None
     deadline = monotonic() + PLAYLIST_SECONDS
@@ -353,7 +428,7 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
                 continue
             # Each file is named for the moment its own answer arrived.
             fetched_at = datetime.now(UTC).replace(microsecond=0)
-            publish(playlist_path(root, fetched_at, playlist_id), body)
+            (save or publish)(playlist_path(root, fetched_at, playlist_id), body)
     except SyncError as problem:
         return str(problem)
     except Exception as problem:
@@ -363,21 +438,35 @@ def save_playlists(root: Path, access_token: str, plays_body: bytes) -> str | No
     return first_problem
 
 
-def run() -> tuple[Path, str | None]:
-    """One sync, start to finish. Returns the plays file, and what went wrong with playlists."""
+def run() -> tuple[Path | None, str | None]:
+    """One sync, start to finish.
+
+    Returns the plays file, or None when it went to S3, and what went wrong with playlists.
+    """
     client_id = require_env("SPOTIFY_CLIENT_ID")
     client_secret = require_env("SPOTIFY_CLIENT_SECRET")
     refresh_token = require_env("SPOTIFY_REFRESH_TOKEN")
-    root = check_raw_root(require_env("RAW_ROOT"))
+    # Every setting is read before the first request, so a missing one costs nothing.
+    target = os.environ.get("SYNC_TARGET", "").strip() or "local"
+    if target not in TARGETS:
+        raise SyncError("SYNC_TARGET must be `local` or `s3`.")
+    save: Save | None = None
+    if target == "s3":
+        bucket = require_env("RAW_BUCKET")
+        root, save = S3_ROOT, uploader(s3_client(require_env("AWS_REGION")), bucket)
+    else:
+        root = check_raw_root(require_env("RAW_ROOT"))
 
     access_token = get_access_token(client_id, client_secret, refresh_token)
     body = fetch_recently_played(access_token)
     # Taken once Spotify has answered. Retries can take over a minute, and the file is
     # named for the moment the plays were fetched, not the moment the run began.
     fetched_at = datetime.now(UTC).replace(microsecond=0)
-    path = land(root, fetched_at, body)
-    # Only now, with the plays on disk.
-    return path, save_playlists(root, access_token, body)
+    path = land(root, fetched_at, body, save)
+    # Only now, with the plays saved.
+    playlist_problem = save_playlists(root, access_token, body, save)
+    # Where an upload went is never printed: the bucket's name holds the account ID.
+    return (None if target == "s3" else path), playlist_problem
 
 
 def main() -> None:
@@ -394,7 +483,7 @@ def main() -> None:
         show_where_on_my_laptop(problem)
         print(f"Sync failed: unexpected {type(problem).__name__}.", file=sys.stderr)
         sys.exit(1)
-    print(f"Sync ok: saved 1 response to {path}")
+    print(f"Sync ok: saved 1 response to {path}" if path else "Sync ok: saved 1 response.")
     if playlist_problem:
         # A warning, not a failure: plays can't be fetched again and playlists can.
         print(
