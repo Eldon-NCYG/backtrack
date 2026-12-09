@@ -1,6 +1,6 @@
 # Runbook: set up AWS for the raw zone
 
-Needed once, in phase 1 week 2, before the hourly sync can run. It implements the guardrails in [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md). Read that first: this page is the how, the ADR is the why.
+Needed once, in phase 1 week 2, before the sync can run in the cloud. It implements the guardrails in [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md). Read that first: this page is the how, the ADR is the why.
 
 The Terraform in `infra/` and the sync workflow are phase 1 deliverables (weeks 2 and 3). Part 1 can be done before they exist.
 
@@ -106,14 +106,14 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 
 ## Bulk uploads
 
-The hourly sync is the only thing that uploads without asking. Anything bigger (the export in phase 2, photos in phase 3) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag.
+The scheduled sync is the only thing that uploads without asking. Anything bigger (the export in phase 2, photos in phase 3) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag.
 
 ## If something looks wrong
 
 - **An alert email, or a bill above a few cents:** disable the workflow (`gh workflow disable`), then look at Cost Explorer by service. S3 should be the only line.
 - **The budget action fired:** the workflow's uploads are blocked and collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
 - **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
-- **The schedule stopped:** GitHub disables schedules on a public repo after 60 days without a commit. Re-enable the workflow in the Actions tab.
+- **The schedule stopped:** GitHub disables schedules on a public repo after 60 days without a commit. Nothing fails, so the heartbeat is how I find out: its alert email comes after two hours without a successful sync ([runbook](heartbeat-setup.md)). Re-enable the workflow in the Actions tab.
 
 ## Rules
 

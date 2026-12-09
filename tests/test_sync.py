@@ -1603,7 +1603,7 @@ def s3(monkeypatch, no_aws_sign_in):
 
 @pytest.fixture
 def s3_env(env, monkeypatch):
-    """The settings the hourly workflow gives the sync: the S3 target and no local raw zone."""
+    """The settings the sync workflow gives the sync: the S3 target and no local raw zone."""
     monkeypatch.setenv("SYNC_TARGET", "s3")
     monkeypatch.setenv("RAW_BUCKET", BUCKET)
     monkeypatch.setenv("AWS_REGION", REGION)
