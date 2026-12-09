@@ -830,3 +830,40 @@ def test_env_example_says_the_local_raw_zone_must_be_inside_data():
     assert re.search(r"^RAW_ROOT=data/raw$", template, re.MULTILINE)
     # The same rule, in the words the sync fails with.
     assert "RAW_ROOT must be a folder inside data/." in _read("ingestion/sync_recently_played.py")
+
+
+def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
+    name = "0013-sync-workflow-uses-repo-secrets.md"
+    adr = _read(f"docs/adr/{name}")
+    assert "**Status:** accepted" in adr
+    assert "0005-cloud-sync-in-phase-1.md" in _section(adr, "## Context")
+    decision = _section(adr, "## Decision")
+    assert "repo secrets" in decision
+    assert "has no `environment`" in decision
+    assert "15 minutes" in decision
+    assert "A GitHub environment limited to `main`" in _section(adr, "## Alternatives considered")
+    assert "A workflow on any branch I push can read the Spotify secrets." in (
+        _section(adr, "## Consequences")
+    )
+
+    # The ADR, the runbook and the workflow name the same five secrets.
+    workflow = _read(".github/workflows/sync.yml")
+    used = sorted(set(re.findall(r"secrets\.(\w+)", workflow)))
+    assert len(used) == 5
+    runbooks = _read("docs/runbooks/aws-setup.md") + _read("docs/runbooks/spotify-api-setup.md")
+    for secret in used:
+        assert f"`{secret}`" in decision, secret
+        assert secret in runbooks, secret
+
+    assert f"[0013](docs/adr/{name}): the sync workflow keeps its five secrets as repo secrets" in (
+        _section(_read("README.md"), "## Key decisions")
+    )
+    # No doc still treats it as open, or still gives the job five minutes.
+    spec = _read(PHASE_1)
+    assert "Where do the sync's secrets live?" not in _section(spec, "## Open questions")
+    assert f"repo secrets ([ADR 0013](../adr/{name}))" in spec
+    adr_0005 = _read("docs/adr/0005-cloud-sync-in-phase-1.md")
+    assert "5 minute timeout" not in adr_0005.replace("15 minute timeout", "")
+    assert "15 minute timeout" in adr_0005
+    assert re.search(r"^    timeout-minutes: 15$", workflow, re.MULTILINE)
+    assert "stopped after 15 minutes" in spec

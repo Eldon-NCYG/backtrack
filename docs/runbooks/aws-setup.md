@@ -85,7 +85,7 @@ Ask before any `terraform apply` or `terraform destroy` after the first. The buc
 ## Part 3: GitHub
 
 1. Store the Spotify credentials as Actions secrets ([Spotify runbook](spotify-api-setup.md)).
-2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs. The sync uploads when the workflow gives it three settings: `SYNC_TARGET=s3`, the bucket name as `RAW_BUCKET`, and `AWS_REGION` ([ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md)).
+2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs. They are repo secrets, not in a GitHub environment ([ADR 0013](../adr/0013-sync-workflow-uses-repo-secrets.md)). Pipe each value straight from Terraform, so it is never shown: `terraform -chdir=infra output -raw sync_role_arn | gh secret set SYNC_ROLE_ARN`, and `raw_bucket_name` into `RAW_BUCKET` the same way. The sync uploads when the workflow gives it three settings: `SYNC_TARGET=s3`, the bucket name as `RAW_BUCKET`, and `AWS_REGION` ([ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md)).
 3. In the repo's Actions settings, set the default workflow token to read-only and require approval before workflows run on pull requests from forks.
 4. Add a ruleset on `main` (Settings, Rules), named `protect-main`: require a pull request, require the `test` and `terraform` checks to pass, and block force pushes and deleting the branch, with nobody on the bypass list. The workflow's role trusts any job on `main`, so this is what stands between a push and that role. It guards against mistakes, not against someone holding my GitHub account: an admin can switch a ruleset off.
 5. Turn on Dependabot alerts (Settings, Advanced Security), so GitHub reports a known vulnerability in a locked dependency.
@@ -99,7 +99,7 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 | Open any object's URL in a browser, signed out | Access denied |
 | `aws s3 ls` on the bucket with the `backtrack-read` profile | Lists the objects |
 | `aws s3 rm` on any object with the `backtrack-read` profile | Access denied |
-| Trigger the sync workflow by hand | Goes green and a new plays object appears under `raw/`, plus one for each playlist played from |
+| Trigger the sync workflow by hand (`gh workflow run sync`) | Goes green and a new plays object appears under `raw/`, plus one for each playlist played from |
 | Read that run's log | Nothing about plays, no bucket name, no ARN |
 | Trigger the workflow by hand from a branch other than `main` | The job can't assume the role |
 | The Budgets page | One US$5 budget, three alerts, one action |
