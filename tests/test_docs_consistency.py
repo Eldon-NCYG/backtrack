@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PHASE_1 = "docs/phases/phase-1-local-mvp.md"
 PHASE_2 = "docs/phases/phase-2-automated-cloud.md"
+# The list of every ADR, and the roadmap. Neither is in the README.
+ADR_INDEX = "docs/adr/README.md"
+PHASES_INDEX = "docs/phases/README.md"
 
 
 def _read(path: str) -> str:
@@ -175,8 +178,7 @@ def test_no_doc_still_runs_the_sync_on_the_laptop():
 
 
 def test_docs_agree_on_which_source_belongs_to_which_phase():
-    readme = _read("README.md")
-    roadmap = _section(readme, "## Roadmap")
+    roadmap = _read(PHASES_INDEX)
     phase_1_scope = _table_row(roadmap, "1. Local MVP")[1]
     assert "API" in phase_1_scope
     assert "export" not in phase_1_scope.lower()
@@ -286,7 +288,7 @@ def test_adr_0004_records_the_decision_and_adr_0003_points_to_it():
     assert "0004-api-first-mvp.md" in note
     assert "moved from phase 1 to phase 2" in note
 
-    assert "docs/adr/0004-api-first-mvp.md" in _section(_read("README.md"), "## Key decisions")
+    assert "](0004-api-first-mvp.md)" in _read(ADR_INDEX)
 
 
 def test_adr_0005_records_the_cloud_sync_and_its_guardrails():
@@ -322,8 +324,8 @@ def test_adr_0005_records_the_cloud_sync_and_its_guardrails():
     changed_by = next(line for line in adr_0004 if line.startswith("- **Changed by:**"))
     assert "0005-cloud-sync-in-phase-1.md" in changed_by
 
-    key_decisions = _section(_read("README.md"), "## Key decisions")
-    assert "docs/adr/0005-cloud-sync-in-phase-1.md" in key_decisions
+    key_decisions = _read(ADR_INDEX)
+    assert "](0005-cloud-sync-in-phase-1.md)" in key_decisions
 
 
 def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
@@ -348,9 +350,9 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert "uploaded as delivered, without gzip ([ADR 0012](" in consequences
 
     # Each doc says the same thing in its own words, next to its link to the ADR.
-    key_decisions = _section(_read("README.md"), "## Key decisions")
+    key_decisions = _read(ADR_INDEX)
     assert (
-        "[0006](docs/adr/0006-sync-keeps-no-cursor.md): the sync keeps no cursor. "
+        "[0006](0006-sync-keeps-no-cursor.md): the sync keeps no cursor. "
         "Every run saves the last 50 plays"
     ) in key_decisions
     assert (
@@ -401,10 +403,10 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
 
     # Each doc says the same thing in its own words, next to its link to the ADR.
     assert (
-        "[0008](docs/adr/0008-sync-fetches-playlist-details.md): the sync also saves the "
+        "[0008](0008-sync-fetches-playlist-details.md): the sync also saves the "
         "details of each playlist the plays were started from. A failed lookup never fails "
         "the run."
-    ) in _section(_read("README.md"), "## Key decisions")
+    ) in _read(ADR_INDEX)
     assert (
         "Once the plays are saved, the same run saves the details of each playlist they were "
         f"started from, and a failed lookup never fails the run ([ADR 0008]({link}))"
@@ -465,9 +467,9 @@ def test_adr_0009_reaches_artists_only_through_bridges_and_the_data_model_agrees
     assert f"([ADR 0009]({link}))" in model
     assert "with no local-time timestamp columns" in _section(model, "## Conventions")
 
-    key_decisions = _section(_read("README.md"), "## Key decisions")
-    assert "[0008](docs/adr/0008-sync-fetches-playlist-details.md)" in key_decisions
-    assert "[0009](docs/adr/0009-artists-only-through-bridges.md)" in key_decisions
+    key_decisions = _read(ADR_INDEX)
+    assert "[0008](0008-sync-fetches-playlist-details.md)" in key_decisions
+    assert "[0009](0009-artists-only-through-bridges.md)" in key_decisions
 
     adr_0007 = _read("docs/adr/0007-album-as-its-own-dimension.md").splitlines()
     changed_by = next(line for line in adr_0007 if line.startswith("- **Changed by:**"))
@@ -500,8 +502,8 @@ def test_adr_0012_records_how_the_sync_uploads_and_the_docs_agree():
         assert f"([ADR 0012]({name}))" in consequences
         assert "when the S3 upload is built" not in consequences
 
-    assert f"[0012](docs/adr/{name}): the sync uploads each response to S3 as delivered" in (
-        _section(_read("README.md"), "## Key decisions")
+    assert f"[0012]({name}): the sync uploads each response to S3 as delivered" in (
+        _read(ADR_INDEX)
     )
     assert f"([ADR 0012](adr/{name}))" in _read("docs/architecture.md")
     assert f"([ADR 0012](../adr/{name}))" in _read(PHASE_1)
@@ -709,7 +711,7 @@ def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
         "where it lives in the repo",
         "whether it is built yet",
         "known limits and open questions",
-        "README's list of ADRs",
+        "the list of ADRs in `docs/adr/README.md`",
         "same step that changes what it describes",
         # Decisions live in ADRs; the page changes only when one changes a stage.
         "a decision changes how a stage works",
@@ -855,8 +857,8 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
         assert f"`{secret}`" in decision, secret
         assert secret in runbooks, secret
 
-    assert f"[0013](docs/adr/{name}): the sync workflow keeps its five secrets as repo secrets" in (
-        _section(_read("README.md"), "## Key decisions")
+    assert f"[0013]({name}): the sync workflow keeps its five secrets as repo secrets" in (
+        _read(ADR_INDEX)
     )
     # No doc still treats it as open, or still gives the job five minutes.
     spec = _read(PHASE_1)
@@ -867,3 +869,46 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
     assert "15 minute timeout" in adr_0005
     assert re.search(r"^    timeout-minutes: 15$", workflow, re.MULTILINE)
     assert "stopped after 15 minutes" in spec
+
+
+def test_the_readme_has_no_roadmap_and_no_list_of_decisions():
+    readme = _read("README.md")
+    headings = [line for line in readme.splitlines() if line.startswith("#")]
+    for unwanted in ("roadmap", "decisions"):
+        assert not any(unwanted in heading.lower() for heading in headings), unwanted
+    assert "#roadmap" not in readme
+    assert "#key-decisions" not in readme
+    # It can still cite an ADR where a sentence needs one. It doesn't list them.
+    listed = re.findall(r"^- \[\d{4}\]\(", readme, re.MULTILINE)
+    assert not listed
+    assert not re.search(r"^\| \d\. .* \|$", readme, re.MULTILINE), "a roadmap row is still there"
+
+
+def test_the_adr_index_lists_every_adr_once_with_a_link_that_resolves():
+    index = _read(ADR_INDEX)
+    folder = ROOT / "docs" / "adr"
+    adrs = sorted(path.name for path in folder.glob("[0-9]*.md") if "template" not in path.name)
+    assert len(adrs) >= 13
+    entries = re.findall(r"^- \[(\d{4})\]\(([^)]+)\): (.+)$", index, re.MULTILINE)
+    assert [link for _, link, _ in entries] == adrs
+    for number, link, summary in entries:
+        assert link.startswith(f"{number}-"), link
+        assert (folder / link).is_file(), link
+        assert len(summary) > 20, link
+
+
+def test_the_roadmap_lives_beside_the_phase_specs_and_nothing_points_at_the_readme_for_it():
+    phases = _read(PHASES_INDEX)
+    assert len([line for line in phases.splitlines() if re.match(r"\| \d\. ", line)]) == 5
+    for spec in ("phase-1-local-mvp.md", "phase-2-automated-cloud.md", "later-phases.md"):
+        assert f"]({spec})" in phases, spec
+        assert (ROOT / "docs" / "phases" / spec).is_file()
+
+    instructions = _read("CLAUDE.md")
+    assert "README's list of ADRs" not in instructions
+    assert "`docs/adr/README.md`" in instructions
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "(#roadmap)" not in text, path.name
+        assert "README.md#roadmap" not in text, path.name
+        assert "README.md#key-decisions" not in text, path.name
