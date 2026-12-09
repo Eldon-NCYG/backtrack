@@ -50,6 +50,8 @@ def test_the_schedule_is_every_30_minutes_and_never_on_the_hour():
     assert second - first == 30
     # GitHub starts runs late, or drops them, most often on the hour (ADR 0014).
     assert 0 < first < 30
+    # The two minutes ADR 0014 and the runbook name.
+    assert (first, second) == (17, 47)
 
 
 def test_the_token_can_read_the_repo_and_ask_for_an_oidc_token_and_nothing_else():
@@ -177,6 +179,8 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     assert block.split() == ["group:", "sync", "cancel-in-progress:", "false"]
     assert list(re.findall(r"^  ([\w-]+):\s*$", CODE.partition("\njobs:\n")[2], re.M)) == ["sync"]
     assert re.search(r"^    timeout-minutes: 15$", CODE, re.MULTILINE)
+    # The job's limit is the only one: a step with its own could be cut off mid-retry.
+    assert CODE.count("timeout-minutes") == 1
     # The sync's own worst case fits: it must not be cut off while it could still succeed.
     from ingestion import sync_recently_played as sync
 
@@ -184,8 +188,12 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
     plays = 2 * one_request + one_upload  # the token, the plays, their upload
     playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
-    # The heartbeat's worst case: the whole retry window, then one last try.
-    heartbeat = HEARTBEAT_RETRY_SECONDS + HEARTBEAT_TRY_SECONDS
+    # The heartbeat's worst case, read from the command itself: the whole retry window,
+    # then one last try.
+    one_try = int(re.search(r"--max-time (\d+) ", CODE).group(1))
+    retry_window = int(re.search(r"--retry-max-time (\d+) ", CODE).group(1))
+    assert (one_try, retry_window) == (HEARTBEAT_TRY_SECONDS, HEARTBEAT_RETRY_SECONDS)
+    heartbeat = retry_window + one_try
     # Two minutes kept for setup and sign-in.
     assert plays + playlists + heartbeat < 15 * 60 - 120
 
