@@ -1,0 +1,67 @@
+name: sync
+
+# Runs the sync and uploads what it fetched to the S3 raw zone (ADR 0005, ADR 0012).
+# For now it runs only when started by hand, from the Actions tab or `gh workflow run sync`.
+# The hourly schedule and the heartbeat come next.
+#
+# This repo is public, so these logs are too. The sync prints nothing about plays, and
+# the role's ARN and the bucket's name are secrets, which GitHub masks in the log.
+on:
+  workflow_dispatch:
+
+# contents: read checks the code out. id-token: write lets the job ask GitHub for an OIDC
+# token, which AWS swaps for credentials that last minutes. Neither can change the repo.
+permissions:
+  contents: read
+  id-token: write
+
+# One sync at a time. A run started while another is going waits for it, and at most
+# one waits: GitHub drops an older waiting run for a newer one. Two runs in the same
+# second could each take the other's upload for its own (ADR 0012).
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # A run that uses every retry takes about ten minutes. A normal one takes seconds.
+    timeout-minutes: 15
+    # No `environment` here: it would change who AWS sees, and the role trusts only a
+    # job on this repo's main branch (ADR 0013).
+    env:
+      # Fail if uv.lock is out of date with pyproject.toml, instead of quietly rewriting it.
+      UV_LOCKED: "1"
+      # Where the bucket is. Not a secret: it is in infra/providers.tf.
+      AWS_REGION: ap-southeast-2
+    steps:
+      # Actions are pinned to a commit, not a tag: a tag can be moved to point at other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          # This job holds secrets, so it installs fresh and trusts no cache.
+          enable-cache: false
+      # Packages are installed before the job holds any credential.
+      - name: Install
+        run: make setup
+      # No stored key. GitHub vouches for this job, and AWS gives the workflow's role
+      # for fifteen minutes. From any branch but main, AWS refuses.
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.SYNC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 900
+          role-session-name: backtrack-sync
+          mask-aws-account-id: true
+      # The Spotify secrets reach this step only.
+      - name: Sync
+        run: make sync
+        env:
+          SYNC_TARGET: s3
+          RAW_BUCKET: ${{ secrets.RAW_BUCKET }}
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+          SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
+          SPOTIFY_REFRESH_TOKEN: ${{ secrets.SPOTIFY_REFRESH_TOKEN }}
