@@ -122,6 +122,7 @@ Recorded as ADRs in [docs/adr/](docs/adr/):
 - [0010](docs/adr/0010-playlist-as-its-own-dimension.md): the playlist is its own type 1 dimension, with a row for every playlist played from, even one that can't be read.
 - [0011](docs/adr/0011-count-plays-not-minutes.md): the dashboard counts plays, not minutes. The API has no listen time, and the export's stops on the day it was requested.
 - [0012](docs/adr/0012-uploads-are-as-delivered-and-write-once.md): the sync uploads each response to S3 as delivered, with no gzip, and with a write that can add an object but never overwrite one.
+- [0013](docs/adr/0013-sync-workflow-uses-repo-secrets.md): the sync workflow keeps its five secrets as repo secrets, not in a GitHub environment, which would change who AWS sees.
 
 ## Repo layout
 
