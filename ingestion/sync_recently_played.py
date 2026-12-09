@@ -87,6 +87,9 @@ monotonic = time.monotonic  # a clock that only counts up; a name of its own so 
 # The fake raw zone, as `make fake` sees it (relative to where it runs) and as a fixed
 # place in this repo. Real plays are refused in both.
 FAKE_ZONE = Path("data/fake")
+# The only folder a local raw zone may be in, relative to where the sync runs. Git ignores
+# it, so real plays can't be committed from there.
+DATA_ZONE = Path("data")
 REPO_FAKE_ZONE = Path(__file__).resolve().parents[1] / "data" / "fake"
 
 # Heads the frames printed for a bug on my laptop.
@@ -212,11 +215,18 @@ def require_env(name: str) -> str:
 
 
 def check_raw_root(raw_root: str) -> Path:
-    """The raw zone to write to. Real plays must never land in the fake one."""
+    """The local raw zone to write to: inside data/, and never the fake one."""
     root = Path(raw_root)
     resolved = root.resolve()
     if resolved.is_relative_to(FAKE_ZONE.resolve()) or resolved.is_relative_to(REPO_FAKE_ZONE):
         raise SyncError("RAW_ROOT points into data/fake. Real plays can't go in the fake raw zone.")
+    if not resolved.is_relative_to(DATA_ZONE.resolve()):
+        # The value itself is never printed. A mistyped one can be anything, such as the
+        # bucket's name, and the success line would print it as part of the path.
+        raise SyncError(
+            "RAW_ROOT must be a folder inside data/. "
+            "Git ignores data/, so real plays saved there can't be committed."
+        )
     return root
 
 

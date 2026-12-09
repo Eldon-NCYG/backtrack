@@ -807,8 +807,9 @@ class TestMain:
     def test_a_raw_zone_that_cannot_be_written_to_is_one_short_line(
         self, env, spotify, capsys, monkeypatch
     ):
-        (env / "blocked").write_text("a file where the raw zone's folder should be")
-        monkeypatch.setenv("RAW_ROOT", "blocked")
+        (env / "data").mkdir()
+        (env / "data" / "blocked").write_text("a file where the raw zone's folder should be")
+        monkeypatch.setenv("RAW_ROOT", "data/blocked")
 
         with pytest.raises(SystemExit) as stopped:
             sync.main()
@@ -934,6 +935,79 @@ class TestMain:
         sync.main()
 
         assert len(saved_files(env / "data" / "fakeish")) == 1
+
+    @pytest.mark.parametrize(
+        "raw_root",
+        [
+            # What happened on 2026-12-09: a bucket's name pasted into the wrong setting.
+            "fake-raw-bucket-000000000000-ap-southeast-2-an%",
+            "raw",
+            "./somewhere/else",
+            "data/../elsewhere",
+            "../data/raw",
+            "database/raw",
+            "{cwd}",
+            "{cwd}/../outside/data/raw",
+        ],
+    )
+    def test_real_plays_are_refused_a_place_outside_the_data_folder(
+        self, env, spotify, capsys, monkeypatch, raw_root
+    ):
+        monkeypatch.setenv("RAW_ROOT", raw_root.format(cwd=env))
+        before = sorted(env.parent.rglob("*"))
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        printed = capsys.readouterr()
+        # The reason, and never the value: it can be a name that holds the account ID.
+        assert printed.err == (
+            "Sync failed: RAW_ROOT must be a folder inside data/. "
+            "Git ignores data/, so real plays saved there can't be committed.\n"
+        )
+        assert printed.out == ""
+        assert spotify.posts == [] and spotify.gets == []
+        assert sorted(env.parent.rglob("*")) == before  # no folder made, here or beside it
+
+    @pytest.mark.parametrize("raw_root", ["data/raw", "./data/raw/", "data", "{cwd}/data/mine"])
+    def test_any_place_inside_the_data_folder_is_allowed(
+        self, env, spotify, monkeypatch, raw_root
+    ):
+        monkeypatch.setenv("RAW_ROOT", raw_root.format(cwd=env))
+
+        sync.main()
+
+        assert len(saved_files(env / "data")) == 1
+        assert saved_files(env) == saved_files(env / "data")  # and nowhere else
+
+    def test_this_repos_fake_raw_zone_is_refused_for_its_own_reason(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        # From a temporary folder this repo's fake raw zone is outside data/ as well. The
+        # reason given is the one that says what went wrong.
+        repo_fake_zone = Path(__file__).resolve().parents[1] / "data" / "fake" / "raw"
+        monkeypatch.setenv("RAW_ROOT", str(repo_fake_zone))
+
+        with pytest.raises(SystemExit):
+            sync.main()
+
+        assert "Real plays can't go in the fake raw zone." in capsys.readouterr().err
+
+    def test_a_link_inside_the_data_folder_that_leads_out_of_it_is_refused(
+        self, env, spotify, capsys, monkeypatch
+    ):
+        (env / "outside").mkdir()
+        (env / "data").mkdir()
+        (env / "data" / "link").symlink_to(env / "outside", target_is_directory=True)
+        monkeypatch.setenv("RAW_ROOT", "data/link/raw")
+
+        with pytest.raises(SystemExit) as stopped:
+            sync.main()
+
+        assert stopped.value.code == 1
+        assert "RAW_ROOT must be a folder inside data/." in capsys.readouterr().err
+        assert saved_files(env) == []
 
 
 # Part 3: the details of the playlists the plays were started from.
@@ -1795,6 +1869,19 @@ class TestMainUploadsToS3:
         # My laptop's .env has RAW_ROOT. The switch decides, and spaces around it don't matter.
         monkeypatch.setenv("RAW_ROOT", "data/raw")
         monkeypatch.setenv("SYNC_TARGET", " s3 ")
+        s3.saves()
+
+        sync.main()
+
+        assert s3.keys() == [PLAYS_KEY]
+        assert saved_files(s3_env) == []
+        assert capsys.readouterr().out == S3_OK_LINE
+
+    def test_an_upload_never_looks_at_the_local_raw_zone_setting(
+        self, s3_env, spotify, s3, capsys, monkeypatch
+    ):
+        # A value the local target refuses. An upload has no use for it, so it is not checked.
+        monkeypatch.setenv("RAW_ROOT", str(s3_env / "outside-data"))
         s3.saves()
 
         sync.main()
