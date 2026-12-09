@@ -10,7 +10,7 @@ The look was agreed on a clickable mockup with made-up data, kept in my private 
 - **One period picker.** Last 7 days, last 30 days, a calendar month, last 12 months, all time, or a custom range. Days are NZ days (`date_nz`), and weeks start on Monday.
 - **A grain.** Charts over time can show days, weeks or months.
 - **Compared with the period before.** Totals and ranks are compared with the period of the same length just before it, or the month before for a calendar month. Anything not ranked then shows as new. All time has no comparison.
-- **Playlists only since the first sync.** Only the hourly sync records which playlist a play came from, so a period before the first sync shows an empty state, not zero. Playlists that Spotify made show as "Spotify-made playlist", and a total of all plays never comes from a join to `dim_playlist` ([ADR 0010](../docs/adr/0010-playlist-as-its-own-dimension.md)).
+- **Playlists only since the first sync.** Only the sync records which playlist a play came from, so a period before the first sync shows an empty state, not zero. Playlists that Spotify made show as "Spotify-made playlist", and a total of all plays never comes from a join to `dim_playlist` ([ADR 0010](../docs/adr/0010-playlist-as-its-own-dimension.md)).
 - **Images are URLs**, shown the way Spotify requires ([data-sources.md](../docs/data-sources.md)).
 - **Charts:**
   - One y-axis per chart.
@@ -27,7 +27,7 @@ The look was agreed on a clickable mockup with made-up data, kept in my private 
 | Charts | 1 | Tabs for songs, artists, albums and playlists. Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; the top 4 over time; and the number one of each month. |
 | Detail pages | 1 | One each for an artist, a song and a playlist. The artist page has totals, plays per month for all time, the artist's most played songs with the date each was first played, and where they're played from. Genres are added in phase 2. |
 | Habits | 1 | Session totals, the listening clock (day of week by hour), every day for a year, where plays start, and how long sessions last. Skips are added in phase 2. |
-| Data health | 1 | Hourly sync status and runs per day, possible gaps, dbt test results, playlists with no name, and when a playlist answer was last saved beside when a play last came from a playlist. Phase 2 adds the nightly build, genre coverage, and where the plays come from (export, sync and their overlap). |
+| Data health | 1 | Sync status and runs per day, possible gaps, dbt test results, playlists with no name, and when a playlist answer was last saved beside when a play last came from a playlist. Phase 2 adds the nightly build, genre coverage, and where the plays come from (export, sync and their overlap). |
 | Genres | 2 | Each genre family's share of plays over time, the biggest movers, and, inside one family, its genres and top artists. |
 
 The mockup draws only the artist detail page; the song and playlist pages follow its layout. It doesn't draw the playlist answer check on the data health page yet.

@@ -13,7 +13,7 @@ flowchart LR
     end
 
     subgraph EL["Extract & load (Python)"]
-        SYNC["sync_recently_played.py<br/>hourly, GitHub Actions"]
+        SYNC["sync_recently_played.py<br/>every 30 min, GitHub Actions"]
         LOAD["load_export.py<br/>full refresh, backfill"]:::p2
         ENRJ["enrich.py<br/>metadata, genres, weather"]:::p2
     end
@@ -48,8 +48,8 @@ Dashed boxes arrive in phase 2.
 
 ## Flow
 
-1. **Sources.** The Web API only returns the last 50 plays, so it can keep data current but can't backfill. Phase 1 syncs it every hour and builds history from the first sync onward. The extended streaming history export covers the account's lifetime and backfills everything earlier in phase 2. See [data-sources.md](data-sources.md).
-2. **Extract and load.** One Python loader per source, all with the same contract: land the extract in the raw zone, write one raw table, safe to re-run, row count and date range printed. The API sync runs hourly in GitHub Actions ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)). Its logs are public, so it prints nothing about plays, and `make load` prints the row count and date range for it. It keeps no cursor: every run saves the last 50 plays, and the repeats are removed downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). Once the plays are saved, the same run saves the details of each playlist they were started from, and a failed lookup never fails the run ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). The export loader is a full refresh ([ADR 0003](adr/0003-full-refresh-export-loader.md)).
+1. **Sources.** The Web API only returns the last 50 plays, so it can keep data current but can't backfill. Phase 1 syncs it every 30 minutes and builds history from the first sync onward. The extended streaming history export covers the account's lifetime and backfills everything earlier in phase 2. See [data-sources.md](data-sources.md).
+2. **Extract and load.** One Python loader per source, all with the same contract: land the extract in the raw zone, write one raw table, safe to re-run, row count and date range printed. The API sync runs every 30 minutes in GitHub Actions ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](adr/0014-sync-runs-every-30-minutes.md)), and a heartbeat alerts me when it has stopped ([ADR 0015](adr/0015-heartbeat-from-a-ping-service.md)). Its logs are public, so it prints nothing about plays, and `make load` prints the row count and date range for it. It keeps no cursor: every run saves the last 50 plays, and the repeats are removed downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). Once the plays are saved, the same run saves the details of each playlist they were started from, and a failed lookup never fails the run ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). The export loader is a full refresh ([ADR 0003](adr/0003-full-refresh-export-loader.md)).
 3. **Raw zone.** A copy of every extract as delivered, partitioned by source and year or date. The one exception is the privacy rule: the export's `ip_addr` is dropped before anything lands. The warehouse can always be rebuilt from it. Real plays land in a private S3 bucket from phase 1, and fake data uses a local `data/fake/raw/` folder. Both use one layout: in the bucket a plays response is `raw/spotify_api/recently_played/dt=<fetch date>/<fetch time>.json`, uploaded as delivered ([ADR 0012](adr/0012-uploads-are-as-delivered-and-write-once.md)). The bucket is the only copy of plays the API has since forgotten, so nothing in daily use can delete from it and versioning keeps anything that is overwritten. Access and cost guardrails: [ADR 0005](adr/0005-cloud-sync-in-phase-1.md).
 4. **Warehouse.** DuckDB, with three schemas: `raw` (written by loaders), `staging` and `marts` (written by dbt).
 5. **Transform.** dbt models: staging (rename, cast, filter), intermediate (sessions), marts (facts and dimensions).
@@ -59,11 +59,11 @@ Dashed boxes arrive in phase 2.
 
 Steps 3 and 4 of the flow, in plain terms.
 
-The S3 bucket is the landing zone for the API calls, and the permanent archive. Every hour the sync drops Spotify's answer there, exactly as it arrived, before anything reads it. The files then wait for `make load`.
+The S3 bucket is the landing zone for the API calls, and the permanent archive. Every 30 minutes the sync drops Spotify's answer there, exactly as it arrived, before anything reads it. The files then wait for `make load`.
 
 - **Copied, not moved.** Loading copies the files into the warehouse. They stay in the bucket for good.
 - **The bucket is the real record.** The warehouse is a copy that can be deleted and rebuilt from the bucket at any time.
-- **Collecting and loading run on different clocks.** The sync runs every hour in the cloud, whether or not my laptop is on. The warehouse changes only when I run `make load` or `make all` by hand, so the dashboard is as fresh as my last run. Not loading for a week loses nothing: the files wait in the bucket. Phase 2 replaces the manual load with a nightly build.
+- **Collecting and loading run on different clocks.** The sync runs every 30 minutes in the cloud, whether or not my laptop is on. The warehouse changes only when I run `make load` or `make all` by hand, so the dashboard is as fresh as my last run. Not loading for a week loses nothing: the files wait in the bucket. Phase 2 replaces the manual load with a nightly build.
 
 `make load` does four things on my laptop:
 
@@ -82,5 +82,5 @@ After that, dbt works only from that table and never touches S3. With fake data 
 | History covered | From the first sync | Account lifetime |
 | Raw zone | S3 bucket (Terraform) for API plays; `data/fake/raw/` for fake data | The same bucket, plus the export |
 | Warehouse | `data/listening.duckdb` | MotherDuck |
-| Scheduling | GitHub Actions runs the sync hourly; `make all` by hand on my laptop | A nightly build on GitHub Actions, then Dagster |
+| Scheduling | GitHub Actions runs the sync every 30 minutes; `make all` by hand on my laptop | A nightly build on GitHub Actions, then Dagster |
 | Dashboard | Local | Public static site |

@@ -1,7 +1,8 @@
 """The sync workflow holds secrets and signs in to AWS, on a public repo with public logs.
 
 Like the CI workflow, it is checked as text: the rules are about what the file must and
-must not contain. For now it runs only when started by hand. The schedule comes later.
+must not contain. It runs every 30 minutes (ADR 0014) and when started by hand, and its
+last step sends a heartbeat (ADR 0015).
 """
 
 import re
@@ -15,6 +16,14 @@ CODE = "\n".join(
 )
 SECRETS = sorted(set(re.findall(r"\$\{\{\s*secrets\.(\w+)\s*\}\}", CODE)))
 
+# The heartbeat's limits, in seconds: each try, and the whole window curl may retry in.
+HEARTBEAT_TRY_SECONDS = 10
+HEARTBEAT_RETRY_SECONDS = 60
+HEARTBEAT = (
+    f"curl --fail --silent --max-time {HEARTBEAT_TRY_SECONDS} --retry 3 "
+    f'--retry-max-time {HEARTBEAT_RETRY_SECONDS} --output /dev/null "$HEARTBEAT_URL"'
+)
+
 
 def _steps() -> list[str]:
     """Each step of the one job, as its block of text, in file order."""
@@ -22,12 +31,25 @@ def _steps() -> list[str]:
     return [step for step in re.split(r"^      - ", body, flags=re.MULTILINE) if step.strip()]
 
 
-def test_it_runs_only_when_started_by_hand():
+def test_it_runs_on_its_schedule_and_when_started_by_hand_and_never_otherwise():
     triggers = CODE.partition("\non:")[2].partition("permissions:")[0]
-    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["workflow_dispatch"]
+    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["schedule", "workflow_dispatch"]
     # Never on a pull request: the job holds secrets and can sign in to AWS.
-    for trigger in ("pull_request", "push:", "schedule:", "workflow_run", "issue_comment"):
+    for trigger in ("pull_request", "push:", "workflow_run", "issue_comment"):
         assert trigger not in CODE, trigger
+
+
+def test_the_schedule_is_every_30_minutes_and_never_on_the_hour():
+    # One cron line, in UTC: no second schedule and no time zone to shift it.
+    assert CODE.count("cron:") == 1
+    assert "timezone" not in CODE
+    cron = re.search(r'^    - cron: "(\d+),(\d+) \* \* \* \*"$', CODE, re.MULTILINE)
+    assert cron, "two minutes of every hour of every day"
+    first, second = int(cron.group(1)), int(cron.group(2))
+    # Thirty minutes apart, both ways round the clock.
+    assert second - first == 30
+    # GitHub starts runs late, or drops them, most often on the hour (ADR 0014).
+    assert 0 < first < 30
 
 
 def test_the_token_can_read_the_repo_and_ask_for_an_oidc_token_and_nothing_else():
@@ -73,47 +95,71 @@ def test_the_job_has_no_environment_because_that_changes_who_aws_sees():
     assert ":ref:refs/heads/main" in role
 
 
-def test_it_installs_then_signs_in_then_runs_the_sync_against_s3():
+def test_it_installs_then_signs_in_then_syncs_to_s3_then_sends_the_heartbeat():
     steps = _steps()
-    assert re.findall(r"run:\s*(.+)", CODE) == ["make setup", "make sync"]
+    assert re.findall(r"run:\s*(.+)", CODE) == ["make setup", "make sync", HEARTBEAT]
     order = [
         next(number for number, step in enumerate(steps) if marker in step)
-        for marker in ("run: make setup", "aws-actions/", "run: make sync")
+        for marker in ("run: make setup", "aws-actions/", "run: make sync", "run: curl ")
     ]
-    # Packages are installed before any credential exists, and the sync runs last.
+    # Packages are installed before any credential exists. The sync and then the
+    # heartbeat are the last two steps, so nothing runs between or after them.
     assert order == sorted(order)
-    assert order[-1] == len(steps) - 1
-    sync = steps[-1]
+    assert order[-2:] == [len(steps) - 2, len(steps) - 1]
+    sync = steps[-2]
     assert re.search(r"^\s+SYNC_TARGET: s3$", sync, re.MULTILINE)
     assert re.search(r"^\s+RAW_BUCKET: \$\{\{ secrets\.RAW_BUCKET \}\}$", sync, re.MULTILINE)
     assert re.search(r'^\s+UV_LOCKED: "1"$', CODE, re.MULTILINE)
 
 
 def test_the_spotify_secrets_reach_only_the_step_that_runs_the_sync():
-    *earlier, sync = _steps()
+    *earlier, sync, heartbeat = _steps()
     for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REFRESH_TOKEN"):
         assert re.search(rf"^\s+{name}: \$\{{\{{ secrets\.{name} \}}\}}$", sync, re.MULTILINE), name
-        assert all(name not in step for step in earlier), name
+        assert all(name not in step for step in [*earlier, heartbeat]), name
+    assert "RAW_BUCKET" not in "".join([*earlier, heartbeat])
     # Not at the job's level either, where every step, third-party ones included, sees them.
     job_env = CODE.partition("\n    env:\n")[2].partition("\n    steps:\n")[0]
     assert "secrets" not in job_env
 
 
-def test_it_uses_exactly_five_secrets_and_names_nothing_about_the_account():
+def test_the_heartbeat_is_one_quiet_bounded_curl_that_holds_only_its_own_url():
+    *others, heartbeat = _steps()
+    (command,) = re.findall(r"run:\s*(.+)", heartbeat)
+    # --fail turns an HTTP error into a failed step. --silent and --output /dev/null
+    # mean curl prints nothing, the response included: these logs are public.
+    assert command == HEARTBEAT
+    for loud in ("--show-error", "--verbose", "--trace", "--include"):
+        assert loud not in heartbeat, loud
+    # The URL comes from the step's environment. Written into the command as an
+    # expression, it would be pasted into the script GitHub runs.
+    assert "${{" not in command
+    assert re.search(
+        r"^\s+HEARTBEAT_URL: \$\{\{ secrets\.HEARTBEAT_URL \}\}$", heartbeat, re.MULTILINE
+    )
+    # This step holds its own secret and no other, and no other step holds this one.
+    assert re.findall(r"secrets\.(\w+)", heartbeat) == ["HEARTBEAT_URL"]
+    assert all("HEARTBEAT_URL" not in step for step in others)
+    # No address in the file: which service is pinged is in the secret (ADR 0015).
+    assert "http" not in CODE
+
+
+def test_it_uses_exactly_six_secrets_and_names_nothing_about_the_account():
     assert SECRETS == [
+        "HEARTBEAT_URL",
         "RAW_BUCKET",
         "SPOTIFY_CLIENT_ID",
         "SPOTIFY_CLIENT_SECRET",
         "SPOTIFY_REFRESH_TOKEN",
         "SYNC_ROLE_ARN",
     ]
-    assert CODE.count("secrets.") == 5  # each used once
+    assert CODE.count("secrets.") == 6  # each used once
     # And in no other spelling. This looks at every line that isn't a comment, whole: a
     # "#" inside a quoted value is not a comment to YAML, so nothing can hide behind one.
     lines = [line for line in WORKFLOW.splitlines() if not line.lstrip().startswith("#")]
     spelled = re.findall(r"\$\{\{ secrets\.(\w+) \}\}", "\n".join(lines))
     assert sorted(spelled) == SECRETS
-    assert len(re.findall(r"secrets", "\n".join(lines), re.IGNORECASE)) == 5
+    assert len(re.findall(r"secrets", "\n".join(lines), re.IGNORECASE)) == 6
     # The job's own token is a credential too, and nothing here needs it.
     for forbidden in ("github.token", "GITHUB_TOKEN"):
         assert forbidden not in WORKFLOW, forbidden
@@ -138,7 +184,10 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
     plays = 2 * one_request + one_upload  # the token, the plays, their upload
     playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
-    assert plays + playlists < 15 * 60 - 120  # two minutes kept for setup and sign-in
+    # The heartbeat's worst case: the whole retry window, then one last try.
+    heartbeat = HEARTBEAT_RETRY_SECONDS + HEARTBEAT_TRY_SECONDS
+    # Two minutes kept for setup and sign-in.
+    assert plays + playlists + heartbeat < 15 * 60 - 120
 
 
 def test_the_job_runs_on_githubs_machine_and_no_step_can_be_skipped_or_forgiven():

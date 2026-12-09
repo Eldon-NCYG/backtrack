@@ -22,7 +22,7 @@ The refresh token expires 6 months after step 4, and using it doesn't extend it.
 2. Update the GitHub secret: `gh secret set SPOTIFY_REFRESH_TOKEN`.
 3. Trigger the sync workflow by hand and check it goes green.
 
-If the hourly sync starts failing with `invalid_grant`, the token has expired or been revoked. GitHub emails you about the failed run. Re-authorise the same day: every hour it's down risks plays falling out of the 50-play window.
+If the sync starts failing with `invalid_grant`, the token has expired or been revoked. GitHub emails you about the failed run, and after two hours the heartbeat does too ([runbook](heartbeat-setup.md)). Re-authorise the same day: every hour it's down risks plays falling out of the 50-play window.
 
 ## Rules
 

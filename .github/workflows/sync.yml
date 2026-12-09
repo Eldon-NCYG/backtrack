@@ -1,12 +1,17 @@
 name: sync
 
 # Runs the sync and uploads what it fetched to the S3 raw zone (ADR 0005, ADR 0012).
-# For now it runs only when started by hand, from the Actions tab or `gh workflow run sync`.
-# The hourly schedule and the heartbeat come next.
+# It runs every 30 minutes (ADR 0014), and when started by hand from the Actions tab or
+# `gh workflow run sync`. Its last step sends a heartbeat, so I hear about it when the
+# runs stop (ADR 0015).
 #
 # This repo is public, so these logs are too. The sync prints nothing about plays, and
 # the role's ARN and the bucket's name are secrets, which GitHub masks in the log.
 on:
+  # Minutes 17 and 47 of every hour, in UTC. Never :00, when GitHub is busiest and most
+  # likely to start a run late or drop it. A scheduled run uses the workflow on main.
+  schedule:
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 # contents: read checks the code out. id-token: write lets the job ask GitHub for an OIDC
@@ -65,3 +70,13 @@ jobs:
           SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
           SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
           SPOTIFY_REFRESH_TOKEN: ${{ secrets.SPOTIFY_REFRESH_TOKEN }}
+      # A step runs only when every step before it passed, so this ping means the sync
+      # saved its response. A service outside GitHub and AWS expects one every 30 minutes
+      # and emails me after two hours without (ADR 0015). The URL is a secret: anyone
+      # holding it could send pings in the sync's place.
+      # curl prints nothing here. Its exit code names the problem: 22 is an HTTP error
+      # and 28 a timeout. A failed ping fails the run, with the plays already saved.
+      - name: Heartbeat
+        run: curl --fail --silent --max-time 10 --retry 3 --retry-max-time 60 --output /dev/null "$HEARTBEAT_URL"
+        env:
+          HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}

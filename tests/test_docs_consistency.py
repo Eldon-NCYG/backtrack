@@ -1,8 +1,8 @@
 """The docs must agree on the phase plan recorded in ADR 0004 and ADR 0005.
 
-Phase 1 is built on the Spotify Web API, and its hourly sync runs on GitHub Actions and
-lands in S3. The export is a phase 2 backfill. These tests fail if a doc, a diagram or the
-env template drifts back to an older plan.
+Phase 1 is built on the Spotify Web API, and its sync runs on GitHub Actions every 30
+minutes and lands in S3. The export is a phase 2 backfill. These tests fail if a doc, a
+diagram or the env template drifts back to an older plan.
 """
 
 import json
@@ -16,6 +16,8 @@ PHASE_1 = "docs/phases/phase-1-local-mvp.md"
 PHASE_2 = "docs/phases/phase-2-automated-cloud.md"
 # The list of every ADR, and the roadmap. Neither is in the README.
 ADR_INDEX = "docs/adr/README.md"
+ADR_0014 = "0014-sync-runs-every-30-minutes.md"
+ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
 PHASES_INDEX = "docs/phases/README.md"
 
 
@@ -428,7 +430,7 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
         for line in _read(PHASE_2).splitlines()
         if line.startswith("- **Separate from the sync.**")
     )
-    assert "never part of the hourly sync" in separate
+    assert "never part of the sync" in separate
     assert "The one exception is playlist details" in separate
     assert f"([ADR 0008](../{link}))" in separate
     assert "playlist names" not in _section(_read(PHASE_2), "## Open questions")
@@ -853,16 +855,24 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
         _section(adr, "## Consequences")
     )
 
-    # The ADR, the runbook and the workflow name the same five secrets.
+    # The ADRs, the runbooks and the workflow name the same six secrets: the five in this
+    # ADR, and the heartbeat's, which ADR 0015 added.
     workflow = _read(".github/workflows/sync.yml")
     used = sorted(set(re.findall(r"secrets\.(\w+)", workflow)))
-    assert len(used) == 5
-    runbooks = _read("docs/runbooks/aws-setup.md") + _read("docs/runbooks/spotify-api-setup.md")
+    assert len(used) == 6
+    heartbeat = _section(_read(f"docs/adr/{ADR_0015}"), "## Decision")
+    runbooks = "".join(
+        _read(f"docs/runbooks/{runbook}.md")
+        for runbook in ("aws-setup", "spotify-api-setup", "heartbeat-setup")
+    )
     for secret in used:
-        assert f"`{secret}`" in decision, secret
+        home = heartbeat if secret == "HEARTBEAT_URL" else decision
+        assert f"`{secret}`" in home, secret
         assert secret in runbooks, secret
+    assert "HEARTBEAT_URL" not in decision
+    assert f"**Changed by:** [ADR 0015]({ADR_0015})" in adr
 
-    assert f"[0013]({name}): the sync workflow keeps its five secrets as repo secrets" in (
+    assert f"[0013]({name}): the sync workflow keeps its secrets as repo secrets" in (
         _read(ADR_INDEX)
     )
     # No doc still treats it as open, or still gives the job five minutes.
@@ -916,3 +926,84 @@ def test_the_roadmap_lives_beside_the_phase_specs_and_nothing_points_at_the_read
         text = path.read_text(encoding="utf-8")
         assert "(#roadmap)" not in text, path.name
         assert not re.search(r"README(\.md)?#(roadmap|key-decisions)", text), path.name
+
+
+def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
+    adr = _read(f"docs/adr/{ADR_0014}")
+    assert "**Status:** accepted" in adr
+    assert "**Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md)" in adr
+    decision = _section(adr, "## Decision")
+    assert "every 30 minutes, at minutes 17 and 47 of every hour, UTC" in decision
+    # The ADR and the workflow give the same two minutes.
+    assert '    - cron: "17,47 * * * *"\n' in _read(".github/workflows/sync.yml")
+    alternatives = _section(adr, "## Alternatives considered")
+    for rejected in ("**Every hour,**", "**Every 15 minutes:**"):
+        assert rejected in alternatives, rejected
+    assert "about 1.8 GB a year" in _section(adr, "## Consequences")
+
+    # ADR 0005 chose hourly. It points here, and so does the index.
+    assert f"**Changed by:** [ADR 0014]({ADR_0014})" in (
+        _read("docs/adr/0005-cloud-sync-in-phase-1.md")
+    )
+    assert f"[0014]({ADR_0014}): the sync runs every 30 minutes" in _read(ADR_INDEX)
+    spec = _read(PHASE_1)
+    assert f"`make sync` every 30 minutes ([ADR 0014](../adr/{ADR_0014}))" in spec
+    assert "The schedule never runs at :00" in spec
+
+    # No doc, and no comment in the sync or its workflow, still gives the old cadence.
+    # The ADRs are left out: the older ones record the hourly plan.
+    stale = re.compile(
+        r"hourly,? (API |recently-played )?(sync|workflow|run|schedule|GitHub)"
+        r"|every hour (the sync|whether)"
+        r"|sync(s it| runs)? (every hour|hourly)"
+        r"|runs? (the sync|`make sync`) (every hour|hourly)"
+        r"|collection is hourly",
+        re.IGNORECASE,
+    )
+    checked = [
+        *_non_adr_docs(),
+        ROOT / ".github" / "workflows" / "sync.yml",
+        ROOT / "ingestion" / "sync_recently_played.py",
+    ]
+    for path in checked:
+        found = stale.search(path.read_text(encoding="utf-8"))
+        assert not found, f"{path.name}: {found.group(0)}"
+
+
+def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
+    adr = _read(f"docs/adr/{ADR_0015}")
+    assert "**Status:** accepted" in adr
+    assert "**Changes:** [ADR 0013](0013-sync-workflow-uses-repo-secrets.md)" in adr
+    decision = _section(adr, "## Decision")
+    assert "expects a ping every 30 minutes, with 90 minutes of grace" in decision
+    assert "two hours after the last ping" in decision
+    assert "It reaches the heartbeat step only" in decision
+    assert "**An AWS alarm on new files in the bucket**" in (
+        _section(adr, "## Alternatives considered")
+    )
+    assert f"[0015]({ADR_0015}): a ping service outside GitHub and AWS sends the heartbeat" in (
+        _read(ADR_INDEX)
+    )
+
+    # The runbook sets the check up to the ADR's numbers: 30 and 90 minutes make the
+    # spec's two hours.
+    runbook = _read("docs/runbooks/heartbeat-setup.md")
+    assert "**period 30 minutes, grace 90 minutes**" in runbook
+    assert "`gh secret set HEARTBEAT_URL` and paste the URL at the prompt, which doesn't echo" in (
+        runbook
+    )
+    assert "Fire drill, before the schedule is merged." in runbook
+    alert = _section(runbook, "## When the alert email arrives")
+    for step in ("gh run list --workflow sync", "invalid_grant", "gh workflow enable sync"):
+        assert step in alert, step
+
+    # The spec no longer treats it as open, and the docs that send me here exist.
+    spec = _read(PHASE_1)
+    assert "What sends the heartbeat alert?" not in spec
+    assert f"for two hours ([ADR 0015](../adr/{ADR_0015}))" in spec
+    for path in ("README.md", "docs/runbooks/aws-setup.md", "docs/runbooks/spotify-api-setup.md"):
+        assert "heartbeat-setup.md" in _read(path), path
+
+    # A check's ping URL is a secret, so no doc and no workflow may hold one.
+    for path, text in _tracked_texts():
+        assert not re.search(r"hc-ping\.com/[0-9a-f-]{8}", text), path
