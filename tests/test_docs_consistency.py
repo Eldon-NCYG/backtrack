@@ -684,12 +684,14 @@ def test_claude_md_sends_every_dated_note_to_the_learning_log():
     assert "append" not in phase
 
 
-def test_claude_md_caps_each_learning_log_entry_at_a_few_short_bullets():
+def test_claude_md_caps_each_learning_log_entry_at_one_or_two_one_line_bullets():
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
     log = _section(notes, "### The learning log")
-    assert "3 to 5 bullets" in log
-    assert "one or two sentences" in log
-    assert "each labelled" in log
+    assert "then one or two bullets of one line each, each labelled" in log
+    # The earlier cap, which still wrote too much.
+    for looser in ("3 to 5", "three to five", "one or two sentences"):
+        assert looser not in log, looser
+    assert "Then add a `Noted in Notion:` line" in log
     # The cap shortens new entries; it doesn't license rewriting old ones.
     assert "never rewrite or delete" in log
     # The old wording set no limit.
