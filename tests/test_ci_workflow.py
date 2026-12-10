@@ -56,16 +56,22 @@ def test_the_workflows_are_linted_by_actionlint_pinned_to_a_digest():
     # Straight after the checkout: a broken workflow fails before anything is installed.
     assert steps[0].startswith("uses: actions/checkout@")
     lint = steps[1]
-    assert lint.startswith("name: Lint the workflows\n")
-    assert "make setup" in steps[3]
+    install = next(i for i, step in enumerate(steps) if "run: make setup" in step)
+    assert install > 1
     # The author's own image, by digest. A tag such as :latest can be moved to other code.
     images = re.findall(r"uses:\s*(docker://\S+)", CODE)
     assert len(images) == 1
     assert re.fullmatch(r"docker://rhysd/actionlint@sha256:[0-9a-f]{64}", images[0]), images[0]
-    assert images[0] in lint
+    # The whole step: nothing else on it, such as an env block or a flag that ignores findings.
+    assert lint.split() == [
+        *("name:", "Lint", "the", "workflows"),
+        *("uses:", images[0]),
+        *("with:", "args:", "-color"),
+    ]
     assert re.search(r"^          args: -color$", lint, re.MULTILINE)
-    # A finding must fail the job.
-    assert not re.search(r"^\s+if:", CODE, re.MULTILINE)
+    # A finding must fail the job, and no step can be switched off. `if` can be a step's
+    # first key ("- if:") or be quoted.
+    assert not re.search(r"^\s*(-\s+)?['\"]?if['\"]?\s*:", CODE, re.MULTILINE)
     assert "continue-on-error" not in CODE
 
 
