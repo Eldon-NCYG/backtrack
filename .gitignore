@@ -25,6 +25,8 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+# `make package` builds the Lambda function's zip here.
+build/
 
 # OS / editors
 .DS_Store

@@ -16,6 +16,12 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+# What the sync needs at run time, and nothing else: `make package` builds the Lambda
+# function's zip from this group. Keep both in step with the same lines above.
+lambda = [
+    "requests>=2.31",
+    "boto3>=1.44.21",
+]
 
 [tool.ruff]
 line-length = 100
