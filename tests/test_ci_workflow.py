@@ -42,9 +42,37 @@ def test_token_is_read_only():
 
 def test_every_action_is_pinned_to_a_full_commit_sha():
     uses = re.findall(r"uses:\s*(\S+)", CODE)
-    assert len(uses) >= 2
-    for action in uses:
+    actions = [use for use in uses if not use.startswith("docker://")]
+    assert len(actions) >= 2
+    for action in actions:
         assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", action), action
+
+
+def test_the_workflows_are_linted_by_actionlint_pinned_to_a_digest():
+    # Our tests read the workflows as text, so a file GitHub can't run could pass them.
+    # actionlint checks they are valid: structure, expressions and cron lines.
+    job = _jobs()["test"]
+    steps = [step for step in re.split(r"^      - ", job, flags=re.MULTILINE)[1:] if step.strip()]
+    # Straight after the checkout: a broken workflow fails before anything is installed.
+    assert steps[0].startswith("uses: actions/checkout@")
+    lint = steps[1]
+    install = next(i for i, step in enumerate(steps) if "run: make setup" in step)
+    assert install > 1
+    # The author's own image, by digest. A tag such as :latest can be moved to other code.
+    images = re.findall(r"uses:\s*(docker://\S+)", CODE)
+    assert len(images) == 1
+    assert re.fullmatch(r"docker://rhysd/actionlint@sha256:[0-9a-f]{64}", images[0]), images[0]
+    # The whole step: nothing else on it, such as an env block or a flag that ignores findings.
+    assert lint.split() == [
+        *("name:", "Lint", "the", "workflows"),
+        *("uses:", images[0]),
+        *("with:", "args:", "-color"),
+    ]
+    assert re.search(r"^          args: -color$", lint, re.MULTILINE)
+    # A finding must fail the job, and no step can be switched off. `if` can be a step's
+    # first key ("- if:") or be quoted.
+    assert not re.search(r"^\s*(-\s+)?['\"]?if['\"]?\s*:", CODE, re.MULTILINE)
+    assert "continue-on-error" not in CODE
 
 
 def test_uses_no_secrets_and_never_signs_in_to_aws():
