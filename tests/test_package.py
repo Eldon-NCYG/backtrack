@@ -76,6 +76,26 @@ def test_package_is_a_phony_target_with_a_help_comment():
     assert "## build build/sync.zip" in target
 
 
+def commands_in(path: str, heading: str) -> list[str]:
+    """The `make` targets listed in the code block under one heading of a doc."""
+    section = (ROOT / path).read_text().split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0]
+    block = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    return [line.split()[1] for line in block.splitlines() if line.startswith("make ")]
+
+
+def test_the_docs_list_package_beside_the_other_targets():
+    assert "package" in commands_in("CLAUDE.md", "## Commands")
+    assert "package" in commands_in("README.md", "## Run it")
+
+
+def test_every_target_the_makefile_has_is_in_the_instructions_list_of_commands():
+    makefile = (ROOT / "Makefile").read_text().splitlines()
+    targets = [line.split(":")[0] for line in makefile if "##" in line and ":" in line]
+
+    assert "package" in targets and len(targets) >= 7
+    assert set(targets) <= set(commands_in("CLAUDE.md", "## Commands"))
+
+
 def test_git_ignores_the_build_folder():
     # The zip holds nothing private, but it is 20 MB of other people's code.
     for path in ("build/sync.zip", "build/package/ingestion/lambda_handler.py"):
