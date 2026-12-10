@@ -52,9 +52,9 @@ def on_ci(monkeypatch):
 
 @pytest.fixture
 def laptop(monkeypatch):
-    """No CI variables set: the sync is running on my laptop."""
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    monkeypatch.delenv("CI", raising=False)
+    """No CI or Lambda variables set: the sync is running on my laptop."""
+    for name in sync.NOT_MY_LAPTOP:
+        monkeypatch.delenv(name, raising=False)
 
 
 class FakeResponse:
@@ -773,11 +773,12 @@ class TestMain:
         assert SECRETS["access_token"] not in printed.err
         assert "something with fake" not in printed.err
 
-    @pytest.mark.parametrize("variable", ["CI", "GITHUB_ACTIONS"])
-    def test_on_any_ci_a_bug_is_still_one_short_line(
+    @pytest.mark.parametrize("variable", ["CI", "GITHUB_ACTIONS", "AWS_LAMBDA_FUNCTION_NAME"])
+    def test_on_any_ci_or_in_lambda_a_bug_is_still_one_short_line(
         self, env, spotify, capsys, monkeypatch, laptop, variable
     ):
-        # Any value counts, even an empty one: a CI log may be public.
+        # Any value counts, even an empty one: a CI log may be public, and the function's
+        # log is no place for my file paths either.
         monkeypatch.setenv(variable, "")
 
         def broken(*args):
