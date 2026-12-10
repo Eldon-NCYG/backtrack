@@ -64,6 +64,10 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+lambda = [
+    { name = "boto3" },
+    { name = "requests" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -78,6 +82,10 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.6" },
+]
+lambda = [
+    { name = "boto3", specifier = ">=1.44.21" },
+    { name = "requests", specifier = ">=2.31" },
 ]
 
 [[package]]

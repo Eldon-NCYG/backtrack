@@ -4,7 +4,15 @@ export
 
 PY := .venv/bin/python
 
-.PHONY: setup auth fake sync test lint
+# What the Lambda function's zip is built for and from (ADR 0016). The function runs
+# Python 3.12 on arm64 Linux, so its packages are fetched for that, not for this machine.
+LAMBDA_PYTHON := 3.12
+LAMBDA_PLATFORM := aarch64-manylinux2014
+# The files of ingestion/ the function runs. fake_api.py stays out: only `make fake` uses it.
+LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
+	ingestion/raw_zone.py ingestion/sync_recently_played.py
+
+.PHONY: setup auth fake sync package test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -17,6 +25,30 @@ fake:   ## generate fake API responses under data/fake/ (never touches real play
 
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
 	$(PY) -m ingestion.sync_recently_played
+
+# On one machine the same inputs give the same bytes, so the zip's hash only changes when
+# the code or uv.lock does. (Another machine's zip may compress differently: checked on
+# my laptop only.) What goes in:
+# 1. the lambda group's packages, at the versions and hashes in uv.lock, as ready-built
+#    wheels for the function's platform
+# 2. minus what the installer leaves behind that names this machine (bin/, RECORD)
+# 3. plus the sync's own files
+# 4. zipped in sorted order, with one fixed time on every file and no extra fields
+package: ## build build/sync.zip, the code the Lambda function runs (needs the network)
+	rm -rf build
+	mkdir -p build/package/ingestion
+	uv export --quiet --frozen --only-group lambda --no-emit-project \
+		--output-file build/requirements.txt
+	uv pip install --requirements build/requirements.txt --target build/package --no-deps \
+		--python-platform $(LAMBDA_PLATFORM) --python-version $(LAMBDA_PYTHON) \
+		--only-binary :all: --no-installer-metadata
+	rm -rf build/package/bin build/package/.lock
+	find build/package -name RECORD -delete
+	cp $(LAMBDA_SOURCES) build/package/ingestion/
+	chmod -R u=rwX,go=rX build/package
+	TZ=UTC find build/package -exec touch -t 200001010000 {} +
+	cd build/package && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q ../sync.zip -@
+	shasum -a 256 build/sync.zip
 
 test:   ## run pytest
 	$(PY) -m pytest -q
