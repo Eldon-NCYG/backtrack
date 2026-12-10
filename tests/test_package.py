@@ -124,7 +124,8 @@ def build_with_a_stand_in_installer(folder: Path, age: int, mode: int, zone: str
             shell=True,
             cwd=folder,
             env={"PATH": "/usr/bin:/bin", "TZ": zone},
-            capture_output=True,
+            # Not captured here: pytest keeps what a step prints and shows it if one fails,
+            # such as a machine with no `zip`.
             check=True,
         )
     return (folder / "build" / "sync.zip").read_bytes()
