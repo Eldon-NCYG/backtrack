@@ -24,6 +24,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # actionlint checks that the files in .github/workflows/ are valid workflows:
+      # structure, ${{ }} expressions and cron lines. The tests read them as text, so a
+      # file GitHub can't run could pass them. It is the author's image, pinned by its
+      # digest for the same reason actions are pinned to a commit.
+      - name: Lint the workflows
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
+        with:
+          args: -color
       # uv reads .python-version and installs Python 3.12 if the runner doesn't have it.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
