@@ -18,6 +18,7 @@ PHASE_2 = "docs/phases/phase-2-automated-cloud.md"
 ADR_INDEX = "docs/adr/README.md"
 ADR_0014 = "0014-sync-runs-every-30-minutes.md"
 ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
+ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
 PHASES_INDEX = "docs/phases/README.md"
 
 
@@ -1028,3 +1029,178 @@ def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
     # A check's ping URL is a secret, so no doc and no workflow may hold one.
     for path, text in _tracked_texts():
         assert not re.search(r"hc-ping\.com/[0-9a-f-]{8}", text), path
+
+
+def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_point_to_it():
+    adr = _read(f"docs/adr/{ADR_0016}")
+    assert adr.startswith("# 0016: ")
+    header = adr.partition("\n## Context\n")[0].splitlines()
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-11" in header
+    # The four ADRs it changes parts of. None is superseded: most of each still stands.
+    changed = {
+        "0005": "0005-cloud-sync-in-phase-1.md",
+        "0013": "0013-sync-workflow-uses-repo-secrets.md",
+        "0014": ADR_0014,
+        "0015": ADR_0015,
+    }
+    changes = [line for line in header if line.startswith("- **Changes:**")]
+    assert len(changes) == 1
+    for number, name in changed.items():
+        assert f"[ADR {number}]({name})" in changes[0], number
+
+    # Why: what GitHub's scheduler was seen to do, and what the heartbeat can't.
+    context = _section(adr, "## Context")
+    for fact in (
+        "2026-12-10 at 02:42 UTC",
+        "In its first 9 hours it started zero runs",
+        "about 2 scheduled runs a day out of 48",
+        "not something GitHub has confirmed",
+        "Runs started by hand succeed every time",
+        "only the last 50 plays",
+        "reports the silence. It can't start a run",
+    ):
+        assert fact in context, fact
+
+    decision = _section(adr, "## Decision")
+    for phrase in (
+        "EventBridge Scheduler starts the sync every 30 minutes",
+        "a Lambda function runs the sync itself",
+        "does not call back into GitHub",
+        "GitHub Actions goes back to CI only",
+        "`cron(17,47 * * * ? *)` in UTC",
+        "flexible time window off",
+        "four Parameter Store `SecureString` parameters, for the three Spotify values and the "
+        "heartbeat URL",
+        "write-only placeholder",
+        "so no value reaches the state file",
+        "a zip built by `make package`",
+        "`duckdb` and `dbt` stay out",
+        "calls the same sync that `make sync` runs",
+        "After a successful sync, and only then, it sends the heartbeat ping",
+        "A failed sync or a failed ping fails the invocation",
+        "reserved concurrency of one",
+        "It replaces the workflow's concurrency group",
+        "The function's timeout is 15 minutes, which replaces the job limit",
+        "Lambda's retries are set to zero",
+        "A CloudWatch alarm on the function's `Errors` metric emails me at the first failed run",
+        "which replaces GitHub's failed-run email",
+        "it can do no more than `backtrack-sync` can",
+        "write its own logs and read its four parameters",
+        "The budget action stops the new role too",
+        "one log group, kept 30 days",
+        "still carry nothing about plays or credentials",
+        "removes only the workflow's `schedule` trigger",
+        "startable by hand for two weeks",
+        "the six repo secrets are deleted",
+    ):
+        assert phrase in decision, phrase
+    # The schedule keeps the two minutes ADR 0014 gives, 30 minutes apart.
+    first, second = map(int, re.search(r"`cron\((\d+),(\d+) \* \* \* \? \*\)`", decision).groups())
+    assert second - first == 30
+    assert f"at minutes {first} and {second} of every hour, UTC" in (
+        _section(_read(f"docs/adr/{ADR_0014}"), "## Decision")
+    )
+
+    # Why Lambda need not retry: the sync's own retries, worked out from its settings the
+    # way the workflow's test does. A 429 that names a longer wait is not counted, which
+    # is what "at the usual waits" says.
+    from ingestion import sync_recently_played as sync
+
+    one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
+    one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
+    plays = 2 * one_request + one_upload  # the token, the plays, their upload
+    playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
+    assert round((plays + playlists) / 60) == 9
+    assert "a run that uses every retry at the usual waits takes about nine minutes" in decision
+
+    # Each AWS idea that is new to me is explained where it first appears. The two in the
+    # opening sentence are explained before the list starts. The rest are explained in the
+    # bullet that first names them.
+    opening = decision.partition("\n- ")[0]
+    for explained in (
+        "Lambda runs a function on AWS's servers when something invokes it",
+        "EventBridge Scheduler is AWS's managed cron",
+    ):
+        assert explained in opening, explained
+    in_its_bullet = {
+        "`securestring`": "a `SecureString` is a value it keeps encrypted",
+        "reserved concurrency": "Reserved concurrency caps how many copies of a function run",
+        "asynchronously": "it hands the event to Lambda's internal queue and doesn't wait",
+        "dead-letter queue": "a queue that keeps events that could not be delivered",
+        "execution role": "an execution role, the IAM role Lambda assumes while the function runs",
+    }
+    for term, explained in in_its_bullet.items():
+        named_first = next(line for line in decision.splitlines() if term in line.lower())
+        assert explained in named_first, term
+
+    alternatives = _section(adr, "## Alternatives considered")
+    rejected = (
+        "**Scheduler calling GitHub's `workflow_dispatch` API:**",
+        "**Staying on GitHub's schedule and waiting, or re-registering the cron:**",
+        "**Secrets Manager:**",
+        "**Encrypted Lambda environment variables:**",
+        "**A container image:**",
+        "**Lambda retries, or a dead-letter queue:**",
+        "**`rate(30 minutes)`:**",
+        "**Deleting the workflow at cutover:**",
+    )
+    for option in rejected:
+        assert f"\n- {option} " in f"\n{alternatives}", option
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == len(rejected)
+
+    # It says what each older ADR no longer describes, and what the move costs.
+    consequences = _section(adr, "## Consequences")
+    no_longer = {
+        "0005": "the scheduler (GitHub Actions), the workflow's OIDC sign-in, where the Spotify "
+        "credentials live (GitHub Actions secrets) or the failure email (GitHub's)",
+        "0013": "where the secrets live",
+        "0014": "where the schedule is (the cron line in `sync.yml`) or why minutes 17 and 47",
+        "0015": "who sends the ping or where its URL lives",
+    }
+    for number, name in changed.items():
+        gone = f"[ADR {number}]({name}) no longer describes {no_longer[number]}"
+        assert gone in consequences, number
+    for phrase in (
+        "The cadence stands",
+        "The service and its numbers stand",
+        "a separate entry point that only Lambda calls",
+        "`make sync` on my laptop still sends no ping",
+        "60-day rule",
+        "A deploy is `make package` then `terraform apply` on my laptop",
+        "the refresh token lives in two places",
+        "the repo-secret exposure in ADR 0013 remains",
+        "AWS watching AWS",
+        "Inside AWS's free allowances it is about US$0",
+        "Without them it is cents",
+    ):
+        assert phrase in consequences, phrase
+    # The cron's two minutes, every hour, over a 30-day month.
+    invocations = len({first, second}) * 24 * 30
+    assert f"about {invocations:,} invocations a month" in consequences
+
+    # The repo is public: no ARN, no account ID and no bucket name.
+    assert "arn:aws" not in adr
+    assert "backtrack-raw-" not in adr
+    assert not re.search(r"\d{12}", adr)
+
+    assert f"[0016]({ADR_0016}): EventBridge Scheduler starts the sync every 30 minutes" in (
+        _read(ADR_INDEX)
+    )
+
+    # Each older ADR points here from its header and is otherwise left as written. The
+    # new bullet is the last one, so an earlier `Changed by` is still the first.
+    earlier = {"0005": ADR_0014, "0013": ADR_0015}
+    for number, name in changed.items():
+        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        assert "- **Status:** accepted" in older, number
+        pointers = [line for line in older if line.startswith("- **Changed by:**")]
+        assert older[-1].startswith(f"- **Changed by:** [ADR 0016]({ADR_0016}). "), number
+        assert pointers[-1] == older[-1], number
+        if number in earlier:
+            first_pointer = f"- **Changed by:** [ADR {earlier[number][:4]}]({earlier[number]})"
+            assert len(pointers) == 2, number
+            assert pointers[0].startswith(first_pointer), number
+        else:
+            assert len(pointers) == 1, number
+            assert older[-2].startswith("- **Changes:**"), number
