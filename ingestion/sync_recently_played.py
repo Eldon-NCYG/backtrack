@@ -94,6 +94,9 @@ REPO_FAKE_ZONE = Path(__file__).resolve().parents[1] / "data" / "fake"
 
 # Heads the frames printed for a bug on my laptop.
 WHERE = "Where it happened (most recent call last):"
+# Any of these in the environment means this run is not on my laptop: the first two are
+# set by CI systems, the third by the Lambda runtime. No frames are printed there.
+NOT_MY_LAPTOP = ("CI", "GITHUB_ACTIONS", "AWS_LAMBDA_FUNCTION_NAME")
 
 # Failures that mean Spotify didn't answer, or stopped part-way through answering.
 NO_ANSWER = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
@@ -180,20 +183,23 @@ def send_with_retries(
 
 
 def show_where_on_my_laptop(problem: BaseException) -> None:
-    """Print where an unplanned error happened, unless this run's log might be public.
+    """Print where an unplanned error happened, unless this run isn't on my laptop.
 
-    GitHub Actions sets both CI and GITHUB_ACTIONS, and most other CI systems set CI.
-    When either is set, to any value, nothing is printed. Even on my laptop the error's
-    message is left out: it's the one part made at run time, so it can quote the access
-    token or a play. Nor are the frames of a chained error, or any local variables.
+    GitHub Actions sets both CI and GITHUB_ACTIONS, and most other CI systems set CI: a
+    CI log might be public. The Lambda runtime sets AWS_LAMBDA_FUNCTION_NAME (ADR 0016):
+    the function's log is private, but it is kept for weeks and is no place for frames
+    either. When any of the three is set, to any value, nothing is printed. Even on my
+    laptop the error's message is left out: it's the one part made at run time, so it can
+    quote the access token or a play. Nor are the frames of a chained error, or any local
+    variables.
 
     What's printed is only file names, line numbers, function names and lines of code,
-    read from the source files. So even if a public run ever had neither variable set,
-    it would print nothing about plays or credentials, as long as no credential or play
-    is ever written into the code. The file names include my home folder, so this output
-    is for my terminal, not for pasting anywhere public.
+    read from the source files. So even if a public run ever had none of the variables
+    set, it would print nothing about plays or credentials, as long as no credential or
+    play is ever written into the code. The file names include my home folder, so this
+    output is for my terminal, not for pasting anywhere public.
     """
-    if "CI" in os.environ or "GITHUB_ACTIONS" in os.environ:
+    if any(name in os.environ for name in NOT_MY_LAPTOP):
         return
     frames = traceback.extract_tb(problem.__traceback__).format()
     print(WHERE, file=sys.stderr)
