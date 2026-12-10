@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-27
 - **Changes:** [ADR 0004](0004-api-first-mvp.md). Phase 1 is still API-first, but the sync no longer runs on my laptop. This takes up the alternative 0004 rejected, in a narrower form.
+- **Changed by:** [ADR 0014](0014-sync-runs-every-30-minutes.md). The sync runs every 30 minutes, not every hour. The rest stands.
 
 ## Context
 

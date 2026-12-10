@@ -1,6 +1,6 @@
 name: ci
 
-# Checks every pull request, and main after each merge. The hourly sync runs
+# Checks every pull request, and main after each merge. The scheduled sync runs
 # whatever is on main, so this is the gate between a change and that job.
 # CI uses no secrets and never touches AWS: anything it builds comes from fake data.
 on:

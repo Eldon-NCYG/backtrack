@@ -11,7 +11,7 @@
 | 7 | Backfill | The export loader builds `raw.plays_export` from the real export. Re-running gives identical row counts. `ip_addr` is never stored. Data profiled: date range, podcast share, nulls. `stg_plays` unions export and API; the export wins where they overlap. The 30-second stream flag is added. The dashboard's period picker reaches back to the first play, which gives the time machine and eras ([dashboard plan](../../dashboard/README.md)). Plays are compared where the export and the API overlap, to see whether both count the same plays ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). |
 | 8 | Cloud | The export's raw files join the API plays in the S3 raw zone from phase 1, uploaded after a dry run ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)). Warehouse on MotherDuck. |
 | 9 | Enrichment | Track metadata (including ISRC and album cover) for tracks that only appear in the export, artist genres (Spotify first, MusicBrainz where Spotify has none) and artist images, hourly weather. `dim_artist` as a dbt snapshot. The Genres dashboard page. |
-| 10 | Orchestration | GitHub Actions adds a nightly build beside the hourly sync from phase 1. Then Dagster takes over both, with retries, backfills and failure alerts. |
+| 10 | Orchestration | GitHub Actions adds a nightly build beside the sync from phase 1. Then Dagster takes over both, with retries, backfills and failure alerts. |
 | 11 | Ship | Public dashboard, the data health page extended to cover the export and enrichment, yearly totals reconciled against stats.fm with differences explained. |
 
 ## Done when
@@ -20,7 +20,7 @@ The dashboard shows what I played in June 2022, and yesterday's plays appear on 
 
 ## Before starting
 
-Request the export a week or two before phase 1 ends, because it takes days to arrive. It must be requested after the hourly sync started, so the two overlap and the export fills any gaps the hourly sync left. See [the runbook](../runbooks/request-spotify-export.md).
+Request the export a week or two before phase 1 ends, because it takes days to arrive. It must be requested after the sync started, so the two overlap and the export fills any gaps the sync left. See [the runbook](../runbooks/request-spotify-export.md).
 
 ## Week 9: how enrichment works
 
@@ -58,7 +58,7 @@ Checked against each provider's docs on 2026-11-29.
 
 ### Rules carried over
 
-- **Separate from the sync.** Enrichment is its own step (`make enrich`), never part of the hourly sync. Plays can't be fetched again once the API forgets them, and artists can be looked up any time. A failed or rate-limited lookup must never stop plays from landing, and lookups could count against the same limit as the sync. The one exception is playlist details, which the sync fetches itself from phase 1, after the plays are saved ([ADR 0008](../adr/0008-sync-fetches-playlist-details.md)): only the sync run knows which playlists were played, and a playlist can be renamed or deleted.
+- **Separate from the sync.** Enrichment is its own step (`make enrich`), never part of the sync. Plays can't be fetched again once the API forgets them, and artists can be looked up any time. A failed or rate-limited lookup must never stop plays from landing, and lookups could count against the same limit as the sync. The one exception is playlist details, which the sync fetches itself from phase 1, after the plays are saved ([ADR 0008](../adr/0008-sync-fetches-playlist-details.md)): only the sync run knows which playlists were played, and a playlist can be renamed or deleted.
 - **Public logs.** If enrichment runs on GitHub Actions (week 10), its logs are public. Like the sync, it prints nothing about tracks or artists: no names, IDs, ISRCs or counts.
 - **What the lookups reveal.** The MusicBrainz fallback shows MusicBrainz which songs are in my history, but not when I played them. Spotify already knows.
 - **Images are URLs.** Album covers and artist photos are stored as links, never downloaded, and the public dashboard (week 11) shows them the way Spotify requires ([data-sources.md](../data-sources.md)).

@@ -2,7 +2,7 @@
 
 The export is a phase 2 input. Phase 1 doesn't need it.
 
-**When to ask:** after the hourly sync has started, and a week or two before phase 2 begins. An export requested after the sync started overlaps the API data, so it fills any gaps the hourly sync left.
+**When to ask:** after the sync has started, and a week or two before phase 2 begins. An export requested after the sync started overlaps the API data, so it fills any gaps the sync left.
 
 1. In a web browser (not the app), go to spotify.com/account/privacy and log in.
 2. Under **Download your data**, tick **Extended streaming history**. The other options can stay unticked.
