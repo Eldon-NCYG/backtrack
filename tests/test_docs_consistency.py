@@ -1053,12 +1053,12 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     context = _section(adr, "## Context")
     for fact in (
         "2026-12-10 at 02:42 UTC",
-        "it started zero runs",
+        "In its first 9 hours it started zero runs",
         "about 2 scheduled runs a day out of 48",
         "not something GitHub has confirmed",
         "Runs started by hand succeed every time",
         "only the last 50 plays",
-        "It can't start a run",
+        "reports the silence. It can't start a run",
     ):
         assert fact in context, fact
 
@@ -1070,24 +1070,29 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
         "GitHub Actions goes back to CI only",
         "`cron(17,47 * * * ? *)` in UTC",
         "flexible time window off",
-        "four Parameter Store `SecureString` parameters",
+        "four Parameter Store `SecureString` parameters, for the three Spotify values and the "
+        "heartbeat URL",
         "write-only placeholder",
+        "so no value reaches the state file",
         "a zip built by `make package`",
         "`duckdb` and `dbt` stay out",
         "calls the same sync that `make sync` runs",
         "After a successful sync, and only then, it sends the heartbeat ping",
         "A failed sync or a failed ping fails the invocation",
         "reserved concurrency of one",
-        "The function's timeout is 15 minutes",
+        "It replaces the workflow's concurrency group",
+        "The function's timeout is 15 minutes, which replaces the job limit",
         "Lambda's retries are set to zero",
         "A CloudWatch alarm on the function's `Errors` metric emails me at the first failed run",
+        "which replaces GitHub's failed-run email",
         "it can do no more than `backtrack-sync` can",
-        "read its four parameters",
+        "write its own logs and read its four parameters",
         "The budget action stops the new role too",
         "one log group, kept 30 days",
         "still carry nothing about plays or credentials",
         "removes only the workflow's `schedule` trigger",
         "startable by hand for two weeks",
+        "the six repo secrets are deleted",
     ):
         assert phrase in decision, phrase
     # The schedule keeps the two minutes ADR 0014 gives, 30 minutes apart.
@@ -1097,17 +1102,37 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
         _section(_read(f"docs/adr/{ADR_0014}"), "## Decision")
     )
 
-    # Each AWS idea that is new to me is explained where it first appears.
+    # Why Lambda need not retry: the sync's own retries, worked out from its settings the
+    # way the workflow's test does. A 429 that names a longer wait is not counted, which
+    # is what "at the usual waits" says.
+    from ingestion import sync_recently_played as sync
+
+    one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
+    one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
+    plays = 2 * one_request + one_upload  # the token, the plays, their upload
+    playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
+    assert round((plays + playlists) / 60) == 9
+    assert "a run that uses every retry at the usual waits takes about nine minutes" in decision
+
+    # Each AWS idea that is new to me is explained where it first appears. The two in the
+    # opening sentence are explained before the list starts. The rest are explained in the
+    # bullet that first names them.
+    opening = decision.partition("\n- ")[0]
     for explained in (
         "Lambda runs a function on AWS's servers when something invokes it",
         "EventBridge Scheduler is AWS's managed cron",
-        "a `SecureString` is a value it keeps encrypted",
-        "Reserved concurrency caps how many copies of a function run at once",
-        "it hands the event to Lambda's queue and doesn't wait for the result",
-        "a queue that keeps events that could not be delivered",
-        "an execution role, the IAM role Lambda assumes while the function runs",
     ):
-        assert explained in decision, explained
+        assert explained in opening, explained
+    in_its_bullet = {
+        "`securestring`": "a `SecureString` is a value it keeps encrypted",
+        "reserved concurrency": "Reserved concurrency caps how many copies of a function run",
+        "asynchronously": "it hands the event to Lambda's internal queue and doesn't wait",
+        "dead-letter queue": "a queue that keeps events that could not be delivered",
+        "execution role": "an execution role, the IAM role Lambda assumes while the function runs",
+    }
+    for term, explained in in_its_bullet.items():
+        named_first = next(line for line in decision.splitlines() if term in line.lower())
+        assert explained in named_first, term
 
     alternatives = _section(adr, "## Alternatives considered")
     rejected = (
@@ -1126,22 +1151,33 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
 
     # It says what each older ADR no longer describes, and what the move costs.
     consequences = _section(adr, "## Consequences")
+    no_longer = {
+        "0005": "the scheduler (GitHub Actions), the workflow's OIDC sign-in, where the Spotify "
+        "credentials live (GitHub Actions secrets) or the failure email (GitHub's)",
+        "0013": "where the secrets live",
+        "0014": "where the schedule is (the cron line in `sync.yml`) or why minutes 17 and 47",
+        "0015": "who sends the ping or where its URL lives",
+    }
     for number, name in changed.items():
-        assert f"[ADR {number}]({name}) no longer describes" in consequences, number
+        gone = f"[ADR {number}]({name}) no longer describes {no_longer[number]}"
+        assert gone in consequences, number
     for phrase in (
+        "The cadence stands",
+        "The service and its numbers stand",
         "a separate entry point that only Lambda calls",
         "`make sync` on my laptop still sends no ping",
         "60-day rule",
         "A deploy is `make package` then `terraform apply` on my laptop",
         "the refresh token lives in two places",
+        "the repo-secret exposure in ADR 0013 remains",
         "AWS watching AWS",
-        "about US$0",
+        "Inside AWS's free allowances it is about US$0",
         "Without them it is cents",
     ):
         assert phrase in consequences, phrase
-    # A run every 30 minutes, over a 30-day month.
-    assert 24 * 60 // 30 * 30 == 1440
-    assert "about 1,440 invocations a month" in consequences
+    # The cron's two minutes, every hour, over a 30-day month.
+    invocations = len({first, second}) * 24 * 30
+    assert f"about {invocations:,} invocations a month" in consequences
 
     # The repo is public: no ARN, no account ID and no bucket name.
     assert "arn:aws" not in adr
