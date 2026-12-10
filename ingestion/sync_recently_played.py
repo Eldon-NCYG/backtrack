@@ -8,7 +8,7 @@ Run it with `make sync`, which loads .env first. Each run:
 4. asks for the details of each playlist those plays were started from, and saves each
    answer as its own file (ADR 0008)
 
-The raw zone is a local folder (RAW_ROOT) unless SYNC_TARGET=s3, which only the hourly
+The raw zone is a local folder (RAW_ROOT) unless SYNC_TARGET=s3, which only the sync
 workflow sets. Then each file is uploaded to the S3 bucket instead, as delivered, with a
 write that can add an object but never replace one (ADR 0012).
 
@@ -138,7 +138,7 @@ def send_with_retries(
        is a whole number of seconds, wait that long, not WAITS[n]. If the header is
        missing or isn't a number, wait WAITS[n].
     4. A 429 whose `Retry-After` is more than MAX_RETRY_AFTER is not worth waiting for:
-       raise SyncError at once, without sleeping. The next hourly run is the retry.
+       raise SyncError at once, without sleeping. The next scheduled run is the retry.
     5. Any other failure to send (a malformed header, too many redirects) won't fix
        itself either: raise SyncError at once.
     6. After MAX_RETRIES retries have also failed, give up: raise SyncError. Say what
@@ -351,7 +351,7 @@ def publish(path: Path, body: bytes) -> None:
 def s3_client(region: str):
     """An S3 client for the uploads.
 
-    It finds its own sign-in. On the hourly workflow that is the short-lived credentials
+    It finds its own sign-in. On the sync workflow that is the short-lived credentials
     GitHub's OIDC token was swapped for. No credential passes through this code.
     """
     config = Config(
@@ -421,7 +421,7 @@ def save_playlists(
 
     A bad answer for one playlist skips that playlist only. Anything else ends the
     lookups: a request or an upload that gave up after its retries means Spotify or S3 is
-    limiting or down, and the next hourly run asks again anyway.
+    limiting or down, and the next scheduled run asks again anyway.
     """
     first_problem: str | None = None
     deadline = monotonic() + PLAYLIST_SECONDS

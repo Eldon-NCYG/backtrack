@@ -6,7 +6,7 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0002](0002-duckdb-as-warehouse.md): DuckDB locally, MotherDuck in phase 2.
 - [0003](0003-full-refresh-export-loader.md): the export loader does a full refresh, not incremental.
 - [0004](0004-api-first-mvp.md): the MVP starts from the API. The export is a phase 2 backfill.
-- [0005](0005-cloud-sync-in-phase-1.md): the hourly sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
+- [0005](0005-cloud-sync-in-phase-1.md): the sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
 - [0006](0006-sync-keeps-no-cursor.md): the sync keeps no cursor. Every run saves the last 50 plays and the repeats are removed downstream.
 - [0007](0007-album-as-its-own-dimension.md): the album is its own dimension, joined straight from `fct_plays`, not folded into `dim_track`.
 - [0008](0008-sync-fetches-playlist-details.md): the sync also saves the details of each playlist the plays were started from. A failed lookup never fails the run.
@@ -14,4 +14,6 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0010](0010-playlist-as-its-own-dimension.md): the playlist is its own type 1 dimension, with a row for every playlist played from, even one that can't be read.
 - [0011](0011-count-plays-not-minutes.md): the dashboard counts plays, not minutes. The API has no listen time, and the export's stops on the day it was requested.
 - [0012](0012-uploads-are-as-delivered-and-write-once.md): the sync uploads each response to S3 as delivered, with no gzip, and with a write that can add an object but never overwrite one.
-- [0013](0013-sync-workflow-uses-repo-secrets.md): the sync workflow keeps its five secrets as repo secrets, not in a GitHub environment, which would change who AWS sees.
+- [0013](0013-sync-workflow-uses-repo-secrets.md): the sync workflow keeps its secrets as repo secrets, not in a GitHub environment, which would change who AWS sees.
+- [0014](0014-sync-runs-every-30-minutes.md): the sync runs every 30 minutes, not every hour, so two dropped runs in a row lose nothing even when the tracks are short.
+- [0015](0015-heartbeat-from-a-ping-service.md): a ping service outside GitHub and AWS sends the heartbeat alert, from the workflow's last step and a sixth repo secret.

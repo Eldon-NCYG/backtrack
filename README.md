@@ -1,6 +1,6 @@
 # Backtrack
 
-An ELT pipeline over my Spotify listening history: an hourly API sync, backfilled from the lifetime export → a tested star schema in DuckDB → a dashboard that answers "what was I listening to in June 2022?"
+An ELT pipeline over my Spotify listening history: an API sync every 30 minutes, backfilled from the lifetime export → a tested star schema in DuckDB → a dashboard that answers "what was I listening to in June 2022?"
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
@@ -8,7 +8,7 @@ An ELT pipeline over my Spotify listening history: an hourly API sync, backfille
 >
 > Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 >
-> On 2026-11-27 the hourly sync moved off my laptop: it runs on GitHub Actions and lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
+> On 2026-11-27 the sync moved off my laptop: it runs on GitHub Actions every 30 minutes and lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
 
 ## Architecture
 
@@ -21,7 +21,7 @@ flowchart LR
     end
 
     subgraph EL["Extract & load (Python)"]
-        SYNC["sync_recently_played.py<br/>hourly, GitHub Actions"]
+        SYNC["sync_recently_played.py<br/>every 30 min, GitHub Actions"]
         LOAD["load_export.py<br/>full refresh, backfill"]:::p2
         ENRJ["enrich.py<br/>metadata, genres, weather"]:::p2
     end
@@ -92,7 +92,7 @@ make all        # load the raw zone, then build and test every dbt model
 make docs       # browse lineage and table docs in your browser
 ```
 
-To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket and the sync workflow ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; a scheduled GitHub Actions workflow runs the sync every hour. `data/` and `.env` are gitignored and nothing personal is committed.
+To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket and the sync workflow ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; a scheduled GitHub Actions workflow runs the sync every 30 minutes. `data/` and `.env` are gitignored and nothing personal is committed.
 
 ## Repo layout
 
