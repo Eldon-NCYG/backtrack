@@ -17,3 +17,4 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0013](0013-sync-workflow-uses-repo-secrets.md): the sync workflow keeps its secrets as repo secrets, not in a GitHub environment, which would change who AWS sees.
 - [0014](0014-sync-runs-every-30-minutes.md): the sync runs every 30 minutes, not every hour, so two dropped runs in a row lose nothing even when the tracks are short.
 - [0015](0015-heartbeat-from-a-ping-service.md): a ping service outside GitHub and AWS sends the heartbeat alert, from the workflow's last step and a sixth repo secret.
+- [0016](0016-scheduler-and-lambda-run-the-sync.md): EventBridge Scheduler starts the sync every 30 minutes and a Lambda function runs it, with its secrets in Parameter Store. GitHub Actions goes back to CI only.

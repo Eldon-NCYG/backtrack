@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-10
 - **Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md), which ran the sync every hour. Everything else in it stands.
+- **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The schedule moves from the cron line in `sync.yml` to EventBridge Scheduler. The cadence and the two minutes stand.
 
 ## Context
 
