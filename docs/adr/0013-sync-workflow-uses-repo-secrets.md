@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-09
 - **Changed by:** [ADR 0015](0015-heartbeat-from-a-ping-service.md). The heartbeat adds a sixth repo secret, `HEARTBEAT_URL`. Where the secrets live is unchanged.
+- **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The Spotify values and the heartbeat URL move to Parameter Store, and the repo secrets are deleted once the workflow is.
 
 ## Context
 

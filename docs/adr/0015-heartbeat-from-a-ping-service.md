@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-10
 - **Changes:** [ADR 0013](0013-sync-workflow-uses-repo-secrets.md), which gave the workflow five secrets. It now has six.
+- **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The Lambda function sends the ping after a successful sync, not the workflow's last step, and the URL is a parameter, not a repo secret. The service and its numbers stand.
 
 ## Context
 
