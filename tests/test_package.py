@@ -1,13 +1,17 @@
 """Tests for `make package`, which builds the Lambda function's zip (ADR 0016).
 
 Building it needs the network, to fetch the packages for the function's platform, so no
-test here builds it. They pin what goes in instead: the recipe, the files it copies, and
-what the `lambda` dependency group locks to.
+test here runs the two uv steps. They pin what goes in instead: the recipe, the files it
+copies, and what the `lambda` dependency group locks to. The steps after the install are
+run for real, on a made-up package in a temporary folder.
 """
 
 import ast
+import os
 import subprocess
+import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +36,7 @@ RECIPE = [
     "rm -rf build/package/bin build/package/.lock",
     "find build/package -name RECORD -delete",
     f"cp {SOURCES} build/package/ingestion/",
-    # The same permissions, times and order on any machine, so the same bytes.
+    # The same permissions, times and order every time, so the same bytes from one machine.
     "chmod -R u=rwX,go=rX build/package",
     "TZ=UTC find build/package -exec touch -t 200001010000 {} +",
     "cd build/package && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q ../sync.zip -@",
@@ -74,6 +78,102 @@ def test_package_is_a_phony_target_with_a_help_comment():
     assert "package" in phony.split()
     (target,) = [line for line in makefile if line.startswith("package:")]
     assert "## build build/sync.zip" in target
+
+
+def build_with_a_stand_in_installer(folder: Path, age: int, mode: int, zone: str) -> bytes:
+    """Run the real recipe in a folder, with the two uv steps swapped for a made-up package.
+
+    The stand-in leaves what an installer leaves: a package, its dist-info with a RECORD,
+    a bin/ folder and a .lock. `age` and `mode` set those files' times and permissions,
+    and `zone` is the machine's time zone. Returns the bytes of the zip.
+    """
+    commands = dry_run(folder)
+    (folder / "ingestion").mkdir(exist_ok=True)
+    for name in SOURCES.split():
+        (folder / name).write_bytes((ROOT / name).read_bytes())
+    # Left by an earlier build. The first step must clear it away.
+    (folder / "build" / "package" / "stale").mkdir(parents=True, exist_ok=True)
+    (folder / "build" / "package" / "stale" / "old.py").write_text("old = True\n")
+
+    def stand_in_install() -> None:
+        staged = folder / "build" / "package"
+        files = {
+            "fakepkg/__init__.py": "name = 'fake'\n",
+            "fakepkg/data/b.json": "{}\n",
+            "fakepkg/data/a.json": "[]\n",
+            "fakepkg-1.0.dist-info/METADATA": "Name: fakepkg\n",
+            "fakepkg-1.0.dist-info/RECORD": f"bin/tool,sha256=made-on-{zone},1\n",
+            "bin/tool": f"#!/a/path/on/{zone}/python\n",
+            ".lock": "",
+        }
+        for name, text in files.items():
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(mode)
+            os.utime(path, (age, age))
+
+    for command in commands:
+        if command.startswith("uv export "):
+            continue
+        if command.startswith("uv pip install "):
+            stand_in_install()
+            continue
+        subprocess.run(
+            command,
+            shell=True,
+            cwd=folder,
+            env={"PATH": "/usr/bin:/bin", "TZ": zone},
+            capture_output=True,
+            check=True,
+        )
+    return (folder / "build" / "sync.zip").read_bytes()
+
+
+def test_the_zip_is_the_same_bytes_whatever_the_times_permissions_and_time_zone(tmp_path):
+    # Everything after the install is run for real, twice, on files that differ in every
+    # way that isn't their contents.
+    first = build_with_a_stand_in_installer(tmp_path, 1_000_000_000, 0o600, "Pacific/Auckland")
+    second = build_with_a_stand_in_installer(tmp_path, 1_700_000_000, 0o664, "America/New_York")
+
+    assert first == second
+
+
+def test_the_zip_holds_the_packages_and_the_syncs_files_in_order_and_nothing_left_over(tmp_path):
+    build_with_a_stand_in_installer(tmp_path, 1_000_000_000, 0o600, "UTC")
+
+    with zipfile.ZipFile(tmp_path / "build" / "sync.zip") as archive:
+        entries = archive.infolist()
+    names = [entry.filename for entry in entries]
+    assert names == sorted(
+        [
+            "fakepkg-1.0.dist-info/METADATA",
+            "fakepkg/__init__.py",
+            "fakepkg/data/a.json",
+            "fakepkg/data/b.json",
+            *SOURCES.split(),
+        ]
+    )
+    # One fixed time, nothing extra stored with a file, and readable by the function's user.
+    assert {entry.date_time for entry in entries} == {(2000, 1, 1, 0, 0, 0)}
+    assert {entry.extra for entry in entries} == {b""}
+    assert {oct(entry.external_attr >> 16) for entry in entries} == {"0o100644"}
+
+
+def test_no_file_in_the_zip_imports_a_package_the_zip_does_not_hold():
+    # On my laptop every package is installed, so an import of one the lambda group
+    # doesn't bring would pass every other test and fail when Lambda loads the file.
+    held = {"boto3", "botocore", "requests", "ingestion"}
+
+    for name in SOURCES.split():
+        imports = set()
+        for node in ast.walk(ast.parse((ROOT / name).read_text())):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, f"a relative import in {name}"
+                imports.add(node.module.split(".")[0])
+        assert imports - set(sys.stdlib_module_names) <= held, name
 
 
 def commands_in(path: str, heading: str) -> list[str]:

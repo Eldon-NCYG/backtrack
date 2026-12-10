@@ -26,7 +26,9 @@ fake:   ## generate fake API responses under data/fake/ (never touches real play
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
 	$(PY) -m ingestion.sync_recently_played
 
-# The same inputs give the same bytes, so the zip's hash only changes when the code does:
+# On one machine the same inputs give the same bytes, so the zip's hash only changes when
+# the code or uv.lock does. (Another machine's zip may compress differently: checked on
+# my laptop only.) What goes in:
 # 1. the lambda group's packages, at the versions and hashes in uv.lock, as ready-built
 #    wheels for the function's platform
 # 2. minus what the installer leaves behind that names this machine (bin/, RECORD)

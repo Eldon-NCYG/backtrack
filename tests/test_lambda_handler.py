@@ -15,6 +15,7 @@ Part 3 runs the real main() through the handler, with Spotify faked and S3 stubb
 import ast
 import json
 import os
+import socket
 import sys
 import traceback
 from pathlib import Path
@@ -115,6 +116,8 @@ def nothing_real(monkeypatch):
     monkeypatch.setattr(requests, "post", refuse)
     monkeypatch.setattr(lambda_handler, "ssm_client", refuse)
     monkeypatch.setattr(sync, "s3_client", refuse)
+    # And under all of those: no connection can be opened, whatever asks for one.
+    monkeypatch.setattr(socket.socket, "connect", refuse)
     # The pause between two tries of the ping.
     monkeypatch.setattr(lambda_handler.time, "sleep", lambda seconds: None)
 
@@ -630,6 +633,38 @@ class TestTheSyncAndTheHeartbeat:
 
         assert waits == [2, 2]
 
+    def test_a_second_invocation_reads_the_parameters_again_and_uses_what_it_finds(
+        self, parameters, the_sync, heartbeat
+    ):
+        # Lambda keeps the process between invocations, and with it os.environ. A value
+        # changed in Parameter Store must still be the one the next run uses.
+        new_url = "https://heartbeat.example.test/ping/fake-second-id"
+        parameters.holds()
+        parameters.holds(
+            {**VALUES, "spotify_refresh_token": "fake-newer-token", "heartbeat_url": new_url}
+        )
+
+        lambda_handler.handler({}, None)
+        lambda_handler.handler({}, None)
+
+        assert len(parameters.calls) == 2
+        first, second = the_sync.started
+        assert first["SPOTIFY_REFRESH_TOKEN"] == "fake-refresh-token"
+        assert second["SPOTIFY_REFRESH_TOKEN"] == "fake-newer-token"
+        assert [url for url, _ in heartbeat.pings] == [PING_URL, new_url]
+
+    def test_a_parameter_that_goes_missing_stops_the_next_run_using_the_old_value(
+        self, parameters, the_sync, heartbeat
+    ):
+        parameters.holds()
+        parameters.holds(missing=("spotify_refresh_token",))
+
+        lambda_handler.handler({}, None)
+        with pytest.raises(SettingsError):
+            lambda_handler.handler({}, None)
+
+        assert len(the_sync.started) == 1 and len(heartbeat.pings) == 1
+
     def test_the_sync_is_not_run_again_when_the_ping_fails(self, parameters, the_sync, heartbeat):
         parameters.holds()
         heartbeat.answers = [FakeResponse(503)] * 3
@@ -690,6 +725,7 @@ class TestWhatMayLeaveTheHandler:
         with pytest.raises(HandlerError) as raised:
             lambda_handler.handler({}, None)
 
+        assert str(raised.value) == "Unexpected AttributeError in the handler."
         assert_nothing_secret_in(shown_to_the_runtime(raised.value))
         assert the_sync.started == [] and heartbeat.pings == []
 
@@ -775,15 +811,17 @@ def spotify(monkeypatch, heartbeat):
 class StubbedS3:
     """A real boto3 S3 client that can't reach AWS. .puts holds every put_object call."""
 
-    def __init__(self):
+    def __init__(self, order: list):
         self.client = boto3.client(
             "s3", region_name=REGION, aws_access_key_id="fake", aws_secret_access_key="fake"
         )
         self.puts: list[dict] = []
-        self.client.meta.events.register_first(
-            "provide-client-params.s3.PutObject",
-            lambda params, **_: self.puts.append(dict(params)),
-        )
+
+        def record(params, **_):
+            self.puts.append(dict(params))
+            order.append("upload")
+
+        self.client.meta.events.register_first("provide-client-params.s3.PutObject", record)
         self.stubber = Stubber(self.client)
         self.stubber.activate()
 
@@ -792,9 +830,9 @@ class StubbedS3:
 
 
 @pytest.fixture
-def s3(monkeypatch):
+def s3(monkeypatch, order):
     """Swap the sync's S3 client for a stubbed one."""
-    stubbed = StubbedS3()
+    stubbed = StubbedS3(order)
     monkeypatch.setattr(sync, "s3_client", lambda region: stubbed.client)
     yield stubbed
     stubbed.stubber.deactivate()
@@ -803,7 +841,7 @@ def s3(monkeypatch):
 
 class TestEndToEnd:
     def test_a_good_run_uploads_the_plays_prints_the_syncs_one_line_and_pings_once(
-        self, parameters, spotify, s3, heartbeat, capsys
+        self, parameters, spotify, s3, heartbeat, order, capsys
     ):
         parameters.holds()
         s3.saves()
@@ -823,6 +861,7 @@ class TestEndToEnd:
         assert put["IfNoneMatch"] == "*"
         # One ping, after the upload, and the log holds the sync's line and nothing else.
         assert heartbeat.pings == ONE_PING
+        assert order == ["parameters", "upload", "ping"]
         printed = capsys.readouterr()
         assert printed.out == S3_OK_LINE
         assert printed.err == ""
