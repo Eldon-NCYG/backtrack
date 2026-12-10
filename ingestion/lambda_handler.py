@@ -1,8 +1,8 @@
 """Run the sync as a Lambda function (ADR 0016).
 
-Only Lambda calls this. EventBridge Scheduler starts the function, and the function's
-entry point is `handler`, below. `make sync` on my laptop never comes through here: it
-reads .env as before, and it never pings the heartbeat. Each invocation:
+Only Lambda calls this: `handler`, below, is the entry point of the function ADR 0016
+moves the scheduled sync to. `make sync` on my laptop never comes through here: it reads
+.env as before, and it never pings the heartbeat. Each invocation:
 
 1. reads four SecureString parameters from Parameter Store in one call, and puts the
    three Spotify values where the sync looks for them
@@ -147,7 +147,11 @@ def run_sync() -> None:
 
 
 def send_heartbeat(url: str) -> None:
-    """Tell the heartbeat service that this run saved its plays."""
+    """Tell the heartbeat service that this run saved its plays.
+
+    requests' own logging names the path of each URL it fetches, at DEBUG level only. The
+    function's log level must stay above DEBUG, which is where Lambda leaves it.
+    """
     last = "nothing was tried"
     for attempt in range(PING_ATTEMPTS):
         if attempt:
