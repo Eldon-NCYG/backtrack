@@ -90,6 +90,7 @@ make setup      # virtualenv + dependencies
 make fake       # no Spotify app yet? generate fake API responses (kept apart from real data)
 make all        # load the raw zone, then build and test every dbt model
 make docs       # browse lineage and table docs in your browser
+make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 ```
 
 To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket and the sync workflow ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; a scheduled GitHub Actions workflow runs the sync every 30 minutes. `data/` and `.env` are gitignored and nothing personal is committed.
