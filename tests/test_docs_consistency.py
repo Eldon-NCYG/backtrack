@@ -645,6 +645,142 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     assert "AWS_SECRET_ACCESS_KEY" not in env
 
 
+def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameters():
+    from ingestion.lambda_handler import PARAMETERS
+
+    runbook = _read("docs/runbooks/aws-setup.md")
+    # The function has its own pull request, after the others, and the count in words is
+    # the number of rows.
+    rows = re.findall(r"^\| (\d[ab]?) \|", runbook, re.MULTILINE)
+    assert rows == ["1", "2", "3a", "3b", "4", "5"]
+    assert "| 5 | the sync's Lambda function, `backtrack-sync`, started by hand only" in runbook
+    assert "It is built in six pull requests" in runbook
+    assert "five pull requests" not in runbook
+
+    # The function's code is a zip that `apply` uploads, so it is built before the plan,
+    # and again on `main` before the apply.
+    _, found, rest = runbook.partition("For each pull request, from `infra/`:")
+    assert found
+    steps = rest.partition("\nAfter PR 4,")[0]
+    assert steps != rest, "the steps should end before the line about PR 4"
+    assert "`make package`" in steps
+    assert steps.index("`make package`") < steps.index("`terraform plan`")
+    assert "`apply` uploads whatever that file holds" in steps
+    assert "Run it again on `main` after the merge" in steps
+    assert "After PR 5, do the first runs and put the four values in" in runbook
+
+    # The function's own section. It comes after the read-only role's, so the budget
+    # action's section still ends where the test above says it does.
+    heading = "About the sync function (PR 5):"
+    assert heading in runbook
+    assert runbook.index("About the read-only role (PR 4):") < runbook.index(heading)
+    rest = runbook.partition(heading)[2]
+    function = rest.partition("\nOnce, before the first plan")[0]
+    assert function != rest, "the sync function section should end before the tfvars step"
+
+    def bullet(lead: str) -> str:
+        lines = [line for line in function.splitlines() if line.startswith(f"- **{lead}**")]
+        assert len(lines) == 1, lead
+        return lines[0]
+
+    # What the pull request creates, and that GitHub Actions still does the scheduled runs.
+    for phrase in (
+        "A Lambda function, `backtrack-sync`",
+        "Python 3.12 on arm64 with 256 MB of memory",
+        "stops after 15 minutes, runs one copy at a time and is never retried",
+        "`build/sync.zip`, built by `make package` and uploaded by `terraform apply`",
+        "`backtrack-sync-function`",
+        "write its own logs and read its own four parameters",
+        "`/aws/lambda/backtrack-sync`, kept 30 days",
+        "four Parameter Store `SecureString` parameters",
+        "write-only placeholder",
+        "so no real value ever reaches the state file",
+    ):
+        assert phrase in function, phrase
+    assert "The sync workflow still does the scheduled runs" in bullet(
+        "Nothing runs it on a schedule yet."
+    )
+    # The parameters are the ones the handler reads, so the two can't drift.
+    assert len(PARAMETERS) == 4
+    for leaf in PARAMETERS:
+        assert f"`/backtrack/sync/{leaf}`" in bullet("Its secrets"), leaf
+
+    # The first runs, in the order they happen: one that must fail, the values, one that
+    # must succeed, then a plan that must show nothing.
+    order = (
+        "First run, before the values are in.",
+        "Putting the values in.",
+        "Second run, after the values are in.",
+        "Then plan again.",
+    )
+    places = [function.index(bullet(lead)) for lead in order]
+    assert places == sorted(places)
+
+    invoke = (
+        "`aws lambda invoke --function-name backtrack-sync --profile backtrack-admin /dev/null`"
+    )
+    before = bullet(order[0])
+    for phrase in (invoke, "It must fail", "`FunctionError`", "proves a broken run is loud"):
+        assert phrase in before, phrase
+
+    # The console steps, in the order the console asks for them, and where each value
+    # comes from. No value and no example of one.
+    filling = bullet(order[1])
+    console = ("Systems Manager", "Parameter Store", "Edit", "paste the value", "Save changes")
+    places = [filling.index(step) for step in console]
+    assert places == sorted(places)
+    for phrase in (
+        "each `/backtrack/sync/...` parameter",
+        "The three Spotify values are the ones in `.env`",
+        "the check's ping URL from the heartbeat service ([runbook](heartbeat-setup.md))",
+    ):
+        assert phrase in filling, phrase
+
+    after = bullet(order[2])
+    for phrase in (
+        "It must succeed",
+        "only the runtime's own lines and the sync's one line",
+        "`Sync ok: saved 1 response.`",
+        "one new plays file under `raw/`",
+        "the `backtrack-read` profile",
+    ):
+        assert phrase in after, phrase
+    # The line the runbook quotes is the one the sync prints.
+    assert "Sync ok: saved 1 response." in _read("ingestion/sync_recently_played.py")
+
+    plan_again = bullet(order[3])
+    assert "A second `terraform plan` must show no changes" in plan_again
+    assert "don't apply" in plan_again
+
+    # Two things to remember later: where a new refresh token goes, and the one number
+    # that would put the placeholder back.
+    assert "replace `/backtrack/sync/spotify_refresh_token` the same way" in bullet(
+        "After `make auth`"
+    )
+    never = bullet("Never raise `value_wo_version`")
+    assert "`infra/sync_secrets.tf`" in never
+    assert "puts the placeholder back over the real value" in never
+
+    # The repo is public: no value, no address, no ARN, no account ID and no bucket name.
+    assert "http" not in function
+    assert "arn:aws" not in function
+    assert "backtrack-raw-" not in function
+    assert not re.search(r"\d{12}", function)
+
+    # The budget action stops the function's role as well as the workflow's.
+    budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
+        "\nAbout the read-only role (PR 4):"
+    )[0]
+    assert "to the workflow's role and, from PR 5, to the sync function's role" in budget_action
+    assert "From PR 5 that means both roles" in budget_action
+
+    # Who schedules the sync changes in a later pull request (ADR 0016). Until then the
+    # runbook still sends a stopped schedule to GitHub, and no doc names the new scheduler.
+    assert "**The schedule stopped:** GitHub disables schedules" in runbook
+    for path in _non_adr_docs():
+        assert "eventbridge" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
 def test_the_laptop_signs_in_with_aws_login_and_no_doc_still_says_sso():
     # The account is on AWS's new experience: `aws login`, not `aws configure sso`.
     runbook = _read("docs/runbooks/aws-setup.md")
