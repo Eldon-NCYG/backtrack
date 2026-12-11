@@ -736,6 +736,9 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         "each `/backtrack/sync/...` parameter",
         "The three Spotify values are the ones in `.env`",
         "the check's ping URL from the heartbeat service ([runbook](heartbeat-setup.md))",
+        # Only the value changes. A description typed there once made Terraform plan an
+        # update to a parameter, which infra/sync_secrets.tf now ignores.
+        "Change only the Value box and leave the rest of the form as it is",
     ):
         assert phrase in filling, phrase
 
