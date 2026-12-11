@@ -426,12 +426,13 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
 
     policy = _resource(code, "aws_iam_policy")
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-stop"$', policy, re.MULTILINE)
-    # What it says in the console names both roles it can land on, not only the old one.
-    assert re.search(
-        r'^\s*description\s*=\s*"[^"]* to backtrack-sync and backtrack-sync-function [^"]*"$',
-        policy,
-        re.MULTILINE,
-    )
+    # The description is the one the policy was created with. IAM cannot edit a managed
+    # policy's description, so any other wording makes Terraform delete the guardrail and
+    # create it again. It names only the first role; budget_action.tf's comments name both.
+    assert (
+        'description = "Denies everything. AWS Budgets attaches it to backtrack-sync when '
+        'the monthly budget is spent."'
+    ) in policy
     assert re.search(
         r"policy\s*=\s*data\.aws_iam_policy_document\.sync_stop\.json$", policy, re.MULTILINE
     )
