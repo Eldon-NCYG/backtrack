@@ -174,6 +174,17 @@ def test_it_uses_exactly_six_secrets_and_names_nothing_about_the_account():
         assert forbidden not in CODE, forbidden
 
 
+def _sync_worst_case_seconds() -> int:
+    """How long one sync can take when every request and upload uses every retry."""
+    from ingestion import sync_recently_played as sync
+
+    one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
+    one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
+    plays = 2 * one_request + one_upload  # the token, the plays, their upload
+    playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
+    return plays + playlists
+
+
 def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     block = CODE.partition("concurrency:")[2].partition("jobs:")[0]
     assert block.split() == ["group:", "sync", "cancel-in-progress:", "false"]
@@ -182,12 +193,6 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     # The job's limit is the only one: a step with its own could be cut off mid-retry.
     assert CODE.count("timeout-minutes") == 1
     # The sync's own worst case fits: it must not be cut off while it could still succeed.
-    from ingestion import sync_recently_played as sync
-
-    one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
-    one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
-    plays = 2 * one_request + one_upload  # the token, the plays, their upload
-    playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
     # The heartbeat's worst case, read from the command itself: the whole retry window,
     # then one last try.
     one_try = int(re.search(r"--max-time (\d+) ", CODE).group(1))
@@ -195,7 +200,28 @@ def test_one_sync_at_a_time_and_fifteen_minutes_at_most():
     assert (one_try, retry_window) == (HEARTBEAT_TRY_SECONDS, HEARTBEAT_RETRY_SECONDS)
     heartbeat = retry_window + one_try
     # Two minutes kept for setup and sign-in.
-    assert plays + playlists + heartbeat < 15 * 60 - 120
+    assert _sync_worst_case_seconds() + heartbeat < 15 * 60 - 120
+
+
+def test_the_syncs_worst_case_also_fits_inside_the_lambda_functions_timeout():
+    # ADR 0016 moves the scheduled sync to a Lambda function, and Lambda cuts a run off
+    # at the function's timeout. The limit is read from the Terraform that sets it.
+    from ingestion import lambda_handler as handler
+
+    terraform = (ROOT / "infra" / "sync_function.tf").read_text(encoding="utf-8")
+    assert terraform.count('resource "aws_lambda_function" "sync" {') == 1
+    function = terraform.partition('resource "aws_lambda_function" "sync" {')[2]
+    function = re.split(r"^(?:resource|data) ", function, maxsplit=1, flags=re.MULTILINE)[0]
+    (timeout,) = re.findall(r"^\s*timeout\s*=\s*(\d+)$", function, re.MULTILINE)
+
+    # Around the sync, the handler reads its parameters first and sends the heartbeat last.
+    settings = handler.SSM_ATTEMPTS * (handler.SSM_CONNECT_SECONDS + handler.SSM_READ_SECONDS)
+    heartbeat = (
+        handler.PING_ATTEMPTS * handler.PING_TIMEOUT_SECONDS
+        + (handler.PING_ATTEMPTS - 1) * handler.PING_WAIT_SECONDS
+    )
+    # A minute kept for a cold start and for the short waits boto3 adds between its tries.
+    assert settings + _sync_worst_case_seconds() + heartbeat < int(timeout) - 60
 
 
 def test_the_job_runs_on_githubs_machine_and_no_step_can_be_skipped_or_forgiven():

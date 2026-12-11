@@ -1,9 +1,9 @@
 # The Lambda function ADR 0016 moves the sync to. Lambda runs a piece of code on
 # AWS's servers each time something starts it, and bills for the time it runs.
 #
-# In this file: where its logs go, the role it runs as, and what that role may do.
-# Nothing here starts it on a schedule yet. Until then it only runs when I start
-# it by hand.
+# In this file: where its logs go, the role it runs as, what that role may do, the
+# function itself, and what Lambda does when a run fails. Nothing here starts it on
+# a schedule yet. Until then it only runs when I start it by hand.
 
 # Where the function's output goes. Lambda would make this log group by itself on
 # the first run, but then the logs would be kept for ever. Making it here first
@@ -87,4 +87,80 @@ resource "aws_iam_role_policy" "sync_function_parameters" {
   name   = "read-own-parameters"
   role   = aws_iam_role.sync_function.id
   policy = data.aws_iam_policy_document.sync_function_parameters.json
+}
+
+# The function itself. A deploy is `make package`, which builds the zip, and then
+# `terraform apply`, which uploads it. Always in that order: apply uploads
+# whatever zip is there.
+#
+# No cap yet on how many copies may run at once (ADR 0016 asks for one). This
+# account's limit is 10 at a time, and AWS only lets a function reserve some of
+# the limit when 100 stay unreserved, so setting a cap would fail the apply. Until
+# the limit is raised and the cap is added, runs stay apart another way: they
+# start 30 minutes apart, one is cut off after 15, a failed one is not retried,
+# and one that could not start within 900 seconds is dropped.
+resource "aws_lambda_function" "sync" {
+  function_name = "backtrack-sync"
+  description   = "Pulls recent plays from the Spotify API into the raw zone, then pings the heartbeat."
+  role          = aws_iam_role.sync_function.arn
+
+  # Where Lambda starts: the function `handler` in ingestion/lambda_handler.py.
+  handler = "ingestion.lambda_handler.handler"
+
+  # The Python and the chip `make package` fetched the packages for (the Makefile's
+  # LAMBDA_PYTHON and LAMBDA_PLATFORM). arm64 is also the cheaper of Lambda's two.
+  runtime       = "python3.12"
+  architectures = ["arm64"]
+
+  # Memory in MB. Lambda bills for memory multiplied by time, and gives more CPU
+  # with more memory. The sync is a few small requests, so a little is plenty.
+  memory_size = 256
+
+  # Seconds before Lambda cuts a run off: 15 minutes, the most it allows. A sync
+  # that uses every retry takes about nine, and a test adds that up against this.
+  timeout = 900
+
+  # The zip `make package` builds, as seen from this folder.
+  filename = "../build/sync.zip"
+
+  # A fingerprint of the zip. Terraform uploads the code again only when it changes.
+  # CI checks these files with no zip built, and reading a missing file is an error,
+  # so the file is looked for first. With no zip there is no fingerprint, and an
+  # apply stops at `filename` instead.
+  source_code_hash = fileexists("../build/sync.zip") ? filebase64sha256("../build/sync.zip") : null
+
+  # The function's settings, which its code reads as environment variables. None is
+  # a secret: the secrets are read from Parameter Store on every run. The Region is
+  # not set here because Lambda sets it itself.
+  environment {
+    variables = {
+      PARAMETER_PREFIX = "/backtrack/sync"
+      SYNC_TARGET      = "s3"
+      RAW_BUCKET       = aws_s3_bucket.raw.bucket
+    }
+  }
+
+  # Plain text lines into the log group above. No log level is set, which leaves
+  # Lambda's usual one. It must not be turned up to the most detailed level: there
+  # the requests library logs the path of each URL it fetches, and the heartbeat
+  # URL is a secret.
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.sync.name
+  }
+}
+
+# What Lambda does with a run that was started without waiting for its answer,
+# which is how the schedule will start it. Lambda keeps such a request in a queue
+# of its own, and by default tries a failed run twice more.
+resource "aws_lambda_function_event_invoke_config" "sync" {
+  function_name = aws_lambda_function.sync.function_name
+
+  # No second try. The sync already retries Spotify and S3 inside one run, and the
+  # next run is 30 minutes away.
+  maximum_retry_attempts = 0
+
+  # A request that has waited this many seconds without starting is dropped, so a
+  # late run can't land on top of the next one. Same number as the timeout.
+  maximum_event_age_in_seconds = 900
 }
