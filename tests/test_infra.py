@@ -677,6 +677,18 @@ def test_parameters_get_a_write_only_placeholder_that_terraform_sends_once():
     assert "aws_kms" not in everything
 
 
+def test_a_description_typed_in_the_console_never_makes_terraform_touch_a_parameter():
+    # The console's edit form has a description box beside the value. Without this,
+    # a description typed there makes Terraform plan an update to remove it, and an
+    # update re-sends the parameter with no value to send: the real one is not in the
+    # state file. Seen on 2026-12-11, after the heartbeat URL was pasted in.
+    parameter = _resource(_code(_read("sync_secrets.tf")), "aws_ssm_parameter")
+    (lifecycle,) = _blocks(parameter, "lifecycle")
+    assert lifecycle.split() == ["ignore_changes", "=", "[description]"]
+    # And the block sets no description of its own to fight over.
+    assert not re.search(r"^  description\s*=", parameter, re.MULTILINE)
+
+
 def test_function_log_group_has_lambdas_default_name_and_keeps_logs_30_days():
     group = _resource(_code(_read("sync_function.tf")), "aws_cloudwatch_log_group")
     # The name Lambda would pick for a function called backtrack-sync. Terraform makes
@@ -931,7 +943,14 @@ def test_function_its_role_and_its_parameters_set_nothing_beyond_what_is_listed_
         "timeout",
     ]
     parameter = _resource(_code(_read("sync_secrets.tf")), "aws_ssm_parameter")
-    assert _settings(parameter) == ["for_each", "name", "type", "value_wo", "value_wo_version"]
+    assert _settings(parameter) == [
+        "for_each",
+        "lifecycle",
+        "name",
+        "type",
+        "value_wo",
+        "value_wo_version",
+    ]
     role = _block(_code(_read("sync_function.tf")), 'resource "aws_iam_role" "sync_function"')
     assert _settings(role) == [
         "assume_role_policy",
