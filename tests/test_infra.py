@@ -1,7 +1,10 @@
 """infra/ must build the guardrails ADR 0005 asks for, and keep the account out of git.
 
+It also builds the Lambda function ADR 0016 moves the sync to, with its parameters, its
+role and its log group.
+
 The Terraform files are checked as text: `terraform validate` in CI checks that they
-make sense, and these tests check that they say what the ADR says. Nothing here signs
+make sense, and these tests check that they say what the ADRs say. Nothing here signs
 in to AWS.
 """
 
@@ -10,6 +13,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from ingestion import lambda_handler
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
@@ -591,6 +596,45 @@ def test_read_role_can_only_list_the_bucket_and_read_its_objects():
         "s3:PutObject",
         "s3:if-none-match",
     ]
+
+
+def test_one_block_makes_the_four_parameters_the_handler_reads_as_secure_strings():
+    code = _code(_read("sync_secrets.tf"))
+    parameter = _resource(code, "aws_ssm_parameter")
+    # One block, looped over a fixed list of names, one name to a line.
+    listed = re.search(
+        r"^\s*for_each\s*=\s*toset\(\[\n(.*?)^\s*\]\)$", parameter, re.MULTILINE | re.DOTALL
+    ).group(1)
+    leaves = re.findall(r'^\s*"(\w+)",$', listed, re.MULTILINE)
+    assert len(leaves) == len(listed.splitlines()), "every line of the list is one plain name"
+    # The names are the handler's own, so renaming one there fails here.
+    assert sorted(leaves) == sorted(lambda_handler.PARAMETERS)
+    assert len(leaves) == 4
+    # Under the prefix the function is told to look in.
+    assert re.search(
+        r'^\s*name\s*=\s*"/backtrack/sync/\$\{each\.key\}"$', parameter, re.MULTILINE
+    )
+    # Encrypted at rest, and only handed back to a caller who asks for it decrypted.
+    assert re.search(r'^\s*type\s*=\s*"SecureString"$', parameter, re.MULTILINE)
+    # Nothing in the module reads a parameter back: a data source would copy the real
+    # value into the state file.
+    assert _all_terraform().count("aws_ssm_parameter") == 1
+
+
+def test_parameters_get_a_write_only_placeholder_that_terraform_sends_once():
+    parameter = _resource(_code(_read("sync_secrets.tf")), "aws_ssm_parameter")
+    everything = _all_terraform()
+    # Write-only: Terraform sends the value to AWS and never saves it in the state file.
+    assert re.search(r'^\s*value_wo\s*=\s*"placeholder"$', parameter, re.MULTILINE)
+    # Terraform sends it again only when this number changes, and that would put the
+    # placeholder back over the real value. So it stays 1.
+    assert re.search(r"^\s*value_wo_version\s*=\s*1$", parameter, re.MULTILINE)
+    # The two arguments that do keep the value in the state file.
+    assert not re.search(r"^\s*value\s*=", parameter, re.MULTILINE)
+    assert "insecure_value" not in everything
+    # No key is named, so AWS's own free key for Parameter Store encrypts them.
+    assert "key_id" not in everything
+    assert "aws_kms" not in everything
 
 
 def test_read_role_arn_is_a_sensitive_output():
