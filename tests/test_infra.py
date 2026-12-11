@@ -426,6 +426,12 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
 
     policy = _resource(code, "aws_iam_policy")
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-stop"$', policy, re.MULTILINE)
+    # What it says in the console names both roles it can land on, not only the old one.
+    assert re.search(
+        r'^\s*description\s*=\s*"[^"]* to backtrack-sync and backtrack-sync-function [^"]*"$',
+        policy,
+        re.MULTILINE,
+    )
     assert re.search(
         r"policy\s*=\s*data\.aws_iam_policy_document\.sync_stop\.json$", policy, re.MULTILINE
     )
@@ -481,7 +487,7 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
 
 
-def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_sync_role():
+def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_roles():
     code = _code(_read("budget_action.tf"))
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     assert attach.count("statement {") == 1
@@ -491,9 +497,14 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_sync_role
         attach,
         re.MULTILINE,
     )
-    # One role. Attaching a policy to any role would be a route to full admin.
-    assert re.search(r"^\s*resources\s*=\s*\[aws_iam_role\.sync\.arn\]$", attach, re.MULTILINE)
-    # And one policy: it can't attach AdministratorAccess to the sync's role either.
+    # Two roles, the workflow's and the Lambda function's, and no other. Attaching a
+    # policy to any role would be a route to full admin.
+    assert re.search(
+        r"^\s*resources\s*=\s*\[aws_iam_role\.sync\.arn, aws_iam_role\.sync_function\.arn\]$",
+        attach,
+        re.MULTILINE,
+    )
+    # And one policy: it can't attach AdministratorAccess to either role.
     assert attach.count("condition {") == 1
     assert re.search(r'test\s*=\s*"ArnEquals"', attach)
     assert re.search(r'variable\s*=\s*"iam:PolicyARN"', attach)
@@ -529,10 +540,17 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
         r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn$", action, re.MULTILINE
     )
 
-    # The stop policy, on the sync's role and nothing else.
+    # The stop policy, on the sync's two roles and nothing else: the workflow's, and the
+    # Lambda function's (ADR 0016). The same two the Budgets role is allowed to touch.
     assert action.count("iam_action_definition {") == 1
     assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
-    assert re.search(r"^\s*roles\s*=\s*\[aws_iam_role\.sync\.name\]$", action, re.MULTILINE)
+    assert re.search(
+        r"^\s*roles\s*=\s*\[aws_iam_role\.sync\.name, aws_iam_role\.sync_function\.name\]$",
+        action,
+        re.MULTILINE,
+    )
+    # Still one action and one managed policy in the whole module (_resource counts them).
+    _resource(code, "aws_iam_policy")
     for other in ("users", "groups", "scp_action_definition", "ssm_action_definition"):
         assert other not in action, other
 
