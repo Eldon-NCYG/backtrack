@@ -125,8 +125,8 @@ resource "aws_lambda_function" "sync" {
 
   # A fingerprint of the zip. Terraform uploads the code again only when it changes.
   # CI checks these files with no zip built, and reading a missing file is an error,
-  # so the file is looked for first. With no zip there is no fingerprint, and an
-  # apply stops at `filename` instead.
+  # so the file is looked for first. With no zip there is no fingerprint and
+  # Terraform can't tell the code changed, so `make package` always comes first.
   source_code_hash = fileexists("../build/sync.zip") ? filebase64sha256("../build/sync.zip") : null
 
   # The function's settings, which its code reads as environment variables. None is

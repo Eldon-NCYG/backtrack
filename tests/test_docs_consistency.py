@@ -720,7 +720,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
 
     invoke = (
         "`aws lambda invoke --function-name backtrack-sync --profile backtrack-admin "
-        "--cli-read-timeout 900 /dev/null`"
+        "--cli-read-timeout 0 /dev/null`"
     )
     before = bullet(order[0])
     for phrase in (invoke, "It must fail", "`FunctionError`", "proves a broken run is loud"):
@@ -1224,7 +1224,9 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
         # The cap waits on a quota increase, and the ADR says what keeps runs apart until then.
         "The cap is not set yet",
         "AWS keeps 100 unreserved",
-        "runs are 30 minutes apart, none lasts past 15 minutes, nothing retries",
+        "scheduled runs are very unlikely to overlap",
+        "runs start 30 minutes apart, none lasts past 15 minutes and Lambda does not retry",
+        "Lambda can, rarely, deliver one event twice",
         "Lambda's retries are set to zero",
         "A CloudWatch alarm on the function's `Errors` metric emails me at the first failed run",
         "which replaces GitHub's failed-run email",

@@ -907,6 +907,48 @@ def test_function_sets_no_concurrency_cap_until_the_accounts_limit_allows_one():
     assert "provisioned_concurrency" not in _all_terraform()
 
 
+def _settings(block):
+    """The names set directly in a block: its arguments and its nested blocks."""
+    return sorted(re.findall(r"^  (\w+)\s*(?:=|\{)", block, re.MULTILINE))
+
+
+def test_function_its_role_and_its_parameters_set_nothing_beyond_what_is_listed_here():
+    # The tests above pin the values that matter. These lists pin the rest by leaving it
+    # out: a tag, a tracing mode, a second key, a paid tier or a permissions boundary
+    # would each be a new decision, and has to be added here on purpose.
+    assert _settings(_function()) == [
+        "architectures",
+        "description",
+        "environment",
+        "filename",
+        "function_name",
+        "handler",
+        "logging_config",
+        "memory_size",
+        "role",
+        "runtime",
+        "source_code_hash",
+        "timeout",
+    ]
+    parameter = _resource(_code(_read("sync_secrets.tf")), "aws_ssm_parameter")
+    assert _settings(parameter) == ["for_each", "name", "type", "value_wo", "value_wo_version"]
+    role = _block(_code(_read("sync_function.tf")), 'resource "aws_iam_role" "sync_function"')
+    assert _settings(role) == [
+        "assume_role_policy",
+        "description",
+        "max_session_duration",
+        "name",
+    ]
+
+
+def test_the_function_has_no_url_alias_layer_or_extra_permission():
+    # Two Lambda resources and no other kind. A function URL would be a public address
+    # that starts the sync, and a permission would let something else invoke it. The
+    # schedule's own way in arrives with the schedule, and joins this list then.
+    kinds = re.findall(r'^resource "(aws_lambda_\w+)"', _all_terraform(), re.MULTILINE)
+    assert sorted(kinds) == ["aws_lambda_function", "aws_lambda_function_event_invoke_config"]
+
+
 def test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_dropped():
     code = _code(_read("sync_function.tf"))
     config = _resource(code, "aws_lambda_function_event_invoke_config")
