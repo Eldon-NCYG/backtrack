@@ -26,10 +26,11 @@ data "aws_iam_policy_document" "sync_stop" {
 # A managed policy: one that exists on its own and can be attached to a role later.
 # Terraform creates it and attaches it to nothing. Only the budget action attaches it.
 # IAM has no way to edit a managed policy's description, so changing that line makes
-# Terraform delete the policy and create it again under the same name.
+# Terraform delete the policy and create it again under the same name. That is why it
+# still names only backtrack-sync, though the action below attaches it to both roles.
 resource "aws_iam_policy" "sync_stop" {
   name        = "backtrack-sync-stop"
-  description = "Denies everything. AWS Budgets attaches it to backtrack-sync and backtrack-sync-function when the monthly budget is spent."
+  description = "Denies everything. AWS Budgets attaches it to backtrack-sync when the monthly budget is spent."
   policy      = data.aws_iam_policy_document.sync_stop.json
 }
 
