@@ -1,16 +1,19 @@
 # The one guardrail that acts (ADR 0005). The budget in cost.tf only emails. When the
 # month's spend passes the whole budget, AWS Budgets attaches a policy that denies
-# everything to the sync's role, so its uploads stop. It works from billing data that
-# can be a day old, so it limits a problem; it doesn't prevent one.
+# everything to the sync's two roles, so its uploads stop. It works from billing data
+# that can be a day old, so it limits a problem; it doesn't prevent one.
+#
+# Two roles because the sync is moving (ADR 0016): the workflow's role in
+# workflow_role.tf, and the Lambda function's role in sync_function.tf.
 #
 # Three pieces: the policy that gets attached, a role AWS Budgets uses to attach it,
 # and the action that says when.
 
 data "aws_partition" "current" {}
 
-# What gets attached. In IAM a Deny always beats an Allow, so once this is on the
-# sync's role nothing it is allowed to do works. Denying everything, not just uploads,
-# means it still covers the role if the role is ever given more.
+# What gets attached. In IAM a Deny always beats an Allow, so once this is on a
+# role nothing that role is allowed to do works. Denying everything, not just uploads,
+# means it still covers a role if the role is ever given more.
 data "aws_iam_policy_document" "sync_stop" {
   statement {
     sid       = "DenyEverything"
@@ -22,6 +25,9 @@ data "aws_iam_policy_document" "sync_stop" {
 
 # A managed policy: one that exists on its own and can be attached to a role later.
 # Terraform creates it and attaches it to nothing. Only the budget action attaches it.
+# IAM has no way to edit a managed policy's description, so changing that line makes
+# Terraform delete the policy and create it again under the same name. That is why it
+# still names only backtrack-sync, though the action below attaches it to both roles.
 resource "aws_iam_policy" "sync_stop" {
   name        = "backtrack-sync-stop"
   description = "Denies everything. AWS Budgets attaches it to backtrack-sync when the monthly budget is spent."
@@ -59,21 +65,21 @@ data "aws_iam_policy_document" "budget_action_trust" {
 
 resource "aws_iam_role" "budget_action" {
   name               = "backtrack-budget-action"
-  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync. Nothing else."
+  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync and backtrack-sync-function. Nothing else."
   assume_role_policy = data.aws_iam_policy_document.budget_action_trust.json
 
   max_session_duration = 3600
 }
 
-# What the Budgets role may do: attach or detach that one policy, on that one role.
-# AWS's example allows any policy on anything, and being able to attach any policy to
-# any role is a way to become an admin, so this is narrowed on both sides.
+# What the Budgets role may do: attach or detach that one policy, on the sync's two
+# roles. AWS's example allows any policy on anything, and being able to attach any
+# policy to any role is a way to become an admin, so this is narrowed on both sides.
 data "aws_iam_policy_document" "budget_action_attach" {
   statement {
     sid       = "AttachOrDetachTheStopPolicyOnly"
     effect    = "Allow"
     actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
-    resources = [aws_iam_role.sync.arn]
+    resources = [aws_iam_role.sync.arn, aws_iam_role.sync_function.arn]
 
     condition {
       test     = "ArnEquals"
@@ -107,7 +113,7 @@ resource "aws_budgets_budget_action" "stop_sync" {
   definition {
     iam_action_definition {
       policy_arn = aws_iam_policy.sync_stop.arn
-      roles      = [aws_iam_role.sync.name]
+      roles      = [aws_iam_role.sync.name, aws_iam_role.sync_function.name]
     }
   }
 

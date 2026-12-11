@@ -22,7 +22,7 @@ ADR 0005 planned a separate admin permission set used only for Terraform. On the
 
 ## Part 2: the resources (Terraform)
 
-Everything below is defined in `infra/`. Nothing is created in the console. It is built in five pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
+Everything below is defined in `infra/`. Nothing is created in the console. It is built in six pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
 
 | PR | Adds |
 |---|---|
@@ -31,6 +31,7 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 | 3a | the GitHub OIDC provider and one IAM role for the workflow, trusted only for a job on this repo's `main` branch and allowed only `s3:PutObject` under `raw/`, and only for a file name that isn't taken |
 | 3b | the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
 | 4 | one read-only IAM role for the laptop, `backtrack-read`: `s3:ListBucket` on this bucket and `s3:GetObject` on its objects, and nothing else |
+| 5 | the sync's Lambda function, `backtrack-sync`, started by hand only, with its own role, its log group and four Parameter Store parameters for its secrets. The budget action now stops its role too |
 
 About the bucket (PR 2):
 
@@ -46,10 +47,10 @@ About the workflow's role (PR 3a):
 
 About the budget action (PR 3b):
 
-- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the workflow's role and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused and collection stops. Nothing already in the bucket is touched.
+- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the workflow's role and, from PR 5, to the sync function's role, and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused and collection stops. Nothing already in the bucket is touched.
 - **It limits, it doesn't prevent.** AWS works from billing data that can be up to a day old, so spend can pass US$5 before the block lands. It also stops only the sync: what is already stored keeps costing. And the budget counts every charge in the account, so a charge from anything else can block the sync too.
-- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on this one role. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
-- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
+- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on the workflow's role and, from PR 5, the function's. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
+- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. From PR 5 that means both roles. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
 - **Not proven.** The action can't be test-fired without spending US$5, so it has not been seen firing. After the apply it should show as Standby, which means AWS is watching the threshold.
 
 About the read-only role (PR 4):
@@ -67,16 +68,33 @@ About the read-only role (PR 4):
   They print nothing. The first one writes the role's ARN into `~/.aws/config`, which is outside the repo. When the sign-in expires, run `aws login --profile backtrack-admin`. Never `aws login --profile backtrack-read`: that would replace the profile with a full-access sign-in.
 - **What it doesn't protect against.** Someone holding the admin session can already do everything. The read-only role guards against mistakes, not a stolen session.
 
+About the sync function (PR 5):
+
+- **What it is.** A Lambda function, `backtrack-sync`, that runs the same sync as the workflow ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). Lambda runs code on AWS's servers when something starts it, and bills for the time it runs. This one runs Python 3.12 on arm64 with 256 MB of memory. It stops after 15 minutes and is never retried. Nothing caps how many copies run at once yet: the account's Lambda limit is too low for AWS to allow a cap, and the ADR says what keeps runs apart until it is raised. Its code is `build/sync.zip`, built by `make package` and uploaded by `terraform apply` from the laptop.
+- **Nothing runs it on a schedule yet.** It runs only when started by hand. The sync workflow still does the scheduled runs, until a later pull request.
+- **Its role** is `backtrack-sync-function`. It can add new files under `raw/`, under the same rule as the workflow's role, write its own logs and read its own four parameters, and nothing else. The budget action stops this role too.
+- **Its logs** go to one log group, `/aws/lambda/backtrack-sync`, kept 30 days. They are private, and they still say nothing about plays or credentials.
+- **Its secrets** are four Parameter Store `SecureString` parameters: `/backtrack/sync/spotify_client_id`, `/backtrack/sync/spotify_client_secret`, `/backtrack/sync/spotify_refresh_token` and `/backtrack/sync/heartbeat_url`. Parameter Store is AWS's key-value store for settings, and it keeps a `SecureString` encrypted. Terraform creates each one with a write-only placeholder, a dummy value it sends to AWS and never saves, so no real value ever reaches the state file.
+- **First run, before the values are in.** After the apply, start one run by hand: `aws lambda invoke --function-name backtrack-sync --profile backtrack-admin --cli-read-timeout 0 /dev/null`. The `0` makes the command wait for as long as the run takes. Without it the command gives up after a minute and starts the run again. It must fail, because the placeholders are not real credentials. The command itself still succeeds, so read what it prints: a failed run has a `FunctionError` line. This proves a broken run is loud.
+- **Putting the values in.** In the AWS console, open Systems Manager, then Parameter Store. Open each `/backtrack/sync/...` parameter, choose Edit, paste the value and choose Save changes. The three Spotify values are the ones in `.env`. The heartbeat URL is the check's ping URL from the heartbeat service ([runbook](heartbeat-setup.md)). Never paste a value anywhere else.
+- **Second run, after the values are in.** Run the same command. It must succeed: no `FunctionError` line. Then look in two places. For this run, the function's log group (CloudWatch, then Log groups, in the console) holds only the runtime's own lines and the sync's one line, `Sync ok: saved 1 response.` And `aws s3 ls` on the bucket with the `backtrack-read` profile shows one new plays file under `raw/`, plus one for each playlist played from. The heartbeat check shows a new ping too.
+- **Then plan again.** A second `terraform plan` must show no changes. Terraform doesn't read a write-only value back, so the console edits should not show. If the plan wants to change a parameter, stop and don't apply: an apply could put the placeholder back.
+- **After `make auth`** gives a new refresh token, replace `/backtrack/sync/spotify_refresh_token` the same way. While the workflow still runs, update its Actions secret too ([Spotify runbook](spotify-api-setup.md)).
+- **Never raise `value_wo_version`** in `infra/sync_secrets.tf`. Terraform sends a write-only value again whenever that number changes, which puts the placeholder back over the real value. Renaming one of the four names there does the same to that parameter: Terraform deletes it and creates it again with the placeholder.
+
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
 For each pull request, from `infra/`:
 
 1. `aws login --profile backtrack-admin` if the last sign-in has expired. The provider always uses this profile, so another account's credentials can't be picked up by mistake.
-2. `terraform init`, then `terraform plan` and read every line. It should add only that pull request's resources and change or destroy nothing else.
-3. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
-4. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
+2. From PR 5 on, build the function's code first: `make package` from the repo root (`make -C .. package` from here). Terraform compares the function's code with `build/sync.zip`, and `apply` uploads whatever that file holds, so a stale or missing zip deploys old code or fails. Run it again on `main` after the merge, straight before the apply.
+3. `terraform init`, then `terraform plan` and read every line. It should add only that pull request's resources and change or destroy nothing else.
+4. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
+5. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
 After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`. Leave `SYNC_TARGET` empty there: only the workflow uploads.
+
+After PR 5, do the first runs and put the four values in, in the order "About the sync function" gives.
 
 CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 
@@ -111,7 +129,7 @@ The scheduled sync is the only thing that uploads without asking. Anything bigge
 ## If something looks wrong
 
 - **An alert email, or a bill above a few cents:** disable the workflow (`gh workflow disable`), then look at Cost Explorer by service. S3 should be the only line.
-- **The budget action fired:** the workflow's uploads are blocked and collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
+- **The budget action fired:** the workflow's uploads are blocked, and from PR 5 the function's, and collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
 - **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
 - **The schedule stopped:** GitHub disables schedules on a public repo after 60 days without a commit. Nothing fails, so the heartbeat is how I find out: its alert email comes after two hours without a successful sync ([runbook](heartbeat-setup.md)). Re-enable the workflow in the Actions tab.
 
