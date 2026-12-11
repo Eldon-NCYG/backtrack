@@ -315,19 +315,28 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "inline_policy",
     ):
         assert loophole not in everything, loophole
-    # Three roles in the whole module: the sync's, the one AWS Budgets uses to block it,
-    # and the laptop's read-only one. Each has one way in, and nothing else lets anything
-    # assume a role.
+    # Four roles in the whole module: the workflow's, the Lambda function's, the one AWS
+    # Budgets uses to block those two, and the laptop's read-only one. Each has one way
+    # in, and nothing else lets anything assume a role.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(roles) == ["budget_action", "read", "sync"]
-    assert everything.count("assume_role_policy") == 3
+    assert sorted(roles) == ["budget_action", "read", "sync", "sync_function"]
+    assert everything.count("assume_role_policy") == 4
     assert sorted(re.findall(r'"(sts:\w+)"', everything)) == [
+        "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRoleWithWebIdentity",
     ]
-    assert everything.count("sts:") == 3
-    # Every policy document is one these tests read. A ninth would be unchecked.
+    assert everything.count("sts:") == 4
+    # Every AWS service named anywhere. Two may become a role: Budgets its own, Lambda the
+    # function's. The other two lines are the audience of GitHub's token.
+    assert sorted(re.findall(r'"([\w.-]+\.amazonaws\.com)"', everything)) == [
+        "budgets.amazonaws.com",
+        "lambda.amazonaws.com",
+        "sts.amazonaws.com",
+        "sts.amazonaws.com",
+    ]
+    # Every policy document is one these tests read. A twelfth would be unchecked.
     documents = re.findall(r'^data "aws_iam_policy_document" "(\w+)"', everything, re.MULTILINE)
     assert sorted(documents) == [
         "budget_action_attach",
@@ -335,6 +344,9 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "raw_tls_only",
         "read_only",
         "read_trust",
+        "sync_function_logs",
+        "sync_function_parameters",
+        "sync_function_trust",
         "sync_stop",
         "sync_trust",
         "sync_upload",
@@ -363,11 +375,19 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
     assert re.search(
         r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached
     )
-    # That inline policy is everything Terraform gives the role. The other two inline
-    # policies in the module belong to the Budgets role and the laptop's read-only role.
+    # That inline policy is everything Terraform gives the role. The other inline policies
+    # in the module belong to the Budgets role, the laptop's read-only role, and the
+    # Lambda function's role, which has three.
     everything = _all_terraform()
     inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(inline) == ["budget_action", "read_only", "sync_upload"]
+    assert sorted(inline) == [
+        "budget_action",
+        "read_only",
+        "sync_function_logs",
+        "sync_function_parameters",
+        "sync_function_upload",
+        "sync_upload",
+    ]
     assert "aws_iam_role_policy_attachment" not in everything
     assert "aws_iam_policy_attachment" not in everything
 
@@ -616,9 +636,10 @@ def test_one_block_makes_the_four_parameters_the_handler_reads_as_secure_strings
     )
     # Encrypted at rest, and only handed back to a caller who asks for it decrypted.
     assert re.search(r'^\s*type\s*=\s*"SecureString"$', parameter, re.MULTILINE)
+    # Made here and named once more, where the function's role is allowed to read them.
     # Nothing in the module reads a parameter back: a data source would copy the real
     # value into the state file.
-    assert _all_terraform().count("aws_ssm_parameter") == 1
+    assert _all_terraform().count("aws_ssm_parameter") == 2
 
 
 def test_parameters_get_a_write_only_placeholder_that_terraform_sends_once():
@@ -635,6 +656,117 @@ def test_parameters_get_a_write_only_placeholder_that_terraform_sends_once():
     # No key is named, so AWS's own free key for Parameter Store encrypts them.
     assert "key_id" not in everything
     assert "aws_kms" not in everything
+
+
+def test_function_log_group_has_lambdas_default_name_and_keeps_logs_30_days():
+    group = _resource(_code(_read("sync_function.tf")), "aws_cloudwatch_log_group")
+    # The name Lambda would pick for a function called backtrack-sync. Terraform makes
+    # the group first, so the 30 days apply from the first line written.
+    assert re.search(r'^\s*name\s*=\s*"/aws/lambda/backtrack-sync"$', group, re.MULTILINE)
+    assert re.search(r"^\s*retention_in_days\s*=\s*30$", group, re.MULTILINE)
+
+
+def test_function_role_trusts_only_the_lambda_service():
+    code = _code(_read("sync_function.tf"))
+    trust = _block(code, 'data "aws_iam_policy_document" "sync_function_trust"')
+    assert trust.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', trust)
+    assert re.search(r'^\s*actions\s*=\s*\["sts:AssumeRole"\]$', trust, re.MULTILINE)
+    # The Lambda service only: no person, account, other service or GitHub.
+    assert trust.count("principals {") == 1
+    assert re.search(r'type\s*=\s*"Service"', trust)
+    assert re.search(r'^\s*identifiers\s*=\s*\["lambda\.amazonaws\.com"\]$', trust, re.MULTILINE)
+    # No condition: Lambda's guide documents none for a function's own role.
+    assert "condition {" not in trust
+
+    role = _block(code, 'resource "aws_iam_role" "sync_function"')
+    assert re.search(r'^\s*name\s*=\s*"backtrack-sync-function"$', role, re.MULTILINE)
+    assert re.search(r'^\s*description\s*=\s*"[^"]+"$', role, re.MULTILINE)
+    assert re.search(
+        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.sync_function_trust\.json$",
+        role,
+        re.MULTILINE,
+    )
+    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
+
+
+def _function_role_policy(code, block, name, document):
+    """Check one of the function role's inline policies: its name, its role, its document."""
+    inline = _block(code, f'resource "aws_iam_role_policy" "{block}"')
+    assert re.search(rf'^\s*name\s*=\s*"{name}"$', inline, re.MULTILINE)
+    assert re.search(r"^\s*role\s*=\s*aws_iam_role\.sync_function\.id$", inline, re.MULTILINE)
+    assert re.search(
+        rf"^\s*policy\s*=\s*data\.aws_iam_policy_document\.{document}\.json$",
+        inline,
+        re.MULTILINE,
+    )
+
+
+def test_function_role_adds_raw_files_under_the_same_rule_as_the_workflows_role():
+    code = _code(_read("sync_function.tf"))
+    # The document the workflow's role uses, not a copy of it. That document is checked
+    # in test_role_can_only_add_files_under_raw_whose_name_is_free.
+    _function_role_policy(code, "sync_function_upload", "add-new-raw-files", "sync_upload")
+    everything = _all_terraform()
+    assert everything.count("data.aws_iam_policy_document.sync_upload.json") == 2
+    # Still one place in the module that allows a write to the bucket.
+    assert everything.count('"s3:PutObject"') == 1
+
+
+def test_function_role_can_only_write_to_the_streams_of_its_own_log_group():
+    code = _code(_read("sync_function.tf"))
+    logs = _block(code, 'data "aws_iam_policy_document" "sync_function_logs"')
+    assert logs.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', logs)
+    assert re.search(
+        r'^\s*actions\s*=\s*\["logs:CreateLogStream", "logs:PutLogEvents"\]$', logs, re.MULTILINE
+    )
+    # The streams inside this one log group. The ARN is the group's own attribute.
+    assert re.search(
+        r'^\s*resources\s*=\s*\["\$\{aws_cloudwatch_log_group\.sync\.arn\}:\*"\]$',
+        logs,
+        re.MULTILINE,
+    )
+    assert "condition {" not in logs
+    _function_role_policy(code, "sync_function_logs", "write-own-logs", "sync_function_logs")
+
+    # No other logs action anywhere in the module. Above all not logs:CreateLogGroup:
+    # a group Lambda made for itself would keep its logs for ever.
+    everything = _all_terraform()
+    assert sorted(set(re.findall(r'"(logs:\w+)"', everything))) == [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+    ]
+    assert everything.count("logs:") == 2
+    # The only * in the file is "every stream in the log group".
+    assert code.count("*") == 1
+
+
+def test_function_role_can_only_read_its_own_four_parameters():
+    code = _code(_read("sync_function.tf"))
+    read = _block(code, 'data "aws_iam_policy_document" "sync_function_parameters"')
+    assert read.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', read)
+    # The one call the handler makes. Not GetParameter, GetParametersByPath or a write.
+    assert re.search(r'^\s*actions\s*=\s*\["ssm:GetParameters"\]$', read, re.MULTILINE)
+    # Each parameter's own ARN, taken from the block that makes them. No wildcard, so a
+    # fifth parameter under the same prefix is not readable.
+    assert re.search(
+        r"^\s*resources\s*=\s*\[for parameter in aws_ssm_parameter\.sync : parameter\.arn\]$",
+        read,
+        re.MULTILINE,
+    )
+    assert "*" not in read
+    assert "condition {" not in read
+    _function_role_policy(
+        code, "sync_function_parameters", "read-own-parameters", "sync_function_parameters"
+    )
+
+    # No other Parameter Store action anywhere in the module, and no KMS action at all.
+    everything = _all_terraform()
+    assert sorted(set(re.findall(r'"(ssm:\w+)"', everything))) == ["ssm:GetParameters"]
+    assert everything.count("ssm:") == 1
+    assert "kms:" not in everything
 
 
 def test_read_role_arn_is_a_sensitive_output():
