@@ -30,4 +30,12 @@ resource "aws_ssm_parameter" "sync" {
   # Terraform sends value_wo again only when this number changes. Raising it would
   # put the placeholder back over the real value in all four, so it stays 1.
   value_wo_version = 1
+
+  # The console's edit form has a description box beside the value. This block sets
+  # no description, so one typed there would make Terraform plan an update to take
+  # it off again. An update re-sends the parameter, and Terraform has no real value
+  # to send. So it leaves the description alone.
+  lifecycle {
+    ignore_changes = [description]
+  }
 }
