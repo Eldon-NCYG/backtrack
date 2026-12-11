@@ -769,6 +769,143 @@ def test_function_role_can_only_read_its_own_four_parameters():
     assert "kms:" not in everything
 
 
+ZIP = '"../build/sync.zip"'
+
+
+def _function():
+    return _resource(_code(_read("sync_function.tf")), "aws_lambda_function")
+
+
+def test_function_runs_the_handler_from_the_zip_that_make_package_builds():
+    function = _function()
+    assert re.search(r'^\s*function_name\s*=\s*"backtrack-sync"$', function, re.MULTILINE)
+    assert re.search(r"^\s*role\s*=\s*aws_iam_role\.sync_function\.arn$", function, re.MULTILINE)
+    # The entry point, spelled the way Lambda wants it: module path, then the function.
+    entry = f"{lambda_handler.__name__}.{lambda_handler.handler.__name__}"
+    assert entry == "ingestion.lambda_handler.handler"
+    assert re.search(rf'^\s*handler\s*=\s*"{re.escape(entry)}"$', function, re.MULTILINE)
+
+    # The Python and the chip `make package` fetches the packages for.
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    python = re.search(r"^LAMBDA_PYTHON := (\S+)$", makefile, re.MULTILINE).group(1)
+    assert re.search(rf'^\s*runtime\s*=\s*"python{re.escape(python)}"$', function, re.MULTILINE)
+    assert re.search(r'^\s*runtime\s*=\s*"python3\.12"$', function, re.MULTILINE)
+    assert re.search(r"^LAMBDA_PLATFORM := aarch64-", makefile, re.MULTILINE)
+    assert re.search(r'^\s*architectures\s*=\s*\["arm64"\]$', function, re.MULTILINE)
+
+    # The zip `make package` writes, as seen from infra/. Not an image, a bucket or layers.
+    assert "build/sync.zip" in makefile
+    assert re.search(rf"^\s*filename\s*=\s*{re.escape(ZIP)}$", function, re.MULTILINE)
+    for other in ("image_uri", "s3_key", "layers", "package_type"):
+        assert other not in function, other
+
+
+def test_function_gets_256_mb_and_fifteen_minutes_and_stays_out_of_any_vpc():
+    function = _function()
+    assert re.search(r"^\s*memory_size\s*=\s*256$", function, re.MULTILINE)
+    # Fifteen minutes, the most Lambda allows. tests/test_sync_workflow.py proves the
+    # sync's worst case fits inside it.
+    assert re.search(r"^\s*timeout\s*=\s*900$", function, re.MULTILINE)
+    # In a VPC it would need a paid gateway to reach Spotify at all.
+    assert "vpc_config" not in _all_terraform()
+
+
+def test_function_code_hash_is_read_only_when_the_zip_exists():
+    function = _function()
+    # Reading the hash of a file that isn't there is an error, and CI validates with no
+    # zip. So the file is looked for first, and with no zip there is no hash.
+    assert re.search(
+        rf"^\s*source_code_hash\s*=\s*fileexists\({re.escape(ZIP)}\) \? "
+        rf"filebase64sha256\({re.escape(ZIP)}\) : null$",
+        function,
+        re.MULTILINE,
+    )
+    # The same path all three times: the file uploaded is the file hashed.
+    assert function.count("sync.zip") == function.count(ZIP) == 3
+    assert _all_terraform().count("sync.zip") == 3
+
+
+def test_function_gets_exactly_three_settings_and_never_the_region():
+    function = _function()
+    assert function.count("environment {") == function.count("variables = {") == 1
+    variables = re.search(
+        r"^\s*variables = \{\n(.*?)^\s*\}$", function, re.MULTILINE | re.DOTALL
+    ).group(1)
+    settings = dict(re.findall(r"^\s*(\w+)\s*=\s*(.+)$", variables, re.MULTILINE))
+    assert len(settings) == len(variables.splitlines()), "every line is one setting"
+    # Where its parameters live, where to save, and the bucket. No secret is a setting:
+    # those are read from Parameter Store on each run.
+    assert settings == {
+        "PARAMETER_PREFIX": '"/backtrack/sync"',
+        "SYNC_TARGET": '"s3"',
+        "RAW_BUCKET": "aws_s3_bucket.raw.bucket",
+    }
+    assert lambda_handler.PREFIX_SETTING in settings
+    # The prefix is the one the parameters are made under.
+    assert 'name = "/backtrack/sync/${each.key}"' in _code(_read("sync_secrets.tf"))
+    # Lambda sets AWS_REGION itself and refuses a function that tries to.
+    assert "AWS_REGION" not in _all_terraform()
+
+
+def _committed_text():
+    """Every file in infra/ that people write, comments included."""
+    return {
+        path.name: path.read_text(encoding="utf-8")
+        for path in _files_git_would_commit()
+        if path.name not in GENERATED
+    }
+
+
+def test_function_logs_to_its_own_log_group_at_lambdas_usual_level():
+    function = _function()
+    (logging,) = _blocks(function, "logging_config")
+    assert function.count("logging_config {") == 1
+    # Plain text lines, as Lambda writes them when nothing is set.
+    assert re.search(r'^\s*log_format\s*=\s*"Text"$', logging, re.MULTILINE)
+    # The group Terraform made, with its 30 days. Its name matches the function's.
+    assert re.search(
+        r"^\s*log_group\s*=\s*aws_cloudwatch_log_group\.sync\.name$", logging, re.MULTILINE
+    )
+    name = re.search(r'^\s*function_name\s*=\s*"([\w-]+)"$', function, re.MULTILINE).group(1)
+    assert f'name              = "/aws/lambda/{name}"' in _code(_read("sync_function.tf"))
+
+    # Nothing turns the level up. At its most detailed level the requests library logs
+    # the path of every URL it fetches, and the heartbeat URL is a secret. The word is
+    # kept out of comments too, so a search of infra/ for it finds nothing.
+    everything = _all_terraform()
+    for setting in ("application_log_level", "system_log_level", "LOG_LEVEL"):
+        assert setting not in everything, setting
+    for name, text in _committed_text().items():
+        assert "debug" not in text.lower(), name
+
+
+def test_function_sets_no_concurrency_cap_until_the_accounts_limit_allows_one():
+    # AWS refuses a reserved concurrency unless 100 stay unreserved, and this account's
+    # limit is below that, so the apply would fail. A later change adds the cap, with
+    # its own test. Comments included, so a search of infra/ for the argument finds nothing.
+    for name, text in _committed_text().items():
+        assert "reserved_concurrent_executions" not in text, name
+    assert "provisioned_concurrency" not in _all_terraform()
+
+
+def test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_dropped():
+    code = _code(_read("sync_function.tf"))
+    config = _resource(code, "aws_lambda_function_event_invoke_config")
+    assert re.search(
+        r"^\s*function_name\s*=\s*aws_lambda_function\.sync\.function_name$", config, re.MULTILINE
+    )
+    # A retry would repeat what the sync just tried, and the next run is 30 minutes away.
+    assert re.search(r"^\s*maximum_retry_attempts\s*=\s*0$", config, re.MULTILINE)
+    # A run that could not start within the function's own timeout is dropped, so it
+    # can't land on top of the next one.
+    age = re.search(r"^\s*maximum_event_age_in_seconds\s*=\s*(\d+)$", config, re.MULTILINE)
+    timeout = re.search(r"^\s*timeout\s*=\s*(\d+)$", _function(), re.MULTILINE)
+    assert age.group(1) == timeout.group(1) == "900"
+    # The whole function, not one version of it, and nowhere to send a failed event.
+    for other in ("qualifier", "destination_config"):
+        assert other not in config, other
+
+
 def test_read_role_arn_is_a_sensitive_output():
     output = _block(_code(_read("outputs.tf")), 'output "read_role_arn"')
     assert re.search(r"value\s*=\s*aws_iam_role\.read\.arn$", output, re.MULTILINE)
