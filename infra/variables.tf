@@ -1,5 +1,5 @@
 variable "alert_email" {
-  description = "Inbox for budget and cost anomaly alerts. Set it in terraform.tfvars, which is gitignored: this repo is public."
+  description = "Inbox for budget and cost anomaly alerts, and for the sync's failed-run alarm. Set it in terraform.tfvars, which is gitignored: this repo is public."
   type        = string
   # No default, so Terraform asks for it rather than send alerts nowhere.
 
