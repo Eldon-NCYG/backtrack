@@ -58,6 +58,13 @@ def _table_row(text: str, first_cell: str) -> list[str]:
     raise AssertionError(f"table row not found: {first_cell}")
 
 
+def _bullet(text: str, lead: str) -> str:
+    """The one bullet in `text` that opens with the bold `lead`."""
+    lines = [line for line in text.splitlines() if line.startswith(f"- **{lead}**")]
+    assert len(lines) == 1, lead
+    return lines[0]
+
+
 def _mermaid_dashed(text: str) -> dict[str, bool]:
     """Node id -> True when the node carries the phase 2 class, which must draw a dashed line."""
     block = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL)
@@ -650,11 +657,13 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
 
     runbook = _read("docs/runbooks/aws-setup.md")
     # The function has its own pull request, after the others, and the count in words is
-    # the number of rows.
+    # the number of rows. Row 5 stays as the record of what that pull request added: the
+    # schedule came in the next one.
     rows = re.findall(r"^\| (\d[ab]?) \|", runbook, re.MULTILINE)
-    assert rows == ["1", "2", "3a", "3b", "4", "5"]
+    assert rows == ["1", "2", "3a", "3b", "4", "5", "6"]
     assert "| 5 | the sync's Lambda function, `backtrack-sync`, started by hand only" in runbook
-    assert "It is built in six pull requests" in runbook
+    assert "It is built in seven pull requests" in runbook
+    assert "six pull requests" not in runbook
     assert "five pull requests" not in runbook
 
     # The function's code is a zip that `apply` uploads, so it is built before the plan,
@@ -675,15 +684,13 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert heading in runbook
     assert runbook.index("About the read-only role (PR 4):") < runbook.index(heading)
     rest = runbook.partition(heading)[2]
-    function = rest.partition("\nOnce, before the first plan")[0]
-    assert function != rest, "the sync function section should end before the tfvars step"
+    function = rest.partition("\nAbout the schedule and alarm (PR 6):")[0]
+    assert function != rest, "the sync function section should end at the schedule's"
 
     def bullet(lead: str) -> str:
-        lines = [line for line in function.splitlines() if line.startswith(f"- **{lead}**")]
-        assert len(lines) == 1, lead
-        return lines[0]
+        return _bullet(function, lead)
 
-    # What the pull request creates, and that GitHub Actions still does the scheduled runs.
+    # What the pull request creates.
     for phrase in (
         "A Lambda function, `backtrack-sync`",
         "Python 3.12 on arm64 with 256 MB of memory",
@@ -699,9 +706,15 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         "so no real value ever reaches the state file",
     ):
         assert phrase in function, phrase
-    assert "The sync workflow still does the scheduled runs" in bullet(
-        "Nothing runs it on a schedule yet."
-    )
+    # What starts it changed in the next pull request, and the workflow's cron runs too
+    # until the cutover. "Past the hour", so the ban on the old cadence's wording holds.
+    starts = bullet("What starts it.")
+    for phrase in (
+        "From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour (UTC)",
+        "The sync workflow's cron still runs too, until the cutover",
+    ):
+        assert phrase in starts, phrase
+    assert "Nothing runs it on a schedule yet" not in runbook
     # The parameters are the ones the handler reads, so the two can't drift.
     assert len(PARAMETERS) == 4
     for leaf in PARAMETERS:
@@ -773,18 +786,192 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "backtrack-raw-" not in function
     assert not re.search(r"\d{12}", function)
 
-    # The budget action stops the function's role as well as the workflow's.
+    # The budget action stops the function's role and the schedule's as well as the
+    # workflow's: three roles, each named with the pull request that added it.
     budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
         "\nAbout the read-only role (PR 4):"
     )[0]
-    assert "to the workflow's role and, from PR 5, to the sync function's role" in budget_action
-    assert "From PR 5 that means both roles" in budget_action
+    for phrase in (
+        "to the workflow's role, from PR 5 to the sync function's role and from PR 6 to the "
+        "schedule's role",
+        "on the workflow's role, from PR 5 the function's and from PR 6 the schedule's",
+        "From PR 6 that means all three roles",
+    ):
+        assert phrase in budget_action, phrase
+    assert "both roles" not in runbook
 
-    # Who schedules the sync changes in a later pull request (ADR 0016). Until then the
-    # runbook still sends a stopped schedule to GitHub, and no doc names the new scheduler.
+    # The workflow's cron runs until the cutover, so the runbook still sends a stopped
+    # schedule to GitHub. This runbook is the one doc that names the new scheduler: the
+    # cutover's pull request updates every other doc that says GitHub schedules the sync.
     assert "**The schedule stopped:** GitHub disables schedules" in runbook
-    for path in _non_adr_docs():
+    aws_runbook = ROOT / "docs" / "runbooks" / "aws-setup.md"
+    others = [path for path in _non_adr_docs() if path != aws_runbook]
+    assert len(others) == len(_non_adr_docs()) - 1
+    for path in others:
         assert "eventbridge" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
+def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
+    runbook = _read("docs/runbooks/aws-setup.md")
+    assert (
+        "| 6 | one EventBridge Scheduler schedule, `backtrack-sync`, that starts the function "
+        "at :17 and :47 past the hour (UTC)"
+    ) in runbook
+
+    # Its own section, between the function's and the tfvars step.
+    heading = "About the schedule and alarm (PR 6):"
+    assert runbook.index("About the sync function (PR 5):") < runbook.index(heading)
+    rest = runbook.partition(heading)[2]
+    section = rest.partition("\nOnce, before the first plan")[0]
+    assert section != rest, "the schedule and alarm section should end before the tfvars step"
+
+    def bullet(lead: str) -> str:
+        return _bullet(section, lead)
+
+    # What starts the function and when. The expression is the one ADR 0016 decided.
+    decided = re.search(
+        r"`cron\(\d+,\d+ \* \* \* \? \*\)`", _section(_read(f"docs/adr/{ADR_0016}"), "## Decision")
+    ).group(0)
+    assert decided == "`cron(17,47 * * * ? *)`"
+    schedule = bullet("What starts the function.")
+    for phrase in (
+        "An EventBridge Scheduler schedule, `backtrack-sync`",
+        "EventBridge Scheduler is AWS's managed cron",
+        f"{decided} in UTC",
+        "at :17 and :47 past the hour",
+        "The flexible time window is off",
+        "It sends the function no input",
+    ):
+        assert phrase in schedule, phrase
+
+    # The schedule's role: what a role is for here, who can use it and the one thing it
+    # may do. The budget action stops it, so a spent budget stops runs at the source.
+    role = bullet("The schedule's role")
+    for phrase in (
+        "`backtrack-sync-schedule`",
+        "Scheduler has no permissions of its own: it assumes this role each time it starts a run",
+        "Only Scheduler can use it, and only for this account's default schedule group",
+        "All it can do is start this one function",
+        "The budget action stops this role too",
+    ):
+        assert phrase in role, phrase
+
+    # Scheduler's retries are for a run it could not start. A run that started and failed
+    # is Lambda's, and Lambda's retries stay at zero. AWS's defaults must not apply.
+    retries = bullet("If Scheduler can't start a run.")
+    for phrase in (
+        "tries again up to 3 times",
+        "never more than 15 minutes after the run was due",
+        "15 minutes is also the function's timeout, so a late start can't drift into the next",
+        "This covers only a failed hand-off from Scheduler to Lambda",
+        "A run that starts and then fails is Lambda's to retry, and Lambda's retries are zero",
+        "185 retries over 24 hours",
+        "There is no dead-letter queue",
+    ):
+        assert phrase in retries, phrase
+
+    # The alarm: what one is, what sets this one off, and why a quiet period is not an alarm.
+    alarm = bullet("The alarm")
+    for phrase in (
+        "`backtrack-sync-errors`",
+        "A CloudWatch alarm watches one metric",
+        "adds up the function's `Errors` over 5 minutes",
+        "at 1 or more",
+        "the alarm counts missing data as fine",
+        "silence is the heartbeat's job ([runbook](heartbeat-setup.md))",
+        "sends no email for that",
+    ):
+        assert phrase in alarm, phrase
+
+    # Its email: the topic, who is subscribed, and why the topic is not encrypted.
+    email = bullet("Its email")
+    for phrase in (
+        "an SNS topic, `backtrack-sync-alerts`",
+        "a topic is a channel, and whatever is published to it is sent to every subscriber",
+        "the one subscriber is the alert inbox",
+        "nothing about plays or credentials",
+        "the topic is not encrypted at rest",
+        f"([ADR 0016](../adr/{ADR_0016}))",
+        "never paste or forward it",
+    ):
+        assert phrase in email, phrase
+
+    # After the apply, in the order they happen: confirm, drill, then the first run that
+    # nobody starts.
+    order = ("Confirm the subscription.", "Fire drill.", "The first scheduled run.")
+    places = [section.index(bullet(lead)) for lead in order]
+    assert places == sorted(places)
+
+    confirm = bullet(order[0])
+    for phrase in (
+        "The subscription stays pending until the link in AWS's email is clicked",
+        "until then the alarm emails nobody",
+        "An unconfirmed one expires",
+    ):
+        assert phrase in confirm, phrase
+
+    drill = bullet(order[1])
+    for phrase in (
+        "`aws cloudwatch set-alarm-state --alarm-name backtrack-sync-errors --state-value ALARM "
+        "--state-reason drill --profile backtrack-admin`",
+        "No run is started and none is broken",
+        "The email should arrive",
+        "the alarm goes back to OK at its next evaluation",
+        # The topic has no policy of its own, so the drill is also the proof it needs none.
+        "relies on SNS's default access policy",
+        "unproven until this email arrives",
+    ):
+        assert phrase in drill, phrase
+
+    first_run = bullet(order[2])
+    for phrase in (
+        "At the next :17 or :47",
+        "`Sync ok: saved 1 response.`",
+        "one new plays file under `raw/`",
+        "If nothing runs, check the schedule's role first",
+    ):
+        assert phrase in first_run, phrase
+
+    # Pausing is a Terraform change, so the code and AWS agree on whether it runs.
+    pause = bullet("Pausing it.")
+    for phrase in (
+        '`state = "DISABLED"`',
+        "`infra/sync_schedule.tf`",
+        "so Terraform and AWS agree",
+        "Pause in the console only in an emergency, then match it in Terraform",
+    ):
+        assert phrase in pause, phrase
+
+    # Two collectors until the cutover, and why that is safe.
+    both = bullet("Until the cutover")
+    for phrase in (
+        "the sync workflow's cron keeps running too",
+        "Both collecting at once is harmless",
+        "([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))",
+    ):
+        assert phrase in both, phrase
+
+    # The steps list sends me here after the apply, after the line for the function.
+    after = "After PR 6, confirm the alert email's subscription, run the fire drill, then watch"
+    assert after in runbook
+    assert runbook.index("After PR 5, do the first runs") < runbook.index(after)
+
+    # A spent budget: the third role is named where I would look when the action fires.
+    wrong = _section(runbook, "## If something looks wrong")
+    assert "from PR 6 Scheduler can't start the function" in _bullet(
+        wrong, "The budget action fired:"
+    )
+    budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
+        "\nAbout the read-only role (PR 4):"
+    )[0]
+    assert "Scheduler can't start the function" in budget_action
+
+    # The repo is public: no address, no ARN, no account ID, no inbox and no bucket name.
+    assert "http" not in section
+    assert "arn:aws" not in section
+    assert "backtrack-raw-" not in section
+    assert "@" not in section
+    assert not re.search(r"\d{12}", section)
 
 
 def test_the_laptop_signs_in_with_aws_login_and_no_doc_still_says_sso():
@@ -1262,6 +1449,33 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     assert round((plays + playlists) / 60) == 9
     assert "a run that uses every retry at the usual waits takes about nine minutes" in decision
 
+    # Three picks from 2026-12-14, each in the bullet it belongs to, with its reason.
+    # Scheduler's retries cover a run it could not start, and AWS's defaults never apply.
+    failure = _bullet(decision, "Failure:")
+    for phrase in (
+        "up to 3 retries, and none more than 15 minutes after the run was due",
+        "the same 15 minutes as the function's timeout",
+        "A brief AWS outage still gets its run, and a late start can't drift into the next one",
+        "AWS's defaults, 185 retries over 24 hours, never apply",
+        # The alarm's topic is not encrypted, and the two ways to encrypt it are ruled out.
+        "the topic is not encrypted at rest",
+        "an alarm email holds the alarm's name, the metric and account details",
+        "A KMS key of my own would cost US$1 a month, a fifth of the budget",
+        "CloudWatch alarms can't publish to a topic encrypted with SNS's own key",
+    ):
+        assert phrase in failure, phrase
+    # The schedule's role, what it may do, and that a spent budget stops it as well.
+    permissions = _bullet(decision, "Permissions:")
+    for phrase in (
+        "`backtrack-sync-schedule`",
+        "Only Scheduler can use it, and only for this account's default schedule group",
+        "all it may do is invoke this one function",
+        "The budget action stops that role as well",
+        "runs stop at the source",
+        "one budget email, not an alarm email every 30 minutes",
+    ):
+        assert phrase in permissions, phrase
+
     # Each AWS idea that is new to me is explained where it first appears. The two in the
     # opening sentence are explained before the list starts. The rest are explained in the
     # bullet that first names them.
@@ -1276,6 +1490,8 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
         "reserved concurrency": "Reserved concurrency caps how many copies of a function run",
         "asynchronously": "it hands the event to Lambda's internal queue and doesn't wait",
         "dead-letter queue": "a queue that keeps events that could not be delivered",
+        "sns topic": "an SNS topic, a channel that sends whatever is published to it to its "
+        "subscribers",
         "execution role": "an execution role, the IAM role Lambda assumes while the function runs",
     }
     for term, explained in in_its_bullet.items():
