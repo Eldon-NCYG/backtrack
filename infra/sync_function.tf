@@ -2,8 +2,9 @@
 # AWS's servers each time something starts it, and bills for the time it runs.
 #
 # In this file: where its logs go, the role it runs as, what that role may do, the
-# function itself, and what Lambda does when a run fails. Nothing here starts it on
-# a schedule yet. Until then it only runs when I start it by hand.
+# function itself, and what Lambda does when a run fails. What starts it is the
+# schedule in sync_schedule.tf, and the alarm that emails when a run fails is in
+# sync_alarm.tf.
 
 # Where the function's output goes. Lambda would make this log group by itself on
 # the first run, but then the logs would be kept for ever. Making it here first
@@ -151,8 +152,8 @@ resource "aws_lambda_function" "sync" {
 }
 
 # What Lambda does with a run that was started without waiting for its answer,
-# which is how the schedule will start it. Lambda keeps such a request in a queue
-# of its own, and by default tries a failed run twice more.
+# which is how the schedule starts it (sync_schedule.tf). Lambda keeps such a
+# request in a queue of its own, and by default tries a failed run twice more.
 resource "aws_lambda_function_event_invoke_config" "sync" {
   function_name = aws_lambda_function.sync.function_name
 

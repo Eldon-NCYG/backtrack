@@ -1,7 +1,8 @@
 """infra/ must build the guardrails ADR 0005 asks for, and keep the account out of git.
 
 It also builds the Lambda function ADR 0016 moves the sync to, with its parameters, its
-role and its log group.
+role and its log group, the schedule that starts it, and the alarm that emails when a
+run fails.
 
 The Terraform files are checked as text: `terraform validate` in CI checks that they
 make sense, and these tests check that they say what the ADRs say. Nothing here signs
@@ -315,28 +316,32 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "inline_policy",
     ):
         assert loophole not in everything, loophole
-    # Four roles in the whole module: the workflow's, the Lambda function's, the one AWS
-    # Budgets uses to block those two, and the laptop's read-only one. Each has one way
-    # in, and nothing else lets anything assume a role.
+    # Five roles in the whole module: the workflow's, the Lambda function's, the one
+    # EventBridge Scheduler starts the function with, the one AWS Budgets uses to block
+    # those three, and the laptop's read-only one. Each has one way in, and nothing else
+    # lets anything assume a role.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(roles) == ["budget_action", "read", "sync", "sync_function"]
-    assert everything.count("assume_role_policy") == 4
+    assert sorted(roles) == ["budget_action", "read", "sync", "sync_function", "sync_schedule"]
+    assert everything.count("assume_role_policy") == 5
     assert sorted(re.findall(r'"(sts:\w+)"', everything)) == [
+        "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRole",
         "sts:AssumeRoleWithWebIdentity",
     ]
-    assert everything.count("sts:") == 4
-    # Every AWS service named anywhere. Two may become a role: Budgets its own, Lambda the
-    # function's. The other two lines are the audience of GitHub's token.
+    assert everything.count("sts:") == 5
+    # Every AWS service named anywhere. Three may become a role: Budgets its own, Lambda
+    # the function's, Scheduler the schedule's. The other two lines are the audience of
+    # GitHub's token.
     assert sorted(re.findall(r'"([\w.-]+\.amazonaws\.com)"', everything)) == [
         "budgets.amazonaws.com",
         "lambda.amazonaws.com",
+        "scheduler.amazonaws.com",
         "sts.amazonaws.com",
         "sts.amazonaws.com",
     ]
-    # Every policy document is one these tests read. A twelfth would be unchecked.
+    # Every policy document is one these tests read. A fourteenth would be unchecked.
     documents = re.findall(r'^data "aws_iam_policy_document" "(\w+)"', everything, re.MULTILINE)
     assert sorted(documents) == [
         "budget_action_attach",
@@ -347,6 +352,8 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "sync_function_logs",
         "sync_function_parameters",
         "sync_function_trust",
+        "sync_schedule_invoke",
+        "sync_schedule_trust",
         "sync_stop",
         "sync_trust",
         "sync_upload",
@@ -376,8 +383,8 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
         r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached
     )
     # That inline policy is everything Terraform gives the role. The other inline policies
-    # in the module belong to the Budgets role, the laptop's read-only role, and the
-    # Lambda function's role, which has three.
+    # in the module belong to the Budgets role, the laptop's read-only role, the Lambda
+    # function's role, which has three, and the role the schedule starts the function with.
     everything = _all_terraform()
     inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
     assert sorted(inline) == [
@@ -386,6 +393,7 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
         "sync_function_logs",
         "sync_function_parameters",
         "sync_function_upload",
+        "sync_schedule_invoke",
         "sync_upload",
     ]
     assert "aws_iam_role_policy_attachment" not in everything
@@ -428,7 +436,8 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-stop"$', policy, re.MULTILINE)
     # The description is the one the policy was created with. IAM cannot edit a managed
     # policy's description, so any other wording makes Terraform delete the guardrail and
-    # create it again. It names only the first role; budget_action.tf's comments name both.
+    # create it again. It names only the first role; budget_action.tf's comments name all
+    # three.
     assert (
         'description = "Denies everything. AWS Budgets attaches it to backtrack-sync when '
         'the monthly budget is spent."'
@@ -486,9 +495,15 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
         re.MULTILINE,
     )
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
+    # Its description names the three roles it may touch. Unlike a managed policy's, a
+    # role's description can be edited in place.
+    assert (
+        'description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop '
+        'on backtrack-sync, backtrack-sync-function and backtrack-sync-schedule. Nothing else."'
+    ) in role
 
 
-def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_roles():
+def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_sync_roles():
     code = _code(_read("budget_action.tf"))
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     assert attach.count("statement {") == 1
@@ -498,14 +513,16 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_
         attach,
         re.MULTILINE,
     )
-    # Two roles, the workflow's and the Lambda function's, and no other. Attaching a
-    # policy to any role would be a route to full admin.
-    assert re.search(
-        r"^\s*resources\s*=\s*\[aws_iam_role\.sync\.arn, aws_iam_role\.sync_function\.arn\]$",
-        attach,
-        re.MULTILINE,
-    )
-    # And one policy: it can't attach AdministratorAccess to either role.
+    # Three roles and no other: the workflow's, the Lambda function's, and the one the
+    # schedule starts the function with. Attaching a policy to any role would be a route
+    # to full admin.
+    resources = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
+    assert resources.split(", ") == [
+        "aws_iam_role.sync.arn",
+        "aws_iam_role.sync_function.arn",
+        "aws_iam_role.sync_schedule.arn",
+    ]
+    # And one policy: it can't attach AdministratorAccess to any of them.
     assert attach.count("condition {") == 1
     assert re.search(r'test\s*=\s*"ArnEquals"', attach)
     assert re.search(r'variable\s*=\s*"iam:PolicyARN"', attach)
@@ -541,15 +558,22 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
         r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn$", action, re.MULTILINE
     )
 
-    # The stop policy, on the sync's two roles and nothing else: the workflow's, and the
-    # Lambda function's (ADR 0016). The same two the Budgets role is allowed to touch.
+    # The stop policy, on the sync's three roles and nothing else: the workflow's, the
+    # Lambda function's, and the one the schedule starts the function with (ADR 0016).
+    # With the last one blocked the schedule can't start the function, so the runs stop
+    # at the source instead of each one failing and setting off the alarm.
     assert action.count("iam_action_definition {") == 1
     assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
-    assert re.search(
-        r"^\s*roles\s*=\s*\[aws_iam_role\.sync\.name, aws_iam_role\.sync_function\.name\]$",
-        action,
-        re.MULTILINE,
-    )
+    roles = re.search(r"^\s*roles\s*=\s*\[(.+)\]$", action, re.MULTILINE).group(1)
+    assert roles.split(", ") == [
+        "aws_iam_role.sync.name",
+        "aws_iam_role.sync_function.name",
+        "aws_iam_role.sync_schedule.name",
+    ]
+    # The same three, in the same order, that the Budgets role is allowed to touch.
+    attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
+    allowed = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
+    assert allowed.replace(".arn", ".name") == roles
     # Still one action and one managed policy in the whole module (_resource counts them).
     _resource(code, "aws_iam_policy")
     for other in ("users", "groups", "scp_action_definition", "ssm_action_definition"):
@@ -963,9 +987,14 @@ def test_function_its_role_and_its_parameters_set_nothing_beyond_what_is_listed_
 def test_the_function_has_no_url_alias_layer_or_extra_permission():
     # Two Lambda resources and no other kind. A function URL would be a public address
     # that starts the sync, and a permission would let something else invoke it. The
-    # schedule's own way in arrives with the schedule, and joins this list then.
-    kinds = re.findall(r'^resource "(aws_lambda_\w+)"', _all_terraform(), re.MULTILINE)
+    # schedule needs neither: Scheduler starts the function as its own role, and that
+    # role's policy is what allows the call (sync_schedule.tf). A permission on the
+    # function would be a second way in.
+    everything = _all_terraform()
+    kinds = re.findall(r'^resource "(aws_lambda_\w+)"', everything, re.MULTILINE)
     assert sorted(kinds) == ["aws_lambda_function", "aws_lambda_function_event_invoke_config"]
+    for other in ("aws_lambda_permission", "aws_lambda_function_url", "aws_lambda_alias"):
+        assert other not in everything, other
 
 
 def test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_dropped():
@@ -984,6 +1013,283 @@ def test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_drop
     # The whole function, not one version of it, and nowhere to send a failed event.
     for other in ("qualifier", "destination_config"):
         assert other not in config, other
+
+
+def _schedule():
+    return _resource(_code(_read("sync_schedule.tf")), "aws_scheduler_schedule")
+
+
+def _target(schedule):
+    """The body of the schedule's one `target` block, its nested blocks included.
+
+    `_blocks` stops at the first closing brace, which here is the retry policy's. The
+    target's own brace is the first one indented two spaces.
+    """
+    assert schedule.count("target {") == 1
+    return re.search(r"^  target \{\n(.*?)^  \}$", schedule, re.MULTILINE | re.DOTALL).group(1)
+
+
+def test_schedule_starts_the_function_at_17_and_47_utc_with_the_window_off():
+    schedule = _schedule()
+    assert re.search(r'^  name\s*=\s*"backtrack-sync"$', schedule, re.MULTILINE)
+    # Scheduler's cron has six fields where GitHub's has five: minutes, hours, day of
+    # month, month, day of week and year. `?` is "no particular day of the week".
+    expression = re.search(
+        r'^  schedule_expression\s*=\s*"([^"]+)"$', schedule, re.MULTILINE
+    ).group(1)
+    assert expression == "cron(17,47 * * * ? *)"
+    # The expression ADR 0016 decides, read from it, not typed again. The docs' tests tie
+    # that one to ADR 0014's minutes and to the workflow's cron, so all of them agree,
+    # and this still holds once the cutover takes the cron out of the workflow.
+    adr = (ROOT / "docs" / "adr" / "0016-scheduler-and-lambda-run-the-sync.md").read_text(
+        encoding="utf-8"
+    )
+    (decided,) = set(re.findall(r"`(cron\([^)]*\))` in UTC", adr))
+    assert expression == decided
+    # UTC, written down, so the times can't move with daylight saving.
+    assert re.search(r'^  schedule_expression_timezone\s*=\s*"UTC"$', schedule, re.MULTILINE)
+    # Written down so pausing is a one-word change that Terraform and AWS agree on.
+    assert re.search(r'^  state\s*=\s*"ENABLED"$', schedule, re.MULTILINE)
+    # At the minute, not somewhere within a window after it.
+    (window,) = _blocks(schedule, "flexible_time_window")
+    assert window.split() == ["mode", "=", '"OFF"']
+
+    # The function itself, started as the schedule's own role.
+    target = _target(schedule)
+    assert re.search(r"^    arn\s*=\s*aws_lambda_function\.sync\.arn$", target, re.MULTILINE)
+    assert re.search(r"^    role_arn\s*=\s*aws_iam_role\.sync_schedule\.arn$", target, re.MULTILINE)
+    # No payload (the handler ignores its event), nowhere to send a failed event, no key
+    # to pay for, no start or end date, and the default schedule group.
+    for other in (
+        "input",
+        "dead_letter_config",
+        "kms_key_arn",
+        "start_date",
+        "end_date",
+        "group_name",
+    ):
+        assert other not in schedule, other
+    assert "aws_scheduler_schedule_group" not in _all_terraform()
+
+
+def test_schedule_retries_a_failed_hand_off_three_times_and_never_after_the_timeout():
+    # This covers only Scheduler failing to hand the run to Lambda, such as a brief AWS
+    # outage. A run that starts and then fails is Lambda's to retry, and that stays at 0
+    # (test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_dropped).
+    schedule = _schedule()
+    assert schedule.count("retry_policy {") == 1
+    (retry,) = _blocks(schedule, "retry_policy")
+    settings = dict(re.findall(r"^\s*(\w+)\s*=\s*(.+)$", retry, re.MULTILINE))
+    assert len(settings) == len(retry.splitlines()), "every line is one setting"
+    # Both are set: left out, AWS's defaults are 185 retries over 24 hours.
+    assert settings == {
+        "maximum_event_age_in_seconds": "900",
+        "maximum_retry_attempts": "3",
+    }
+    # No retry later than the function's own timeout, so a late start can't drift far
+    # into the next run.
+    timeout = re.search(r"^\s*timeout\s*=\s*(\d+)$", _function(), re.MULTILINE)
+    assert settings["maximum_event_age_in_seconds"] == timeout.group(1) == "900"
+    # The retry policy sits inside the target, which is where Scheduler reads it.
+    assert "retry_policy {" in _target(schedule)
+    # No dead-letter queue anywhere: the event is empty, so there is nothing to keep.
+    everything = _all_terraform()
+    for other in ("dead_letter", "aws_sqs_queue"):
+        assert other not in everything, other
+
+
+def test_schedule_role_trusts_only_scheduler_acting_for_this_accounts_default_group():
+    code = _code(_read("sync_schedule.tf"))
+    trust = _block(code, 'data "aws_iam_policy_document" "sync_schedule_trust"')
+    assert trust.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', trust)
+    assert re.search(r'^\s*actions\s*=\s*\["sts:AssumeRole"\]$', trust, re.MULTILINE)
+    # The Scheduler service only: no person, account, other service or GitHub.
+    assert trust.count("principals {") == 1
+    assert re.search(r'type\s*=\s*"Service"', trust)
+    assert re.search(r'^\s*identifiers\s*=\s*\["scheduler\.amazonaws\.com"\]$', trust, re.MULTILINE)
+
+    # And only when Scheduler is acting for a schedule in this account's default group,
+    # not for another customer's schedule.
+    conditions = _blocks(trust, "condition")
+    assert len(conditions) == trust.count("condition {") == 2
+    checked = {}
+    for condition in conditions:
+        test = re.search(r'test\s*=\s*"(\w+)"', condition).group(1)
+        variable = re.search(r'variable\s*=\s*"([^"]+)"', condition).group(1)
+        checked[variable] = (test, re.search(r"values\s*=\s*\[(.+)\]", condition).group(1))
+    account = "data.aws_caller_identity.current.account_id"
+    assert checked == {
+        "aws:SourceAccount": ("StringEquals", account),
+        # AWS's Scheduler guide says this must be the schedule group, never one schedule.
+        # An exact match, so not ArnLike. Built when Terraform runs, so neither the
+        # account ID nor a whole ARN is written here.
+        "aws:SourceArn": (
+            "ArnEquals",
+            '"arn:${data.aws_partition.current.partition}:scheduler:'
+            "${data.aws_region.current.region}:${" + account + '}:schedule-group/default"',
+        ),
+    }
+    # The lookups are the module's own (bucket.tf, budget_action.tf), not made again here.
+    assert 'data "aws_' not in code.replace('data "aws_iam_policy_document"', "")
+
+    role = _block(code, 'resource "aws_iam_role" "sync_schedule"')
+    assert re.search(r'^\s*name\s*=\s*"backtrack-sync-schedule"$', role, re.MULTILINE)
+    assert re.search(r'^\s*description\s*=\s*"[^"]+"$', role, re.MULTILINE)
+    assert re.search(
+        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.sync_schedule_trust\.json$",
+        role,
+        re.MULTILINE,
+    )
+    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
+
+
+def test_schedule_role_can_only_invoke_the_sync_function():
+    code = _code(_read("sync_schedule.tf"))
+    invoke = _block(code, 'data "aws_iam_policy_document" "sync_schedule_invoke"')
+    assert invoke.count("statement {") == 1
+    assert re.search(r'effect\s*=\s*"Allow"', invoke)
+    # One action: start the function. It can't change it, read it or delete it.
+    assert re.search(r'^\s*actions\s*=\s*\["lambda:InvokeFunction"\]$', invoke, re.MULTILINE)
+    # The function's own ARN and nothing after it. A ":*" on the end would cover its
+    # versions and aliases, and it has none.
+    assert re.search(
+        r"^\s*resources\s*=\s*\[aws_lambda_function\.sync\.arn\]$", invoke, re.MULTILINE
+    )
+    assert "condition {" not in invoke
+
+    inline = _block(code, 'resource "aws_iam_role_policy" "sync_schedule_invoke"')
+    assert re.search(r'^\s*name\s*=\s*"start-sync-function"$', inline, re.MULTILINE)
+    assert re.search(r"^\s*role\s*=\s*aws_iam_role\.sync_schedule\.id$", inline, re.MULTILINE)
+    assert re.search(
+        r"^\s*policy\s*=\s*data\.aws_iam_policy_document\.sync_schedule_invoke\.json$",
+        inline,
+        re.MULTILINE,
+    )
+
+    # No other Lambda action anywhere in the module: this role is the one thing in it
+    # that may start the function.
+    everything = _all_terraform()
+    assert re.findall(r'"(lambda:\w+)"', everything) == ["lambda:InvokeFunction"]
+    assert everything.count("lambda:") == 1
+    # No wildcard in either of the role's two documents. (The file's only * are in the
+    # cron expression.)
+    trust = _block(code, 'data "aws_iam_policy_document" "sync_schedule_trust"')
+    assert "*" not in trust
+    assert "*" not in invoke
+
+
+def test_schedule_and_its_role_set_nothing_beyond_what_is_listed_here():
+    # As for the function: a setting not listed here is a new decision. For the schedule
+    # that means no payload, description, dates, key or group of its own.
+    schedule = _schedule()
+    assert _settings(schedule) == [
+        "flexible_time_window",
+        "name",
+        "schedule_expression",
+        "schedule_expression_timezone",
+        "state",
+        "target",
+    ]
+    # _settings sees only names indented two spaces, so the target's are read one level in.
+    target = _target(schedule)
+    assert sorted(re.findall(r"^    (\w+)\s*(?:=|\{)", target, re.MULTILINE)) == [
+        "arn",
+        "retry_policy",
+        "role_arn",
+    ]
+    role = _block(_code(_read("sync_schedule.tf")), 'resource "aws_iam_role" "sync_schedule"')
+    assert _settings(role) == [
+        "assume_role_policy",
+        "description",
+        "max_session_duration",
+        "name",
+    ]
+
+
+def test_alarm_emails_at_the_first_failed_run_and_stays_quiet_when_nothing_runs():
+    alarm = _resource(_code(_read("sync_alarm.tf")), "aws_cloudwatch_metric_alarm")
+    assert re.search(r'^  alarm_name\s*=\s*"backtrack-sync-errors"$', alarm, re.MULTILINE)
+    assert re.search(r'^  alarm_description\s*=\s*"[^"]+"$', alarm, re.MULTILINE)
+    # The count of failed runs that Lambda itself publishes, for this function only.
+    assert re.search(r'^  namespace\s*=\s*"AWS/Lambda"$', alarm, re.MULTILINE)
+    assert re.search(r'^  metric_name\s*=\s*"Errors"$', alarm, re.MULTILINE)
+    assert re.search(
+        r"^  dimensions = \{\n"
+        r"    FunctionName = aws_lambda_function\.sync\.function_name\n"
+        r"  \}$",
+        alarm,
+        re.MULTILINE,
+    )
+    # Added up over five minutes, and one such period with one failure is enough.
+    assert re.search(r'^  statistic\s*=\s*"Sum"$', alarm, re.MULTILINE)
+    assert re.search(r"^  period\s*=\s*300$", alarm, re.MULTILINE)
+    assert re.search(r"^  evaluation_periods\s*=\s*1$", alarm, re.MULTILINE)
+    assert re.search(r"^  threshold\s*=\s*1$", alarm, re.MULTILINE)
+    assert re.search(
+        r'^  comparison_operator\s*=\s*"GreaterThanOrEqualToThreshold"$', alarm, re.MULTILINE
+    )
+    # No run means no data, and no data is not a failure. Runs that never start are the
+    # heartbeat's to notice (ADR 0016), not this alarm's.
+    assert re.search(r'^  treat_missing_data\s*=\s*"notBreaching"$', alarm, re.MULTILINE)
+    # It tells the topic, and only when it goes into alarm.
+    assert re.search(
+        r"^  alarm_actions\s*=\s*\[aws_sns_topic\.sync_alerts\.arn\]$", alarm, re.MULTILINE
+    )
+    # Exactly these. So no email when it goes back to OK, which with a five-minute
+    # period would follow every alert, and none for missing data.
+    assert _settings(alarm) == [
+        "alarm_actions",
+        "alarm_description",
+        "alarm_name",
+        "comparison_operator",
+        "dimensions",
+        "evaluation_periods",
+        "metric_name",
+        "namespace",
+        "period",
+        "statistic",
+        "threshold",
+        "treat_missing_data",
+    ]
+    everything = _all_terraform()
+    for other in ("ok_actions", "insufficient_data_actions", "actions_enabled"):
+        assert other not in everything, other
+    # One alarm in the module (_resource counted it), and no other kind of alarm.
+    assert everything.count("aws_cloudwatch_composite_alarm") == 0
+
+
+def test_alert_topic_is_plain_with_one_email_subscription_and_no_policy():
+    code = _code(_read("sync_alarm.tf"))
+    topic = _resource(code, "aws_sns_topic")
+    assert re.search(r'^  name\s*=\s*"backtrack-sync-alerts"$', topic, re.MULTILINE)
+    # Only a name: no key, no policy written into the topic, no display name.
+    assert _settings(topic) == ["name"]
+    # Not encrypted (ADR 0016). Above all not with the key SNS offers for free:
+    # CloudWatch alarms can't publish to a topic encrypted with it, so the alarm would
+    # fail without an email.
+    everything = _all_terraform()
+    for other in ("kms_master_key_id", "alias/aws/sns", "alias/"):
+        assert other not in everything, other
+
+    subscription = _resource(code, "aws_sns_topic_subscription")
+    assert _settings(subscription) == ["endpoint", "protocol", "topic_arn"]
+    assert re.search(r'^  protocol\s*=\s*"email"$', subscription, re.MULTILINE)
+    # The inbox is the variable, so no address is written in this public repo.
+    assert re.search(r"^  endpoint\s*=\s*var\.alert_email$", subscription, re.MULTILINE)
+    assert re.search(
+        r"^  topic_arn\s*=\s*aws_sns_topic\.sync_alerts\.arn$", subscription, re.MULTILINE
+    )
+    # No access policy of its own: the one SNS gives a new topic is relied on to let this
+    # account's alarms publish, and the runbook's fire drill proves it. Nothing but the
+    # alarm and the subscription is pointed at the topic.
+    assert "aws_sns_topic_policy" not in everything
+    assert everything.count("aws_sns_topic.sync_alerts.arn") == 2
+    # The variable's description says what else now uses the inbox.
+    description = re.search(
+        r'^  description\s*=\s*"([^"]+)"$', _code(_read("variables.tf")), re.MULTILINE
+    ).group(1)
+    assert "failed-run alarm" in description
 
 
 def test_read_role_arn_is_a_sensitive_output():
