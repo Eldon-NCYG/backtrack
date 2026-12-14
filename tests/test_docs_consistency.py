@@ -823,14 +823,57 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "both roles" not in runbook
 
     # The workflow's cron runs until the cutover, so the runbook still sends a stopped
-    # schedule to GitHub. This runbook is the one doc that names the new scheduler: the
-    # cutover's pull request updates every other doc that says GitHub schedules the sync.
+    # schedule to GitHub. This runbook and the README are the two docs that name the new
+    # scheduler: the cutover's pull request updates every other doc that says GitHub
+    # schedules the sync.
     assert "**The schedule stopped:** GitHub disables schedules" in runbook
     aws_runbook = ROOT / "docs" / "runbooks" / "aws-setup.md"
-    others = [path for path in _non_adr_docs() if path != aws_runbook]
-    assert len(others) == len(_non_adr_docs()) - 1
+    readme = ROOT / "README.md"
+    others = [path for path in _non_adr_docs() if path not in (aws_runbook, readme)]
+    assert len(others) == len(_non_adr_docs()) - 2
     for path in others:
         assert "eventbridge" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
+def test_readme_says_scheduler_and_lambda_run_the_sync_beside_the_workflow_until_the_cutover():
+    readme = _read("README.md")
+
+    # What collects plays now, and the decision behind it.
+    assert (
+        "EventBridge Scheduler starts a Lambda function that runs it every 30 minutes "
+        f"([ADR 0016](docs/adr/{ADR_0016}))"
+    ) in readme
+    # Both diagram boxes that say what runs the sync.
+    assert (
+        'SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]' in readme
+    )
+    assert "EventBridge Scheduler sync + make (P1)" in readme
+    stack = next(line for line in readme.splitlines() if line.startswith("**Stack:**"))
+    assert "AWS Lambda, EventBridge Scheduler" in stack
+    assert "GitHub Actions (CI)" in stack
+    assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
+
+    # The workflow's cron is still on, so the README must not say it is gone.
+    assert "The workflow's schedule stays on beside it until the cutover" in readme
+    # Nothing says GitHub Actions is what runs or schedules the sync today.
+    for stale in (
+        "it runs on GitHub Actions every 30 minutes",
+        "every 30 min, GitHub Actions",
+        "GitHub Actions sync + make",
+        "a scheduled GitHub Actions workflow runs the sync",
+        "the sync workflow ([docs/runbooks/aws-setup.md]",
+    ):
+        assert stale not in readme, stale
+
+    # Where the credentials live now. The function reads its own from Parameter Store.
+    privacy = _section(readme, "## Privacy")
+    for phrase in (
+        "in `.env`, which is gitignored",
+        "in AWS Parameter Store, encrypted",
+        "until the cutover, in GitHub Actions secrets",
+        "The sync prints nothing about plays",
+    ):
+        assert phrase in privacy, phrase
 
 
 def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
