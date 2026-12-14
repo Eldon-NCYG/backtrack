@@ -8,7 +8,9 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 >
 > Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 >
-> On 2026-11-27 the sync moved off my laptop: it runs on GitHub Actions every 30 minutes and lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
+> On 2026-11-27 the sync moved off my laptop and into the cloud. It lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
+>
+> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). The workflow's schedule stays on beside it until the cutover.
 
 ## Architecture
 
@@ -21,7 +23,7 @@ flowchart LR
     end
 
     subgraph EL["Extract & load (Python)"]
-        SYNC["sync_recently_played.py<br/>every 30 min, GitHub Actions"]
+        SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]
         LOAD["load_export.py<br/>full refresh, backfill"]:::p2
         ENRJ["enrich.py<br/>metadata, genres, weather"]:::p2
     end
@@ -46,7 +48,7 @@ flowchart LR
     RAW --> R
     M --> DASH
 
-    ORCH["Orchestration:<br/>GitHub Actions sync + make (P1) → nightly build → Dagster (P2)"]:::ops
+    ORCH["Orchestration:<br/>EventBridge Scheduler sync + make (P1) → nightly build → Dagster (P2)"]:::ops
 
     classDef p2 stroke-dasharray: 5 5
     classDef ops fill:#eee,stroke:#999
@@ -54,7 +56,7 @@ flowchart LR
 
 Dashed boxes arrive in phase 2. More detail in [docs/architecture.md](docs/architecture.md).
 
-**Stack:** Python, the Spotify Web API, GitHub Actions, S3, Terraform, DuckDB, Parquet, dbt, Evidence. Phase 2 adds the export backfill, MotherDuck and Dagster.
+**Stack:** Python, the Spotify Web API, AWS Lambda, EventBridge Scheduler, S3, Terraform, GitHub Actions (CI), DuckDB, Parquet, dbt, Evidence. Phase 2 adds the export backfill, MotherDuck and Dagster.
 
 **No app database:** plays are append-only history that's only analysed, so they go straight into the warehouse. See [ADR 0001](docs/adr/0001-no-app-database.md).
 
@@ -93,7 +95,7 @@ make docs       # browse lineage and table docs in your browser
 make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 ```
 
-To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket and the sync workflow ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; a scheduled GitHub Actions workflow runs the sync every 30 minutes. `data/` and `.env` are gitignored and nothing personal is committed.
+To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes. `data/` and `.env` are gitignored and nothing personal is committed.
 
 ## Repo layout
 
@@ -108,4 +110,4 @@ tests/         pytest
 
 ## Privacy
 
-This project processes personal data. Real listening data never leaves my machine or private storage. Spotify credentials live only in `.env`, which is gitignored, and in GitHub Actions secrets. The sync's logs are public, so they say nothing about plays. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.
+This project processes personal data. Real listening data never leaves my machine or private storage. Spotify credentials live only in `.env`, which is gitignored, in AWS Parameter Store, encrypted, and, until the cutover, in GitHub Actions secrets. The sync prints nothing about plays, because the workflow's logs are public. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.
