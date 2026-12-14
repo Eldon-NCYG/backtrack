@@ -1528,7 +1528,7 @@ def _run_times(expression):
     return sorted((hour, minute) for hour in hours for minute in minutes)
 
 
-def test_schedule_starts_the_function_at_17_and_47_auckland_time_outside_2_to_7_am_with_the_window_off():  # noqa: E501
+def test_schedule_starts_at_17_and_47_auckland_time_outside_2_to_7_am_with_the_window_off():
     schedule = _schedule()
     assert re.search(r'^  name\s*=\s*"backtrack-sync"$', schedule, re.MULTILINE)
     # Scheduler's cron has six fields where GitHub's has five: minutes, hours, day of
