@@ -34,6 +34,17 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 | 5 | the sync's Lambda function, `backtrack-sync`, started by hand only, with its own role, its log group and four Parameter Store parameters for its secrets. The budget action now stops its role too |
 | 6 | one EventBridge Scheduler schedule, `backtrack-sync`, that starts the function at :17 and :47 past the hour (UTC), with its own role, and one CloudWatch alarm, `backtrack-sync-errors`, that emails the alert inbox when a run fails, through one SNS topic with one email subscription. The budget action now stops the schedule's role too |
 
+How `infra/` is laid out ([ADR 0017](../adr/0017-terraform-grouped-into-modules.md)):
+
+- **Three modules.** The Terraform is grouped by use case into three folders under `infra/modules/`. Each folder is a module: a folder of `.tf` files that the top level calls. The grouping came after PR 6 and adds no row to the table above, because nothing in AWS changes: each resource only gets a new address.
+- **`raw_zone`** (`infra/modules/raw_zone/`) holds the bucket (`bucket.tf`) and the laptop's read-only role (`read_role.tf`).
+- **`sync`** (`infra/modules/sync/`) holds the function (`sync_function.tf`), its secrets (`sync_secrets.tf`), the schedule (`sync_schedule.tf`), the alarm (`sync_alarm.tf`) and the workflow's role (`workflow_role.tf`).
+- **`cost`** (`infra/modules/cost/`) holds the budget and the anomaly alerts (`cost.tf`) and the budget action (`budget_action.tf`).
+- **The top level** is `infra/` itself, and every command still runs from there. `main.tf` calls the three modules. `moved.tf` holds one `moved` block per resource: it tells Terraform the resource has a new address, so Terraform renames it in the state file and leaves the real one alone. `versions.tf`, `providers.tf`, `variables.tf` and `outputs.tf` are where they were. There is still one state file.
+- **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `sync` gives `cost` the three roles the budget action stops. Nothing points back.
+- **Run `terraform init` once** after pulling this change, so Terraform registers the modules before the next plan.
+- **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket is marked `prevent_destroy`, so a plan that would delete the bucket fails. For everything else, reading the plan is the only check.
+
 About the bucket (PR 2):
 
 - **Its name** is `backtrack-raw-<account id>-<region>-an`. A name of that shape is in the account regional namespace, which only this account can create buckets in. Terraform looks the account ID up when it runs, so it is never written in this repo. The name holds the account ID, so treat it like one: never paste it into a file, a log or a pull request. Read it with `terraform output -raw raw_bucket_name`. The output of `terraform plan` and `terraform apply` shows the name too, so never paste that output anywhere either.
@@ -57,7 +68,7 @@ About the budget action (PR 3b):
 About the read-only role (PR 4):
 
 - **What it can do.** List this bucket and read its objects. It can't write, overwrite or delete. `make load` uses it, so a bug in loading can't damage the raw zone.
-- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The workflow's role and the Budgets role can't switch into it.
+- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/modules/raw_zone/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The workflow's role and the Budgets role can't switch into it.
 - **It isn't a second sign-in.** A second profile, `backtrack-read`, uses the `backtrack-admin` session to switch into the role. Set it up once, after the apply, from the repo root:
 
   ```bash
@@ -81,7 +92,7 @@ About the sync function (PR 5):
 - **Second run, after the values are in.** Run the same command. It must succeed: no `FunctionError` line. Then look in two places. For this run, the function's log group (CloudWatch, then Log groups, in the console) holds only the runtime's own lines and the sync's one line, `Sync ok: saved 1 response.` And `aws s3 ls` on the bucket with the `backtrack-read` profile shows one new plays file under `raw/`, plus one for each playlist played from. The heartbeat check shows a new ping too.
 - **Then plan again.** A second `terraform plan` must show no changes. Terraform doesn't read a write-only value back, so the console edits should not show. If the plan wants to change a parameter, stop and don't apply: an apply could put the placeholder back.
 - **After `make auth`** gives a new refresh token, replace `/backtrack/sync/spotify_refresh_token` the same way. While the workflow still runs, update its Actions secret too ([Spotify runbook](spotify-api-setup.md)).
-- **Never raise `value_wo_version`** in `infra/sync_secrets.tf`. Terraform sends a write-only value again whenever that number changes, which puts the placeholder back over the real value. Renaming one of the four names there does the same to that parameter: Terraform deletes it and creates it again with the placeholder.
+- **Never raise `value_wo_version`** in `infra/modules/sync/sync_secrets.tf`. Terraform sends a write-only value again whenever that number changes, which puts the placeholder back over the real value. Renaming one of the four names there does the same to that parameter: Terraform deletes it and creates it again with the placeholder.
 
 About the schedule and alarm (PR 6):
 
@@ -93,7 +104,7 @@ About the schedule and alarm (PR 6):
 - **Confirm the subscription.** Straight after the apply, AWS emails the alert inbox a confirmation link. The subscription stays pending until the link in AWS's email is clicked, and until then the alarm emails nobody. An unconfirmed one expires: AWS deletes it after 48 hours. So click the link on the day of the apply.
 - **Fire drill.** Once the subscription is confirmed, set the alarm off by hand: `aws cloudwatch set-alarm-state --alarm-name backtrack-sync-errors --state-value ALARM --state-reason drill --profile backtrack-admin`. This only flips the alarm's state. No run is started and none is broken. The email should arrive within a few minutes, and the alarm goes back to OK at its next evaluation, within a minute or two, so look for the change under the alarm's History tab in the console. The drill is also the only proof that the alarm may publish to the topic: the topic has no policy of its own and relies on SNS's default access policy, which is unproven until this email arrives. If no email comes, check that the subscription is confirmed first.
 - **The first scheduled run.** At the next :17 or :47, with nobody touching anything, the function should run by itself. Look where the second hand run was checked: a new log stream in the function's log group with the sync's line, `Sync ok: saved 1 response.`, and one new plays file under `raw/`. If nothing runs, check the schedule's role first: a role Scheduler can't use leaves a schedule that exists and starts nothing, and the alarm stays quiet, because no run failed.
-- **Pausing it.** Set `state = "DISABLED"` in `infra/sync_schedule.tf` and apply, so Terraform and AWS agree. Set it back to `"ENABLED"` the same way. Pause in the console only in an emergency, then match it in Terraform: otherwise the next apply switches the schedule back on.
+- **Pausing it.** Set `state = "DISABLED"` in `infra/modules/sync/sync_schedule.tf` and apply, so Terraform and AWS agree. Set it back to `"ENABLED"` the same way. Pause in the console only in an emergency, then match it in Terraform: otherwise the next apply switches the schedule back on.
 - **Until the cutover** the sync workflow's cron keeps running too. Both collecting at once is harmless: uploads are write-once and repeats are removed downstream ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md)). The cutover is a later pull request, and it removes the workflow's schedule.
 
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
@@ -102,7 +113,7 @@ For each pull request, from `infra/`:
 
 1. `aws login --profile backtrack-admin` if the last sign-in has expired. The provider always uses this profile, so another account's credentials can't be picked up by mistake.
 2. From PR 5 on, build the function's code first: `make package` from the repo root (`make -C .. package` from here). Terraform compares the function's code with `build/sync.zip`, and `apply` uploads whatever that file holds, so a stale or missing zip deploys old code or fails. Run it again on `main` after the merge, straight before the apply.
-3. `terraform init`, then `terraform plan` and read every line. It should add only that pull request's resources and change or destroy nothing else.
+3. `terraform init`, then `terraform plan` and read every line. It should add only that pull request's resources and change or destroy nothing else. A pull request that only moves resources adds nothing: its plan must show moves only ("How `infra/` is laid out" above).
 4. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 5. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 

@@ -19,7 +19,29 @@ ADR_INDEX = "docs/adr/README.md"
 ADR_0014 = "0014-sync-runs-every-30-minutes.md"
 ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
 ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
+ADR_0017 = "0017-terraform-grouped-into-modules.md"
 PHASES_INDEX = "docs/phases/README.md"
+AWS_RUNBOOK = "docs/runbooks/aws-setup.md"
+
+# The nine Terraform files ADR 0017 moved out of `infra/`, under the module each went to.
+MOVED_TERRAFORM = {
+    "raw_zone": ("bucket.tf", "read_role.tf"),
+    "sync": (
+        "sync_function.tf",
+        "sync_secrets.tf",
+        "sync_schedule.tf",
+        "sync_alarm.tf",
+        "workflow_role.tf",
+    ),
+    "cost": ("cost.tf", "budget_action.tf"),
+}
+# One of the nine named where it used to be, straight under `infra/`. The new paths end
+# with the same file names, but a module folder sits between, so they don't match.
+OLD_FLAT_PATH = re.compile(
+    r"infra/(?:"
+    + "|".join(re.escape(name) for names in MOVED_TERRAFORM.values() for name in names)
+    + r")(?!\w)"
+)
 
 
 def _read(path: str) -> str:
@@ -750,7 +772,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         "The three Spotify values are the ones in `.env`",
         "the check's ping URL from the heartbeat service ([runbook](heartbeat-setup.md))",
         # Only the value changes. A description typed there once made Terraform plan an
-        # update to a parameter, which infra/sync_secrets.tf now ignores.
+        # update to a parameter, which infra/modules/sync/sync_secrets.tf now ignores.
         "Change only the Value box and leave the rest of the form as it is",
     ):
         assert phrase in filling, phrase
@@ -777,7 +799,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         "After `make auth`"
     )
     never = bullet("Never raise `value_wo_version`")
-    assert "`infra/sync_secrets.tf`" in never
+    assert "`infra/modules/sync/sync_secrets.tf`" in never
     assert "puts the placeholder back over the real value" in never
 
     # The repo is public: no value, no address, no ARN, no account ID and no bucket name.
@@ -936,7 +958,7 @@ def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_r
     pause = bullet("Pausing it.")
     for phrase in (
         '`state = "DISABLED"`',
-        "`infra/sync_schedule.tf`",
+        "`infra/modules/sync/sync_schedule.tf`",
         "so Terraform and AWS agree",
         "Pause in the console only in an emergency, then match it in Terraform",
     ):
@@ -1568,3 +1590,202 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
         else:
             assert len(pointers) == 1, number
             assert older[-2].startswith("- **Changes:**"), number
+
+
+def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per_resource():
+    adr = _read(f"docs/adr/{ADR_0017}")
+    assert adr.startswith("# 0017: ")
+    header = adr.partition("\n## Context\n")[0].splitlines()
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-14" in header
+
+    # What was there, who asked, and why folders are more than folders in Terraform.
+    context = _section(adr, "## Context")
+    for fact in (
+        "13 files, about 930 lines and 32 resources",
+        "flat in `infra/`",
+        "I asked for the files to be grouped into folders by use case",
+        "Terraform reads only the `.tf` files in the directory it runs from",
+        "A subfolder is a separate module",
+        "`aws_s3_bucket.raw` becomes `module.raw_zone.aws_s3_bucket.raw`",
+        'reads a new address as "delete the old one, create a new one"',
+    ):
+        assert fact in context, fact
+
+    # The three modules, each in its own bullet, and what carries the resources over.
+    decision = _section(adr, "## Decision")
+    assert "three modules under `infra/modules/`" in decision
+    for module in MOVED_TERRAFORM:
+        assert _bullet(decision, f"`{module}`:")
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == len(MOVED_TERRAFORM)
+    for phrase in (
+        "one `moved` block per resource, 32 in all",
+        "renames it in the state and leaves the real resource alone",
+        "Nothing in AWS changes",
+        "There is one state file, as before",
+        "`raw_bucket_name`, `sync_role_arn` and `read_role_arn`, keep their names",
+        # The wiring, in its one direction.
+        "`raw_zone` gives the bucket to `sync`",
+        "`sync` gives `cost` the three roles the budget action stops",
+    ):
+        assert phrase in decision, phrase
+
+    alternatives = _section(adr, "## Alternatives considered")
+    rejected = {
+        "**Staying flat:**": ("what Claude recommended", "a dev and a prod copy"),
+        "**Flat, with clearer file-name prefixes:**": ("Terraform ignores file names",),
+        "**A separate state per folder:**": (
+            "a mistake in one can't touch another",
+            "three states to back up and three plans to run",
+        ),
+    }
+    for option, reasons in rejected.items():
+        assert f"\n- {option} " in f"\n{alternatives}", option
+        (bullet,) = (line for line in alternatives.splitlines() if line.startswith(f"- {option}"))
+        for reason in reasons:
+            assert reason in bullet, reason
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == len(rejected)
+
+    # The check for the move, and the one resource with a guard of its own.
+    consequences = _section(adr, "## Consequences")
+    for phrase in (
+        "goes through a module output and a variable",
+        "explicit, and they run one way",
+        "It must show moves only: 0 to add, 0 to change and 0 to destroy",
+        "`prevent_destroy`",
+        "a failed plan, not a planned delete",
+        "The other 31 resources have no such guard",
+        "`terraform init` has to be run once",
+        "The `moved` blocks can be removed in a later clean-up",
+        "now read the module folders",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no ARN, no account ID, no inbox, no bucket name and no Notion address.
+    assert "arn:aws" not in adr
+    assert "backtrack-raw-" not in adr
+    assert "@" not in adr
+    assert "notion" not in adr.lower()
+    assert not re.search(r"\d{12}", adr)
+
+    assert f"[0017]({ADR_0017}): the Terraform is grouped into three modules by use case" in (
+        _read(ADR_INDEX)
+    )
+
+    # The nine files are where the ADR says, and no longer where they were.
+    for module, names in MOVED_TERRAFORM.items():
+        for name in names:
+            assert (ROOT / "infra" / "modules" / module / name).is_file(), name
+            assert not (ROOT / "infra" / name).exists(), name
+    # And the ADR's count of `moved` blocks is the number in the file.
+    moved = _read("infra/moved.tf")
+    assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32
+
+
+def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_move():
+    runbook = _read(AWS_RUNBOOK)
+    # Its own section, between the table of pull requests and the bucket's section.
+    heading = f"How `infra/` is laid out ([ADR 0017](../adr/{ADR_0017})):"
+    assert heading in runbook
+    assert runbook.index("| 6 | one EventBridge Scheduler schedule") < runbook.index(heading)
+    rest = runbook.partition(heading)[2]
+    section = rest.partition("\nAbout the bucket (PR 2):")[0]
+    assert section != rest, "the layout section should end at the bucket's"
+
+    def bullet(lead: str) -> str:
+        return _bullet(section, lead)
+
+    # The move adds nothing in AWS, so the table of what each pull request adds keeps its
+    # seven rows, and the section says why it has no row of its own.
+    three = bullet("Three modules.")
+    for phrase in (
+        "three folders under `infra/modules/`",
+        "a folder of `.tf` files that the top level calls",
+        "adds no row to the table above, because nothing in AWS changes",
+    ):
+        assert phrase in three, phrase
+    assert len(re.findall(r"^\| \d[ab]? \|", runbook, re.MULTILINE)) == 7
+
+    # Each module's bullet names its folder and every file in it.
+    for module, names in MOVED_TERRAFORM.items():
+        holds = bullet(f"`{module}`")
+        assert f"(`infra/modules/{module}/`)" in holds, module
+        for name in names:
+            assert f"(`{name}`)" in holds, name
+
+    top = bullet("The top level")
+    top_level = ("main.tf", "moved.tf", "versions.tf", "providers.tf", "variables.tf", "outputs.tf")
+    for name in top_level:
+        assert f"`{name}`" in top, name
+    for phrase in (
+        "every command still runs from there",
+        "one `moved` block per resource",
+        "There is still one state file",
+    ):
+        assert phrase in top, phrase
+
+    wiring = bullet("The wiring goes one way.")
+    assert "`raw_zone` gives the bucket to `sync`" in wiring
+    assert "`sync` gives `cost` the three roles the budget action stops" in wiring
+
+    init = bullet("Run `terraform init` once")
+    assert "after pulling this change" in init
+    assert "so Terraform registers the modules" in init
+
+    plan = bullet("A plan after a move must show moves only.")
+    for phrase in (
+        'a line saying it "has moved to" its module address',
+        "0 to add, 0 to change and 0 to destroy",
+        "Anything to add or destroy means stop and do not apply",
+        "`prevent_destroy`",
+        "reading the plan is the only check",
+    ):
+        assert phrase in plan, phrase
+    # The steps send a pull request that only moves resources here.
+    steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
+        "\nAfter PR 4,"
+    )[0]
+    assert 'its plan must show moves only ("How `infra/` is laid out" above)' in steps
+
+    # The repo is public: no address, no ARN, no account ID, no inbox and no bucket name.
+    assert "http" not in section
+    assert "arn:aws" not in section
+    assert "backtrack-raw-" not in section
+    assert "@" not in section
+    assert not re.search(r"\d{12}", section)
+
+    # Outside the layout section, a moved file is named by its whole new path, and every
+    # Terraform file the runbook gives a path for is there.
+    module_of = {name: module for module, names in MOVED_TERRAFORM.items() for name in names}
+    with_a_folder = re.findall(r"`((?:[\w.-]+/)+)([\w.-]+\.tf)`", runbook)
+    assert len(with_a_folder) >= 3
+    for folder, name in with_a_folder:
+        if name in module_of:
+            assert folder == f"infra/modules/{module_of[name]}/", f"{folder}{name}"
+        assert (ROOT / folder / name).is_file(), f"{folder}{name}"
+    for path in (
+        "`infra/modules/raw_zone/read_role.tf`",
+        "`infra/modules/sync/sync_secrets.tf`",
+        "`infra/modules/sync/sync_schedule.tf`",
+    ):
+        assert path in runbook, path
+    # The top level's files are named without a folder, so they are looked for here.
+    for name in top_level:
+        assert (ROOT / "infra" / name).is_file(), name
+
+
+def test_no_doc_outside_the_adrs_names_a_moved_terraform_file_by_its_old_flat_path():
+    # The pattern finds each old path and none of the new ones, which end the same way.
+    for module, names in MOVED_TERRAFORM.items():
+        for name in names:
+            assert OLD_FLAT_PATH.search(f"`infra/{name}`"), name
+            assert not OLD_FLAT_PATH.search(f"`infra/modules/{module}/{name}`"), name
+    assert sum(len(names) for names in MOVED_TERRAFORM.values()) == 9
+    # A file that did not move is not flagged, and neither are the tfvars and state files.
+    for stayed in ("infra/outputs.tf", "infra/terraform.tfvars", "infra/terraform.tfstate"):
+        assert not OLD_FLAT_PATH.search(stayed), stayed
+
+    # The ADRs are left out: an earlier one is history, and ADR 0017 describes the move.
+    for path in _non_adr_docs():
+        found = OLD_FLAT_PATH.search(path.read_text(encoding="utf-8"))
+        assert not found, f"{path.relative_to(ROOT)}: {found.group(0)}"
