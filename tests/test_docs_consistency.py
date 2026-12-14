@@ -864,15 +864,24 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_beside_the_workflow_until
         "the sync workflow ([docs/runbooks/aws-setup.md]",
     ):
         assert stale not in readme, stale
+    # A list of old wordings can't catch a new one. So every sentence that names GitHub
+    # Actions has to say which of its three parts it means: where the sync first ran, CI,
+    # or the secrets it holds until the cutover.
+    mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
+    assert len(mentions) == 3
+    for sentence in mentions:
+        assert any(
+            marker in sentence for marker in ("It first ran on", "(CI)", "until the cutover")
+        ), sentence
 
     # Where the credentials live now. The function reads its own from Parameter Store.
+    # The whole sentence, so a fourth place can't be added to it unseen.
     privacy = _section(readme, "## Privacy")
-    for phrase in (
-        "in `.env`, which is gitignored",
-        "in AWS Parameter Store, encrypted",
-        "until the cutover, in GitHub Actions secrets",
-        "The sync prints nothing about plays",
-    ):
+    assert (
+        "Spotify credentials live in three places only: `.env`, which is gitignored; "
+        "AWS Parameter Store, encrypted; and, until the cutover, GitHub Actions secrets."
+    ) in privacy
+    for phrase in ("The sync prints nothing about plays",):
         assert phrase in privacy, phrase
 
 
