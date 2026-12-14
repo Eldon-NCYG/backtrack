@@ -10,7 +10,7 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 >
 > On 2026-11-27 the sync moved off my laptop and into the cloud. It lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
 >
-> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). The workflow has no schedule now: it stays as a fallback I start by hand until the clean-up, a later change that deletes it.
+> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), except from 2 am to 7 am Auckland time, when I'm asleep ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-7-am.md)). The workflow has no schedule now: it stays as a fallback I start by hand until the clean-up, a later change that deletes it.
 
 ## Architecture
 
@@ -95,7 +95,7 @@ make docs       # browse lineage and table docs in your browser
 make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 ```
 
-To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes. `data/` and `.env` are gitignored and nothing personal is committed.
+To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes, except from 2 am to 7 am Auckland time. `data/` and `.env` are gitignored and nothing personal is committed.
 
 ## Repo layout
 
