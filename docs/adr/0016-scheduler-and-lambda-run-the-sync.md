@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-11
 - **Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md), [ADR 0013](0013-sync-workflow-uses-repo-secrets.md), [ADR 0014](0014-sync-runs-every-30-minutes.md) and [ADR 0015](0015-heartbeat-from-a-ping-service.md). The schedule, the run, its secrets and the heartbeat ping move from GitHub Actions to AWS. The bucket, the cadence and the ping service stand.
+- **Cutover:** 2026-12-14, the day the workflow's `schedule` trigger left `main`. The clean-up is due from 2026-12-28, 14 days later.
 
 ## Context
 

@@ -1,8 +1,9 @@
 """The sync workflow holds secrets and signs in to AWS, on a public repo with public logs.
 
 Like the CI workflow, it is checked as text: the rules are about what the file must and
-must not contain. It runs every 30 minutes (ADR 0014) and when started by hand, and its
-last step sends a heartbeat (ADR 0015).
+must not contain. Since the cutover it starts only by hand: EventBridge Scheduler and a
+Lambda function run the sync every 30 minutes (ADR 0016), and this workflow is the fallback
+until the clean-up. Its last step sends a heartbeat (ADR 0015).
 """
 
 import re
@@ -31,27 +32,37 @@ def _steps() -> list[str]:
     return [step for step in re.split(r"^      - ", body, flags=re.MULTILINE) if step.strip()]
 
 
-def test_it_runs_on_its_schedule_and_when_started_by_hand_and_never_otherwise():
+def test_it_runs_only_when_started_by_hand():
     triggers = CODE.partition("\non:")[2].partition("permissions:")[0]
-    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["schedule", "workflow_dispatch"]
-    # Never on a pull request: the job holds secrets and can sign in to AWS.
-    for trigger in ("pull_request", "push:", "workflow_run", "issue_comment"):
+    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["workflow_dispatch"]
+    # Never on a pull request: the job holds secrets and can sign in to AWS. And never on
+    # a schedule: the cutover took GitHub's cron out, and EventBridge Scheduler is the one
+    # scheduler now (ADR 0016). A cron line put back here would start a second collector.
+    for trigger in (
+        "pull_request",
+        "push:",
+        "workflow_run",
+        "issue_comment",
+        "schedule",
+        "cron",
+    ):
         assert trigger not in CODE, trigger
 
 
-def test_the_schedule_is_every_30_minutes_and_never_on_the_hour():
-    # One cron line, in UTC: no second schedule and no time zone to shift it.
-    assert CODE.count("cron:") == 1
-    assert "timezone" not in CODE
-    cron = re.search(r'^    - cron: "(\d+),(\d+) \* \* \* \*"$', CODE, re.MULTILINE)
-    assert cron, "two minutes of every hour of every day"
-    first, second = int(cron.group(1)), int(cron.group(2))
-    # Thirty minutes apart, both ways round the clock.
-    assert second - first == 30
-    # GitHub starts runs late, or drops them, most often on the hour (ADR 0014).
-    assert 0 < first < 30
-    # The two minutes ADR 0014 and the runbook name.
-    assert (first, second) == (17, 47)
+def test_no_workflow_in_the_repo_runs_on_a_schedule():
+    # Not this workflow, and not a new file beside it: a second schedule that runs the sync
+    # would be the second collector the cutover removed (ADR 0016). Phase 2's nightly build
+    # will need a schedule of its own, and this test changes with it.
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml", "sync.yml"]
+    for path in workflows:
+        code = "\n".join(
+            line.split(" #")[0]
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for trigger in ("schedule", "cron"):
+            assert trigger not in code, f"{path.name}: {trigger}"
 
 
 def test_the_token_can_read_the_repo_and_ask_for_an_oidc_token_and_nothing_else():
