@@ -81,14 +81,14 @@ Read these before making changes:
 - `docs/data-sources.md`: the Spotify API and export formats.
 - `docs/adr/`: decisions already made. Don't contradict one without saying so.
 
-**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)). It runs on GitHub Actions and lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan. Don't build the export loader in phase 1.
+**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)). EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), and it lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan. Don't build the export loader in phase 1.
 
 ## Conventions
 
 - **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only.
 - **`user_id` on every table**, even though there is one user today. Default is `1`.
 - **Provider-neutral names:** `stg_plays` with a `source` column, not `stg_spotify_plays`. Provider IDs (Spotify URI, ISRC) are columns, not table names.
-- **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table, is safe to re-run, and prints row count and date range. The one exception is the sync: its Actions logs are public, so it prints nothing about plays and `make load` prints the count and date range for it.
+- **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table, is safe to re-run, and prints row count and date range. The one exception is the sync: it prints nothing about plays, in the function's logs or the workflow's, and the workflow's are public. `make load` prints the count and date range for it.
 - **Bulk uploads:** anything bigger than the scheduled sync is a dry run first. Print the file count, total size and estimated monthly cost, and upload only with an explicit confirm flag ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - **dbt layers:** `staging` (rename, cast, filter; no joins), `intermediate` (reusable logic), `marts` (facts and dimensions the dashboard reads). Document the grain of every mart in its `.yml`.
 - **Tests:** every primary key gets `unique` and `not_null` in dbt. Python logic gets pytest.
@@ -99,9 +99,9 @@ Read these before making changes:
 
 - Never commit anything under `data/`, any `*.duckdb` file, or `.env`.
 - Never print, log or paste rows of my real listening data into docs, tests or commit messages. Use the fake data generator in `ingestion/` for examples and tests.
-- Never print, log or commit Spotify credentials (client secret, access token, refresh token). They live in `.env` and in GitHub Actions secrets only.
+- Never print, log or commit Spotify credentials (client secret, access token, refresh token). They live in `.env`, in AWS Parameter Store and, until the clean-up, in GitHub Actions secrets. Nowhere else.
 - Never create or store a long-lived AWS access key, and never print or commit AWS credentials, Terraform state, account IDs or ARNs. Sign-in is short-lived by design ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
-- The sync workflow's logs are public. Nothing about plays goes in them: no track names, counts or timestamps.
+- The sync workflow's logs are public and the function's are private. Nothing about plays goes in either: no track names, counts or timestamps.
 - The raw zone (the S3 bucket for real plays) is the only copy of plays the API has since forgotten. Never delete from it, and never run `terraform apply`, `terraform destroy` or `make clean`, without asking.
 - The export's `ip_addr` field must be dropped at load time and never stored.
 
@@ -113,7 +113,7 @@ The phase 1 targets. Not all exist yet: each one is added to the `Makefile` in t
 make setup     # create the virtualenv, install Python deps and dbt packages
 make auth      # one-off: authorise the Spotify app and get a refresh token
 make fake      # generate fake API responses for local development and CI (kept apart from real data)
-make sync      # what the scheduled workflow runs: pull recent plays from the Spotify API into the raw zone
+make sync      # what the function's handler runs, and what the workflow runs when started by hand: pull recent plays from the Spotify API into the raw zone
 make package   # build build/sync.zip: the sync and the two packages it needs, zipped for a Lambda function (needs the network)
 make load      # load the raw zone (S3 for real plays) into the warehouse (safe to re-run)
 make build     # dbt build: run and test every model

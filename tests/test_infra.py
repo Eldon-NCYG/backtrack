@@ -666,9 +666,7 @@ def test_bucket_policy_refuses_every_request_that_is_not_over_tls():
     assert re.search(r"bucket\s*=\s*aws_s3_bucket\.raw\.id", policy)
     assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.raw_tls_only\.json", policy)
     # Without this order, the first apply can fail with a conflict from S3.
-    assert re.search(
-        r"depends_on\s*=\s*\[aws_s3_bucket_public_access_block\.raw\]", policy
-    )
+    assert re.search(r"depends_on\s*=\s*\[aws_s3_bucket_public_access_block\.raw\]", policy)
 
 
 def test_only_lifecycle_rule_aborts_unfinished_uploads_after_a_day():
@@ -732,9 +730,7 @@ def test_role_trusts_only_a_job_on_this_repos_main_branch():
     # GitHub's tokens only: no AWS account, user or service can become the role.
     assert trust.count("principals {") == 1
     assert re.search(r'type\s*=\s*"Federated"', trust)
-    assert re.search(
-        r"identifiers\s*=\s*\[aws_iam_openid_connect_provider\.github\.arn\]", trust
-    )
+    assert re.search(r"identifiers\s*=\s*\[aws_iam_openid_connect_provider\.github\.arn\]", trust)
 
     conditions = _blocks(trust, "condition")
     assert len(conditions) == trust.count("condition {") == 2
@@ -841,9 +837,7 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
 
     attached = _block(code, 'resource "aws_iam_role_policy" "sync_upload"')
     assert re.search(r"role\s*=\s*aws_iam_role\.sync\.id", attached)
-    assert re.search(
-        r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached
-    )
+    assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached)
     # That inline policy is everything Terraform gives the role. The other inline policies
     # in the module belong to the Budgets role, the laptop's read-only role, the Lambda
     # function's role, which has three, and the role the schedule starts the function with.
@@ -1141,9 +1135,7 @@ def test_one_block_makes_the_four_parameters_the_handler_reads_as_secure_strings
     assert sorted(leaves) == sorted(lambda_handler.PARAMETERS)
     assert len(leaves) == 4
     # Under the prefix the function is told to look in.
-    assert re.search(
-        r'^\s*name\s*=\s*"/backtrack/sync/\$\{each\.key\}"$', parameter, re.MULTILINE
-    )
+    assert re.search(r'^\s*name\s*=\s*"/backtrack/sync/\$\{each\.key\}"$', parameter, re.MULTILINE)
     # Encrypted at rest, and only handed back to a caller who asks for it decrypted.
     assert re.search(r'^\s*type\s*=\s*"SecureString"$', parameter, re.MULTILINE)
     # Made here and named once more, where the function's role is allowed to read them.
@@ -1514,8 +1506,8 @@ def test_schedule_starts_the_function_at_17_and_47_utc_with_the_window_off():
     ).group(1)
     assert expression == "cron(17,47 * * * ? *)"
     # The expression ADR 0016 decides, read from it, not typed again. The docs' tests tie
-    # that one to ADR 0014's minutes and to the workflow's cron, so all of them agree,
-    # and this still holds once the cutover takes the cron out of the workflow.
+    # that one to ADR 0014's minutes, so all three agree. The workflow's cron gave the
+    # same minutes until the cutover took it out, and nothing here ever read it.
     adr = (ROOT / "docs" / "adr" / "0016-scheduler-and-lambda-run-the-sync.md").read_text(
         encoding="utf-8"
     )

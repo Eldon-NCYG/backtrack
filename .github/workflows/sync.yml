@@ -1,17 +1,14 @@
 name: sync
 
 # Runs the sync and uploads what it fetched to the S3 raw zone (ADR 0005, ADR 0012).
-# It runs every 30 minutes (ADR 0014), and when started by hand from the Actions tab or
-# `gh workflow run sync`. Its last step sends a heartbeat, so I hear about it when the
-# runs stop (ADR 0015).
+# It starts by hand only, from the Actions tab or `gh workflow run sync`. EventBridge
+# Scheduler and a Lambda function run the sync every 30 minutes (ADR 0016), and this
+# workflow is the fallback until the clean-up. Its last step sends a heartbeat, so I
+# hear about it when the runs stop (ADR 0015).
 #
 # This repo is public, so these logs are too. The sync prints nothing about plays, and
 # the role's ARN and the bucket's name are secrets, which GitHub masks in the log.
 on:
-  # Minutes 17 and 47 of every hour, in UTC. Never :00, when GitHub is busiest and most
-  # likely to start a run late or drop it. A scheduled run uses the workflow on main.
-  schedule:
-    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 # contents: read checks the code out. id-token: write lets the job ask GitHub for an OIDC
@@ -72,8 +69,9 @@ jobs:
           SPOTIFY_REFRESH_TOKEN: ${{ secrets.SPOTIFY_REFRESH_TOKEN }}
       # A step runs only when every step before it passed, so this ping means the sync
       # saved its response. A service outside GitHub and AWS expects one every 30 minutes
-      # and emails me after two hours without (ADR 0015). The URL is a secret: anyone
-      # holding it could send pings in the sync's place.
+      # and emails me after two hours without (ADR 0015). The function sends the regular
+      # one (ADR 0016), and a run started here sends one more. The URL is a secret:
+      # anyone holding it could send pings in the sync's place.
       # curl prints nothing here. Its exit code names the problem: 22 is an HTTP error
       # and 28 a timeout. A failed ping fails the run, with the plays already saved.
       - name: Heartbeat
