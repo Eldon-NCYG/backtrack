@@ -33,7 +33,7 @@ The wiring goes one way: `raw_zone` gives the bucket to `sync`, and `sync` gives
 
 - A reference from one use case to another now goes through a module output and a variable. The dependencies between use cases are explicit, and they run one way.
 - The safety check for the move is the plan. It must show moves only: 0 to add, 0 to change and 0 to destroy ([runbook](../runbooks/aws-setup.md)).
-- The bucket is marked `prevent_destroy`, so a missed `moved` block for the bucket is a failed plan, not a planned delete. The other 31 resources have no such guard: for them the check is reading the plan.
+- No setting guards against a missed `moved` block, not even the bucket's `prevent_destroy`. That setting lives in the resource block, and Terraform does not apply it to an address whose block is gone, so it would plan the delete. For all 32 resources the check is reading the plan.
 - `terraform init` has to be run once after the change, so Terraform registers the modules.
-- The `moved` blocks can be removed in a later clean-up, once the one state file has been moved.
+- The `moved` blocks can be removed in a later clean-up, once the apply has renamed every resource in the one state file.
 - The tests that pin the Terraform now read the module folders.

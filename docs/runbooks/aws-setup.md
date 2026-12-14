@@ -43,7 +43,7 @@ How `infra/` is laid out ([ADR 0017](../adr/0017-terraform-grouped-into-modules.
 - **The top level** is `infra/` itself, and every command still runs from there. `main.tf` calls the three modules. `moved.tf` holds one `moved` block per resource: it tells Terraform the resource has a new address, so Terraform renames it in the state file and leaves the real one alone. `versions.tf`, `providers.tf`, `variables.tf` and `outputs.tf` are where they were. There is still one state file.
 - **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `sync` gives `cost` the three roles the budget action stops. Nothing points back.
 - **Run `terraform init` once** after pulling this change, so Terraform registers the modules before the next plan.
-- **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket is marked `prevent_destroy`, so a plan that would delete the bucket fails. For everything else, reading the plan is the only check.
+- **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket's `prevent_destroy` does not help here: that setting goes away with the old address, so Terraform would plan the delete. For all 32 resources, reading the plan is the only check.
 
 About the bucket (PR 2):
 

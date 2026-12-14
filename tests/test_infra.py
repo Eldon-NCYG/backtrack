@@ -177,6 +177,42 @@ def test_each_module_holds_exactly_its_files_and_no_resource_is_in_two_modules()
     assert len(addresses) == len(set(addresses))
 
 
+# Every resource's address on `main` before the files went into modules.
+ADDRESSES_BEFORE_THE_MOVE = [
+    "aws_budgets_budget.monthly",
+    "aws_budgets_budget_action.stop_sync",
+    "aws_ce_anomaly_monitor.services",
+    "aws_ce_anomaly_subscription.daily_email",
+    "aws_cloudwatch_log_group.sync",
+    "aws_cloudwatch_metric_alarm.sync_errors",
+    "aws_iam_openid_connect_provider.github",
+    "aws_iam_policy.sync_stop",
+    "aws_iam_role.budget_action",
+    "aws_iam_role.read",
+    "aws_iam_role.sync",
+    "aws_iam_role.sync_function",
+    "aws_iam_role.sync_schedule",
+    "aws_iam_role_policy.budget_action",
+    "aws_iam_role_policy.read_only",
+    "aws_iam_role_policy.sync_function_logs",
+    "aws_iam_role_policy.sync_function_parameters",
+    "aws_iam_role_policy.sync_function_upload",
+    "aws_iam_role_policy.sync_schedule_invoke",
+    "aws_iam_role_policy.sync_upload",
+    "aws_lambda_function.sync",
+    "aws_lambda_function_event_invoke_config.sync",
+    "aws_s3_bucket.raw",
+    "aws_s3_bucket_lifecycle_configuration.raw",
+    "aws_s3_bucket_policy.raw",
+    "aws_s3_bucket_public_access_block.raw",
+    "aws_s3_bucket_server_side_encryption_configuration.raw",
+    "aws_s3_bucket_versioning.raw",
+    "aws_scheduler_schedule.sync",
+    "aws_sns_topic.sync_alerts",
+    "aws_sns_topic_subscription.sync_alerts_email",
+    "aws_ssm_parameter.sync",
+]
+
 # One `moved` block, the way terraform fmt writes it.
 MOVED = re.compile(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}\n?", re.MULTILINE)
 
@@ -216,6 +252,11 @@ def test_every_resource_has_one_moved_block_from_its_old_address_into_its_module
     # The number of resource blocks on the day of the move, counted by hand, in case
     # both readings above miss the same block.
     assert len(moves) == sum(len(addresses) for addresses in managed.values()) == 32
+    # The addresses the state file knew the resources by before the move, typed out from
+    # `main` on that day. The check above only says moved.tf agrees with the modules. If a
+    # resource were renamed in both, they would still agree, and Terraform would find
+    # nothing at the `from` address and plan to build the resource again.
+    assert sorted(source for source, _ in moves) == sorted(ADDRESSES_BEFORE_THE_MOVE)
     for source, target in moves:
         # A data block is a lookup, read again on every run. There is nothing to move.
         assert not re.search(r"(?:^|\.)data\.", source + " " + target), source

@@ -1646,15 +1646,16 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
             assert reason in bullet, reason
     assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == len(rejected)
 
-    # The check for the move, and the one resource with a guard of its own.
+    # The check for the move, and that no setting guards a missed block.
     consequences = _section(adr, "## Consequences")
     for phrase in (
         "goes through a module output and a variable",
         "explicit, and they run one way",
         "It must show moves only: 0 to add, 0 to change and 0 to destroy",
         "`prevent_destroy`",
-        "a failed plan, not a planned delete",
-        "The other 31 resources have no such guard",
+        "No setting guards against a missed `moved` block",
+        "so it would plan the delete",
+        "For all 32 resources the check is reading the plan",
         "`terraform init` has to be run once",
         "The `moved` blocks can be removed in a later clean-up",
         "now read the module folders",
@@ -1737,8 +1738,9 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
         'a line saying it "has moved to" its module address',
         "0 to add, 0 to change and 0 to destroy",
         "Anything to add or destroy means stop and do not apply",
-        "`prevent_destroy`",
-        "reading the plan is the only check",
+        "The bucket's `prevent_destroy` does not help here",
+        "so Terraform would plan the delete",
+        "For all 32 resources, reading the plan is the only check",
     ):
         assert phrase in plan, phrase
     # The steps send a pull request that only moves resources here.
