@@ -1528,23 +1528,23 @@ def _run_times(expression):
     return sorted((hour, minute) for hour in hours for minute in minutes)
 
 
-def test_schedule_starts_at_17_and_47_auckland_time_outside_2_to_7_am_with_the_window_off():
+def test_schedule_starts_at_17_and_47_auckland_time_outside_2_to_8_am_with_the_window_off():
     schedule = _schedule()
     assert re.search(r'^  name\s*=\s*"backtrack-sync"$', schedule, re.MULTILINE)
     # Scheduler's cron has six fields where GitHub's has five: minutes, hours, day of
     # month, month, day of week and year. `?` is "no particular day of the week". The
-    # hours are 0 to 1 and 7 to 23, so nothing starts from 2 am to 7 am.
+    # hours are 0 to 1 and 8 to 23, so nothing starts from 2 am to 8 am.
     expression = _expression(schedule)
-    assert expression == "cron(17,47 0-1,7-23 * * ? *)"
+    assert expression == "cron(17,47 0-1,8-23 * * ? *)"
     # The expression ADR 0018 decides, read from it, not typed again. The docs' tests tie
     # that one to ADR 0014's minutes, so all three agree. ADR 0016's expression ran every
     # hour in UTC, and is left as written.
-    adr = (ROOT / "docs" / "adr" / "0018-sync-pauses-from-2-to-7-am.md").read_text(
+    adr = (ROOT / "docs" / "adr" / "0018-sync-pauses-from-2-to-8-am.md").read_text(
         encoding="utf-8"
     )
     (decided,) = set(re.findall(r"`(cron\([^)]*\))` in `Pacific/Auckland`", adr))
     assert expression == decided
-    # The hours are Auckland's, written down, so the quiet hours are 2 am to 7 am on the
+    # The hours are Auckland's, written down, so the quiet hours are 2 am to 8 am on the
     # owner's clock all year. Left out, Scheduler reads the expression as UTC.
     assert re.search(
         r'^  schedule_expression_timezone\s*=\s*"Pacific/Auckland"$', schedule, re.MULTILINE
@@ -1573,25 +1573,25 @@ def test_schedule_starts_at_17_and_47_auckland_time_outside_2_to_7_am_with_the_w
     assert "aws_scheduler_schedule_group" not in _all_terraform()
 
 
-def test_schedule_runs_38_times_a_day_and_never_from_2_am_to_7_am():
+def test_schedule_runs_36_times_a_day_and_never_from_2_am_to_8_am():
     # Worked out from Terraform's expression, not compared with a doc. The test above
     # reads the expression out of ADR 0018, so a typo in the hours that is in both would
     # pass there. It can't pass here.
     runs = _run_times(_expression(_schedule()))
     hours = sorted({hour for hour, _ in runs})
     minutes = sorted({minute for _, minute in runs})
-    # 19 hours run and 5 don't: 2, 3, 4, 5 and 6 on the schedule's clock, Auckland's.
-    assert len(hours) == 19
-    assert sorted(set(range(24)) - set(hours)) == [2, 3, 4, 5, 6]
+    # 18 hours run and 6 don't: 2, 3, 4, 5, 6 and 7 on the schedule's clock, Auckland's.
+    assert len(hours) == 18
+    assert sorted(set(range(24)) - set(hours)) == [2, 3, 4, 5, 6, 7]
     # ADR 0014's two minutes, 30 apart in both directions, in every hour that runs.
     assert minutes == [17, 47]
     assert minutes[1] - minutes[0] == minutes[0] + 60 - minutes[1] == 30
     assert runs == [(hour, minute) for hour in hours for minute in minutes]
-    # 10 fewer than the 48 of a schedule that never pauses.
-    assert len(runs) == 38
-    # The last run of the night and the first of the morning: 5 hours 30 minutes apart.
+    # 12 fewer than the 48 of a schedule that never pauses.
+    assert len(runs) == 36
+    # The last run of the night and the first of the morning: 6 hours 30 minutes apart.
     assert max(run for run in runs if run < (2, 0)) == (1, 47)
-    assert min(run for run in runs if run >= (7, 0)) == (7, 17)
+    assert min(run for run in runs if run >= (2, 0)) == (8, 17)
 
 
 def _happens_once(local, zone):
