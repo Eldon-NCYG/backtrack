@@ -21,6 +21,7 @@ ADR_0014 = "0014-sync-runs-every-30-minutes.md"
 ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
 ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
 ADR_0017 = "0017-terraform-grouped-into-modules.md"
+ADR_0018 = "0018-sync-pauses-from-2-to-7-am.md"
 PHASES_INDEX = "docs/phases/README.md"
 AWS_RUNBOOK = "docs/runbooks/aws-setup.md"
 
@@ -1474,14 +1475,20 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
     decision = _section(adr, "## Decision")
     assert "every 30 minutes, at minutes 17 and 47 of every hour, UTC" in decision
     # The schedule is EventBridge Scheduler's now (ADR 0016), and its expression gives the
-    # same two minutes: read from each ADR and compared, not typed twice. tests/test_infra.py
-    # ties Terraform's expression to ADR 0016's, so the three can't drift apart.
+    # same two minutes: read from each ADR and compared, not typed twice. ADR 0018 changed
+    # the hours and the clock and kept the minutes, and its expression is the one that
+    # runs: tests/test_infra.py ties Terraform's expression to ADR 0018's, so Terraform
+    # and the three ADRs can't drift apart.
     cadence = re.search(r"at minutes (\d+) and (\d+) of every hour, UTC", decision)
     scheduled = re.search(
         r"`cron\((\d+),(\d+) \* \* \* \? \*\)` in UTC",
         _section(_read(f"docs/adr/{ADR_0016}"), "## Decision"),
     )
-    assert cadence.groups() == scheduled.groups() == ("17", "47")
+    paused = re.search(
+        r"`cron\((\d+),(\d+) \S+ \* \* \? \*\)` in `Pacific/Auckland`",
+        _section(_read(f"docs/adr/{ADR_0018}"), "## Decision"),
+    )
+    assert cadence.groups() == scheduled.groups() == paused.groups() == ("17", "47")
     # The cutover took the cron line out of the workflow, and nothing may put one back:
     # a second scheduler would be a second collector.
     workflow = _read(".github/workflows/sync.yml")
