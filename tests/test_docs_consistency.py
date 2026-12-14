@@ -2301,6 +2301,14 @@ def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_7_am(
         f"([ADR 0018](adr/{ADR_0018}))."
     ) in _section(_read("docs/architecture.md"), "## Flow")
 
+    # CLAUDE.md is the standing instructions for coding agents, so the line that gives the
+    # cadence there says the pause too. An agent that reads only that file still knows.
+    assert (
+        f"a recently-played sync every 30 minutes ([ADR 0014](docs/adr/{ADR_0014})), except "
+        f"from 2 am to 7 am Auckland time ([ADR 0018](docs/adr/{ADR_0018})). "
+        "EventBridge Scheduler starts a Lambda function"
+    ) in _read("CLAUDE.md")
+
 
 def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_move():
     runbook = _read(AWS_RUNBOOK)
