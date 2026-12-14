@@ -4,6 +4,10 @@ It also builds the Lambda function ADR 0016 moves the sync to, with its paramete
 role and its log group, the schedule that starts it, and the alarm that emails when a
 run fails.
 
+The Terraform is three modules, each a folder under infra/modules/, and the top level
+only calls them. The first tests check that layout, how the modules are wired together,
+and that every resource has a `moved` block from the address it had before the split.
+
 The Terraform files are checked as text: `terraform validate` in CI checks that they
 make sense, and these tests check that they say what the ADRs say. Nothing here signs
 in to AWS.
@@ -19,10 +23,21 @@ from ingestion import lambda_handler
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
+MODULES = INFRA / "modules"
 
 
 def _read(name):
-    return (INFRA / name).read_text(encoding="utf-8")
+    """The text of one file in infra/.
+
+    A top-level file is named as it is, and so is a path from infra/. A file inside a
+    module can also be named on its own, when only one module has a file of that name.
+    """
+    path = INFRA / name
+    if not path.exists():
+        inside = sorted(MODULES.glob(f"*/{name}"))
+        assert len(inside) == 1, f"{name}: in {len(inside)} modules, expected one"
+        (path,) = inside
+    return path.read_text(encoding="utf-8")
 
 
 def _code(text):
@@ -52,6 +67,425 @@ def _files_git_would_commit():
     ).stdout.split("\0")
     # A tracked file deleted in the working tree is still listed; there is nothing to read.
     return [ROOT / path for path in listed if path and (ROOT / path).exists()]
+
+
+# The three modules main.tf calls, in the order they depend on each other. For each one:
+# the files that were moved into it whole from the top level, which hold every resource,
+# and then the small files added so the module stands on its own.
+LAYOUT = {
+    "raw_zone": (
+        ["bucket.tf", "read_role.tf"],
+        ["lookups.tf", "outputs.tf", "versions.tf"],
+    ),
+    "sync": (
+        [
+            "sync_alarm.tf",
+            "sync_function.tf",
+            "sync_schedule.tf",
+            "sync_secrets.tf",
+            "workflow_role.tf",
+        ],
+        ["lookups.tf", "outputs.tf", "variables.tf", "versions.tf"],
+    ),
+    "cost": (
+        ["budget_action.tf", "cost.tf"],
+        ["lookups.tf", "variables.tf", "versions.tf"],
+    ),
+}
+
+
+def _module_code(module):
+    """The code of every file in one module, comments removed."""
+    return "\n".join(
+        _code(path.read_text(encoding="utf-8")) for path in sorted((MODULES / module).glob("*.tf"))
+    )
+
+
+def _managed(code):
+    """The address of every `resource` block in some code, such as aws_iam_role.sync."""
+    return [
+        f"{kind}.{name}"
+        for kind, name in re.findall(r'^resource "(\w+)" "(\w+)" \{', code, re.MULTILINE)
+    ]
+
+
+def _module_call(module):
+    """The settings main.tf gives one module, each as it is written."""
+    call = _block(_code(_read("main.tf")), f'module "{module}"')
+    body = call.partition("{\n")[2].rpartition("}")[0]
+    settings = dict(re.findall(r"^  (\w+)\s*=\s*(.+)$", body, re.MULTILINE))
+    lines = [line for line in body.splitlines() if line.strip()]
+    assert len(settings) == len(lines), "every line is one setting"
+    return settings
+
+
+def _declared(module, kind):
+    """Each `variable` or `output` block in one module, by name."""
+    code = _module_code(module)
+    names = re.findall(rf'^{kind} "(\w+)" \{{$', code, re.MULTILINE)
+    return {name: _block(code, f'{kind} "{name}"') for name in names}
+
+
+def _handed_out(module, name):
+    """What one of a module's outputs is set to, for a value written on one line."""
+    (value,) = re.findall(r"^  value\s*=\s*(.+)$", _declared(module, "output")[name], re.MULTILINE)
+    return value
+
+
+def test_top_level_only_calls_the_three_modules_and_builds_nothing_itself():
+    assert sorted(path.name for path in INFRA.glob("*.tf")) == [
+        "main.tf",
+        "moved.tf",
+        "outputs.tf",
+        "providers.tf",
+        "variables.tf",
+        "versions.tf",
+    ]
+    # Nothing is built or looked up here: every resource and data block is in a module.
+    for path in INFRA.glob("*.tf"):
+        code = _code(path.read_text(encoding="utf-8"))
+        assert not re.search(r"^\s*(?:resource|data) ", code, re.MULTILINE), path.name
+
+    # main.tf is three module calls and nothing else, each to its own folder.
+    main = _code(_read("main.tf"))
+    assert re.findall(r"^(\w+) ", main, re.MULTILINE) == ["module"] * 3
+    assert re.findall(r'^module "(\w+)" \{$', main, re.MULTILINE) == list(LAYOUT)
+    for module in LAYOUT:
+        assert _module_call(module)["source"] == f'"./modules/{module}"'
+    # No fourth folder that nothing calls, and no module calls another one.
+    assert sorted(path.name for path in MODULES.iterdir() if path.is_dir()) == sorted(LAYOUT)
+    for module in LAYOUT:
+        assert not re.search(r"^\s*module ", _module_code(module), re.MULTILINE), module
+
+
+def test_each_module_holds_exactly_its_files_and_no_resource_is_in_two_modules():
+    addresses = []
+    for module, (moved, added) in LAYOUT.items():
+        folder = MODULES / module
+        assert sorted(path.name for path in folder.glob("*.tf")) == sorted(moved + added), module
+        assert not [path.name for path in folder.iterdir() if path.is_dir()], module
+        # Every resource is in a file that was moved whole. The added files build nothing.
+        building = [
+            path.name
+            for path in sorted(folder.glob("*.tf"))
+            if _managed(_code(path.read_text(encoding="utf-8")))
+        ]
+        assert building == moved, module
+        addresses += _managed(_module_code(module))
+    # Before the split every address was in one namespace. No two modules reuse one, so
+    # each old address can only have gone to one place.
+    assert len(addresses) == len(set(addresses))
+
+
+# Every resource's address on `main` before the files went into modules.
+ADDRESSES_BEFORE_THE_MOVE = [
+    "aws_budgets_budget.monthly",
+    "aws_budgets_budget_action.stop_sync",
+    "aws_ce_anomaly_monitor.services",
+    "aws_ce_anomaly_subscription.daily_email",
+    "aws_cloudwatch_log_group.sync",
+    "aws_cloudwatch_metric_alarm.sync_errors",
+    "aws_iam_openid_connect_provider.github",
+    "aws_iam_policy.sync_stop",
+    "aws_iam_role.budget_action",
+    "aws_iam_role.read",
+    "aws_iam_role.sync",
+    "aws_iam_role.sync_function",
+    "aws_iam_role.sync_schedule",
+    "aws_iam_role_policy.budget_action",
+    "aws_iam_role_policy.read_only",
+    "aws_iam_role_policy.sync_function_logs",
+    "aws_iam_role_policy.sync_function_parameters",
+    "aws_iam_role_policy.sync_function_upload",
+    "aws_iam_role_policy.sync_schedule_invoke",
+    "aws_iam_role_policy.sync_upload",
+    "aws_lambda_function.sync",
+    "aws_lambda_function_event_invoke_config.sync",
+    "aws_s3_bucket.raw",
+    "aws_s3_bucket_lifecycle_configuration.raw",
+    "aws_s3_bucket_policy.raw",
+    "aws_s3_bucket_public_access_block.raw",
+    "aws_s3_bucket_server_side_encryption_configuration.raw",
+    "aws_s3_bucket_versioning.raw",
+    "aws_scheduler_schedule.sync",
+    "aws_sns_topic.sync_alerts",
+    "aws_sns_topic_subscription.sync_alerts_email",
+    "aws_ssm_parameter.sync",
+]
+
+# One `moved` block, the way terraform fmt writes it.
+MOVED = re.compile(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}\n?", re.MULTILINE)
+
+
+def _move_problems(moves, managed):
+    """What is wrong with a list of (from, to) moves, given each module's resources."""
+    expected = [
+        (address, f"module.{module}.{address}")
+        for module, addresses in managed.items()
+        for address in addresses
+    ]
+    problems = [
+        f"{source} -> {target}: no resource block has that address"
+        for source, target in moves
+        if (source, target) not in expected
+    ]
+    problems += [
+        f"{source}: {moves.count((source, target))} moved blocks, expected 1"
+        for source, target in expected
+        if moves.count((source, target)) != 1
+    ]
+    return problems
+
+
+def test_every_resource_has_one_moved_block_from_its_old_address_into_its_module():
+    # Without its block, Terraform would see a resource's new address as a new thing to
+    # create and its old address as one to destroy. For the bucket that is every play.
+    code = _code(_read("moved.tf"))
+    moves = MOVED.findall(code)
+    # The file holds `moved` blocks and nothing else.
+    assert MOVED.sub("", code).strip() == ""
+    assert len(moves) == code.count("moved {")
+
+    # What should be there is read from the modules' own files, not typed again here.
+    managed = {module: _managed(_module_code(module)) for module in LAYOUT}
+    assert _move_problems(moves, managed) == []
+    # The number of resource blocks on the day of the move, counted by hand, in case
+    # both readings above miss the same block.
+    assert len(moves) == sum(len(addresses) for addresses in managed.values()) == 32
+    # The addresses the state file knew the resources by before the move, typed out from
+    # `main` on that day. The check above only says moved.tf agrees with the modules. If a
+    # resource were renamed in both, they would still agree, and Terraform would find
+    # nothing at the `from` address and plan to build the resource again.
+    assert sorted(source for source, _ in moves) == sorted(ADDRESSES_BEFORE_THE_MOVE)
+    for source, target in moves:
+        # A data block is a lookup, read again on every run. There is nothing to move.
+        assert not re.search(r"(?:^|\.)data\.", source + " " + target), source
+        # The four parameters are one block with for_each. One move covers all four.
+        assert "[" not in source + target, source
+
+
+def test_the_moved_check_catches_what_it_is_for():
+    managed = {"raw_zone": ["aws_s3_bucket.raw"], "sync": ["aws_ssm_parameter.sync"]}
+    bucket = ("aws_s3_bucket.raw", "module.raw_zone.aws_s3_bucket.raw")
+    parameters = ("aws_ssm_parameter.sync", "module.sync.aws_ssm_parameter.sync")
+    assert _move_problems([bucket, parameters], managed) == []
+    for wrong in (
+        # A resource left without a block, and one with two.
+        [bucket],
+        [bucket, parameters, bucket],
+        # A block that points at a resource no module has.
+        [bucket, parameters, ("aws_iam_role.gone", "module.sync.aws_iam_role.gone")],
+        # Sent to the wrong module, or renamed on the way.
+        [bucket, ("aws_ssm_parameter.sync", "module.raw_zone.aws_ssm_parameter.sync")],
+        [bucket, ("aws_ssm_parameter.sync", "module.sync.aws_ssm_parameter.other")],
+        # A data block, and one instance of a looped resource instead of the whole of it.
+        [bucket, parameters, ("data.aws_region.current", "module.sync.data.aws_region.current")],
+        [bucket, ('aws_ssm_parameter.sync["a"]', 'module.sync.aws_ssm_parameter.sync["a"]')],
+    ):
+        assert _move_problems(wrong, managed), wrong
+    written = "moved {\n  from = aws_s3_bucket.raw\n  to   = module.raw_zone.aws_s3_bucket.raw\n}\n"
+    assert MOVED.findall(written) == [bucket]
+
+
+def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
+    # Every setting main.tf gives each module. Nothing else is set on a call: above all
+    # no depends_on, which would make Terraform put off every lookup inside the module
+    # until apply and plan changes that aren't real.
+    assert _module_call("raw_zone") == {"source": '"./modules/raw_zone"'}
+    assert _module_call("sync") == {
+        "source": '"./modules/sync"',
+        "raw_bucket_arn": "module.raw_zone.bucket_arn",
+        "raw_bucket_name": "module.raw_zone.bucket_name",
+        "alert_email": "var.alert_email",
+    }
+    assert _module_call("cost") == {
+        "source": '"./modules/cost"',
+        "alert_email": "var.alert_email",
+        "roles_to_stop": "module.sync.roles_to_stop",
+    }
+
+    # Each module asks for exactly what it is given and hands out exactly what is read.
+    names = {
+        module: (sorted(_declared(module, "variable")), sorted(_declared(module, "output")))
+        for module in LAYOUT
+    }
+    assert names == {
+        "raw_zone": ([], ["bucket_arn", "bucket_name", "read_role_arn"]),
+        "sync": (
+            ["alert_email", "raw_bucket_arn", "raw_bucket_name"],
+            ["roles_to_stop", "workflow_role_arn"],
+        ),
+        "cost": (["alert_email", "roles_to_stop"], []),
+    }
+    assert "var." not in _module_code("raw_zone")
+
+    # What goes out is the resource's own attribute, the one the files used to name directly.
+    assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
+    assert _handed_out("raw_zone", "bucket_name") == "aws_s3_bucket.raw.bucket"
+    assert _handed_out("raw_zone", "read_role_arn") == "aws_iam_role.read.arn"
+    assert _handed_out("sync", "workflow_role_arn") == "aws_iam_role.sync.arn"
+
+    # What comes in is used once each, where that direct reference was: the upload
+    # policy, the function's settings and the alarm's subscription. The budget's five
+    # emails all go to the one inbox.
+    sync = _module_code("sync")
+    assert sync.count("var.raw_bucket_arn") == 1
+    assert sync.count("var.raw_bucket_name") == 1
+    assert sync.count("var.alert_email") == 1
+    assert _module_code("cost").count("var.alert_email") == 5
+    for module in ("sync", "cost"):
+        for name, variable in _declared(module, "variable").items():
+            # No default, so a call that forgets one fails instead of using a stand-in.
+            assert not re.search(r"^  default\s*=", variable, re.MULTILINE), (module, name)
+            if name != "roles_to_stop":
+                assert re.search(r"^  type\s*=\s*string$", variable, re.MULTILINE), (module, name)
+
+
+def test_every_module_variable_and_output_is_described_and_only_pass_through_arns_are_hidden():
+    hidden = set()
+    for module in LAYOUT:
+        for kind in ("variable", "output"):
+            for name, block in _declared(module, kind).items():
+                assert re.search(r'^  description\s*=\s*"[^"]+"$', block, re.MULTILINE), (
+                    module,
+                    name,
+                )
+                if re.search(r"^  sensitive\s*=\s*true$", block, re.MULTILINE):
+                    hidden.add((module, kind, name))
+                else:
+                    assert "sensitive" not in block, (module, name)
+    # The two ARNs that only go on to a top-level output are marked the way that output
+    # is. The bucket's name and ARN and the roles are not: they go into the function's
+    # settings and into policies, and Terraform plans a change to a resource when one of
+    # its values becomes sensitive, even though the value is the same. The move must
+    # change nothing. The top-level output for the bucket's name is still sensitive.
+    assert hidden == {
+        ("raw_zone", "output", "read_role_arn"),
+        ("sync", "output", "workflow_role_arn"),
+    }
+
+
+def _roles_to_stop(field):
+    """The roles the budget action is given, in order, as each one's `arn` or `name`.
+
+    Followed back from the cost module's variable: main.tf fills it from the sync
+    module's output, and that output lists the roles.
+    """
+    assert _module_call("cost")["roles_to_stop"] == "module.sync.roles_to_stop"
+    output = _declared("sync", "output")["roles_to_stop"]
+    listed = re.search(r"^  value = \[\n(.*?)^  \]$", output, re.MULTILINE | re.DOTALL).group(1)
+    roles = re.findall(
+        r"^    \{ arn = (aws_iam_role\.\w+)\.arn, name = (aws_iam_role\.\w+)\.name \},$",
+        listed,
+        re.MULTILINE,
+    )
+    assert len(roles) == len(listed.splitlines()), "every line of the list is one role"
+    # Each entry's ARN and name are the same role's.
+    assert all(by_arn == by_name for by_arn, by_name in roles)
+    return [f"{role}.{field}" for role, _ in roles]
+
+
+def test_roles_to_stop_lists_the_workflows_the_functions_and_the_schedules_role_in_that_order():
+    # The order the budget action listed them in before the split, so AWS is sent the
+    # same list.
+    assert _roles_to_stop("arn") == [
+        "aws_iam_role.sync.arn",
+        "aws_iam_role.sync_function.arn",
+        "aws_iam_role.sync_schedule.arn",
+    ]
+    assert _roles_to_stop("name") == [
+        "aws_iam_role.sync.name",
+        "aws_iam_role.sync_function.name",
+        "aws_iam_role.sync_schedule.name",
+    ]
+    variable = _declared("cost", "variable")["roles_to_stop"]
+    assert re.search(
+        r"^  type\s*=\s*list\(object\(\{ arn = string, name = string \}\)\)$",
+        variable,
+        re.MULTILINE,
+    )
+
+    # Both places the cost module needs the roles are built from that one list: what the
+    # Budgets role may touch, and what the action blocks. So the two can't drift apart.
+    code = _code(_read("budget_action.tf"))
+    attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
+    assert re.search(
+        r"^\s*resources\s*=\s*\[for role in var\.roles_to_stop : role\.arn\]$",
+        attach,
+        re.MULTILINE,
+    )
+    action = _resource(code, "aws_budgets_budget_action")
+    assert re.search(
+        r"^\s*roles\s*=\s*\[for role in var\.roles_to_stop : role\.name\]$", action, re.MULTILINE
+    )
+    assert _module_code("cost").count("var.roles_to_stop") == 2
+
+
+def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive():
+    # The names are what the runbook's `terraform output -raw <name>` commands ask for.
+    expected = {
+        "raw_bucket_name": (
+            "The raw zone bucket's name, for RAW_BUCKET in .env and the Actions secret.",
+            "module.raw_zone.bucket_name",
+        ),
+        "sync_role_arn": (
+            "The workflow role's ARN, for the Actions secret the sync signs in with.",
+            "module.sync.workflow_role_arn",
+        ),
+        "read_role_arn": (
+            "The read-only role's ARN, for the backtrack-read profile on the laptop.",
+            "module.raw_zone.read_role_arn",
+        ),
+    }
+    code = _code(_read("outputs.tf"))
+    assert re.findall(r'^output "(\w+)" \{$', code, re.MULTILINE) == list(expected)
+    for name, (description, value) in expected.items():
+        output = _block(code, f'output "{name}"')
+        assert f'  description = "{description}"\n' in output, name
+        assert re.search(rf"^  value\s*=\s*{re.escape(value)}$", output, re.MULTILINE), name
+        # Each holds the account ID, so `terraform apply` must not print it.
+        assert re.search(r"^  sensitive\s*=\s*true$", output, re.MULTILINE), name
+
+
+def test_each_module_names_the_aws_provider_and_the_top_level_pins_stay_as_they_were():
+    top = _code(_read("versions.tf"))
+    assert re.search(r'^  required_version = "~> 1\.17"$', top, re.MULTILINE)
+    assert re.search(r'^      source  = "hashicorp/aws"$', top, re.MULTILINE)
+    assert re.search(r'^      version = "~> 6\.74"$', top, re.MULTILINE)
+
+    for module in LAYOUT:
+        versions = _code(_read(f"modules/{module}/versions.tf"))
+        assert versions.count("required_providers {") == 1, module
+        assert re.search(r'^      source  = "hashicorp/aws"$', versions, re.MULTILINE), module
+        # The oldest provider the module's files are written for, and no upper limit: the
+        # top level's pin and the lock file pick the build, in one place.
+        assert re.search(r'^      version = ">= 6\.74"$', versions, re.MULTILINE), module
+        code = _module_code(module)
+        assert code.count('"hashicorp/aws"') == 1, module
+        # No provider block of its own. Each module uses the top level's, so the Region,
+        # the profile and the tags on every resource stay the ones in providers.tf.
+        assert not re.search(r"^\s*(?:provider|backend) ", code, re.MULTILINE), module
+
+
+LOOKUPS = ("aws_caller_identity", "aws_partition", "aws_region")
+
+
+def test_each_module_declares_once_each_lookup_its_files_use():
+    # Before the split one declaration served every file. A module can't see another
+    # module's, so each one makes its own, once, and only the ones it uses.
+    used = {}
+    for module in LAYOUT:
+        code = _module_code(module)
+        used[module] = [kind for kind in LOOKUPS if f"data.{kind}.current." in code]
+        for kind in LOOKUPS:
+            count = int(kind in used[module])
+            assert code.count(f'data "{kind}" "current" {{}}') == count, (module, kind)
+            assert code.count(f'data "{kind}"') == count, (module, kind)
+    assert used == {
+        "raw_zone": ["aws_caller_identity", "aws_partition", "aws_region"],
+        "sync": ["aws_caller_identity", "aws_partition", "aws_region"],
+        "cost": ["aws_caller_identity", "aws_partition"],
+    }
 
 
 def test_module_pins_terraform_and_the_aws_provider_and_commits_the_lock_file():
@@ -99,6 +533,8 @@ def test_budget_is_five_dollars_a_month_and_emails_at_50_100_and_forecast_100():
         assert re.search(r"subscriber_email_addresses\s*=\s*\[var\.alert_email\]", block)
         alerts.append((kind, threshold))
     assert sorted(alerts) == [("ACTUAL", 50), ("ACTUAL", 100), ("FORECASTED", 100)]
+    # The cost module's inbox is the top level's one: main.tf passes it straight in.
+    assert _module_call("cost")["alert_email"] == "var.alert_email"
 
 
 def test_anomaly_detection_watches_every_service_and_emails_daily_from_one_dollar():
@@ -114,6 +550,7 @@ def test_anomaly_detection_watches_every_service_and_emails_daily_from_one_dolla
     )
     assert re.search(r'type\s*=\s*"EMAIL"', subscription)
     assert re.search(r"address\s*=\s*var\.alert_email", subscription)
+    assert _module_call("cost")["alert_email"] == "var.alert_email"
     assert re.search(r'key\s*=\s*"ANOMALY_TOTAL_IMPACT_ABSOLUTE"', subscription)
     assert re.search(r'match_options\s*=\s*\["GREATER_THAN_OR_EQUAL"\]', subscription)
     assert re.search(r'values\s*=\s*\["1"\]', subscription)
@@ -128,8 +565,23 @@ def _resource(text, kind):
     return re.split(r"^(?:resource|data|output) ", body, maxsplit=1, flags=re.MULTILINE)[0]
 
 
+def _terraform_files():
+    """Every .tf file people write: the top level's, then each module's."""
+    return sorted(INFRA.glob("*.tf")) + sorted(MODULES.glob("*/*.tf"))
+
+
 def _all_terraform():
-    return "\n".join(_code(path.read_text(encoding="utf-8")) for path in sorted(INFRA.glob("*.tf")))
+    """The code of every file that can build or look up something, in every module.
+
+    moved.tf is left out. It names every resource twice more, which would upset the
+    counts these tests make, and it can hold nothing but `moved` blocks
+    (test_every_resource_has_one_moved_block_from_its_old_address_into_its_module).
+    """
+    return "\n".join(
+        _code(path.read_text(encoding="utf-8"))
+        for path in _terraform_files()
+        if path != INFRA / "moved.tf"
+    )
 
 
 def test_bucket_lives_in_the_account_regional_namespace_and_its_name_is_looked_up():
@@ -244,7 +696,10 @@ def _block(text, header):
     assert text.count(header) == 1, header
     body = text.partition(header)[2]
     return re.split(
-        r"^(?:resource|data|output|locals|variable) ", body, maxsplit=1, flags=re.MULTILINE
+        r"^(?:resource|data|output|locals|variable|module|terraform) ",
+        body,
+        maxsplit=1,
+        flags=re.MULTILINE,
     )[0]
 
 
@@ -360,7 +815,11 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
     ]
     # The only * in the file is the end of the raw/ prefix.
     assert code.count("*") == 1
-    assert '"${aws_s3_bucket.raw.arn}/raw/*"' in code
+    assert '"${var.raw_bucket_arn}/raw/*"' in code
+    # And that variable is the raw zone bucket's own ARN: the raw_zone module hands it
+    # out and main.tf passes it in.
+    assert _module_call("sync")["raw_bucket_arn"] == "module.raw_zone.bucket_arn"
+    assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
 
 
 def test_role_can_only_add_files_under_raw_whose_name_is_free():
@@ -370,7 +829,10 @@ def test_role_can_only_add_files_under_raw_whose_name_is_free():
     assert re.search(r'effect\s*=\s*"Allow"', upload)
     # One action. No read, list or delete.
     assert re.search(r'actions\s*=\s*\["s3:PutObject"\]', upload)
-    assert re.search(r'resources\s*=\s*\["\$\{aws_s3_bucket\.raw\.arn\}/raw/\*"\]', upload)
+    assert re.search(r'resources\s*=\s*\["\$\{var\.raw_bucket_arn\}/raw/\*"\]', upload)
+    # The bucket is the raw zone's: its module hands the ARN out and main.tf passes it in.
+    assert _module_call("sync")["raw_bucket_arn"] == "module.raw_zone.bucket_arn"
+    assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
     # The upload must carry If-None-Match, so S3 refuses a name that is taken.
     assert upload.count("condition {") == 1
     assert re.search(r'test\s*=\s*"Null"', upload)
@@ -415,10 +877,10 @@ def test_no_long_lived_credential_is_created():
 def test_every_block_opens_the_way_terraform_fmt_writes_it():
     # These tests count blocks by the text `statement {`, `condition {` and so on. A block
     # opened as `statement{` would be valid Terraform that none of them could see.
-    for path in sorted(INFRA.glob("*.tf")):
+    for path in _terraform_files():
         code = _code(path.read_text(encoding="utf-8"))
         squeezed = re.findall(r'^.*[\w"]\{.*$', code, re.MULTILINE)
-        assert not squeezed, f"{path.name}: {squeezed[0].strip()}"
+        assert not squeezed, f"{path.relative_to(INFRA)}: {squeezed[0].strip()}"
 
 
 def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
@@ -516,8 +978,10 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_syn
     # Three roles and no other: the workflow's, the Lambda function's, and the one the
     # schedule starts the function with. Attaching a policy to any role would be a route
     # to full admin.
+    # They reach this module as a list: the ARN of each role in it, and nothing added.
     resources = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
-    assert resources.split(", ") == [
+    assert resources == "for role in var.roles_to_stop : role.arn"
+    assert _roles_to_stop("arn") == [
         "aws_iam_role.sync.arn",
         "aws_iam_role.sync_function.arn",
         "aws_iam_role.sync_schedule.arn",
@@ -564,8 +1028,10 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     # at the source instead of each one failing and setting off the alarm.
     assert action.count("iam_action_definition {") == 1
     assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
+    # They reach this module as a list: the name of each role in it, and nothing added.
     roles = re.search(r"^\s*roles\s*=\s*\[(.+)\]$", action, re.MULTILINE).group(1)
-    assert roles.split(", ") == [
+    assert roles == "for role in var.roles_to_stop : role.name"
+    assert _roles_to_stop("name") == [
         "aws_iam_role.sync.name",
         "aws_iam_role.sync_function.name",
         "aws_iam_role.sync_schedule.name",
@@ -581,6 +1047,7 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
 
     assert action.count("subscriber {") == 1
     assert re.search(r"address\s*=\s*var\.alert_email$", action, re.MULTILINE)
+    assert _module_call("cost")["alert_email"] == "var.alert_email"
     assert re.search(r'subscription_type\s*=\s*"EMAIL"', action)
     # The Budgets role must be able to attach the policy before the action exists.
     assert re.search(r"depends_on\s*=\s*\[aws_iam_role_policy\.budget_action\]", action)
@@ -893,8 +1360,12 @@ def test_function_gets_exactly_three_settings_and_never_the_region():
     assert settings == {
         "PARAMETER_PREFIX": '"/backtrack/sync"',
         "SYNC_TARGET": '"s3"',
-        "RAW_BUCKET": "aws_s3_bucket.raw.bucket",
+        "RAW_BUCKET": "var.raw_bucket_name",
     }
+    # That variable is the raw zone bucket's own name: the raw_zone module hands it out
+    # and main.tf passes it in.
+    assert _module_call("sync")["raw_bucket_name"] == "module.raw_zone.bucket_name"
+    assert _handed_out("raw_zone", "bucket_name") == "aws_s3_bucket.raw.bucket"
     assert lambda_handler.PREFIX_SETTING in settings
     # The prefix is the one the parameters are made under.
     assert 'name = "/backtrack/sync/${each.key}"' in _code(_read("sync_secrets.tf"))
@@ -903,9 +1374,13 @@ def test_function_gets_exactly_three_settings_and_never_the_region():
 
 
 def _committed_text():
-    """Every file in infra/ that people write, comments included."""
+    """Every file in infra/ that people write, comments included.
+
+    Keyed by its path from infra/: each module has a versions.tf, and the name alone
+    would keep only one of them.
+    """
     return {
-        path.name: path.read_text(encoding="utf-8")
+        str(path.relative_to(INFRA)): path.read_text(encoding="utf-8")
         for path in _files_git_would_commit()
         if path.name not in GENERATED
     }
@@ -1130,8 +1605,11 @@ def test_schedule_role_trusts_only_scheduler_acting_for_this_accounts_default_gr
             "${data.aws_region.current.region}:${" + account + '}:schedule-group/default"',
         ),
     }
-    # The lookups are the module's own (bucket.tf, budget_action.tf), not made again here.
+    # The lookups are the sync module's own (lookups.tf), not made again here.
     assert 'data "aws_' not in code.replace('data "aws_iam_policy_document"', "")
+    lookups = _code(_read("modules/sync/lookups.tf"))
+    for kind in ("aws_caller_identity", "aws_partition", "aws_region"):
+        assert f'data "{kind}" "current" {{}}' in lookups, kind
 
     role = _block(code, 'resource "aws_iam_role" "sync_schedule"')
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-schedule"$', role, re.MULTILINE)
@@ -1277,6 +1755,8 @@ def test_alert_topic_is_plain_with_one_email_subscription_and_no_policy():
     assert re.search(r'^  protocol\s*=\s*"email"$', subscription, re.MULTILINE)
     # The inbox is the variable, so no address is written in this public repo.
     assert re.search(r"^  endpoint\s*=\s*var\.alert_email$", subscription, re.MULTILINE)
+    # The sync module's inbox is the top level's one: main.tf passes it straight in.
+    assert _module_call("sync")["alert_email"] == "var.alert_email"
     assert re.search(
         r"^  topic_arn\s*=\s*aws_sns_topic\.sync_alerts\.arn$", subscription, re.MULTILINE
     )
@@ -1294,21 +1774,24 @@ def test_alert_topic_is_plain_with_one_email_subscription_and_no_policy():
 
 def test_read_role_arn_is_a_sensitive_output():
     output = _block(_code(_read("outputs.tf")), 'output "read_role_arn"')
-    assert re.search(r"value\s*=\s*aws_iam_role\.read\.arn$", output, re.MULTILINE)
+    assert re.search(r"value\s*=\s*module\.raw_zone\.read_role_arn$", output, re.MULTILINE)
+    assert _handed_out("raw_zone", "read_role_arn") == "aws_iam_role.read.arn"
     # An ARN holds the account ID, so `terraform apply` must not print it.
     assert re.search(r"sensitive\s*=\s*true", output)
 
 
 def test_role_arn_is_a_sensitive_output():
     output = _block(_code(_read("outputs.tf")), 'output "sync_role_arn"')
-    assert re.search(r"value\s*=\s*aws_iam_role\.sync\.arn", output)
+    assert re.search(r"value\s*=\s*module\.sync\.workflow_role_arn$", output, re.MULTILINE)
+    assert _handed_out("sync", "workflow_role_arn") == "aws_iam_role.sync.arn"
     # An ARN holds the account ID, so `terraform apply` must not print it.
     assert re.search(r"sensitive\s*=\s*true", output)
 
 
 def test_bucket_name_is_a_sensitive_output():
     output = _block(_code(_read("outputs.tf")), 'output "raw_bucket_name"')
-    assert re.search(r"value\s*=\s*aws_s3_bucket\.raw\.bucket", output)
+    assert re.search(r"value\s*=\s*module\.raw_zone\.bucket_name$", output, re.MULTILINE)
+    assert _handed_out("raw_zone", "bucket_name") == "aws_s3_bucket.raw.bucket"
     # The name holds the account ID, so `terraform apply` must not print it.
     assert re.search(r"sensitive\s*=\s*true", output)
 

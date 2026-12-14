@@ -13,7 +13,8 @@ locals {
 
 # Who may become the role: any session of that sign-in role and nothing else. Not the
 # whole account, so the sync's role and the Budgets role can't switch into it. The ARN
-# is put together when Terraform runs, so the account ID is never written here.
+# is put together when Terraform runs, so the account ID is never written here. The
+# account is looked up in bucket.tf and the partition in lookups.tf.
 data "aws_iam_policy_document" "read_trust" {
   statement {
     sid     = "MyOwnSignInOnly"

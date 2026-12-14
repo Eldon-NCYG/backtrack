@@ -13,13 +13,13 @@
 # once it has started.
 #
 # The two conditions close the "confused deputy" gap, as on the Budgets role
-# (budget_action.tf). Scheduler works for every AWS customer, so without them a
-# schedule in someone else's account could ask Scheduler to use this role. The first
-# says the schedule must belong to this account. The second says which of this
-# account's schedules: those in the default schedule group, where this one lives.
-# AWS's Scheduler guide says the second must name a schedule group and never a single
-# schedule. It is an exact match with no wildcard in it. The ARN is put together
-# from lookups the module already makes, so no account ID is written here.
+# (budget_action.tf, in the cost module). Scheduler works for every AWS customer, so
+# without them a schedule in someone else's account could ask Scheduler to use this
+# role. The first says the schedule must belong to this account. The second says which
+# of this account's schedules: those in the default schedule group, where this one
+# lives. AWS's Scheduler guide says the second must name a schedule group and never a
+# single schedule. It is an exact match with no wildcard in it. The ARN is put together
+# from the lookups in this module's lookups.tf, so no account ID is written here.
 data "aws_iam_policy_document" "sync_schedule_trust" {
   statement {
     sid     = "SchedulerForThisAccountsDefaultGroupOnly"
