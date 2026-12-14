@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Changes:** [ADR 0013](0013-sync-workflow-uses-repo-secrets.md), which gave the workflow five secrets. It now has six.
 - **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The Lambda function sends the ping after a successful sync, not the workflow's last step, and the URL is a parameter, not a repo secret. The service and its numbers stand.
-- **Changed by:** [ADR 0018](0018-sync-pauses-from-2-to-7-am.md). The check expects its pings on a cron schedule that skips 2 am to 7 am, Auckland time, so after those hours the alert comes at 8:47 am.
+- **Changed by:** [ADR 0018](0018-sync-pauses-from-2-to-8-am.md). The check expects its pings on a cron schedule that skips 2 am to 8 am, Auckland time, so after those hours the alert comes at 9:47 am.
 
 ## Context
 
