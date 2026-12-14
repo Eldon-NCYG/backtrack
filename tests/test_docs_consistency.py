@@ -112,15 +112,32 @@ GITHUB_ACTIONS_PARTS = {
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
 # schedule or cron, or a schedule or cron within a few words of "GitHub" on either side.
 # The word boundary keeps "EventBridge Scheduler" out: that one is AWS's.
+# The last line catches the same claim made without the word "schedule": GitHub, Actions
+# or the workflow doing something on a timer or at the sync's interval. The heartbeat's
+# ping service is "outside GitHub and AWS", and that is not GitHub doing anything.
 GITHUB_SCHEDULE = re.compile(
-    r"\bscheduled workflows?\b"
-    r"|\bworkflow's (?:schedule|cron)\b"
+    r"\bscheduled (?:\w+ ){0,2}workflows?\b"
+    r"|\bworkflow(?:'s)? (?:schedule|cron)\b"
     r"|\bGitHub\S* (?:\w+ ){0,4}(?:schedules?|scheduled|cron)\b"
-    r"|\b(?:schedules?|scheduled|cron) (?:\w+ ){0,2}GitHub\b",
+    r"|\b(?:schedules?|scheduled|cron) (?:\w+ ){0,2}GitHub\b"
+    r"|(?<!outside )\b(?:GitHub\S*|Actions|workflow) (?:\w+ ){0,6}"
+    r"(?:timer|every 30 minutes|every half hour|30-minute)",
     re.IGNORECASE,
 )
 # The words that show a sentence about a schedule on GitHub is about the past.
-BEFORE_THE_CUTOVER = ("first ran", "ran it first", "since the cutover")
+BEFORE_THE_CUTOVER = ("first ran", "ran it first")
+
+
+def _is_about_the_past(sentence: str) -> bool:
+    """True when a sentence that puts a schedule on GitHub says it is over.
+
+    "Since the cutover" alone is not enough: the sentence must also say the schedule is
+    gone, or that nothing is scheduled.
+    """
+    lowered = sentence.lower()
+    if any(marker in lowered for marker in BEFORE_THE_CUTOVER):
+        return True
+    return "since the cutover" in lowered and ("gone" in lowered or "nothing" in lowered)
 
 
 def _mermaid_dashed(text: str) -> dict[str, bool]:
@@ -1547,7 +1564,8 @@ def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
     assert "`gh secret set HEARTBEAT_URL` and paste the URL at the prompt, which doesn't echo" in (
         runbook
     )
-    assert "Fire drill, before the schedule is merged." in runbook
+    assert "Fire drill, before the schedule goes live." in runbook
+    assert "before the schedule is merged" not in runbook
     # The alert steps start from the function since the cutover: the alarm's email, the
     # function's log, then the schedule. Pinned in full in the test further down.
     alert = _section(runbook, "## When the alert email arrives")
@@ -2003,8 +2021,25 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
         "GitHub is delaying or dropping scheduled runs.",
         "GitHub's cron starts a run a day.",
         "A schedule on GitHub starts the sync.",
+        "The workflow runs every 30 minutes.",
+        "The workflow fires every 30 minutes.",
+        "GitHub starts the sync every half hour.",
+        "GitHub runs the sync on a timer.",
+        "GitHub triggers the sync every 30 minutes.",
+        "The sync runs on a GitHub timer, every 30 minutes.",
+        "The sync workflow runs on a 30-minute cron.",
+        "The Actions workflow runs the sync every 30 minutes.",
+        "The scheduled sync workflow starts it.",
+        "The workflow cron starts it.",
+        "GitHub Actions runs the sync every 30 minutes (CI).",
+        "GitHub Actions runs the sync every 30 minutes until the clean-up.",
     ):
         assert GITHUB_SCHEDULE.search(wrong), wrong
+        # Only the README's own sentence about the first version is about the past.
+        assert _is_about_the_past(wrong) == wrong.startswith("It first ran on"), wrong
+    # "Since the cutover" has to come with the schedule being gone.
+    assert not _is_about_the_past("GitHub schedules the sync every 30 minutes since the cutover.")
+    assert _is_about_the_past("The sync workflow's cron is gone since the cutover.")
     for fine in (
         "EventBridge Scheduler starts the function, and GitHub Actions is CI only.",
         "The next scheduled run, 30 minutes later, is the main retry.",
@@ -2035,10 +2070,14 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
                 if not found:
                     problems.append(f"{name}: which part of GitHub Actions? {sentence.strip()}")
             # And a schedule on GitHub is only ever in the past.
-            if GITHUB_SCHEDULE.search(sentence) and not any(
-                marker in lowered for marker in BEFORE_THE_CUTOVER
-            ):
+            if GITHUB_SCHEDULE.search(sentence) and not _is_about_the_past(sentence):
                 problems.append(f"{name}: a schedule on GitHub, as if today: {sentence.strip()}")
+        # GitHub schedules nothing, so there is nothing to switch back on and no 60-day
+        # rule to blame. And a disabled workflow can't be started by hand, which would
+        # remove the fallback, so no doc says to disable it.
+        for gone in ("gh workflow enable", "gh workflow disable", "GitHub disables schedules"):
+            if gone in text:
+                problems.append(f"{name}: still says '{gone}'")
     assert not problems, "\n".join(problems)
     # The check read real sentences, and no marker is on the list without a doc that
     # needs it.
@@ -2374,14 +2413,19 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         '"Its logs" in the [AWS runbook](aws-setup.md) says where',
         "`invalid_grant`: the refresh token has expired. Follow the "
         "[Spotify runbook](spotify-api-setup.md)",
-        "An upload error, or `Could not read the parameters`: check whether the budget "
-        'action fired ("About the budget action" in the AWS runbook)',
+        "An upload error: S3 refused the file. A run already going when the budget action "
+        'fires ends this way, so check whether it fired ("About the budget action" in the '
+        "AWS runbook). After that no run starts, which is step 3.",
+        "`Could not read the parameters` or `Missing or empty in Parameter Store`: a value "
+        "is missing, or the function's role can't read it",
+        '"Putting the values in" in the AWS runbook says how to fill them',
         "`The plays are saved, but the heartbeat ping failed`: the plays are saved",
         "the URL in its parameter is wrong",
     ):
         assert phrase in failed, phrase
     handler = _read("ingestion/lambda_handler.py")
     assert "Could not read the parameters" in handler
+    assert "Missing or empty in Parameter Store" in handler
     assert "The plays are saved, but the heartbeat ping failed" in handler
     assert _bullet(aws, "Its logs")
     assert "About the budget action (PR 3b):" in aws
@@ -2547,7 +2591,6 @@ def test_adr_0016_dates_the_cutover_and_the_earliest_clean_up_14_days_later():
     assert happened > date.fromisoformat(decided.removeprefix("- **Date:** "))
     old_path = _bullet(_section(adr, "## Decision"), "The old path:")
     assert "startable by hand for two weeks" in old_path
-    assert timedelta(days=14) == timedelta(weeks=2)
 
     # No runbook repeats either date: the docs say "until the clean-up" and the ADR alone
     # holds the dates.

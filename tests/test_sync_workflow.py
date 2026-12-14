@@ -49,6 +49,22 @@ def test_it_runs_only_when_started_by_hand():
         assert trigger not in CODE, trigger
 
 
+def test_no_workflow_in_the_repo_runs_on_a_schedule():
+    # Not this workflow, and not a new file beside it: a second schedule that runs the sync
+    # would be the second collector the cutover removed (ADR 0016). Phase 2's nightly build
+    # will need a schedule of its own, and this test changes with it.
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml", "sync.yml"]
+    for path in workflows:
+        code = "\n".join(
+            line.split(" #")[0]
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for trigger in ("schedule", "cron"):
+            assert trigger not in code, f"{path.name}: {trigger}"
+
+
 def test_the_token_can_read_the_repo_and_ask_for_an_oidc_token_and_nothing_else():
     assert CODE.count("permissions:") == 1
     block = CODE.partition("permissions:")[2].partition("concurrency:")[0]

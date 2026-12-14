@@ -972,9 +972,7 @@ class TestMain:
         assert sorted(env.parent.rglob("*")) == before  # no folder made, here or beside it
 
     @pytest.mark.parametrize("raw_root", ["data/raw", "./data/raw/", "data", "{cwd}/data/mine"])
-    def test_any_place_inside_the_data_folder_is_allowed(
-        self, env, spotify, monkeypatch, raw_root
-    ):
+    def test_any_place_inside_the_data_folder_is_allowed(self, env, spotify, monkeypatch, raw_root):
         monkeypatch.setenv("RAW_ROOT", raw_root.format(cwd=env))
 
         sync.main()
@@ -1085,7 +1083,7 @@ class TestFetchPlaylist:
 
         sync.fetch_playlist("the-access-token", MIX)
 
-        (url, request), = spotify.gets
+        ((url, request),) = spotify.gets
         assert url == f"https://api.spotify.com/v1/playlists/{MIX}"
         assert request["headers"] == {"Authorization": "Bearer the-access-token"}
         assert request["timeout"] == 20
@@ -1693,7 +1691,9 @@ class TestUpload:
         "problem",
         [
             # Its text holds the address, and the address holds the bucket's name.
-            EndpointConnectionError(endpoint_url=f"https://{BUCKET}.s3.{REGION}.amazonaws.com/raw/"),
+            EndpointConnectionError(
+                endpoint_url=f"https://{BUCKET}.s3.{REGION}.amazonaws.com/raw/"
+            ),
             NoCredentialsError(),
         ],
     )

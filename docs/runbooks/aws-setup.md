@@ -165,5 +165,5 @@ The scheduled sync is the only thing that uploads without asking. Anything bigge
 
 - Never create a long-lived AWS access key, for the root user or anyone else.
 - Never commit Terraform state, or paste an ARN, account ID or bucket name into a workflow file.
-- Never print anything about plays in the workflow. Its logs are public.
+- Never print anything about plays in the function or the workflow. The workflow's logs are public.
 - Never delete from the bucket by hand.

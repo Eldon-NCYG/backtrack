@@ -127,9 +127,7 @@ def fake_run(tmp_path, monkeypatch):
     return env_file
 
 
-def test_a_full_run_saves_the_refresh_token_and_prints_no_credential(
-    fake_run, monkeypatch, capsys
-):
+def test_a_full_run_saves_the_refresh_token_and_prints_no_credential(fake_run, monkeypatch, capsys):
     tokens = {
         "access_token": FAKE_SECRETS["access_token"],
         "refresh_token": FAKE_SECRETS["refresh_token"],
