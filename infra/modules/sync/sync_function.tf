@@ -121,7 +121,9 @@ resource "aws_lambda_function" "sync" {
   # that uses every retry takes about nine, and a test adds that up against this.
   timeout = 900
 
-  # The zip `make package` builds, as seen from this folder.
+  # The zip `make package` builds, as seen from infra/. Terraform reads a path like
+  # this from the folder it is run in (`terraform -chdir=infra`), not from this
+  # module's folder, so the path is the same as before the file moved in here.
   filename = "../build/sync.zip"
 
   # A fingerprint of the zip. Terraform uploads the code again only when it changes.
@@ -132,12 +134,13 @@ resource "aws_lambda_function" "sync" {
 
   # The function's settings, which its code reads as environment variables. None is
   # a secret: the secrets are read from Parameter Store on every run. The Region is
-  # not set here because Lambda sets it itself.
+  # not set here because Lambda sets it itself. The bucket's name comes from the
+  # raw_zone module, by way of main.tf.
   environment {
     variables = {
       PARAMETER_PREFIX = "/backtrack/sync"
       SYNC_TARGET      = "s3"
-      RAW_BUCKET       = aws_s3_bucket.raw.bucket
+      RAW_BUCKET       = var.raw_bucket_name
     }
   }
 

@@ -11,8 +11,8 @@ from pathlib import Path
 SOURCE_DIR = Path("spotify_api/recently_played")
 PLAYLIST_DIR = Path("spotify_api/playlists")
 
-# The raw zone's root inside the S3 bucket. The workflow's role may only add objects
-# under this prefix (infra/workflow_role.tf), so every key the sync uploads starts here.
+# The raw zone's root inside the S3 bucket. The workflow's role may only add objects under
+# this prefix (infra/modules/sync/workflow_role.tf), so every key the sync uploads starts here.
 S3_ROOT = Path("raw")
 
 

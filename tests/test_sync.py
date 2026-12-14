@@ -1965,14 +1965,15 @@ def test_s3_keys_use_the_shared_layout_under_the_prefix_the_role_may_write_to():
 
 def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
     root = Path(__file__).resolve().parents[1]
-    role = (root / "infra" / "workflow_role.tf").read_text()
+    role = (root / "infra" / "modules" / "sync" / "workflow_role.tf").read_text()
 
     # The one statement that allows an upload, and the only place it may go.
     allowed = re.search(
         r'effect\s*=\s*"Allow"\s*actions\s*=\s*\["s3:PutObject"\]\s*resources\s*=\s*\[(.+?)\]', role
     )
     assert allowed
-    assert allowed.group(1) == f'"${{aws_s3_bucket.raw.arn}}/{raw_zone.S3_ROOT.as_posix()}/*"'
+    # The bucket's ARN reaches the sync module as a variable (infra/main.tf passes it in).
+    assert allowed.group(1) == f'"${{var.raw_bucket_arn}}/{raw_zone.S3_ROOT.as_posix()}/*"'
 
 
 @pytest.mark.usefixtures("no_aws_sign_in")
