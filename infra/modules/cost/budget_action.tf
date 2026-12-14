@@ -10,9 +10,15 @@
 # out, it would start a run every 30 minutes, each would fail on the function's
 # blocked role, and each would set off the alarm in sync_alarm.tf.
 #
+# Those four files are in the sync module (../sync), and a module can't see into
+# another one. The three roles come in as var.roles_to_stop: a list the sync module
+# hands out, with each role's ARN and name, which main.tf passes on to this module.
+#
 # Three pieces: the policy that gets attached, a role AWS Budgets uses to attach it,
 # and the action that says when.
 
+# Which partition of AWS this is: "aws" for the ordinary Regions. It is the first
+# part of every ARN. The account is looked up in lookups.tf.
 data "aws_partition" "current" {}
 
 # What gets attached. In IAM a Deny always beats an Allow, so once this is on a
@@ -79,12 +85,14 @@ resource "aws_iam_role" "budget_action" {
 # What the Budgets role may do: attach or detach that one policy, on the sync's three
 # roles. AWS's example allows any policy on anything, and being able to attach any
 # policy to any role is a way to become an admin, so this is narrowed on both sides.
+#
+# The `for` takes the ARN of each role in var.roles_to_stop, in the list's order.
 data "aws_iam_policy_document" "budget_action_attach" {
   statement {
     sid       = "AttachOrDetachTheStopPolicyOnly"
     effect    = "Allow"
     actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
-    resources = [aws_iam_role.sync.arn, aws_iam_role.sync_function.arn, aws_iam_role.sync_schedule.arn]
+    resources = [for role in var.roles_to_stop : role.arn]
 
     condition {
       test     = "ArnEquals"
@@ -102,7 +110,8 @@ resource "aws_iam_role_policy" "budget_action" {
 
 # When: actual spend (not a forecast) passes 100% of the monthly budget. AUTOMATIC
 # means AWS runs it without waiting for me to approve. It emails the alert inbox when
-# it runs.
+# it runs. The roles it blocks are the names from the same list the Budgets role's
+# policy above takes the ARNs from, so the two always cover the same roles.
 resource "aws_budgets_budget_action" "stop_sync" {
   budget_name        = aws_budgets_budget.monthly.name
   action_type        = "APPLY_IAM_POLICY"
@@ -118,7 +127,7 @@ resource "aws_budgets_budget_action" "stop_sync" {
   definition {
     iam_action_definition {
       policy_arn = aws_iam_policy.sync_stop.arn
-      roles      = [aws_iam_role.sync.name, aws_iam_role.sync_function.name, aws_iam_role.sync_schedule.name]
+      roles      = [for role in var.roles_to_stop : role.name]
     }
   }
 
