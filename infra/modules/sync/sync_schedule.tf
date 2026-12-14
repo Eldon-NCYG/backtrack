@@ -79,16 +79,27 @@ resource "aws_iam_role_policy" "sync_schedule_invoke" {
 resource "aws_scheduler_schedule" "sync" {
   name = "backtrack-sync"
 
-  # At 17 and 47 minutes past every hour: ADR 0014's minutes, which the workflow's
-  # cron used first. Scheduler's cron has six fields where GitHub's has five: minutes,
-  # hours, day of the month, month, day of the week and year. The "?" means "no
-  # particular day of the week", which Scheduler asks for when every day of the
-  # month is already covered.
-  schedule_expression = "cron(17,47 * * * ? *)"
+  # At 17 and 47 minutes past the hour, in 18 hours of the day: midnight and 1 am,
+  # then 8 am to 11 pm. Nothing starts from 2 am to 8 am, when the owner is asleep
+  # and nothing plays (ADR 0018). The last run of the night is 1:47 am, the first of
+  # the morning is 8:17 am, and that is 36 runs a day. The minutes are ADR 0014's.
+  #
+  # Scheduler's cron has six fields where GitHub's has five: minutes, hours, day of
+  # the month, month, day of the week and year. "0-1,8-23" in the hours field is two
+  # ranges, both ends included. The "?" means "no particular day of the week", which
+  # Scheduler asks for when every day of the month is already covered.
+  schedule_expression = "cron(17,47 0-1,8-23 * * ? *)"
 
-  # UTC is also what Scheduler uses when nothing is set. Written down so the times
-  # can't be read as local ones, and never move with daylight saving.
-  schedule_expression_timezone = "UTC"
+  # Whose clock the hours above are read on: Auckland's, the owner's. The value is
+  # the time zone's name in the IANA time zone database. Left out, Scheduler would
+  # read the hours as UTC.
+  #
+  # Daylight saving changes nothing here. Scheduler follows the named zone, so the
+  # quiet hours are 2 am to 8 am on an Auckland clock all year. New Zealand's clocks
+  # go forward at 2 am in late September and back at 3 am in early April. Both are
+  # inside the quiet hours, so no run lands on a time that is skipped or happens
+  # twice, and none is skipped or doubled (ADR 0018).
+  schedule_expression_timezone = "Pacific/Auckland"
 
   # Also the value when nothing is set. Written down so that pausing the sync is
   # changing this one word to DISABLED and applying.

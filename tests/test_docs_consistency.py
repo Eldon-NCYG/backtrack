@@ -6,6 +6,7 @@ phase 2 backfill. These tests fail if a doc, a diagram or the env template drift
 an older plan.
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -21,7 +22,14 @@ ADR_0014 = "0014-sync-runs-every-30-minutes.md"
 ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
 ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
 ADR_0017 = "0017-terraform-grouped-into-modules.md"
+ADR_0018 = "0018-sync-pauses-from-2-to-8-am.md"
+# The hours with no run, the way the docs write them. ADR 0018's test works them out from
+# the expression it decides, so this can't drift from the schedule.
+QUIET_HOURS = "2 am to 8 am"
 PHASES_INDEX = "docs/phases/README.md"
+# What follows ":17 and :47 past the hour" wherever a doc gives the run times: whose clock
+# the hours are on and the hours with no run (ADR 0018). It was "(UTC)" before.
+RUN_CLOCK = f"(Auckland time, never from {QUIET_HOURS})"
 AWS_RUNBOOK = "docs/runbooks/aws-setup.md"
 
 # The nine Terraform files ADR 0017 moved out of `infra/`, under the module each went to.
@@ -785,10 +793,10 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         assert phrase in function, phrase
     # What starts it changed in the next pull request, and since the cutover nothing else
     # does: the workflow is the fallback. "Past the hour", so the ban on the old cadence's
-    # wording holds.
+    # wording holds. The clock and the quiet hours are ADR 0018's.
     starts = bullet("What starts it.")
     for phrase in (
-        "From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour (UTC)",
+        f"From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour {RUN_CLOCK}.",
         "The sync workflow's cron is gone since the cutover, so nothing else starts the sync "
         "by itself",
         "The workflow stays as the fallback I start by hand until the clean-up",
@@ -1016,7 +1024,7 @@ def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_r
     runbook = _read("docs/runbooks/aws-setup.md")
     assert (
         "| 6 | one EventBridge Scheduler schedule, `backtrack-sync`, that starts the function "
-        "at :17 and :47 past the hour (UTC)"
+        f"at :17 and :47 past the hour {RUN_CLOCK}, with its own role"
     ) in runbook
 
     # Its own section, between the function's and the tfvars step.
@@ -1029,21 +1037,25 @@ def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_r
     def bullet(lead: str) -> str:
         return _bullet(section, lead)
 
-    # What starts the function and when. The expression is the one ADR 0016 decided.
+    # What starts the function and when. The expression and its time zone are the ones
+    # ADR 0018 decided, read from it. ADR 0016's ran in every hour, in UTC.
     decided = re.search(
-        r"`cron\(\d+,\d+ \* \* \* \? \*\)`", _section(_read(f"docs/adr/{ADR_0016}"), "## Decision")
+        r"`cron\([^)]*\)` in `Pacific/Auckland`",
+        _section(_read(f"docs/adr/{ADR_0018}"), "## Decision"),
     ).group(0)
-    assert decided == "`cron(17,47 * * * ? *)`"
+    assert decided == _quiet_hours()["expression"]
     schedule = bullet("What starts the function.")
     for phrase in (
         "An EventBridge Scheduler schedule, `backtrack-sync`",
         "EventBridge Scheduler is AWS's managed cron",
-        f"{decided} in UTC",
+        f"The expression is {decided} ([ADR 0018](../adr/{ADR_0018}))",
         "at :17 and :47 past the hour",
+        f"except from {QUIET_HOURS} on an Auckland clock",
         "The flexible time window is off",
         "It sends the function no input",
     ):
         assert phrase in schedule, phrase
+    assert "in UTC" not in schedule
 
     # The schedule's role: what a role is for here, who can use it and the one thing it
     # may do. The budget action stops it, so a spent budget stops runs at the source.
@@ -1474,14 +1486,20 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
     decision = _section(adr, "## Decision")
     assert "every 30 minutes, at minutes 17 and 47 of every hour, UTC" in decision
     # The schedule is EventBridge Scheduler's now (ADR 0016), and its expression gives the
-    # same two minutes: read from each ADR and compared, not typed twice. tests/test_infra.py
-    # ties Terraform's expression to ADR 0016's, so the three can't drift apart.
+    # same two minutes: read from each ADR and compared, not typed twice. ADR 0018 changed
+    # the hours and the clock and kept the minutes, and its expression is the one that
+    # runs: tests/test_infra.py ties Terraform's expression to ADR 0018's, so Terraform
+    # and the three ADRs can't drift apart.
     cadence = re.search(r"at minutes (\d+) and (\d+) of every hour, UTC", decision)
     scheduled = re.search(
         r"`cron\((\d+),(\d+) \* \* \* \? \*\)` in UTC",
         _section(_read(f"docs/adr/{ADR_0016}"), "## Decision"),
     )
-    assert cadence.groups() == scheduled.groups() == ("17", "47")
+    paused = re.search(
+        r"`cron\((\d+),(\d+) \S+ \* \* \? \*\)` in `Pacific/Auckland`",
+        _section(_read(f"docs/adr/{ADR_0018}"), "## Decision"),
+    )
+    assert cadence.groups() == scheduled.groups() == paused.groups() == ("17", "47")
     # The cutover took the cron line out of the workflow, and nothing may put one back:
     # a second scheduler would be a second collector.
     workflow = _read(".github/workflows/sync.yml")
@@ -1557,10 +1575,16 @@ def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
         _read(ADR_INDEX)
     )
 
-    # The runbook sets the check up to the ADR's numbers: 30 and 90 minutes make the
-    # spec's two hours.
+    # The runbook set the check up to the ADR's numbers: 30 and 90 minutes make the
+    # spec's two hours. ADR 0018 moved the check to a cron schedule with the same grace,
+    # so the two hours still hold in the hours the sync runs.
     runbook = _read("docs/runbooks/heartbeat-setup.md")
-    assert "**period 30 minutes, grace 90 minutes**" in runbook
+    assert (
+        f"**cron expression {_quiet_hours()['heartbeat']}, time zone `Pacific/Auckland`, "
+        "grace 90 minutes**"
+    ) in runbook
+    assert "In running hours the alert comes two hours after the last ping" in runbook
+    assert "**period 30 minutes, grace 90 minutes**" not in runbook
     assert "`gh secret set HEARTBEAT_URL` and paste the URL at the prompt, which doesn't echo" in (
         runbook
     )
@@ -1778,21 +1802,28 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     )
 
     # Each older ADR points here from its header and is otherwise left as written. The
-    # new bullet is the last one, so an earlier `Changed by` is still the first.
+    # new bullet was the last one, so an earlier `Changed by` is still the first. ADR 0018
+    # then changed two of the four, and its pointer went in after this one: on those two
+    # this pointer is second to last and ADR 0018's is last.
     earlier = {"0005": ADR_0014, "0013": ADR_0015}
+    later = {"0014": ADR_0018, "0015": ADR_0018}
+    assert sorted(earlier | later) == sorted(changed)
     for number, name in changed.items():
         older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
         assert "- **Status:** accepted" in older, number
         pointers = [line for line in older if line.startswith("- **Changed by:**")]
-        assert older[-1].startswith(f"- **Changed by:** [ADR 0016]({ADR_0016}). "), number
-        assert pointers[-1] == older[-1], number
+        assert len(pointers) == 2, number
+        assert older[-2:] == pointers, number
+        here = f"- **Changed by:** [ADR 0016]({ADR_0016}). "
         if number in earlier:
             first_pointer = f"- **Changed by:** [ADR {earlier[number][:4]}]({earlier[number]})"
-            assert len(pointers) == 2, number
             assert pointers[0].startswith(first_pointer), number
+            assert pointers[1].startswith(here), number
         else:
-            assert len(pointers) == 1, number
-            assert older[-2].startswith("- **Changes:**"), number
+            assert older[-3].startswith("- **Changes:**"), number
+            assert pointers[0].startswith(here), number
+            last_pointer = f"- **Changed by:** [ADR 0018]({later[number]}). "
+            assert pointers[1].startswith(last_pointer), number
 
 
 def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per_resource():
@@ -1884,6 +1915,480 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
     # And the ADR's count of `moved` blocks is the number in the file.
     moved = _read("infra/moved.tf")
     assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32
+
+
+def _quiet_hours() -> dict[str, object]:
+    """The numbers that follow from the expression ADR 0018 decides, worked out from it.
+
+    The expression is read from the ADR and tests/test_infra.py ties Terraform's to it, so
+    a number a doc gives can't drift from the schedule that runs.
+    """
+    adr = _read(f"docs/adr/{ADR_0018}")
+    found = re.findall(r"`cron\((\S+) (\S+) \* \* \? \*\)` in `Pacific/Auckland`", adr)
+    assert len(found) == 1, "the expression and its time zone, once in the ADR"
+    minutes_field, hours_field = found[0]
+
+    def expand(field: str) -> list[int]:
+        values: list[int] = []
+        for part in field.split(","):
+            first, _, last = part.partition("-")
+            values.extend(range(int(first), int(last or first) + 1))
+        return values
+
+    minutes, hours = expand(minutes_field), expand(hours_field)
+    quiet = [hour for hour in range(24) if hour not in hours]
+    # Minutes since midnight of the runs either side of the quiet hours.
+    last_run = (quiet[0] - 1) * 60 + max(minutes)
+    first_run = (quiet[-1] + 1) * 60 + min(minutes)
+    return {
+        "expression": f"`cron({minutes_field} {hours_field} * * ? *)` in `Pacific/Auckland`",
+        # Healthchecks reads a five-field cron: no year, and `*` where Scheduler has `?`.
+        "heartbeat": f"`{minutes_field} {hours_field} * * *`",
+        "minutes": minutes,
+        "quiet": quiet,
+        "runs_a_day": len(hours) * len(minutes),
+        "last_run": last_run,
+        "first_run": first_run,
+        "gap": first_run - last_run,
+    }
+
+
+def _am(minutes_since_midnight: int) -> str:
+    """A time before noon the way the docs write it, such as `8:17 am`."""
+    assert minutes_since_midnight < 12 * 60
+    return f"{minutes_since_midnight // 60}:{minutes_since_midnight % 60:02d} am"
+
+
+def _hours_and_minutes(minutes: int) -> str:
+    return f"{minutes // 60} hours {minutes % 60} minutes"
+
+
+def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
+    adr = _read(f"docs/adr/{ADR_0018}")
+    assert adr.startswith(f"# 0018: The sync pauses from {QUIET_HOURS}, Auckland time\n")
+    header = adr.partition("\n## Context\n")[0].splitlines()
+    assert "- **Status:** accepted" in header
+    # The day the quiet hours got their end. They were asked for the day before.
+    assert "- **Date:** 2026-12-15" in header
+    # The three ADRs it changes parts of. None is superseded: most of each still stands.
+    changed = {"0014": ADR_0014, "0015": ADR_0015, "0016": ADR_0016}
+    changes = [line for line in header if line.startswith("- **Changes:**")]
+    assert len(changes) == 1
+    for number, name in changed.items():
+        assert f"[ADR {number}]({name})" in changes[0], number
+    for part in (
+        "its schedule follows Auckland's clock, not UTC",
+        "The heartbeat's check expects its pings at the same times, not every 30 minutes",
+        "The two minutes, the function and the ping service stand",
+    ):
+        assert part in changes[0], part
+
+    # The numbers below are worked out from the one expression, not typed beside it.
+    worked = _quiet_hours()
+    assert worked["expression"] == "`cron(17,47 0-1,8-23 * * ? *)` in `Pacific/Auckland`"
+    assert worked["quiet"] == [2, 3, 4, 5, 6, 7]
+    # The one place the docs' wording of the quiet hours is tied to the expression.
+    assert QUIET_HOURS == f"{worked['quiet'][0]} am to {worked['quiet'][-1] + 1} am"
+    assert worked["runs_a_day"] == 36
+    last_run, first_run = _am(worked["last_run"]), _am(worked["first_run"])
+    assert (last_run, first_run) == ("1:47 am", "8:17 am")
+    gap = _hours_and_minutes(worked["gap"])
+    assert gap == "6 hours 30 minutes"
+    # The check waits its grace after the first run it expects and doesn't get.
+    grace = 90
+    alert = _am(worked["first_run"] + grace)
+    assert alert == "9:47 am"
+
+    # Why: the runs in the quiet hours repeat. What the owner asked for is in their words
+    # and dated: 2 am to 7 am with a reason on the first day, and the end moved to 8 am on
+    # the second with none given, so the ADR gives none.
+    context = _section(adr, "## Context")
+    every_hour = 24 * len(worked["minutes"])
+    skipped = every_hour - worked["runs_a_day"]
+    assert (every_hour, skipped) == (48, 12)
+    assert skipped * 4 == every_hour
+    for fact in (
+        f"That is {every_hour} runs a day",
+        "I asked for the pause on 2026-12-14, from 2 am to 7 am, in my words "
+        '"because im definitely sleep druing 2 - 7 am"',
+        'On 2026-12-15 I moved its end to 8 am, in my words "how about we do 2am to 8 am"',
+        f"That is {skipped} runs a night",
+        "each one saves a file that repeats the one before",
+        "Pausing saves no money",
+        "a quarter fewer in the raw zone",
+        "it would email me every night at about 3:47 am",
+    ):
+        assert fact in context, fact
+
+    decision = _section(adr, "## Decision")
+    assert f"The sync does not run from {QUIET_HOURS}, Auckland time, every day." in decision
+    # The first pick: the expression, whose clock, and the owner's reason for the clock.
+    schedule = _bullet(decision, "Schedule:")
+    for phrase in (
+        worked["expression"],
+        f"Minutes 17 and 47 stay ([ADR 0014]({ADR_0014}))",
+        f"The last run of the night is at {last_run} and the first of the morning is at "
+        f"{first_run}",
+    ):
+        assert phrase in schedule, phrase
+    clock = _bullet(decision, "Whose clock:")
+    assert 'My reason: "Auckland clock because I live in auckland."' in clock
+    assert "Scheduler follows daylight saving in the zone it is given" in clock
+    utc_rule = _bullet(decision, "The UTC rule still holds:")
+    assert "is about stored data. A schedule's time zone stores nothing." in utc_rule
+    # The second: the same check on a cron schedule with the same grace. Its expression
+    # is the schedule's with Scheduler's year and `?` taken off.
+    heartbeat = _bullet(decision, "Heartbeat:")
+    assert worked["heartbeat"] == "`17,47 0-1,8-23 * * *`"
+    for phrase in (
+        "the same check moves from a period of 30 minutes to a cron schedule",
+        f"{worked['heartbeat']}, time zone `Pacific/Auckland`",
+        f"the same {grace} minutes of grace",
+        "The check is edited in place, so its ping URL stays",
+        "a check that gets more pings than it expects stays up",
+        "In running hours the alert still comes two hours after the last ping",
+        f"After the quiet hours it comes at {alert} if the {first_run} run never arrives",
+    ):
+        assert phrase in heartbeat, phrase
+    # The third: a hand run before bed, as a line in a runbook.
+    late = _bullet(decision, "A late night:")
+    for phrase in (
+        "on a night I'm still up and listening after 2 am, I start one run by hand before bed",
+        "one line in the AWS runbook and no code",
+    ):
+        assert phrase in late, phrase
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == 5
+    assert "Only the schedule's expression and its time zone change in AWS" in decision
+    assert "The alarm counts a period with no runs as fine" in decision
+
+    # Only three things in the ADR are the owner's own words, and they are quoted exactly:
+    # the first ask, the move to 8 am and the reason for the clock. The move to 8 am and
+    # the other two picks came without a reason, so none is put in the owner's mouth.
+    assert re.findall(r'"([^"]*)"', adr) == [
+        "because im definitely sleep druing 2 - 7 am",
+        "how about we do 2am to 8 am",
+        "Auckland clock because I live in auckland.",
+    ]
+    assert adr.count("My reason") == 1
+    assert adr.count("in my words") == 2
+
+    # The option not picked for each of the three, and leaving it all alone.
+    alternatives = _section(adr, "## Alternatives considered")
+    # Fixed UTC hours: New Zealand is 13 hours ahead in summer, so the same quiet hours
+    # are these in UTC, and an hour earlier on a winter clock, 12 hours ahead.
+    in_utc = sorted((hour - 13) % 24 for hour in worked["quiet"])
+    fixed = f"`cron(17,47 0-{in_utc[0] - 1},{in_utc[-1] + 1}-23 * * ? *)` in UTC"
+    assert fixed == "`cron(17,47 0-12,19-23 * * ? *)` in UTC"
+    winter = [(hour + 12) % 24 for hour in in_utc]
+    assert (winter[0], winter[-1] + 1) == (1, 7)
+    rejected = {
+        "**Fixed UTC hours,**": (
+            fixed,
+            f"would be {QUIET_HOURS} in summer",
+            f"drift to {winter[0]} am to {winter[-1] + 1} am in winter",
+        ),
+        "**Keep the check's simple schedule and widen the grace to 6 hours:**": (
+            "six and a half hours after the last sync at any time of day",
+            "long after plays have left the 150-minute window",
+        ),
+        "**No line for a late night:**": (
+            "accept the gap, which `make load` flags and the phase 2 export fills",
+            "one line in a runbook and no code",
+        ),
+        "**Leave it running:**": (
+            "the runs are free and they cover a night that isn't usual",
+            f"{skipped} files that repeat the one before",
+        ),
+    }
+    for option, reasons in rejected.items():
+        (bullet,) = [line for line in alternatives.splitlines() if line.startswith(f"- {option}")]
+        for reason in reasons:
+            assert reason in bullet, f"{option} {reason}"
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == len(rejected)
+    # A simple check alerts its period and its grace after the last ping.
+    assert (30 + 6 * 60) / 60 == 6.5
+
+    consequences = _section(adr, "## Consequences")
+    # The gap against the window of 50 plays at three minutes a track (ADR 0014).
+    window = 50 * 3
+    assert f"{window} minutes of non-stop listening at three minutes a track" in (
+        _read(f"docs/adr/{ADR_0014}")
+    )
+    for phrase in (
+        f"is {gap}",
+        f"a window of {window} minutes of non-stop listening at three minutes a track "
+        f"([ADR 0014]({ADR_0014}))",
+        f"the {first_run} run sees only the last 50",
+        "The older plays are gone until the phase 2 export",
+        # Daylight saving: no run is touched, and the gap is an hour off on two nights.
+        "Daylight saving skips no run and doubles none",
+        "go forward at 2 am in late September and back at 3 am in early April",
+        f"It is {_hours_and_minutes(worked['gap'] - 60)} in late September and "
+        f"{_hours_and_minutes(worked['gap'] + 60)} in early April",
+        "It reverses ADR 0016's choice of UTC for the schedule",
+        # The morning alert, and the spec's promise.
+        f"the heartbeat's alert comes at {alert}",
+        f"{(worked['first_run'] + grace - worked['last_run']) // 60} hours after the last sync",
+        "In running hours it is still two hours",
+        "The phase 1 spec's promise of an alert after two hours without a sync now holds in "
+        "running hours only",
+    ):
+        assert phrase in consequences, phrase
+    assert "5 hours 30 minutes in late September and 7 hours 30 minutes in early April" in (
+        consequences
+    )
+    assert "8 hours after the last sync" in consequences
+    # The files: a 30-day month, and a year of files of about 100 KB each.
+    a_month = worked["runs_a_day"] * 30
+    a_year = round(worked["runs_a_day"] * 365 * 100 / 1_000_000, 1)
+    assert (a_month, a_year) == (1080, 1.3)
+    assert (
+        f"{worked['runs_a_day']} runs a day, not {every_hour}: about {a_month:,} plays "
+        f"responses a month and about {a_year} GB a year as delivered, down from "
+        f"{every_hour * 30:,} and 1.8 GB in ADR 0014"
+    ) in consequences
+    assert f"about {every_hour * 30:,} plays responses a month and about 1.8 GB a year" in (
+        _section(_read(f"docs/adr/{ADR_0014}"), "## Consequences")
+    )
+    # What each older ADR no longer describes, and what of it stands.
+    no_longer = {
+        "0014": "the hours the sync runs in (every hour, UTC) or how many files it saves",
+        "0015": "the check's schedule (a ping every 30 minutes) or when the alert comes "
+        "after the quiet hours",
+        "0016": "the schedule's expression or its clock (`cron(17,47 * * * ? *)` in UTC)",
+    }
+    for number, name in changed.items():
+        gone = f"[ADR {number}]({name}) no longer describes {no_longer[number]}"
+        assert gone in consequences, number
+    for phrase in (
+        "The older ADRs are left as written",
+        "The 30 minutes between runs and the two minutes stand",
+        "The service, the grace and the two hours in running hours stand",
+        "The rest of it stands",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no ARN, no account ID, no bucket name, no address and no ping URL.
+    assert "arn:aws" not in adr
+    assert "backtrack-raw-" not in adr
+    assert not re.search(r"\d{12}", adr)
+    assert "http" not in adr
+    assert "hc-ping" not in adr
+
+    assert f"[0018]({ADR_0018}): the sync pauses from {QUIET_HOURS}" in _read(ADR_INDEX)
+
+    # Each older ADR points here from the last bullet of its header, in one sentence, and
+    # is otherwise left as written. On ADR 0016 that is after the cutover's date.
+    for number, name in changed.items():
+        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        assert "- **Status:** accepted" in older, number
+        lead = f"- **Changed by:** [ADR 0018]({ADR_0018}). "
+        assert older[-1].startswith(lead), number
+        assert [line for line in older if line.startswith(lead)] == [older[-1]], number
+        said = older[-1].removeprefix(lead)
+        assert said.endswith(".") and len(_sentences(said)) == 1, number
+        assert QUIET_HOURS in said, number
+    cutover = _read(f"docs/adr/{ADR_0016}").partition("\n## Context\n")[0].splitlines()[-2]
+    assert cutover.startswith("- **Cutover:** ")
+
+
+def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
+    # An older ADR is history: a later one may add a `Changed by` pointer to its header and
+    # nothing else (ADR 0018 did). Each fingerprint is of the file as it was before ADR
+    # 0018, with its pointer lines left out, so a new pointer passes and any other edit
+    # fails. The tests above pin what the pointers themselves say.
+    as_written = {
+        ADR_0014: "70720d41067e42acd547abb934dccd2034a5b3824e0647c3be3106bc3f32c21c",
+        ADR_0015: "73988403b7673f875a37337708d43096b5a2d2a540df890ac9bf7dba1806a310",
+        ADR_0016: "844487242d48125d49a3982a91ec0e2b0aaa91de0a6d1bed2d23a08da89b6192",
+    }
+    for name, fingerprint in as_written.items():
+        lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
+        kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
+        assert hashlib.sha256(kept.encode("utf-8")).hexdigest() == fingerprint, name
+
+
+def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
+    # The repo is public. An AWS account ID is 12 digits, and an ARN and the raw bucket's
+    # name both carry one. No doc needs an email address either: the alert inbox lives in
+    # the untracked tfvars file. A longer run of digits, such as a timestamp in
+    # milliseconds, is not an account ID.
+    checked = [(name, text) for name, text in _tracked_texts() if name.endswith(".md")]
+    assert len(checked) > 20
+    for name, text in checked:
+        assert not re.search(r"(?<!\d)\d{12}(?!\d)", text), name
+        assert "arn:aws" not in text, name
+        assert not re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text), name
+
+
+def test_no_tracked_file_still_gives_the_quiet_hours_that_ended_at_7_am():
+    # The pause was first written to end at 7 am and was moved to 8 am before it merged.
+    # The tests above pin the sentences that give the new times. This one catches an old
+    # time in a sentence or a comment none of them pins, such as the Terraform's comments.
+    # ADR 0018 keeps one line of dated history that says what I first asked for, and that
+    # line is the only place the old hours may stand.
+    history = "i asked for the pause on 2026-12-14, from 2 am to 7 am"
+    old = (
+        "2 am to 7 am",
+        "7:17 am",
+        "8:47 am",
+        "0-1,7-23",
+        "0-12,18-23",
+        "38 runs",
+        "2-to-7-am",
+        "2_to_7_am",
+    )
+    checked = 0
+    for name, text in _tracked_texts():
+        if name == f"docs/adr/{ADR_0018}":
+            lines = text.splitlines()
+            assert sum(line.startswith(history) for line in lines) == 1
+            text = "\n".join(line for line in lines if not line.startswith(history))
+        checked += 1
+        for phrase in old:
+            assert phrase not in text, f"{name}: {phrase}"
+    assert checked > 20
+
+
+def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_8_am():
+    worked = _quiet_hours()
+    last_run, first_run = _am(worked["last_run"]), _am(worked["first_run"])
+    alert = _am(worked["first_run"] + 90)
+    gap = _hours_and_minutes(worked["gap"])
+
+    # No doc outside the ADRs still gives the run times as UTC ones, in any hour.
+    for path in _non_adr_docs():
+        assert "past the hour (UTC)" not in path.read_text(encoding="utf-8"), path.name
+
+    # The AWS runbook: the quiet hours have their own bullet beside the schedule's.
+    runbook = _read(AWS_RUNBOOK)
+    quiet = _bullet(runbook, "The quiet hours.")
+    for phrase in (
+        f"Nothing starts from {QUIET_HOURS}, when I'm asleep and nothing plays "
+        f"([ADR 0018](../adr/{ADR_0018}))",
+        f"The last run of the night is at {last_run} and the first of the morning is at "
+        f"{first_run}, which makes {worked['runs_a_day']} runs a day",
+        "The hours are read on Auckland's clock, the schedule's time zone",
+        "Scheduler follows daylight saving in it",
+        "New Zealand's clocks change at 2 am and 3 am, inside the quiet hours, so no run is "
+        "skipped or doubled",
+        "The alarm needs no change",
+        "The heartbeat's check expects pings at the same times ([runbook](heartbeat-setup.md))",
+    ):
+        assert phrase in quiet, phrase
+    # A late night: one run by hand before bed, with the command the runbook already
+    # gives for a hand run, read from that bullet and not typed again.
+    by_hand = re.search(
+        r"`(aws lambda invoke [^`]+)`", _bullet(runbook, "First run, before the values are in.")
+    ).group(1)
+    assert "--function-name backtrack-sync" in by_hand
+    late = _bullet(runbook, "A late night.")
+    for phrase in (
+        "If I'm still up and listening after 2 am, start one run by hand before bed",
+        f"`{by_hand}`",
+        f"The next run is not until {first_run}, and it sees only the last 50 plays",
+        "anything older is gone until the phase 2 export",
+    ):
+        assert phrase in late, phrase
+    section = runbook.partition("About the schedule and alarm (PR 6):")[2]
+    order = ("What starts the function.", "The quiet hours.", "A late night.", "The schedule's")
+    places = [section.index(f"- **{lead}") for lead in order]
+    assert places == sorted(places)
+    assert "At the next :17 or :47 outside the quiet hours" in (
+        _bullet(runbook, "The first scheduled run.")
+    )
+    stopped = _bullet(_section(runbook, "## If something looks wrong"), "The schedule stopped:")
+    assert f"or at {alert} if the {first_run} run is the one that never came" in stopped
+
+    # The heartbeat runbook: the check's settings are the ADR's, a silent night is normal,
+    # and an alert in the morning has its own meaning.
+    heartbeat = _read("docs/runbooks/heartbeat-setup.md")
+    setup = _section(heartbeat, "## Set it up")
+    (create,) = [line for line in setup.splitlines() if line.startswith("2. ")]
+    for phrase in (
+        "Create one check with a cron schedule",
+        f"**cron expression {worked['heartbeat']}, time zone `Pacific/Auckland`, "
+        "grace 90 minutes**",
+        f"except from {QUIET_HOURS} ([ADR 0018](../adr/{ADR_0018}))",
+        "In running hours the alert comes two hours after the last ping",
+        f"After the quiet hours it comes at {alert} if the {first_run} run never arrives",
+        # The free plan is not known to allow it, so the runbook asks and doesn't say.
+        "Confirm when editing the check that the plan in use allows cron schedules",
+        "edit that check in place, so its ping URL stays",
+        "A cron check that gets more pings than it expects stays up",
+    ):
+        assert phrase in create, phrase
+    (drill,) = [line for line in setup.splitlines() if line.startswith("5. ")]
+    for phrase in (
+        "90 minutes after the next time on the check's schedule passes with no ping",
+        "within two hours in running hours",
+        f"at {alert} after a ping in the quiet hours",
+    ):
+        assert phrase in drill, phrase
+    assert "should arrive two hours later" not in heartbeat
+    alert_section = _section(heartbeat, "## When the alert email arrives")
+    opening = alert_section.strip().splitlines()[0]
+    for phrase in (
+        "No sync has succeeded for two hours.",
+        f"An alert at {alert} means the morning's first run, at {first_run}, never arrived.",
+        f"No ping from {last_run} to {first_run} is normal and raises no alert: the sync "
+        f"pauses then ([ADR 0018](../adr/{ADR_0018})).",
+    ):
+        assert phrase in opening, phrase
+    assert f"for two hours, or until {alert} when it ran in the quiet hours" in alert_section
+
+    # The phase 1 spec: week 3's row and the known gap. The alert's promise is two hours
+    # in running hours and the morning's time after the quiet ones.
+    spec = _read(PHASE_1)
+    sync = _table_row(_section(spec, "## Scope"), "3")[2]
+    for phrase in (
+        f"every 30 minutes ([ADR 0014](../adr/{ADR_0014})), except from {QUIET_HOURS} "
+        f"Auckland time ([ADR 0018](../adr/{ADR_0018})), and lands each API response",
+        f"for two hours ([ADR 0015](../adr/{ADR_0015})), or at {alert} when the first run "
+        "after the quiet hours never arrives.",
+    ):
+        assert phrase in sync, phrase
+    gaps = _bullet(_section(spec, "## Known limits"), "Gaps.")
+    for phrase in (
+        # The three hours are about a fault in running hours, so the sentence says so.
+        "runs every 30 minutes outside the quiet hours, so a gap now needs the sync to stop",
+        f"The sync also stops on purpose from {QUIET_HOURS} Auckland time, when I'm asleep "
+        f"([ADR 0018](../adr/{ADR_0018}))",
+        f"the last run is at {last_run} and the next at {first_run}, a gap of {gap}",
+        f"the {first_run} run sees only the last 50 plays",
+        "on a late night I start one run by hand before bed ([runbook](../runbooks/aws-setup.md))",
+        f"the heartbeat's email comes at {alert} if the {first_run} run never arrives",
+    ):
+        assert phrase in gaps, phrase
+
+    # The roadmap's row is a short label and is left alone. The line under the table says it.
+    assert (
+        f"The phase 1 sync pauses from {QUIET_HOURS}, Auckland time "
+        f"([ADR 0018](../adr/{ADR_0018}))."
+    ) in _read(PHASES_INDEX).splitlines()
+
+    # The README and the architecture doc, where each says what starts the sync and when.
+    readme = _read("README.md")
+    assert (
+        f"that runs it every 30 minutes ([ADR 0016](docs/adr/{ADR_0016})), except from "
+        f"{QUIET_HOURS} Auckland time, when I'm asleep ([ADR 0018](docs/adr/{ADR_0018}))."
+    ) in readme
+    assert (
+        f"EventBridge Scheduler starts the sync every 30 minutes, except from {QUIET_HOURS} "
+        "Auckland time."
+    ) in _section(readme, "## Run it")
+    assert (
+        f"It pauses from {QUIET_HOURS} Auckland time, when I'm asleep "
+        f"([ADR 0018](adr/{ADR_0018}))."
+    ) in _section(_read("docs/architecture.md"), "## Flow")
+
+    # CLAUDE.md is the standing instructions for coding agents, so the line that gives the
+    # cadence there says the pause too. An agent that reads only that file still knows.
+    assert (
+        f"a recently-played sync every 30 minutes ([ADR 0014](docs/adr/{ADR_0014})), except "
+        f"from {QUIET_HOURS} Auckland time ([ADR 0018](docs/adr/{ADR_0018})). "
+        "EventBridge Scheduler starts a Lambda function"
+    ) in _read("CLAUDE.md")
 
 
 def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_move():
@@ -2293,7 +2798,7 @@ def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_i
     ):
         assert phrase in first[5], phrase
     for phrase in (
-        "Check the next scheduled run, at the next :17 or :47 past the hour (UTC)",
+        f"Check the next scheduled run, at the next :17 or :47 past the hour {RUN_CLOCK},",
         f"the way {first_run} describes",
         "Then run `make load`",
     ):
@@ -2316,7 +2821,7 @@ def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_i
         "Update the repo secret too, until the clean-up: `gh secret set SPOTIFY_REFRESH_TOKEN`"
     ) in steps[2]
     for phrase in (
-        "Check the next scheduled run, at the next :17 or :47 past the hour (UTC)",
+        f"Check the next scheduled run, at the next :17 or :47 past the hour {RUN_CLOCK},",
         f"the way {first_run} describes",
         "A workflow run started by hand is not the check",
         "it proves the repo secret, not the parameter the function reads",
@@ -2375,7 +2880,9 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
     check = _section(runbook, "## Check it")
     rows = [line for line in check.splitlines() if line.startswith("| ")][1:]
     assert len(rows) == 3
-    pinged = _table_row(check, "The check's page, after the next :17 or :47 past the hour (UTC)")
+    pinged = _table_row(
+        check, f"The check's page, after the next :17 or :47 past the hour {RUN_CLOCK}"
+    )
     assert pinged[1] == "A ping from the function's scheduled run. Nobody started it"
     log = _table_row(
         check,
@@ -2546,7 +3053,7 @@ def test_aws_runbook_treats_the_workflow_as_the_fallback_until_the_clean_up():
     # The checks: the schedule has its own row, and the hand-started run is a check of the
     # fallback, not of the schedule.
     checks = _section(runbook, "## Checks")
-    scheduled = _table_row(checks, "Wait for the next :17 or :47 past the hour (UTC)")
+    scheduled = _table_row(checks, f"Wait for the next :17 or :47 past the hour {RUN_CLOCK}")
     assert scheduled[1] == (
         "The function runs by itself and a new plays object appears under `raw/` "
         '("The first scheduled run" above)'

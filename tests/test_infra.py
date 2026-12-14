@@ -15,7 +15,9 @@ in to AWS.
 
 import re
 import subprocess
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -1496,25 +1498,57 @@ def _target(schedule):
     return re.search(r"^  target \{\n(.*?)^  \}$", schedule, re.MULTILINE | re.DOTALL).group(1)
 
 
-def test_schedule_starts_the_function_at_17_and_47_utc_with_the_window_off():
+def _expression(schedule):
+    """The schedule's `schedule_expression`, as written in the Terraform."""
+    return re.search(r'^  schedule_expression\s*=\s*"([^"]+)"$', schedule, re.MULTILINE).group(1)
+
+
+def _run_times(expression):
+    """Every time of day a Scheduler `cron(...)` expression runs at, as sorted
+    `(hour, minute)` pairs.
+
+    Only the minutes and the hours are worked out, and the other four fields must say
+    "every day". A field is `*` or a comma list of numbers and `a-b` ranges, which is
+    all this project's schedule has used.
+    """
+    fields = re.fullmatch(r"cron\((\S+) (\S+) \* \* \? \*\)", expression)
+    assert fields, f"{expression}: not a six-field cron that runs every day"
+
+    def expand(field, size):
+        if field == "*":
+            return set(range(size))
+        values = set()
+        for part in field.split(","):
+            first, _, last = part.partition("-")
+            values.update(range(int(first), int(last or first) + 1))
+        assert values <= set(range(size)), f"{field}: outside 0 to {size - 1}"
+        return values
+
+    minutes, hours = expand(fields.group(1), 60), expand(fields.group(2), 24)
+    return sorted((hour, minute) for hour in hours for minute in minutes)
+
+
+def test_schedule_starts_at_17_and_47_auckland_time_outside_2_to_8_am_with_the_window_off():
     schedule = _schedule()
     assert re.search(r'^  name\s*=\s*"backtrack-sync"$', schedule, re.MULTILINE)
     # Scheduler's cron has six fields where GitHub's has five: minutes, hours, day of
-    # month, month, day of week and year. `?` is "no particular day of the week".
-    expression = re.search(
-        r'^  schedule_expression\s*=\s*"([^"]+)"$', schedule, re.MULTILINE
-    ).group(1)
-    assert expression == "cron(17,47 * * * ? *)"
-    # The expression ADR 0016 decides, read from it, not typed again. The docs' tests tie
-    # that one to ADR 0014's minutes, so all three agree. The workflow's cron gave the
-    # same minutes until the cutover took it out, and nothing here ever read it.
-    adr = (ROOT / "docs" / "adr" / "0016-scheduler-and-lambda-run-the-sync.md").read_text(
+    # month, month, day of week and year. `?` is "no particular day of the week". The
+    # hours are 0 to 1 and 8 to 23, so nothing starts from 2 am to 8 am.
+    expression = _expression(schedule)
+    assert expression == "cron(17,47 0-1,8-23 * * ? *)"
+    # The expression ADR 0018 decides, read from it, not typed again. The docs' tests tie
+    # that one to ADR 0014's minutes, so all three agree. ADR 0016's expression ran every
+    # hour in UTC, and is left as written.
+    adr = (ROOT / "docs" / "adr" / "0018-sync-pauses-from-2-to-8-am.md").read_text(
         encoding="utf-8"
     )
-    (decided,) = set(re.findall(r"`(cron\([^)]*\))` in UTC", adr))
+    (decided,) = set(re.findall(r"`(cron\([^)]*\))` in `Pacific/Auckland`", adr))
     assert expression == decided
-    # UTC, written down, so the times can't move with daylight saving.
-    assert re.search(r'^  schedule_expression_timezone\s*=\s*"UTC"$', schedule, re.MULTILINE)
+    # The hours are Auckland's, written down, so the quiet hours are 2 am to 8 am on the
+    # owner's clock all year. Left out, Scheduler reads the expression as UTC.
+    assert re.search(
+        r'^  schedule_expression_timezone\s*=\s*"Pacific/Auckland"$', schedule, re.MULTILINE
+    )
     # Written down so pausing is a one-word change that Terraform and AWS agree on.
     assert re.search(r'^  state\s*=\s*"ENABLED"$', schedule, re.MULTILINE)
     # At the minute, not somewhere within a window after it.
@@ -1537,6 +1571,67 @@ def test_schedule_starts_the_function_at_17_and_47_utc_with_the_window_off():
     ):
         assert other not in schedule, other
     assert "aws_scheduler_schedule_group" not in _all_terraform()
+
+
+def test_schedule_runs_36_times_a_day_and_never_from_2_am_to_8_am():
+    # Worked out from Terraform's expression, not compared with a doc. The test above
+    # reads the expression out of ADR 0018, so a typo in the hours that is in both would
+    # pass there. It can't pass here.
+    runs = _run_times(_expression(_schedule()))
+    hours = sorted({hour for hour, _ in runs})
+    minutes = sorted({minute for _, minute in runs})
+    # 18 hours run and 6 don't: 2, 3, 4, 5, 6 and 7 on the schedule's clock, Auckland's.
+    assert len(hours) == 18
+    assert sorted(set(range(24)) - set(hours)) == [2, 3, 4, 5, 6, 7]
+    # ADR 0014's two minutes, 30 apart in both directions, in every hour that runs.
+    assert minutes == [17, 47]
+    assert minutes[1] - minutes[0] == minutes[0] + 60 - minutes[1] == 30
+    assert runs == [(hour, minute) for hour in hours for minute in minutes]
+    # 12 fewer than the 48 of a schedule that never pauses.
+    assert len(runs) == 36
+    # The last run of the night and the first of the morning: 6 hours 30 minutes apart.
+    assert max(run for run in runs if run < (2, 0)) == (1, 47)
+    assert min(run for run in runs if run >= (2, 0)) == (8, 17)
+
+
+def _happens_once(local, zone):
+    """Whether a wall-clock time exists exactly once on that day in a time zone.
+
+    `fold` picks between the two readings of a time the clocks pass twice. A time that
+    happens twice has a different UTC offset for each. So does a time the clocks skip,
+    and that one also comes back from UTC as a different time.
+    """
+    first, second = local.replace(tzinfo=zone, fold=0), local.replace(tzinfo=zone, fold=1)
+    there_and_back = first.astimezone(UTC).astimezone(zone).replace(tzinfo=None)
+    return first.utcoffset() == second.utcoffset() and there_and_back == local
+
+
+def test_no_run_falls_in_an_hour_new_zealands_clocks_change():
+    # New Zealand's clocks go forward at 2 am in late September, so that night has no
+    # 2:00 to 2:59 am. They go back at 3 am in early April, so that night has it twice.
+    # Scheduler skips a run at a time that doesn't exist and runs once at a time that
+    # happens twice, so a run in either hour would make one night a year different.
+    runs = _run_times(_expression(_schedule()))
+    assert not {hour for hour, _ in runs} & {2, 3}
+
+    # The same thing asked of the time zone's own rules, with Python's copy of them: on
+    # every day of 2027, every run time exists exactly once.
+    auckland = ZoneInfo("Pacific/Auckland")
+    days = [date(2027, 1, 1) + timedelta(days=n) for n in range(365)]
+    assert days[-1] == date(2027, 12, 31)
+    for day in days:
+        for hour, minute in runs:
+            local = datetime(day.year, day.month, day.day, hour, minute)
+            assert _happens_once(local, auckland), local
+
+    # The check can tell: 2:17 am is what it is for, missing on one night in September
+    # and doubled on one in April.
+    odd = [
+        day
+        for day in days
+        if not _happens_once(datetime(day.year, day.month, day.day, 2, 17), auckland)
+    ]
+    assert [day.month for day in odd] == [4, 9]
 
 
 def test_schedule_retries_a_failed_hand_off_three_times_and_never_after_the_timeout():
