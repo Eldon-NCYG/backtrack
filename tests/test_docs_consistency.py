@@ -1406,8 +1406,20 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
     assert "**Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md)" in adr
     decision = _section(adr, "## Decision")
     assert "every 30 minutes, at minutes 17 and 47 of every hour, UTC" in decision
-    # The ADR and the workflow give the same two minutes.
-    assert '    - cron: "17,47 * * * *"\n' in _read(".github/workflows/sync.yml")
+    # The schedule is EventBridge Scheduler's now (ADR 0016), and its expression gives the
+    # same two minutes: read from each ADR and compared, not typed twice. tests/test_infra.py
+    # ties Terraform's expression to ADR 0016's, so the three can't drift apart.
+    cadence = re.search(r"at minutes (\d+) and (\d+) of every hour, UTC", decision)
+    scheduled = re.search(
+        r"`cron\((\d+),(\d+) \* \* \* \? \*\)` in UTC",
+        _section(_read(f"docs/adr/{ADR_0016}"), "## Decision"),
+    )
+    assert cadence.groups() == scheduled.groups() == ("17", "47")
+    # The cutover took the cron line out of the workflow, and nothing may put one back:
+    # a second scheduler would be a second collector.
+    workflow = _read(".github/workflows/sync.yml")
+    assert "cron:" not in workflow
+    assert "schedule:" not in workflow
     alternatives = _section(adr, "## Alternatives considered")
     for rejected in ("**Every hour,**", "**Every 15 minutes:**"):
         assert rejected in alternatives, rejected

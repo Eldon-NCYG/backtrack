@@ -1514,8 +1514,8 @@ def test_schedule_starts_the_function_at_17_and_47_utc_with_the_window_off():
     ).group(1)
     assert expression == "cron(17,47 * * * ? *)"
     # The expression ADR 0016 decides, read from it, not typed again. The docs' tests tie
-    # that one to ADR 0014's minutes and to the workflow's cron, so all of them agree,
-    # and this still holds once the cutover takes the cron out of the workflow.
+    # that one to ADR 0014's minutes, so all three agree. The workflow's cron gave the
+    # same minutes until the cutover took it out, and nothing here ever read it.
     adr = (ROOT / "docs" / "adr" / "0016-scheduler-and-lambda-run-the-sync.md").read_text(
         encoding="utf-8"
     )
