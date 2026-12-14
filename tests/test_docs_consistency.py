@@ -198,7 +198,7 @@ def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
 
     architecture = _read("docs/architecture.md")
     assert "S3" in _table_row(architecture, "Raw zone")[1]
-    assert "GitHub Actions" in _table_row(architecture, "Scheduling")[1]
+    assert "EventBridge Scheduler" in _table_row(architecture, "Scheduling")[1]
     assert "ADR 0005" in _read("CLAUDE.md")
 
 
@@ -823,16 +823,82 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "both roles" not in runbook
 
     # The workflow's cron runs until the cutover, so the runbook still sends a stopped
-    # schedule to GitHub. This runbook and the README are the two docs that name the new
-    # scheduler: the cutover's pull request updates every other doc that says GitHub
-    # schedules the sync.
+    # schedule to GitHub. This runbook, the README and the architecture doc are the three
+    # docs that name the new scheduler: the cutover's pull request updates every other doc
+    # that says GitHub schedules the sync.
     assert "**The schedule stopped:** GitHub disables schedules" in runbook
-    aws_runbook = ROOT / "docs" / "runbooks" / "aws-setup.md"
-    readme = ROOT / "README.md"
-    others = [path for path in _non_adr_docs() if path not in (aws_runbook, readme)]
-    assert len(others) == len(_non_adr_docs()) - 2
+    named_in = (
+        ROOT / "docs" / "runbooks" / "aws-setup.md",
+        ROOT / "README.md",
+        ROOT / "docs" / "architecture.md",
+    )
+    others = [path for path in _non_adr_docs() if path not in named_in]
+    assert len(others) == len(_non_adr_docs()) - 3
     for path in others:
         assert "eventbridge" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
+def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
+    architecture = _read("docs/architecture.md")
+
+    # The flow: what starts the sync now, and that the workflow is still on beside it.
+    flow = _section(architecture, "## Flow")
+    for phrase in (
+        "The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function "
+        f"that runs it ([ADR 0016](adr/{ADR_0016}), "
+        "[ADR 0014](adr/0014-sync-runs-every-30-minutes.md)).",
+        "A scheduled GitHub Actions workflow ran it first and stays on beside it until the "
+        "cutover ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)).",
+        f"A heartbeat alerts me when it has stopped ([ADR 0015](adr/{ADR_0015})).",
+        "The workflow's logs are public, so the sync prints nothing about plays",
+    ):
+        assert phrase in flow, phrase
+
+    # The table: the new scheduler first, the workflow only until the cutover.
+    today = _table_row(architecture, "Scheduling")[1]
+    assert today.startswith(
+        "EventBridge Scheduler starts the sync's Lambda function every 30 minutes"
+    )
+    assert "the GitHub Actions workflow's schedule runs beside it until the cutover" in today
+    assert "`make all` by hand on my laptop" in today
+
+    # No old wording that says GitHub Actions is what runs the sync, and no new one: every
+    # line that names GitHub Actions says the workflow only runs until the cutover.
+    for stale in (
+        "every 30 min, GitHub Actions",
+        "GitHub Actions sync + make",
+        "runs every 30 minutes in GitHub Actions",
+        "GitHub Actions runs the sync",
+    ):
+        assert stale not in architecture, stale
+    mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", architecture) if "GitHub Actions" in s]
+    assert len(mentions) == 2
+    for sentence in mentions:
+        assert "until the cutover" in sentence, sentence
+
+    # Its diagram and the README's draw the same two boxes with the same words.
+    readme = _read("README.md")
+    for box in ("SYNC", "ORCH"):
+        labels = [
+            re.search(rf'^\s*{box}\["([^"]+)"\]', text, re.MULTILINE).group(1)
+            for text in (architecture, readme)
+        ]
+        assert labels[0] == labels[1], box
+        assert "EventBridge Scheduler" in labels[0], box
+
+    # The editable diagram says the same in fewer words, because its boxes are a fixed size.
+    elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
+    texts = [element for element in elements if element["type"] == "text"]
+    for element in texts:
+        assert element["text"] == element["originalText"], element["id"]
+    words = [element["text"] for element in texts]
+    assert "sync_recently_played.py\nevery 30 min, on AWS" in words
+    assert any(
+        text.startswith("Orchestration:  AWS Scheduler sync + make (phase 1)") for text in words
+    )
+    assert not any("on GitHub" in text or "GitHub Actions sync" in text for text in words)
+    # GitHub Actions still runs CI, and the diagram still says so.
+    assert any("GitHub Actions CI on fake API data" in text for text in words)
 
 
 def test_readme_says_scheduler_and_lambda_run_the_sync_beside_the_workflow_until_the_cutover():
