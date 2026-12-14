@@ -885,6 +885,8 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
         ]
         assert labels[0] == labels[1], box
         assert "EventBridge Scheduler" in labels[0], box
+        # The sync's own box also says what the schedule starts.
+        assert box != "SYNC" or "Lambda" in labels[0]
 
     # The editable diagram says the same in fewer words, because its boxes are a fixed size.
     elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
