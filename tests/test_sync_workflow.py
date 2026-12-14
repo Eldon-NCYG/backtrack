@@ -91,9 +91,9 @@ def test_it_signs_in_as_the_role_from_a_secret_for_fifteen_minutes_with_the_acco
 
 def test_the_job_has_no_environment_because_that_changes_who_aws_sees():
     # A job with an environment gets a different OIDC subject, and the role trusts only
-    # "a job on this repo's main branch" (infra/workflow_role.tf).
+    # "a job on this repo's main branch" (infra/modules/sync/workflow_role.tf).
     assert not re.search(r"^\s*environment:", CODE, re.MULTILINE)
-    role = (ROOT / "infra" / "workflow_role.tf").read_text(encoding="utf-8")
+    role = (ROOT / "infra" / "modules" / "sync" / "workflow_role.tf").read_text(encoding="utf-8")
     assert ":ref:refs/heads/main" in role
 
 
@@ -208,7 +208,9 @@ def test_the_syncs_worst_case_also_fits_inside_the_lambda_functions_timeout():
     # at the function's timeout. The limit is read from the Terraform that sets it.
     from ingestion import lambda_handler as handler
 
-    terraform = (ROOT / "infra" / "sync_function.tf").read_text(encoding="utf-8")
+    terraform = (ROOT / "infra" / "modules" / "sync" / "sync_function.tf").read_text(
+        encoding="utf-8"
+    )
     assert terraform.count('resource "aws_lambda_function" "sync" {') == 1
     function = terraform.partition('resource "aws_lambda_function" "sync" {')[2]
     function = re.split(r"^(?:resource|data) ", function, maxsplit=1, flags=re.MULTILINE)[0]

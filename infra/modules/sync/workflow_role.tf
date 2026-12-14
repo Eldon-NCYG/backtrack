@@ -67,12 +67,15 @@ resource "aws_iam_role" "sync" {
 # that is taken (412 Precondition Failed), so the workflow can't overwrite a play
 # file even with a bug. An upload without the header is not allowed at all
 # (AccessDenied). The role can't read, list or delete anything.
+#
+# The bucket is built in the raw_zone module, and a module can't see into another
+# one. Its ARN comes in as var.raw_bucket_arn, which main.tf sets.
 data "aws_iam_policy_document" "sync_upload" {
   statement {
     sid       = "AddNewRawFilesOnly"
     effect    = "Allow"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.raw.arn}/raw/*"]
+    resources = ["${var.raw_bucket_arn}/raw/*"]
 
     # Null = false means "the request must carry this header".
     condition {
