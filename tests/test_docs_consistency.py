@@ -6,6 +6,7 @@ phase 2 backfill. These tests fail if a doc, a diagram or the env template drift
 an older plan.
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -2171,6 +2172,35 @@ def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
     assert cutover.startswith("- **Cutover:** ")
 
 
+def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
+    # An older ADR is history: a later one may add a `Changed by` pointer to its header and
+    # nothing else (ADR 0018 did). Each fingerprint is of the file as it was before ADR
+    # 0018, with its pointer lines left out, so a new pointer passes and any other edit
+    # fails. The tests above pin what the pointers themselves say.
+    as_written = {
+        ADR_0014: "70720d41067e42acd547abb934dccd2034a5b3824e0647c3be3106bc3f32c21c",
+        ADR_0015: "73988403b7673f875a37337708d43096b5a2d2a540df890ac9bf7dba1806a310",
+        ADR_0016: "844487242d48125d49a3982a91ec0e2b0aaa91de0a6d1bed2d23a08da89b6192",
+    }
+    for name, fingerprint in as_written.items():
+        lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
+        kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
+        assert hashlib.sha256(kept.encode("utf-8")).hexdigest() == fingerprint, name
+
+
+def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
+    # The repo is public. An AWS account ID is 12 digits, and an ARN and the raw bucket's
+    # name both carry one. No doc needs an email address either: the alert inbox lives in
+    # the untracked tfvars file. A longer run of digits, such as a timestamp in
+    # milliseconds, is not an account ID.
+    checked = [(name, text) for name, text in _tracked_texts() if name.endswith(".md")]
+    assert len(checked) > 20
+    for name, text in checked:
+        assert not re.search(r"(?<!\d)\d{12}(?!\d)", text), name
+        assert "arn:aws" not in text, name
+        assert not re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text), name
+
+
 def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_7_am():
     worked = _quiet_hours()
     last_run, first_run = _am(worked["last_run"]), _am(worked["first_run"])
@@ -2271,6 +2301,8 @@ def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_7_am(
         assert phrase in sync, phrase
     gaps = _bullet(_section(spec, "## Known limits"), "Gaps.")
     for phrase in (
+        # The three hours are about a fault in running hours, so the sentence says so.
+        "runs every 30 minutes outside the quiet hours, so a gap now needs the sync to stop",
         "The sync also stops on purpose from 2 am to 7 am Auckland time, when I'm asleep "
         f"([ADR 0018](../adr/{ADR_0018}))",
         f"the last run is at {last_run} and the next at {first_run}, a gap of {gap}",
