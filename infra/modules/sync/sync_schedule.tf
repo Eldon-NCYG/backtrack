@@ -79,8 +79,8 @@ resource "aws_iam_role_policy" "sync_schedule_invoke" {
 resource "aws_scheduler_schedule" "sync" {
   name = "backtrack-sync"
 
-  # At 17 and 47 minutes past every hour, the same minutes as the workflow's cron
-  # (ADR 0014). Scheduler's cron has six fields where GitHub's has five: minutes,
+  # At 17 and 47 minutes past every hour: ADR 0014's minutes, which the workflow's
+  # cron used first. Scheduler's cron has six fields where GitHub's has five: minutes,
   # hours, day of the month, month, day of the week and year. The "?" means "no
   # particular day of the week", which Scheduler asks for when every day of the
   # month is already covered.
