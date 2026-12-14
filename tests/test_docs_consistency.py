@@ -2221,6 +2221,35 @@ def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
         assert not re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text), name
 
 
+def test_no_tracked_file_still_gives_the_quiet_hours_that_ended_at_7_am():
+    # The pause was first written to end at 7 am and was moved to 8 am before it merged.
+    # The tests above pin the sentences that give the new times. This one catches an old
+    # time in a sentence or a comment none of them pins, such as the Terraform's comments.
+    # ADR 0018 keeps one line of dated history that says what I first asked for, and that
+    # line is the only place the old hours may stand.
+    history = "i asked for the pause on 2026-12-14, from 2 am to 7 am"
+    old = (
+        "2 am to 7 am",
+        "7:17 am",
+        "8:47 am",
+        "0-1,7-23",
+        "0-12,18-23",
+        "38 runs",
+        "2-to-7-am",
+        "2_to_7_am",
+    )
+    checked = 0
+    for name, text in _tracked_texts():
+        if name == f"docs/adr/{ADR_0018}":
+            lines = text.splitlines()
+            assert sum(line.startswith(history) for line in lines) == 1
+            text = "\n".join(line for line in lines if not line.startswith(history))
+        checked += 1
+        for phrase in old:
+            assert phrase not in text, f"{name}: {phrase}"
+    assert checked > 20
+
+
 def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_8_am():
     worked = _quiet_hours()
     last_run, first_run = _am(worked["last_run"]), _am(worked["first_run"])
