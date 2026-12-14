@@ -198,7 +198,7 @@ def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
 
     architecture = _read("docs/architecture.md")
     assert "S3" in _table_row(architecture, "Raw zone")[1]
-    assert "GitHub Actions" in _table_row(architecture, "Scheduling")[1]
+    assert "EventBridge Scheduler" in _table_row(architecture, "Scheduling")[1]
     assert "ADR 0005" in _read("CLAUDE.md")
 
 
@@ -823,14 +823,134 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "both roles" not in runbook
 
     # The workflow's cron runs until the cutover, so the runbook still sends a stopped
-    # schedule to GitHub. This runbook is the one doc that names the new scheduler: the
-    # cutover's pull request updates every other doc that says GitHub schedules the sync.
+    # schedule to GitHub. This runbook, the README and the architecture doc are the three
+    # docs that name the new scheduler: the cutover's pull request updates every other doc
+    # that says GitHub schedules the sync.
     assert "**The schedule stopped:** GitHub disables schedules" in runbook
-    aws_runbook = ROOT / "docs" / "runbooks" / "aws-setup.md"
-    others = [path for path in _non_adr_docs() if path != aws_runbook]
-    assert len(others) == len(_non_adr_docs()) - 1
+    named_in = (
+        ROOT / "docs" / "runbooks" / "aws-setup.md",
+        ROOT / "README.md",
+        ROOT / "docs" / "architecture.md",
+    )
+    others = [path for path in _non_adr_docs() if path not in named_in]
+    assert len(others) == len(_non_adr_docs()) - 3
     for path in others:
         assert "eventbridge" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
+def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
+    architecture = _read("docs/architecture.md")
+
+    # The flow: what starts the sync now, and that the workflow is still on beside it.
+    flow = _section(architecture, "## Flow")
+    for phrase in (
+        "The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function "
+        f"that runs it ([ADR 0016](adr/{ADR_0016}), "
+        "[ADR 0014](adr/0014-sync-runs-every-30-minutes.md)).",
+        "A scheduled GitHub Actions workflow ran it first and stays on beside it until the "
+        "cutover ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)).",
+        f"A heartbeat alerts me when it has stopped ([ADR 0015](adr/{ADR_0015})).",
+        "The workflow's logs are public, so the sync prints nothing about plays",
+    ):
+        assert phrase in flow, phrase
+
+    # The table: the new scheduler first, the workflow only until the cutover.
+    today = _table_row(architecture, "Scheduling")[1]
+    assert today.startswith(
+        "EventBridge Scheduler starts the sync's Lambda function every 30 minutes"
+    )
+    assert "the GitHub Actions workflow's schedule runs beside it until the cutover" in today
+    assert "`make all` by hand on my laptop" in today
+
+    # No old wording that says GitHub Actions is what runs the sync, and no new one: every
+    # line that names GitHub Actions says the workflow only runs until the cutover.
+    for stale in (
+        "every 30 min, GitHub Actions",
+        "GitHub Actions sync + make",
+        "runs every 30 minutes in GitHub Actions",
+        "GitHub Actions runs the sync",
+    ):
+        assert stale not in architecture, stale
+    mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", architecture) if "GitHub Actions" in s]
+    assert len(mentions) == 2
+    for sentence in mentions:
+        assert "until the cutover" in sentence, sentence
+
+    # Its diagram and the README's draw the same two boxes with the same words.
+    readme = _read("README.md")
+    for box in ("SYNC", "ORCH"):
+        labels = [
+            re.search(rf'^\s*{box}\["([^"]+)"\]', text, re.MULTILINE).group(1)
+            for text in (architecture, readme)
+        ]
+        assert labels[0] == labels[1], box
+        assert "EventBridge Scheduler" in labels[0], box
+        # The sync's own box also says what the schedule starts.
+        assert box != "SYNC" or "Lambda" in labels[0]
+
+    # The editable diagram says the same in fewer words, because its boxes are a fixed size.
+    elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
+    texts = [element for element in elements if element["type"] == "text"]
+    for element in texts:
+        assert element["text"] == element["originalText"], element["id"]
+    words = [element["text"] for element in texts]
+    assert "sync_recently_played.py\nevery 30 min, on AWS" in words
+    assert any(
+        text.startswith("Orchestration:  AWS Scheduler sync + make (phase 1)") for text in words
+    )
+    assert not any("on GitHub" in text or "GitHub Actions sync" in text for text in words)
+    # GitHub Actions still runs CI, and the diagram still says so.
+    assert any("GitHub Actions CI on fake API data" in text for text in words)
+
+
+def test_readme_says_scheduler_and_lambda_run_the_sync_beside_the_workflow_until_the_cutover():
+    readme = _read("README.md")
+
+    # What collects plays now, and the decision behind it.
+    assert (
+        "EventBridge Scheduler starts a Lambda function that runs it every 30 minutes "
+        f"([ADR 0016](docs/adr/{ADR_0016}))"
+    ) in readme
+    # Both diagram boxes that say what runs the sync.
+    assert (
+        'SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]' in readme
+    )
+    assert "EventBridge Scheduler sync + make (P1)" in readme
+    stack = next(line for line in readme.splitlines() if line.startswith("**Stack:**"))
+    assert "AWS Lambda, EventBridge Scheduler" in stack
+    assert "GitHub Actions (CI)" in stack
+    assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
+
+    # The workflow's cron is still on, so the README must not say it is gone.
+    assert "The workflow's schedule stays on beside it until the cutover" in readme
+    # Nothing says GitHub Actions is what runs or schedules the sync today.
+    for stale in (
+        "it runs on GitHub Actions every 30 minutes",
+        "every 30 min, GitHub Actions",
+        "GitHub Actions sync + make",
+        "a scheduled GitHub Actions workflow runs the sync",
+        "the sync workflow ([docs/runbooks/aws-setup.md]",
+    ):
+        assert stale not in readme, stale
+    # A list of old wordings can't catch a new one. So every sentence that names GitHub
+    # Actions has to say which of its three parts it means: where the sync first ran, CI,
+    # or the secrets it holds until the cutover.
+    mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
+    assert len(mentions) == 3
+    for sentence in mentions:
+        assert any(
+            marker in sentence for marker in ("It first ran on", "(CI)", "until the cutover")
+        ), sentence
+
+    # Where the credentials live now. The function reads its own from Parameter Store.
+    # The whole sentence, so a fourth place can't be added to it unseen.
+    privacy = _section(readme, "## Privacy")
+    assert (
+        "Spotify credentials live in three places only: `.env`, which is gitignored; "
+        "AWS Parameter Store, encrypted; and, until the cutover, GitHub Actions secrets."
+    ) in privacy
+    for phrase in ("The sync prints nothing about plays",):
+        assert phrase in privacy, phrase
 
 
 def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
