@@ -1,6 +1,6 @@
 # Data sources
 
-Phase 1 uses the Web API only. The export arrives in phase 2 as a backfill ([ADR 0004](adr/0004-api-first-mvp.md)).
+Phase 1 collects from the Web API only ([ADR 0004](adr/0004-api-first-mvp.md)). Phase 2 uploads the export to the same raw zone, and phase 3 loads both into the warehouse, the export as the backfill ([ADR 0019](adr/0019-five-phases-each-ending-in-something-that-works.md)).
 
 ## Spotify Web API: recently played (phase 1)
 
@@ -8,8 +8,8 @@ Phase 1 uses the Web API only. The export arrives in phase 2 as a backfill ([ADR
 - Returns at most the **last 50 plays** (`limit` defaults to 20, so ask for 50). `before` and `after` (Unix ms) only move within those 50, one per request. It can't backfill.
 - Each item has `played_at` (UTC), a full `track` object and a `context` (playlist, album, artist, or null).
 - No `ms_played`, `skipped` or `reason_end`. Music only: the endpoint doesn't return podcast episodes.
-- Keep `track.external_ids.isrc`. It's the key for matching songs across services in phase 5.
-- Album cover art comes with every play, in `track.album.images`: URLs in several sizes, widest first. A track has no image of its own. The artists inside a play are the short version, with no images. Artist photos need `GET /artists/{id}` (phase 2, week 9).
+- Keep `track.external_ids.isrc`. Phase 4's MusicBrainz genre fallback looks recordings up by it.
+- Album cover art comes with every play, in `track.album.images`: URLs in several sizes, widest first. A track has no image of its own. The artists inside a play are the short version, with no images. Artist photos need `GET /artists/{id}` (phase 4).
 - Images are links to Spotify's image server, not files. Store the URL, and don't download the images: Spotify's terms forbid copying its content. Wherever a cover or artist photo is shown, keep it uncropped with nothing on top, link it to the album or artist on Spotify, and show the Spotify logo ([design guidelines](https://developer.spotify.com/documentation/design)).
 
 ```json
@@ -77,7 +77,7 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 - Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**. Covers the lifetime of the account and takes days to arrive. See [the runbook](runbooks/request-spotify-export.md).
 - Files: `Streaming_History_Audio_*.json`, each a JSON array with one object per play.
 - `ts` is when the stream ended, in UTC.
-- Real files also contain `ip_addr` (dropped by the loader and never stored), podcast and audiobook fields (null track fields), and `offline_timestamp`.
+- Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields (null track fields), and `offline_timestamp`.
 
 ```json
 {
@@ -112,5 +112,5 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 
 ## Open questions
 
-- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the phase 2 union in `stg_plays`, compare plays that appear in both sources and record the answer in an ADR.
+- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the union in `stg_plays` (phase 3), compare plays that appear in both sources and record the answer in an ADR.
 - Does the API leave out very short plays that the export keeps? Check the same way.
