@@ -896,48 +896,47 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
 def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
     architecture = _read("docs/architecture.md")
 
-    # The flow: what starts the sync, and that the workflow is only a fallback now. It
-    # ran the sync first, it has no schedule, and the clean-up deletes it.
+    # The flow: what starts the sync, and that the workflow that ran it first is gone.
     flow = _section(architecture, "## Flow")
     for phrase in (
         "The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function "
         f"that runs it ([ADR 0016](adr/{ADR_0016}), "
         "[ADR 0014](adr/0014-sync-runs-every-30-minutes.md)).",
         f"A heartbeat alerts me when it has stopped ([ADR 0015](adr/{ADR_0015})).",
-        "A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)).",
-        "That workflow has no schedule now: it stays as a fallback I start by hand until "
-        "the clean-up, a later change that deletes it.",
-        "The workflow's logs are public and the function's are private. The sync prints "
-        "nothing about plays in either",
+        "A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)), "
+        "and it is gone: GitHub Actions runs CI only.",
+        "The function's logs are private. The sync still prints nothing about plays in them",
     ):
         assert phrase in flow, phrase
     assert "beside it" not in flow
 
-    # The table: one scheduler, and the workflow only as the fallback. The whole cell, so
-    # a second scheduler can't be added to it unseen.
+    # The table: one scheduler and nothing beside it. The whole cell, so a second
+    # scheduler can't be added to it unseen.
     today = _table_row(architecture, "Scheduling")[1]
     assert today == (
         "EventBridge Scheduler starts the sync's Lambda function every 30 minutes, and "
-        "nothing else schedules it: the GitHub Actions workflow is a fallback I start by "
-        "hand until the clean-up; `make all` by hand on my laptop"
+        "nothing else schedules it; `make all` by hand on my laptop"
     )
 
     # No old wording that says GitHub Actions is what runs the sync, and no new one: the
-    # doc names GitHub Actions three times, as what ran the sync first, as the fallback
-    # and as phase 2's nightly build. The table's cells are read one by one.
+    # doc names GitHub Actions twice, as what ran the sync first and runs only CI now, and
+    # as phase 2's nightly build. The table's cells are read one by one.
     for stale in (
         "every 30 min, GitHub Actions",
         "GitHub Actions sync + make",
         "runs every 30 minutes in GitHub Actions",
         "GitHub Actions runs the sync",
         "workflow's schedule",
+        "fallback I start by hand",
+        "The workflow's logs are public",
     ):
         assert stale not in architecture, stale
     mentions = [s.strip() for s in _sentences(architecture) if "GitHub Actions" in s]
-    assert len(mentions) == 3
-    markers = ("ran it first", "until the clean-up", "nightly build")
+    assert len(mentions) == 2
+    markers = ("ran it first", "nightly build")
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
+    assert "GitHub Actions runs CI only" in mentions[0]
 
     # Its diagram and the README's draw the same two boxes with the same words.
     readme = _read("README.md")
@@ -966,7 +965,7 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
     assert any("GitHub Actions CI on fake API data" in text for text in words)
 
 
-def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fallback():
+def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_ci_only():
     readme = _read("README.md")
 
     # What collects plays now, and the decision behind it.
@@ -984,12 +983,10 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fal
     assert "GitHub Actions (CI)" in stack
     assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
 
-    # The cutover took the workflow's cron away, so the README says the workflow is only a
-    # fallback now, and what ends it.
-    assert (
-        "The workflow has no schedule now: it stays as a fallback I start by hand until "
-        "the clean-up, a later change that deletes it."
-    ) in readme
+    # The clean-up deleted the workflow, so the README says it is gone and what GitHub
+    # Actions still does.
+    assert "The workflow is gone: GitHub Actions runs CI only." in readme
+    assert "The workflow has no schedule now" not in readme
     # Nothing says GitHub Actions is what runs or schedules the sync today.
     for stale in (
         "it runs on GitHub Actions every 30 minutes",
@@ -998,29 +995,31 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fal
         "a scheduled GitHub Actions workflow runs the sync",
         "the sync workflow ([docs/runbooks/aws-setup.md]",
         "stays on beside it",
+        "fallback I start by hand",
     ):
         assert stale not in readme, stale
     # A list of old wordings can't catch a new one. So every sentence that names GitHub
-    # Actions has to say which of its three parts it means: where the sync first ran, CI,
-    # or the secrets it holds until the clean-up. In that order, one sentence each.
+    # Actions has to say which part it means: where the sync first ran, or CI, which is
+    # all it runs now. In that order, one sentence each.
     mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
     assert len(mentions) == 3
-    markers = ("It first ran on", "(CI)", "until the clean-up")
+    markers = ("It first ran on", "GitHub Actions runs CI only", "(CI)")
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
 
     # Where the credentials live now. The function reads its own from Parameter Store.
-    # The whole sentence, so a fourth place can't be added to it unseen.
+    # The whole sentence, so a third place can't be added to it unseen.
     privacy = _section(readme, "## Privacy")
     assert (
-        "Spotify credentials live in three places only: `.env`, which is gitignored; "
-        "AWS Parameter Store, encrypted; and, until the clean-up, GitHub Actions secrets."
+        "Spotify credentials live in two places only: `.env`, which is gitignored, and "
+        "AWS Parameter Store, encrypted."
     ) in privacy
-    # Both logs, and which of the two anyone can read.
+    assert "GitHub" not in privacy
+    # The one log the sync writes, and that nobody else can read it.
     assert (
-        "The sync prints nothing about plays, in the function's private logs or the "
-        "workflow's public ones."
+        "The sync prints nothing about plays, and the function's logs are private."
     ) in privacy
+    assert "public ones" not in privacy
 
 
 def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
@@ -2665,39 +2664,43 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
     ) in context
     assert "runs on GitHub Actions" not in instructions
 
-    # The loader contract's one exception covers both logs.
+    # The loader contract's one exception: nothing about plays in the function's logs.
     contract = _bullet(_section(instructions, "## Conventions"), "Loader contract:")
     assert contract.endswith(
         "The one exception is the sync: it prints nothing about plays, in the function's "
-        "logs or the workflow's, and the workflow's are public. `make load` prints the "
-        "count and date range for it."
+        "logs or anywhere else. `make load` prints the count and date range for it."
     )
 
-    # The privacy rules, each a whole line, so a fourth home for the credentials or a
+    # The privacy rules, each a whole line, so a third home for the credentials or a
     # log that may carry plays can't be added unseen.
     rules = _section(instructions, "## Privacy rules").splitlines()
     assert (
         "- Never print, log or commit Spotify credentials (client secret, access token, "
-        "refresh token). They live in `.env`, in AWS Parameter Store and, until the "
-        "clean-up, in GitHub Actions secrets. Nowhere else."
+        "refresh token). They live in `.env` and in AWS Parameter Store. Nowhere else."
     ) in rules
     assert (
-        "- The sync workflow's logs are public and the function's are private. Nothing "
-        "about plays goes in either: no track names, counts or timestamps."
+        "- The sync function's logs are private and CI's are public. Nothing about plays "
+        "goes in either: no track names, counts or timestamps."
     ) in rules
 
-    # What runs `make sync`'s code in the cloud.
+    # What runs `make sync`'s code in the cloud: the function's handler, and nothing else.
     commands = _section(instructions, "## Commands").splitlines()
     assert (
-        "make sync      # what the function's handler runs, and what the workflow runs "
-        "when started by hand: pull recent plays from the Spotify API into the raw zone"
+        "make sync      # what the function's handler runs: pull recent plays from the "
+        "Spotify API into the raw zone"
     ) in commands
 
-    # GitHub Actions is named once, for the secrets it holds until the clean-up.
-    mentions = [s for s in _sentences(instructions) if "GitHub Actions" in s]
-    assert len(mentions) == 1
-    assert "until the clean-up" in mentions[0]
-    for stale in ("scheduled workflow", "Actions logs", "GitHub Actions secrets only"):
+    # Nothing here still describes the sync's workflow, its secrets or its public logs.
+    # GitHub is named nowhere: CI is just "CI" in these instructions.
+    for stale in (
+        "GitHub",
+        "workflow",
+        "clean-up",
+        "fallback",
+        "Actions secrets",
+        "Actions logs",
+        "started by hand",
+    ):
         assert stale not in instructions, stale
 
 
@@ -2716,21 +2719,34 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
         assert phrase in sync, phrase
     assert "workflow" not in sync
 
-    # The one sentence on the first version, and what the workflow is now.
+    # The one sentence on the first version, and that it is gone.
     built = next(line for line in spec.splitlines() if line.startswith("The sync script itself"))
     for phrase in (
         "Week 3 adds the S3 upload and what runs the sync on a schedule.",
         f"A GitHub Actions workflow ran it first, and [ADR 0016](../adr/{ADR_0016}) has why "
         "EventBridge Scheduler and a Lambda function run it now.",
-        "It has no schedule now: it stays as a fallback I start by hand until the "
-        "clean-up, a later change that deletes it.",
+        "That workflow, its AWS role and its repo secrets "
+        "([ADR 0013](../adr/0013-sync-workflow-uses-repo-secrets.md)) went with the "
+        "clean-up, so GitHub Actions runs CI only.",
         "The function reads its own secrets from AWS Parameter Store.",
-        "which only the function and the workflow set",
+        "which only the function sets",
     ):
         assert phrase in built, phrase
+    for stale in ("It has no schedule now", "fallback", "the function and the workflow set"):
+        assert stale not in spec, stale
     mentions = [s for s in _sentences(spec) if "GitHub Actions" in s]
-    assert len(mentions) == 1
+    assert len(mentions) == 2
     assert "ran it first" in mentions[0]
+    assert "GitHub Actions runs CI only" in mentions[1]
+
+    # Week 2: the role the checks are about is the one the sync uploads with.
+    raw_zone = _table_row(_section(spec, "## Scope"), "2")[2]
+    for phrase in (
+        "the raw bucket, the role the sync uploads with and the budget created with Terraform",
+        "the sync's role can add files and do nothing else to the bucket",
+    ):
+        assert phrase in raw_zone, phrase
+    assert "workflow" not in raw_zone
 
     # The known limits describe the function.
     limits = _section(spec, "## Known limits")
@@ -2758,21 +2774,24 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
     for stale in ("GitHub emails me", "workflow's 15-minute limit", "green run"):
         assert stale not in failures, stale
 
-    logs = _bullet(limits, "Public logs.")
+    logs = _bullet(limits, "Logs.")
     for phrase in (
         "The function's logs are private.",
-        "The workflow's are public, because this repo is",
-        "The sync prints nothing about plays or playlists in either: no names, IDs, "
+        "The sync still prints nothing about plays or playlists in them: no names, IDs, "
         "counts or timestamps.",
+        "CI's logs are public, because this repo is, and CI only ever sees fake data.",
     ):
         assert phrase in logs, phrase
+    assert "workflow" not in logs
+    assert "**Public logs.**" not in spec
 
     cost = _bullet(limits, "Cost.")
     assert (
-        "If the budget action fires it stops all three of the sync's roles: the workflow's, "
-        "the function's and the schedule's. Scheduler can no longer start the function and "
-        "nothing can upload, so collection stops until the block is lifted."
+        "If the budget action fires it stops both of the sync's roles: the function's and "
+        "the schedule's. Scheduler can no longer start the function and nothing can "
+        "upload, so collection stops until the block is lifted."
     ) in cost
+    assert "all three" not in cost
 
     # What is left out is worded for what runs the sync now.
     out_of_scope = _section(spec, "## Out of scope")
@@ -2802,20 +2821,18 @@ def test_roadmap_names_scheduler_and_lambda_as_what_runs_the_phase_1_sync():
     assert "GitHub" not in roadmap
 
 
-def test_env_example_says_the_function_uploads_to_s3_and_the_workflow_when_started_by_hand():
+def test_env_example_says_only_the_function_uploads_to_s3():
     template = _unwrapped(_read(".env.example"))
     # Where real plays land, said beside the local raw zone.
     assert (
-        "The sync's Lambda function lands real plays in S3 instead, and so does the sync "
-        "workflow when it is started by hand (see the AWS block)."
+        "The sync's Lambda function lands real plays in S3 instead (see the AWS block)."
     ) in template
-    # Who sets the switch. Terraform sets it on the function, and the workflow sets its own.
+    # Who sets the switch: Terraform sets it on the function, and nothing else does.
     assert (
-        "Only the sync's Lambda function and the sync workflow, when it is started by hand, "
-        "set this to s3, to upload to the bucket instead."
+        "Only the sync's Lambda function sets this to s3, to upload to the bucket instead."
     ) in template
     assert re.search(r'^ +SYNC_TARGET += "s3"$', _read("infra/modules/sync/sync_function.tf"), re.M)
-    for stale in ("Only the sync workflow sets", "The sync workflow lands"):
+    for stale in ("workflow", "started by hand", "GitHub"):
         assert stale not in template, stale
 
 
