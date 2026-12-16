@@ -1740,8 +1740,8 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     )
 
     # Why Lambda need not retry: the sync's own retries, worked out from its settings the
-    # way the workflow's test does. A 429 that names a longer wait is not counted, which
-    # is what "at the usual waits" says.
+    # way the infra test does. A 429 that names a longer wait is not counted, which is
+    # what "at the usual waits" says.
     from ingestion import sync_recently_played as sync
 
     one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
@@ -3408,7 +3408,7 @@ def test_aws_runbook_names_no_repo_secret_and_no_workflow_check():
     assert "Trigger" not in checks
     assert "workflow" not in checks
 
-    # The schedule's minutes are ADR 0014's. The workflow's cron is not what they match.
+    # The schedule's minutes are ADR 0014's. No workflow's cron is what they match.
     schedule = _bullet(runbook, "What starts the function.")
     assert (
         "at :17 and :47 past the hour, the minutes "
