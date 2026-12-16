@@ -1,6 +1,6 @@
 # Data sources
 
-Phase 1 collects from the Web API only ([ADR 0004](adr/0004-api-first-mvp.md)). Phase 2 uploads the export to the same raw zone, and phase 3 loads both into the warehouse, the export as the backfill ([ADR 0019](adr/0019-five-phases-each-ending-in-something-that-works.md)).
+Phase 1 collects from the Web API only ([ADR 0004](adr/0004-api-first-mvp.md)). Phase 2 loads the API plays into the warehouse, and phase 3 uploads the export to the same raw zone and loads it as the backfill ([ADR 0019](adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](adr/0020-duckdb-and-dbt-before-the-export.md)).
 
 ## Spotify Web API: recently played (phase 1)
 
@@ -72,9 +72,9 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 
 `make fake` writes playlist answers with these same fields, beside its fake plays. One of its three playlists never gets an answer, one is renamed part-way through the week and one is private. The private one also has an empty `images` list and a null `description`. Spotify's docs allow both, though my own playlists haven't shown either yet.
 
-## Spotify extended streaming history (export, phase 2)
+## Spotify extended streaming history (export, phase 3)
 
-- Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**. Covers the lifetime of the account and takes days to arrive. See [the runbook](runbooks/request-spotify-export.md).
+- Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**, a separate package from the account data. Covers the lifetime of the account, and Spotify says it can take up to 30 days to arrive. See [the runbook](runbooks/request-spotify-export.md).
 - Files: `Streaming_History_Audio_*.json`, each a JSON array with one object per play.
 - `ts` is when the stream ended, in UTC.
 - Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields (null track fields), and `offline_timestamp`.
@@ -100,10 +100,10 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 
 ## What each source gives
 
-| | API (phase 1) | Export (phase 2) |
+| | API (phase 1) | Export (phase 3) |
 |---|---|---|
 | Reach | Last 50 plays | Account lifetime |
-| Arrives | On request | Days after asking |
+| Arrives | On request | Up to 30 days after asking |
 | Play time | `played_at` | `ts` (stream end) |
 | How long I listened | No, only the track's `duration_ms` | `ms_played` |
 | Skips, shuffle, start and end reasons | No | Yes |

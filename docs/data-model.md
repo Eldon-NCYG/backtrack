@@ -10,32 +10,32 @@ Column-level docs live in the dbt `.yml` files. Run `make docs` to browse them w
 | `staging` | dbt | One model per source concept. Rename, cast, filter. No joins. |
 | `marts` | dbt | Facts and dimensions the dashboard reads. |
 
-## Phase 3 models
+## Phase 2 and 3 models
 
-Phase 1 lands the API plays in the raw zone and phase 2 the export. Phase 3 builds the warehouse from both ([phase 3 spec](phases/phase-3-duckdb-and-dbt.md)).
+Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from them ([phase 2 spec](phases/phase-2-duckdb-and-dbt.md)), and phase 3 uploads the export, loads it and rebuilds the marts on the whole history ([phase 3 spec](phases/phase-3-export-backfill.md)).
 
 | Model | Grain | Built in |
 |---|---|---|
-| `raw.plays_api` | One row per play returned by the API | Phase 3, step 2 |
-| `raw.playlists_api` | One row per playlist answer saved by the sync | Phase 3, step 2 |
-| `raw.plays_export` | One row per play in the export | Phase 3, step 2 |
-| `stg_plays` | One music play | Phase 3, step 3 |
-| `stg_playlists` | One playlist, from its latest answer | Phase 3, step 3 |
-| `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 4 |
-| `int_sessions` | One play, with a session number (new session after a 30 min gap) | Phase 3, step 5 |
-| `fct_plays` | One play | Phase 3, step 5 |
-| `dim_playlist` | One playlist played from | Phase 3, step 5 |
-| `fct_sessions` | One listening session | Phase 3, step 5 |
-| `dim_date` | One NZ calendar day | Phase 3, step 5 |
-| `mart_monthly_top` | One track per NZ month, ranked | Phase 3, step 5 |
+| `raw.plays_api` | One row per play returned by the API | Phase 2, step 2 |
+| `raw.playlists_api` | One row per playlist answer saved by the sync | Phase 2, step 2 |
+| `stg_plays` | One music play | Phase 2, step 3 |
+| `stg_playlists` | One playlist, from its latest answer | Phase 2, step 3 |
+| `int_sessions` | One play, with a session number (new session after a 30 min gap) | Phase 2, step 4 |
+| `fct_plays` | One play | Phase 2, step 4 |
+| `dim_playlist` | One playlist played from | Phase 2, step 4 |
+| `fct_sessions` | One listening session | Phase 2, step 4 |
+| `dim_date` | One NZ calendar day | Phase 2, step 4 |
+| `mart_monthly_top` | One track per NZ month, ranked | Phase 2, step 4 |
+| `raw.plays_export` | One row per play in the export | Phase 3, step 5 |
+| `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 7 |
 
-`stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
+From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
 The sync also saves the details of each playlist a play was started from, as raw files ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). `dim_playlist` is built from them ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).
 
-Tracks that only the export has carry a URI and names only. The track lookups in step 4 give them their ISRC, album and artists before the marts are built, so their plays have an `album_id` and bridge rows.
+Tracks that only the export has carry a URI and names only. The track lookups in phase 3, step 7, give them their ISRC, album and artists before the marts are rebuilt in step 8, so their plays have an `album_id` and bridge rows.
 
-## Target star schema (phase 3, with phase 4's `dim_artist` snapshot)
+## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)
 
 ```mermaid
 erDiagram
