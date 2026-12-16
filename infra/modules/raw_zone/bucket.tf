@@ -62,7 +62,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "raw" {
 }
 
 # Refuse any request that isn't over TLS, whoever sends it. A Deny in a bucket
-# policy beats every Allow, including the ones the workflow's role gets later.
+# policy beats every Allow, including the one the sync function's role gets.
 data "aws_iam_policy_document" "raw_tls_only" {
   statement {
     sid       = "DenyInsecureTransport"
