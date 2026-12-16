@@ -3,7 +3,7 @@
 It is checked as text, not parsed: the rules below are about what the file must and
 must not contain, and reading it this way needs no YAML library.
 
-It is the only workflow. The sync ran as a second one until the clean-up removed it
+It is the only workflow. The sync ran as a second one, which the clean-up removed
 (ADR 0016), so GitHub Actions runs CI and nothing else: it holds no secret and has no
 way into AWS. The last tests here check that no workflow brings either back.
 """
