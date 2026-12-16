@@ -2646,6 +2646,14 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     older_adrs -= {"0000-template.md", ADR_0014, ADR_0015, ADR_0016, ADR_0019}
     assert older_adrs == set(POINTED_TO_ADR_0019) | set(NOT_POINTED_TO_ADR_0019)
 
+    # The retros are left out of the stale-phrase check above because they record what
+    # happened, so the roadmap change leaves them exactly as they were.
+    retros = sorted(path.name for path in (ROOT / "docs" / "retros").iterdir())
+    assert retros == ["README.md"]
+    assert hashlib.sha256(_read("docs/retros/README.md").encode("utf-8")).hexdigest() == (
+        "a7fb816e02de48c948cebb6eef7895493af31208283f4ca6377d4d0252dabf11"
+    )
+
 
 def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
     # An older ADR is history: a later one may add a `Changed by` pointer to its header and
