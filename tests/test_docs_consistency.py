@@ -2215,16 +2215,55 @@ def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
     assert cutover.startswith("- **Cutover:** ")
 
 
-def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
+def test_adrs_0004_to_0017_are_as_written_apart_from_their_changed_by_pointers():
     # An older ADR is history: a later one may add a `Changed by` pointer to its header and
-    # nothing else (ADR 0018 did). Each fingerprint is of the file as it was before ADR
-    # 0018, with its pointer lines left out, so a new pointer passes and any other edit
-    # fails. The tests above pin what the pointers themselves say.
+    # nothing else (ADR 0018 did, and so did the clean-up of ADR 0016 on ADR 0017). Each
+    # fingerprint is of the file with its pointer lines left out, so a new pointer passes
+    # and any other edit fails. The tests above pin what the pointers themselves say.
+    #
+    # The clean-up removed the sync's workflow, which ADRs 0004 to 0015 describe as
+    # running. They are left as they were: their fingerprints are of the files on `main`
+    # before the clean-up. ADR 0016 owns the clean-up, so its fingerprint is of the file
+    # after the clean-up was dated on its Cutover line and in its "The old path" bullet.
+    # The last test in this file pins both.
     as_written = {
+        "0004-api-first-mvp.md": "fda3d875e7132df9100be7228645bd4af7adc938f10d71a97aea40e20ba9ab3f",
+        "0005-cloud-sync-in-phase-1.md": (
+            "0c1679b59d4d3b0fcc3640e1f01fe3077b8bb48099e698fe6e82309181058cf7"
+        ),
+        "0006-sync-keeps-no-cursor.md": (
+            "20e8a670b51f3a58e6abc2de4644442e7f6c1dc9c1318f5becf1c3e78767b6e4"
+        ),
+        "0007-album-as-its-own-dimension.md": (
+            "de699f45726958ee0d531fa469f8c91bcaef5cbd4fbdb71fd245b9e9c6fe9029"
+        ),
+        "0008-sync-fetches-playlist-details.md": (
+            "b35db3b3f92f73ddb4602dc8fc02728b268f234c6c2ec6a24a8a9500613c3984"
+        ),
+        "0009-artists-only-through-bridges.md": (
+            "a3a5ebb41b5571c1322cfe183edb1c30704c781af136db99cb8bd8e0f2c41999"
+        ),
+        "0010-playlist-as-its-own-dimension.md": (
+            "a76307fa3d8723e589239b035412787cc8fd00bfc3e04a26aea777b85e71aac6"
+        ),
+        "0011-count-plays-not-minutes.md": (
+            "21c18c4ea9a05d73777c9efd40a960deba5e1a1984e61010810cbba765a63245"
+        ),
+        "0012-uploads-are-as-delivered-and-write-once.md": (
+            "f1cb9c145713ff6eae04bc01af1d430d2bf85bae3c11ef616ca97c548ffb6ae4"
+        ),
+        "0013-sync-workflow-uses-repo-secrets.md": (
+            "12b5408856a7a90a0bdc40c21bfbe60310d7a482b98b0226b51ef20a4b1fde3f"
+        ),
         ADR_0014: "70720d41067e42acd547abb934dccd2034a5b3824e0647c3be3106bc3f32c21c",
         ADR_0015: "73988403b7673f875a37337708d43096b5a2d2a540df890ac9bf7dba1806a310",
-        ADR_0016: "844487242d48125d49a3982a91ec0e2b0aaa91de0a6d1bed2d23a08da89b6192",
+        ADR_0016: "006c24782505db90606f872bae1baf998bd175d5e611c24f05d7e3448eacbb9c",
+        ADR_0017: "ebf8fb3710b383d2984e30c273eb83580e2416b18d95f0d852efd913afc6f639",
     }
+    # Every ADR from 0004 to 0017, with none left out.
+    folder = ROOT / "docs" / "adr"
+    numbered = sorted(path.name for path in folder.glob("[0-9]*.md"))
+    assert sorted(as_written) == [name for name in numbered if "0004" <= name[:4] <= "0017"]
     for name, fingerprint in as_written.items():
         lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
         kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
@@ -3097,22 +3136,34 @@ def test_aws_runbook_treats_the_workflow_as_the_fallback_until_the_clean_up():
     assert "the same minutes as the workflow's cron" not in runbook
 
 
-def test_adr_0016_dates_the_cutover_and_the_earliest_clean_up_14_days_later():
+def test_adr_0016_dates_the_cutover_and_the_clean_up_that_came_12_days_early():
     from datetime import date, timedelta
 
     adr = _read(f"docs/adr/{ADR_0016}")
     header = adr.partition("\n## Context\n")[0].splitlines()
     (cutover,) = [line for line in header if line.startswith("- **Cutover:** ")]
-    assert "The clean-up is due from" in cutover
-    assert cutover.endswith(", 14 days later.")
 
-    # Two dates on the line, the cutover's first, read from the ADR and not typed again.
+    # Three dates on the line, in the order it gives them and read from it, not typed
+    # again: the cutover, the day the clean-up was first due from, and the day it was done.
     found = re.findall(r"\d{4}-\d{2}-\d{2}", cutover)
-    assert len(found) == 2
-    happened, due = (date.fromisoformat(day) for day in found)
+    assert len(found) == 3
+    happened, due, done = (date.fromisoformat(day) for day in found)
     assert cutover.startswith(f"- **Cutover:** {happened.isoformat()}, ")
-    assert f"due from {due.isoformat()}" in cutover
+    assert f"The clean-up was due from {due.isoformat()}, 14 days later." in cutover
     assert due - happened == timedelta(days=14)
+    # The clean-up is done, so nothing on the line still says it is to come.
+    assert "is due from" not in cutover
+
+    # When it was done, that it was early and by how much, and why. The whole of what
+    # the line says about it, so the reason can't be reworded unseen.
+    early = (due - done).days
+    assert happened < done < due
+    assert (done.isoformat(), early) == ("2026-12-16", 12)
+    assert cutover.endswith(
+        f" Clean-up: {done.isoformat()}, {early} days early, to get the secrets out of "
+        "GitHub: the Spotify secrets and an unused AWS role sit behind a public repo, and "
+        "Parameter Store already holds the same values."
+    )
 
     # The cutover came after the decision, and the 14 days are the two weeks the decision
     # gave the fallback.
@@ -3120,9 +3171,31 @@ def test_adr_0016_dates_the_cutover_and_the_earliest_clean_up_14_days_later():
     assert happened > date.fromisoformat(decided.removeprefix("- **Date:** "))
     old_path = _bullet(_section(adr, "## Decision"), "The old path:")
     assert "startable by hand for two weeks" in old_path
+    # The bullet keeps the plan as it was decided, then says how it ended: early, in one
+    # pull request, with the apply and the secrets after its merge, and what that gives up.
+    planned, found_it, ended = old_path.partition(" The clean-up came early, ")
+    assert found_it
+    assert planned.endswith("and the six repo secrets are deleted.")
+    for phrase in (
+        f"on {done.isoformat()}, {early} days before the two weeks were up",
+        "One pull request removes the workflow, the OIDC provider and the `backtrack-sync` "
+        "role from the repo",
+        "the `terraform apply` that destroys them in AWS and the deleting of the six repo "
+        "secrets follow its merge",
+        "the only way to start a run by hand is `aws lambda invoke` on the function",
+        "if the function breaks, the fix is forward only",
+    ):
+        assert phrase in ended, phrase
 
-    # No runbook repeats either date: the docs say "until the clean-up" and the ADR alone
-    # holds the dates.
+    # The index says the same in one line: what runs the sync, and what GitHub Actions
+    # is left with.
+    assert (
+        f"- [0016]({ADR_0016}): EventBridge Scheduler starts the sync every 30 minutes and a "
+        "Lambda function runs it, with its secrets in Parameter Store. GitHub Actions runs CI "
+        "only: the clean-up removed the sync workflow, its AWS role and its repo secrets."
+    ) in _read(ADR_INDEX).splitlines()
+
+    # No runbook repeats any of the dates: the ADR alone holds them.
     for name in ("aws-setup", "spotify-api-setup", "heartbeat-setup"):
         text = _read(f"docs/runbooks/{name}.md")
         for day in found:
