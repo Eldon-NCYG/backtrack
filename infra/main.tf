@@ -22,8 +22,8 @@ module "raw_zone" {
   source = "./modules/raw_zone"
 }
 
-# Everything that runs the sync: the workflow's role, the Lambda function and its
-# secrets, the schedule that starts it, and the alarm that emails when a run fails.
+# Everything that runs the sync: the Lambda function and its secrets, the schedule
+# that starts it, and the alarm that emails when a run fails.
 module "sync" {
   source = "./modules/sync"
 
