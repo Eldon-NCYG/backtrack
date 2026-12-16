@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ingestion import lambda_handler
+from ingestion import lambda_handler, sync_recently_played
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
@@ -1319,11 +1319,43 @@ def test_function_runs_the_handler_from_the_zip_that_make_package_builds():
 def test_function_gets_256_mb_and_fifteen_minutes_and_stays_out_of_any_vpc():
     function = _function()
     assert re.search(r"^\s*memory_size\s*=\s*256$", function, re.MULTILINE)
-    # Fifteen minutes, the most Lambda allows. tests/test_sync_workflow.py proves the
-    # sync's worst case fits inside it.
+    # Fifteen minutes, the most Lambda allows. The test below proves the sync's worst
+    # case fits inside it.
     assert re.search(r"^\s*timeout\s*=\s*900$", function, re.MULTILINE)
     # In a VPC it would need a paid gateway to reach Spotify at all.
     assert "vpc_config" not in _all_terraform()
+
+
+def _sync_worst_case_seconds():
+    """How long one sync can take when every request and upload uses every retry."""
+    sync = sync_recently_played
+    one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
+    one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
+    plays = 2 * one_request + one_upload  # the token, the plays, their upload
+    playlists = sync.PLAYLIST_SECONDS + one_request + one_upload  # the budget, then one overrun
+    return plays + playlists
+
+
+def test_the_syncs_worst_case_fits_inside_the_lambda_functions_fifteen_minutes():
+    # Lambda cuts a run off at the function's timeout, and a sync must not be cut off
+    # while it could still succeed. The limit is read from the Terraform that sets it.
+    (timeout,) = re.findall(r"^\s*timeout\s*=\s*(\d+)$", _function(), re.MULTILINE)
+    assert int(timeout) == 15 * 60
+
+    # Around the sync, the handler reads its parameters first and sends the heartbeat last.
+    settings = lambda_handler.SSM_ATTEMPTS * (
+        lambda_handler.SSM_CONNECT_SECONDS + lambda_handler.SSM_READ_SECONDS
+    )
+    heartbeat = (
+        lambda_handler.PING_ATTEMPTS * lambda_handler.PING_TIMEOUT_SECONDS
+        + (lambda_handler.PING_ATTEMPTS - 1) * lambda_handler.PING_WAIT_SECONDS
+    )
+    worst = settings + _sync_worst_case_seconds() + heartbeat
+    # A minute kept for a cold start and for the short waits boto3 adds between its tries.
+    assert worst < int(timeout) - 60
+    # And the sum is of real waits: a sync that uses every retry takes minutes, so a
+    # constant set to zero by mistake can't make this pass.
+    assert _sync_worst_case_seconds() > 5 * 60
 
 
 def test_function_code_hash_is_read_only_when_the_zip_exists():
