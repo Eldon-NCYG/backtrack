@@ -75,13 +75,13 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 2 (export to S3).** Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). Don't build phase 3+ features unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 2 (DuckDB and dbt).** Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). Don't build phase 3+ features unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.
 - `docs/adr/`: decisions already made. Don't contradict one without saying so.
 
-**Phase 1 is the scheduled sync** ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)), built on the API first ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)), except from 2 am to 8 am Auckland time ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), and it lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)). In phase 2 the export lands in the same bucket. The warehouse and dbt come in phase 3 and the dashboard in phase 4, all on my laptop until phase 4's extras. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan.
+**Phase 1 is the scheduled sync** ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](docs/adr/0020-duckdb-and-dbt-before-the-export.md)), built on the API first ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)), except from 2 am to 8 am Auckland time ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), and it lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)). The warehouse and dbt come in phase 2, on the API plays. In phase 3 the export lands in the same bucket and joins the warehouse. The dashboard comes in phase 4. The warehouse, dbt and the dashboard stay on my laptop until phase 4's extras. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan.
 
 ## Conventions
 
@@ -126,7 +126,7 @@ make all       # load + build
 
 ```
 ingestion/     Python loaders (one per source) and the fake data generator
-transform/     dbt project: staging, intermediate, marts, tests (phase 3)
+transform/     dbt project: staging, intermediate, marts, tests (phase 2)
 dashboard/     Evidence site (phase 4)
 infra/         Terraform for the AWS resources (phase 1, step 2)
 docs/          architecture, data model, phase specs, ADRs, runbooks, retros
