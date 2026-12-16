@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-30
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The bridges are built in phase 3, after the track lookups that give export-only tracks their artist IDs.
 
 ## Context
 
