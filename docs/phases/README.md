@@ -6,7 +6,7 @@
 | 2. Export to S3 | The lifetime export, with `ip_addr` dropped, uploaded to the S3 raw zone after a dry run | Every file of the export is in the raw zone, with no `ip_addr` |
 | 3. DuckDB and dbt | `make load` (API + export) → DuckDB → dbt staging and marts, with track lookups for the tracks only the export has | `make all` on a fresh clone builds every model from fake data, and the real marts reach back to my first play |
 | 4. Dashboard | Evidence pages on the whole history, then genres, weather, MotherDuck, Dagster and a public dashboard | Yesterday's plays appear on the public dashboard with no manual steps, and it shows June 2022 |
-| 5. Photos and Google Timeline | Photo metadata, then places and trips, joined to plays | The day view shows where I was, what I played and my photos |
+| 5. Photos and Google Timeline | Photo metadata, then places and trips, joined to plays | The day view shows where I was, what I played and my photos, with a map |
 
 No phase plans other people, a front end for them, or other music services ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)).
 

@@ -2655,6 +2655,111 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     )
 
 
+def test_every_other_doc_names_the_adr_0019_phase_of_each_piece_it_mentions():
+    # The ADR 0019 test pins the specs, CLAUDE.md and the diagrams. These are the sentences
+    # in the other docs that say which phase builds a piece, so moving a piece back to an
+    # old phase in any one of them fails here.
+    roadmap = _read(PHASES_INDEX)
+    for row, phrases in {
+        "1. Scheduled sync": ("EventBridge Scheduler + Lambda", "the clean-up has removed"),
+        "2. Export to S3": ("with `ip_addr` dropped", "after a dry run", "with no `ip_addr`"),
+        "3. DuckDB and dbt": ("`make load` (API + export)", "track lookups", "fresh clone"),
+        "4. Dashboard": ("MotherDuck", "Dagster", "public dashboard", "June 2022"),
+        "5. Photos and Google Timeline": ("Photo metadata", "places and trips", "with a map"),
+    }.items():
+        cells = " | ".join(_table_row(roadmap, row))
+        for phrase in phrases:
+            assert phrase in cells, f"{row}: {phrase}"
+
+    pinned = {
+        PHASE_1: (
+            "comes from the export, which [phase 2](phase-2-export-to-s3.md) uploads to the "
+            "same raw zone",
+            "(phase 2 uploads it to S3, and phase 3 loads it)",
+        ),
+        PHASE_2: (
+            "Each file otherwise goes up as delivered, as the sync's responses do.",
+            "Mine was requested after the sync started, and it has arrived.",
+        ),
+        "docs/runbooks/request-spotify-export.md": (
+            "phase 2 uploads it to the S3 raw zone, and phase 3 loads it",
+            "The first export was requested this way and has arrived.",
+            "Run the uploader dry first (phase 2, step 4).",
+            "It drops `ip_addr` before anything leaves the laptop.",
+        ),
+        "docs/runbooks/aws-setup.md": (
+            "Needed once, in phase 1, step 2,",
+            "(the export in phase 2, photos in phase 5)",
+        ),
+        "docs/runbooks/heartbeat-setup.md": (
+            "a possible gap in `make load` (phase 3), and the phase 2 export fills them",
+        ),
+        "docs/runbooks/spotify-api-setup.md": ("The sync is a phase 1, step 3 deliverable.",),
+        "dashboard/README.md": (
+            "Evidence site, set up in phase 4, step 1, after phase 3 builds the marts on the "
+            "whole history.",
+            "Phase 3 loads the export before the dashboard is built",
+        ),
+        "docs/data-sources.md": (
+            "Phase 2 uploads the export to the same raw zone, and phase 3 loads both into the "
+            "warehouse",
+            "Phase 4's MusicBrainz genre fallback looks recordings up by it.",
+            "`ip_addr` (dropped by the uploader before anything leaves the laptop, and never "
+            "stored)",
+            "the union in `stg_plays` (phase 3)",
+        ),
+        "docs/data-model.md": (
+            "| `raw.tracks` | One lookup answer per track that only the export has "
+            "| Phase 3, step 4 |",
+            "The track lookups in step 4 give them their ISRC, album and artists before the "
+            "marts are built",
+            "## Target star schema (phase 3, with phase 4's `dim_artist` snapshot)",
+        ),
+        "docs/architecture.md": (
+            "phase 2 uploads it to the raw zone, and phase 3 loads it",
+            "The export's uploader (phase 2) drops `ip_addr`",
+            "the export loader (phase 3) is a full refresh",
+            "DuckDB from phase 3",
+            "It moves to MotherDuck at the end of phase 4.",
+            "dbt models from phase 3",
+            "An Evidence dashboard, in phase 4,",
+            "`make load`, built in phase 3,",
+            "At the end of phase 4, Dagster replaces the manual load",
+            "| Warehouse | None | `data/listening.duckdb` (phase 3) | Then MotherDuck |",
+        ),
+        "README.md": (
+            "DuckDB, Parquet and dbt in phase 3; Evidence in phase 4, then MotherDuck and "
+            "Dagster as its extras.",
+            "built in phase 3, with the `dim_artist` snapshot added in phase 4",
+            "uploaded to the bucket in phase 2",
+        ),
+        ".env.example": (
+            "# The DuckDB file the loader writes and dbt builds in (phase 3).",
+            "# Phase 2: the export upload (not needed yet).",
+            "# Phase 4: the cloud warehouse (not needed yet).",
+        ),
+    }
+    for path, phrases in pinned.items():
+        text = _read(path)
+        for phrase in phrases:
+            assert phrase in text, f"{path}: {phrase}"
+
+    # Phase 2 loads nothing anywhere in its spec, not only in its scope: DuckDB and
+    # `make load` may appear only in what it leaves out.
+    phase_2 = _read(PHASE_2)
+    rest = phase_2.replace(_section(phase_2, "## Out of scope"), "")
+    for word in ("DuckDB", "`make load`", "staging"):
+        assert word not in rest, word
+
+    # The privacy rule moved from load time to before the upload. No doc but the ADRs may
+    # tie `ip_addr` to load time again, except to say it is not dropped then.
+    at_load = re.compile(r"ip_addr[^.]{0,80}(?<!not )at load time", re.IGNORECASE)
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert not at_load.search(text), path.relative_to(ROOT)
+    assert not at_load.search(_read(".env.example"))
+
+
 def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
     # An older ADR is history: a later one may add a `Changed by` pointer to its header and
     # nothing else (ADR 0018 did). Each fingerprint is of the file as it was before ADR

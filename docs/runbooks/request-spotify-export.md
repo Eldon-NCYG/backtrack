@@ -2,7 +2,7 @@
 
 The export is phase 2's input: phase 2 uploads it to the S3 raw zone, and phase 3 loads it ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)).
 
-**When to ask:** at the start of phase 2, after the sync has started. An export requested after the sync started overlaps the API data, so it fills any gaps the sync left.
+**When to ask:** at the start of phase 2, after the sync has started. An export requested after the sync started overlaps the API data, so it fills any gaps the sync left. The first export was requested this way and has arrived. Ask again only for a newer one.
 
 1. In a web browser (not the app), go to spotify.com/account/privacy and log in.
 2. Under **Download your data**, tick **Extended streaming history**. The other options can stay unticked.
