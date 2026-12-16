@@ -2,13 +2,19 @@
 
 It is checked as text, not parsed: the rules below are about what the file must and
 must not contain, and reading it this way needs no YAML library.
+
+It is the only workflow. The sync ran as a second one until the clean-up removed it
+(ADR 0016), so GitHub Actions runs CI and nothing else: it holds no secret and has no
+way into AWS. The last tests here check that no workflow brings either back.
 """
 
+import hashlib
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+WORKFLOWS = ROOT / ".github" / "workflows"
+WORKFLOW = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 # Comments explain the rules, so they mention the very words the rules forbid.
 CODE = "\n".join(
     line.split(" #")[0] for line in WORKFLOW.splitlines() if not line.lstrip().startswith("#")
@@ -118,3 +124,87 @@ def test_terraform_job_checks_infra_without_signing_in_and_fails_on_a_stale_lock
     assert required
     assert version.group(1) == required.group(1)
     assert int(version.group(2)) >= int(required.group(2))
+
+
+def _every_workflow():
+    """(name, the lines that are not comments) of every file under .github/workflows/.
+
+    The lines are kept whole. A "#" inside a quoted value is not a comment to YAML, so
+    nothing can hide behind one.
+    """
+    files = sorted(path for path in WORKFLOWS.rglob("*") if path.is_file())
+    return [
+        (
+            path.name,
+            "\n".join(
+                line
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if not line.lstrip().startswith("#")
+            ),
+        )
+        for path in files
+    ]
+
+
+def test_ci_is_the_only_workflow_and_no_workflow_runs_on_a_schedule():
+    # The sync's workflow is gone, and no new file stands beside this one: a workflow that
+    # ran the sync on a schedule would be the second collector the cutover removed
+    # (ADR 0016). Phase 2's nightly build will need a schedule of its own, and this test
+    # changes with it.
+    assert not (WORKFLOWS / "sync.yml").exists()
+    assert [path.name for path in WORKFLOWS.iterdir()] == ["ci.yml"]
+    # Nothing else under .github/ either, such as a reusable action a workflow could call.
+    assert [path.name for path in (ROOT / ".github").iterdir()] == ["workflows"]
+    workflows = _every_workflow()
+    assert [name for name, _ in workflows] == ["ci.yml"]
+    for name, code in workflows:
+        for trigger in ("schedule", "cron", "workflow_dispatch", "workflow_run"):
+            assert trigger not in code, f"{name}: {trigger}"
+
+
+def test_no_workflow_reads_a_secret_or_asks_for_a_token_aws_would_trust():
+    # The sync's workflow read six repo secrets and asked GitHub for a signed token
+    # (`id-token: write`), which AWS swapped for a role. The clean-up removed the
+    # workflow, the role and the secrets. Looked for in every workflow file, so a new
+    # one can't bring them back.
+    for name, code in _every_workflow():
+        lowered = code.lower()
+        # Any mention of the secrets context counts: secrets.X, secrets['X'], secrets: inherit.
+        assert not re.search(r"\bsecrets\b", lowered), name
+        for forbidden in (
+            "id-token",
+            "aws-actions/",
+            "role-to-assume",
+            "aws_access_key_id",
+            "aws_secret_access_key",
+            "github.token",
+            "github_token",
+        ):
+            assert forbidden not in lowered, f"{name}: {forbidden}"
+        assert "write" not in lowered, name
+
+
+def test_the_clean_up_changed_only_the_header_comment():
+    # The clean-up rewrote the comment above `on:`, which described the sync's workflow,
+    # and nothing below it: the triggers, the permissions, the jobs, their steps and the
+    # commits the actions are pinned to are byte for byte what they were. The fingerprint
+    # is of the file from `on:` to its end, taken from `main` before the clean-up. A later
+    # change to CI's steps changes it on purpose.
+    header, found, body = WORKFLOW.partition("\non:\n")
+    assert found
+    assert hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest() == (
+        "7fbd8ff92987306ca3e8184f3c577143875bd4e6ec006bd6febb7a01300cb202"
+    )
+    # Above it: the name, then comments only.
+    lines = [line for line in header.splitlines() if line.strip()]
+    assert lines[0] == "name: ci"
+    assert all(line.startswith("#") for line in lines[1:])
+    # The comment says what GitHub Actions does now, and no longer describes a job that
+    # is gone.
+    comment = " ".join(line.removeprefix("#").strip() for line in lines[1:])
+    assert "It is the only workflow in this repo: GitHub Actions runs CI and nothing else." in (
+        comment
+    )
+    assert "CI uses no secrets and never touches AWS" in comment
+    for stale in ("sync workflow", "started by hand", "lets only main sign in", "that job"):
+        assert stale not in comment, stale

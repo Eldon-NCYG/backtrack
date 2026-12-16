@@ -1,9 +1,8 @@
 name: ci
 
-# Checks every pull request, and main after each merge. A run of the sync workflow
-# started by hand uses main unless told another branch, and AWS lets only main sign in,
-# so this is the gate between a change and that job. The scheduled sync is a Lambda
-# function, deployed apart from a merge (ADR 0016).
+# Checks every pull request, and main after each merge. It is the only workflow in
+# this repo: GitHub Actions runs CI and nothing else. The sync is a Lambda function,
+# deployed from the laptop, apart from a merge (ADR 0016).
 # CI uses no secrets and never touches AWS: anything it builds comes from fake data.
 on:
   pull_request:

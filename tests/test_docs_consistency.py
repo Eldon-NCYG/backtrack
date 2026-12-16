@@ -112,7 +112,7 @@ def _unwrapped(text: str) -> str:
 # The parts of GitHub Actions a doc may name now that AWS schedules the sync (ADR 0016),
 # and the words that show which part a sentence means.
 GITHUB_ACTIONS_PARTS = {
-    "CI": ("(CI)", "GitHub Actions CI"),
+    "CI": ("(CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
     "the sync's first version": ("It first ran on", "ran it first"),
     "the fallback workflow and its secrets": ("until the clean-up",),
     "phase 2's nightly build, in its week 10": ("nightly build", "(week 10)"),
@@ -1406,11 +1406,17 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
         _section(adr, "## Consequences")
     )
 
-    # The ADRs, the runbooks and the workflow name the same six secrets: the five in this
-    # ADR, and the heartbeat's, which ADR 0015 added.
-    workflow = _read(".github/workflows/sync.yml")
-    used = sorted(set(re.findall(r"secrets\.(\w+)", workflow)))
-    assert len(used) == 6
+    # The six secrets the workflow read, typed out here because the clean-up deleted the
+    # workflow (ADR 0016): the five in this ADR, and the heartbeat's, which ADR 0015 added.
+    used = [
+        "HEARTBEAT_URL",
+        "RAW_BUCKET",
+        "SPOTIFY_CLIENT_ID",
+        "SPOTIFY_CLIENT_SECRET",
+        "SPOTIFY_REFRESH_TOKEN",
+        "SYNC_ROLE_ARN",
+    ]
+    assert not (ROOT / ".github" / "workflows" / "sync.yml").exists()
     heartbeat = _section(_read(f"docs/adr/{ADR_0015}"), "## Decision")
     runbooks = "".join(
         _read(f"docs/runbooks/{runbook}.md")
@@ -1433,7 +1439,6 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
     adr_0005 = _read("docs/adr/0005-cloud-sync-in-phase-1.md")
     assert "5 minute timeout" not in adr_0005.replace("15 minute timeout", "")
     assert "15 minute timeout" in adr_0005
-    assert re.search(r"^    timeout-minutes: 15$", workflow, re.MULTILINE)
     assert "stopped after 15 minutes" in spec
 
 
@@ -1500,11 +1505,15 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         _section(_read(f"docs/adr/{ADR_0018}"), "## Decision"),
     )
     assert cadence.groups() == scheduled.groups() == paused.groups() == ("17", "47")
-    # The cutover took the cron line out of the workflow, and nothing may put one back:
-    # a second scheduler would be a second collector.
-    workflow = _read(".github/workflows/sync.yml")
-    assert "cron:" not in workflow
-    assert "schedule:" not in workflow
+    # The cutover took the cron line out of the workflow and the clean-up deleted the
+    # workflow. No workflow may put a cron line back: a second scheduler would be a
+    # second collector. CI is the only workflow left.
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml"]
+    for path in workflows:
+        workflow = path.read_text(encoding="utf-8")
+        assert "cron:" not in workflow, path.name
+        assert "schedule:" not in workflow, path.name
     alternatives = _section(adr, "## Alternatives considered")
     for rejected in ("**Every hour,**", "**Every 15 minutes:**"):
         assert rejected in alternatives, rejected
@@ -1547,8 +1556,6 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         r"|(?<!of )\bevery hour\b(?! it's down)",
         re.IGNORECASE,
     )
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-    assert len(workflows) >= 2
     checked = [
         *_non_adr_docs(),
         *workflows,
@@ -2506,8 +2513,8 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     # catch a new one, so every sentence is read. The ADRs are left out: they record the
     # old plans. The workflows and the env template are read too, with their wrapped
     # comments joined up.
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-    assert len(workflows) >= 2
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml"]
     checked = [(path, path.read_text(encoding="utf-8")) for path in _non_adr_docs()]
     checked += [
         (path, _unwrapped(path.read_text(encoding="utf-8")))
@@ -2753,7 +2760,6 @@ def test_env_example_says_the_function_uploads_to_s3_and_the_workflow_when_start
         "set this to s3, to upload to the bucket instead."
     ) in template
     assert re.search(r'^ +SYNC_TARGET += "s3"$', _read("infra/modules/sync/sync_function.tf"), re.M)
-    assert re.search(r"^ +SYNC_TARGET: s3$", _read(".github/workflows/sync.yml"), re.MULTILINE)
     for stale in ("Only the sync workflow sets", "The sync workflow lands"):
         assert stale not in template, stale
 
