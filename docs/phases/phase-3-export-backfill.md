@@ -1,30 +1,63 @@
-# Phase 2: export to S3
+# Phase 3: export backfill
 
-**Goal:** the lifetime extended streaming history sits in the S3 raw zone beside the API plays, with no `ip_addr`.
+**Goal:** the lifetime extended streaming history in the S3 raw zone with no `ip_addr`, loaded beside the API plays, so the marts reach back to my first play.
 
-The export is the only copy of the plays from before the first sync. Uploading it puts it in the raw zone with the API plays, so [phase 3](phase-3-duckdb-and-dbt.md) loads both from one place ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)). The bucket is storage, so `ip_addr` is dropped before the upload, not at load time. Nothing is loaded into the warehouse in this phase.
+The export is the only copy of the plays from before the first sync. Uploading it puts it in the raw zone with the API plays, and loading it adds it to the warehouse [phase 2](phase-2-duckdb-and-dbt.md) built ([ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). The bucket is storage, so `ip_addr` is dropped before the upload, not at load time. The export adds to the marts rather than redesigning them: a second raw table, a union in `stg_plays`, new columns and the track lookups. The grain doesn't change. Tables and grains: [the data model](../data-model.md).
 
 ## Before starting
 
-The export ([runbook](../runbooks/request-spotify-export.md)). It must be requested after the sync started, so the two overlap and the export fills any gaps the sync left. Mine was requested after the sync started, and it has arrived.
+The export ([runbook](../runbooks/request-spotify-export.md)). It must be requested after the sync started, so the two overlap and the export fills any gaps the sync left.
 
 ## Scope
 
 | Step | Deliverable | Acceptance criteria |
 |---|---|---|
-| 1 | A fake export | The fake data generator (`make fake`) also writes files in the export's format, inside the fake-data raw zone, so the uploader is built and tested without real plays. Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it. |
+| 1 | A fake export | The fake data generator (`make fake`) also writes files in the export's format, inside the fake-data raw zone, so the uploader and the loader are built and tested without real plays. Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it. |
 | 2 | An upload permission | Terraform lets my laptop upload to one export prefix only, with no delete and no overwrite: write-once, as in [ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md). The [AWS runbook](../runbooks/aws-setup.md)'s checks gain one: the laptop can upload to the export prefix and nowhere else. |
 | 3 | The uploader | It reads the downloaded export from a folder under `data/` (`EXPORT_GLOB`) and drops `ip_addr` from every record before anything leaves the laptop. Each file otherwise goes up as delivered, as the sync's responses do. It runs dry by default, printing the file count, total size and estimated monthly cost, and uploads only with a confirm flag ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)'s rule for bulk uploads). A name already taken fails. On my laptop it prints the row count and date range, and nothing about plays goes anywhere public. Tested on the fake export. |
 | 4 | Upload | The real export, uploaded once after a dry run. The runbook's check then confirms that the object count matches the file count and that no object holds `ip_addr`. |
+| 5 | Load the export | `make load` also builds `raw.plays_export` as a full refresh ([ADR 0003](../adr/0003-full-refresh-export-loader.md)): re-running gives identical row counts, and `ip_addr` is already gone. It reads the export's files through the same read-only role as the API's, and prints the row count and date range. Data profiled: date range, podcast share, nulls and exact duplicates. |
+| 6 | The union | `stg_plays` becomes the export and the API unioned, and the export wins where they overlap. `ms_played`, skips and the 30-second stream flag come from the export, and podcasts are filtered out. Tests on keys, nulls and accepted values. |
+| 7 | Track lookups | `make enrich` calls Spotify `GET /tracks/{id}` for each track that only the export has, for its ISRC, album ID, album cover and artist IDs, and caches each response in raw (`raw.tracks`). It is separate from the sync, and backs off on a 429 ([how the lookups work](#how-the-track-lookups-work)). |
+| 8 | Marts rebuilt | The marts from phase 2, rebuilt on the whole history: `dim_date` starts at the export's first play, and the export-only tracks get their albums and bridge rows from the lookups. Plays are compared where the export and the API overlap, to see whether both count the same plays ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). |
 
 ## Done when
 
-Every file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both.
+Every file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both. From a fresh clone, `make setup && make fake && make all` builds every model from fake API data and a fake export. The real marts reach back to the export's first play.
+
+## How the track lookups work
+
+A lookup adds what the plays don't carry, for IDs the warehouse already holds. The plays themselves never change. Each response lands in raw (`raw.tracks` in [the architecture](../architecture.md)), and dbt joins it onto the dimensions.
+
+Tracks that only appear in the export carry a URI and names only: no ISRC, album ID, album cover or artist IDs. Without a lookup they get no bridge rows, and their plays no `album_id` ([ADR 0007](../adr/0007-album-as-its-own-dimension.md), [ADR 0009](../adr/0009-artists-only-through-bridges.md)). API plays already have all of it, album cover included. So the lookups run before the marts are rebuilt.
+
+### A run
+
+1. **Find what's missing.** Anti-join the track IDs in the warehouse against what raw already holds. This is the cache: nothing is looked up twice, re-runs are safe, and a run that stops part way picks up where it left off.
+2. **Call Spotify within its limits.** The first run covers every export-only track and can take hours. Later runs only look up new tracks.
+3. **Land each response as delivered,** like the sync, so staging can parse new fields later without fetching again.
+4. **Unpack in dbt.** Staging parses the responses and the marts join them in.
+
+### Spotify's limits
+
+Checked against Spotify's docs on 2026-11-29.
+
+- One request per track, because development mode removed the batch endpoint (`GET /tracks?ids=`). `GET /tracks/{id}` is still available.
+- Development mode limits are counted per developer account, across endpoint groups Spotify doesn't publish. Going over returns HTTP 429 with `QUOTA_EXCEEDED`, and the lookups back off, honouring `Retry-After`.
+
+### Rules
+
+- **Separate from the sync.** Lookups are their own step (`make enrich`), never part of the sync. Plays can't be fetched again once the API forgets them, and tracks can be looked up any time. A failed or rate-limited lookup must never stop plays from landing, and lookups could count against the same limit as the sync. The one exception is playlist details, which the sync fetches itself from phase 1, after the plays are saved ([ADR 0008](../adr/0008-sync-fetches-playlist-details.md)): only the sync run knows which playlists were played, and a playlist can be renamed or deleted.
+- **Land as delivered.** Each response is kept as Spotify sent it, so nothing has to be fetched again.
+- **Public logs.** Like the sync, the lookups print nothing about tracks in any log that could be public: no names, IDs, ISRCs or counts.
+- **Images are URLs.** Album covers are stored as links, never downloaded, and shown the way Spotify requires ([data-sources.md](../data-sources.md)).
+
+Phase 4's genre and weather lookups are more `make enrich` steps, under the same rules.
 
 ## Out of scope
 
-- Loading the export into DuckDB, including `raw.plays_export` (phase 3).
-- Track lookups for the tracks only the export has (phase 3), and genres and weather (phase 4).
+- The dashboard ([phase 4](phase-4-dashboard.md)).
+- Artist genres and images, weather, the `dim_artist` snapshot, MotherDuck and Dagster (the end of phase 4).
 - Photos and location (phase 5).
 
 ## Open questions
@@ -33,3 +66,8 @@ Every file of the real export is in the raw zone with no `ip_addr`, uploaded onc
 - Is any other field dropped too, such as the user agent or `conn_country`?
 - What happens to the downloaded original, which still holds `ip_addr`, after the upload?
 - Does the upload use the laptop's read role with one more permission, or a separate upload role?
+- What does the export's earliest `ts` look like? That decides the start of `dim_date`.
+- Are there exact duplicate plays (same `ts` and track) in the export? Check during profiling and decide how `stg_plays` handles them.
+- Where do the lookups' responses land? The laptop's role can only read the bucket, so landing them in the S3 raw zone needs an upload permission like step 2's. The other choice is the warehouse's `raw` schema alone.
+- Should the first long lookup run go during the sync's quiet hours, from 2 am to 8 am Auckland time ([ADR 0018](../adr/0018-sync-pauses-from-2-to-8-am.md)), so it can't use up the quota the sync needs?
+- Does `played_at` mark the start or the end of a play? The union needs the answer to match plays across the two sources ([phase 2's question](phase-2-duckdb-and-dbt.md#open-questions)).
