@@ -11,6 +11,8 @@ Part 3 tests the S3 target (SYNC_TARGET=s3). AWS is never reached: the S3 client
 real boto3 client whose calls are answered by botocore's Stubber.
 """
 
+import ast
+import hashlib
 import io
 import json
 import os
@@ -1602,7 +1604,7 @@ def s3(monkeypatch, no_aws_sign_in):
 
 @pytest.fixture
 def s3_env(env, monkeypatch):
-    """The settings the sync workflow gives the sync: the S3 target and no local raw zone."""
+    """The settings the sync's function runs with: the S3 target and no local raw zone."""
     monkeypatch.setenv("SYNC_TARGET", "s3")
     monkeypatch.setenv("RAW_BUCKET", BUCKET)
     monkeypatch.setenv("AWS_REGION", REGION)
@@ -1633,7 +1635,7 @@ class TestUpload:
                 "Key": PLAYS_KEY,
                 "Body": body,
                 "ContentType": "application/json",
-                # Without this header the workflow's role is refused. With it, S3 refuses
+                # Without this header the function's role is refused. With it, S3 refuses
                 # a name that is taken, so an upload can add but never overwrite.
                 "IfNoneMatch": "*",
             }
@@ -1963,9 +1965,9 @@ def test_s3_keys_use_the_shared_layout_under_the_prefix_the_role_may_write_to():
         )
 
 
-def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
+def test_the_s3_prefix_is_the_one_the_function_role_allows():
     root = Path(__file__).resolve().parents[1]
-    role = (root / "infra" / "modules" / "sync" / "workflow_role.tf").read_text()
+    role = (root / "infra" / "modules" / "sync" / "sync_function.tf").read_text()
 
     # The one statement that allows an upload, and the only place it may go.
     allowed = re.search(
@@ -1974,6 +1976,71 @@ def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
     assert allowed
     # The bucket's ARN reaches the sync module as a variable (infra/main.tf passes it in).
     assert allowed.group(1) == f'"${{var.raw_bucket_arn}}/{raw_zone.S3_ROOT.as_posix()}/*"'
+
+
+def _what_the_code_does(source: str) -> str:
+    """A fingerprint of a Python file with its comments and docstrings left out.
+
+    The file is parsed, which drops the comments, each docstring is taken off, and what
+    is left is written back out as code and hashed. Two files that differ only in comments,
+    docstrings or layout get the same fingerprint.
+    """
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = node.body[0] if node.body else None
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                node.body = node.body[1:] or [ast.Pass()]
+    return hashlib.sha256(ast.unparse(tree).encode("utf-8")).hexdigest()
+
+
+def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
+    # The clean-up removed the sync's workflow (ADR 0016) and reworded the comments here
+    # that described it. It changed nothing the sync does, and the function was not
+    # redeployed. Each fingerprint is of the file on `main` before the clean-up, taken on
+    # Python 3.12. A later change to what a file does changes its fingerprint on purpose.
+    before_the_clean_up = {
+        "__init__.py": "d74ff0ee8da3b9806b18c877dbf29bbde50b5bd8e4dad7a3a725000feb82e8f1",
+        "auth.py": "f282cc9ddf734f91b0fb42f9325cef3b7aa4bf3aebe07c55178564195066e7e6",
+        "fake_api.py": "5e4c933e5764e4ea4cc44af53cf1db12efffc7d5c58063444ac628c3653102af",
+        "lambda_handler.py": "2488a012ae3e5a696d2380dfe1d10f1841f8b67813184a756d8fa115b6970042",
+        "raw_zone.py": "f691d932bcbc39d2136ae214bbe6330f767482559fea776de6fb3aeae147814b",
+        "sync_recently_played.py": (
+            "4fbcd70c42b1d9375dd4245372dfc6f40ad2c23f06fe7d6d1f0c5485eb81e88e"
+        ),
+    }
+    folder = Path(__file__).resolve().parents[1] / "ingestion"
+    assert sorted(path.name for path in folder.glob("*.py")) == sorted(before_the_clean_up)
+    for name, fingerprint in before_the_clean_up.items():
+        source = (folder / name).read_text(encoding="utf-8")
+        now = _what_the_code_does(source)
+        assert now == fingerprint, (
+            f"{name}: the clean-up set this pin to show it changed only comments: the next "
+            "change to the sync's code should update it or delete it on purpose. "
+            f"The fingerprint is now {now}. Compute it on Python 3.12: another version "
+            "can write the same code out differently."
+        )
+
+    # The fingerprint sees code and nothing else.
+    code = "def add(a, b):\n    return a + b\n"
+    reworded = (
+        '"""Sums."""\n\n\ndef add(a, b):\n'
+        '    """Add two numbers."""\n    # plainly\n    return a + b\n'
+    )
+    assert _what_the_code_does(reworded) == _what_the_code_does(code)
+    assert _what_the_code_does(code.replace("a + b", "a - b")) != _what_the_code_does(code)
+    # A string that is not a docstring is code: the sync's messages are what it prints.
+    assert _what_the_code_does('x = "one"\n') != _what_the_code_does('x = "two"\n')
+
+    # And the comments it reworded no longer describe the workflow as something that runs.
+    for name in before_the_clean_up:
+        text = (folder / name).read_text(encoding="utf-8").lower()
+        for stale in ("workflow", "oidc", "public log"):
+            assert stale not in text, f"{name}: {stale}"
 
 
 @pytest.mark.usefixtures("no_aws_sign_in")

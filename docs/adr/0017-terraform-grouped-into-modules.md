@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-14
+- **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). Its clean-up removed `workflow_role.tf` and the workflow's role, so there are 29 `moved` blocks, two outputs and two roles for the budget action to stop. The three modules stand.
 
 ## Context
 

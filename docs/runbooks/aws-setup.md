@@ -2,7 +2,7 @@
 
 Needed once, in phase 1, step 2, before the sync can run in the cloud. It implements the guardrails in [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md). Read that first: this page is the how, the ADR is the why.
 
-The Terraform in `infra/` and the sync workflow are phase 1 deliverables (steps 2 and 3). Part 1 can be done before they exist.
+The Terraform in `infra/` and the sync's Lambda function are phase 1 deliverables (steps 2 and 3). Part 1 can be done before they exist.
 
 **What it costs:** cents a month. AWS has no spending cap, so parts 1 and 3 set up the alerts and limits before anything can spend.
 
@@ -28,8 +28,8 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 |---|---|
 | 1 | one monthly budget of US$5 with three email alerts (50% and 100% of actual spend, 100% of forecast), and one Cost Anomaly Detection monitor with a daily email of anomalies from US$1 |
 | 2 | one S3 bucket in the account regional namespace, with public access blocked, versioning on, encryption on (SSE-S3, with SSE-C uploads blocked), a TLS-only bucket policy, and a lifecycle rule that aborts unfinished multipart uploads after a day |
-| 3a | the GitHub OIDC provider and one IAM role for the workflow, trusted only for a job on this repo's `main` branch and allowed only `s3:PutObject` under `raw/`, and only for a file name that isn't taken |
-| 3b | the budget action that attaches a deny policy to that role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
+| 3a | the GitHub OIDC provider and one IAM role for the workflow that ran the sync first. Both are gone: the clean-up removed them with the workflow ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)) |
+| 3b | the budget action that attaches a deny policy to the sync's role at 100%, which also needs the deny policy itself and a role AWS Budgets assumes to attach it |
 | 4 | one read-only IAM role for the laptop, `backtrack-read`: `s3:ListBucket` on this bucket and `s3:GetObject` on its objects, and nothing else |
 | 5 | the sync's Lambda function, `backtrack-sync`, started by hand only, with its own role, its log group and four Parameter Store parameters for its secrets. The budget action now stops its role too |
 | 6 | one EventBridge Scheduler schedule, `backtrack-sync`, that starts the function at :17 and :47 past the hour (Auckland time, never from 2 am to 8 am), with its own role, and one CloudWatch alarm, `backtrack-sync-errors`, that emails the alert inbox when a run fails, through one SNS topic with one email subscription. The budget action now stops the schedule's role too |
@@ -38,12 +38,12 @@ How `infra/` is laid out ([ADR 0017](../adr/0017-terraform-grouped-into-modules.
 
 - **Three modules.** The Terraform is grouped by use case into three folders under `infra/modules/`. Each folder is a module: a folder of `.tf` files that the top level calls. The grouping came after PR 6 and adds no row to the table above, because nothing in AWS changes: each resource only gets a new address.
 - **`raw_zone`** (`infra/modules/raw_zone/`) holds the bucket (`bucket.tf`) and the laptop's read-only role (`read_role.tf`).
-- **`sync`** (`infra/modules/sync/`) holds the function (`sync_function.tf`), its secrets (`sync_secrets.tf`), the schedule (`sync_schedule.tf`), the alarm (`sync_alarm.tf`) and the workflow's role (`workflow_role.tf`).
+- **`sync`** (`infra/modules/sync/`) holds the function (`sync_function.tf`), its secrets (`sync_secrets.tf`), the schedule (`sync_schedule.tf`) and the alarm (`sync_alarm.tf`).
 - **`cost`** (`infra/modules/cost/`) holds the budget and the anomaly alerts (`cost.tf`) and the budget action (`budget_action.tf`).
 - **The top level** is `infra/` itself, and every command still runs from there. `main.tf` calls the three modules. `moved.tf` holds one `moved` block per resource: it tells Terraform the resource has a new address, so Terraform renames it in the state file and leaves the real one alone. `versions.tf`, `providers.tf`, `variables.tf` and `outputs.tf` are where they were. There is still one state file.
-- **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `sync` gives `cost` the three roles the budget action stops. Nothing points back.
+- **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `sync` gives `cost` the two roles the budget action stops. Nothing points back.
 - **Run `terraform init` once** after pulling this change, so Terraform registers the modules before the next plan.
-- **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket's `prevent_destroy` does not help here: that setting goes away with the old address, so Terraform would plan the delete. For all 32 resources, reading the plan is the only check.
+- **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket's `prevent_destroy` does not help here: that setting goes away with the old address, so Terraform would plan the delete. For every resource, reading the plan is the only check.
 
 About the bucket (PR 2):
 
@@ -51,24 +51,18 @@ About the bucket (PR 2):
 - **Old versions are kept for good.** Each sync writes a new file name, so an overwrite should never happen. If one does, the old version is the evidence. No lifecycle rule deletes a finished object or an old version.
 - **No access log yet.** Nothing records who read or wrote each object. With one writer and one reader it isn't worth the extra resources. Add S3 server access logs if that changes.
 
-About the workflow's role (PR 3a):
-
-- **Who can use it.** GitHub gives each job a signed token, and the role accepts one subject only: `repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main`. The numbers are the owner's and the repo's GitHub IDs. Repos created after 2026-07-15 get them, so a renamed or re-registered repo can't match. Check the format GitHub uses with `gh api repos/Eldon-NCYG/backtrack/actions/oidc/customization/sub`. If the repo is ever renamed or transferred, the subject changes and the role needs updating. Any workflow file on `main` can ask for the role, so what gets merged is the real gate. Don't give the sync job an `environment`, which changes its subject, and never add a workflow that runs on `pull_request_target`.
-- **What it can do.** Add a file under `raw/`, and only when the upload sends the `If-None-Match: *` header, which means "only if this name is free". An upload without the header is refused (AccessDenied), and so is one whose name is taken (412 Precondition Failed). The role can't read, list, overwrite or delete.
-- **Its ARN** holds the account ID. Read it with `terraform output -raw sync_role_arn` when the Actions secret needs it, and never paste it anywhere else.
-
 About the budget action (PR 3b):
 
-- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the workflow's role, from PR 5 to the sync function's role and from PR 6 to the schedule's role, and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused, Scheduler can't start the function, and collection stops. Nothing already in the bucket is touched.
+- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the sync function's role and the schedule's role, and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused, Scheduler can't start the function, and collection stops. Nothing already in the bucket is touched.
 - **It limits, it doesn't prevent.** AWS works from billing data that can be up to a day old, so spend can pass US$5 before the block lands. It also stops only the sync: what is already stored keeps costing. And the budget counts every charge in the account, so a charge from anything else can block the sync too.
-- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on the workflow's role, from PR 5 the function's and from PR 6 the schedule's. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
-- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. From PR 6 that means all three roles: the workflow's, the function's and the schedule's. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
+- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on those two roles. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
+- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. That means both roles: the function's and the schedule's. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
 - **Not proven.** The action can't be test-fired without spending US$5, so it has not been seen firing. After the apply it should show as Standby, which means AWS is watching the threshold.
 
 About the read-only role (PR 4):
 
 - **What it can do.** List this bucket and read its objects. It can't write, overwrite or delete. `make load` uses it, so a bug in loading can't damage the raw zone.
-- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/modules/raw_zone/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The workflow's role and the Budgets role can't switch into it.
+- **Who can use it.** Any session of the role `aws login` signs in to, `AccountFullAccessRole`, which the console uses too. The role is named in `infra/modules/raw_zone/read_role.tf`, and its ARN is put together when Terraform runs, so the account ID is never written in this repo. The sync's two roles and the Budgets role can't switch into it.
 - **It isn't a second sign-in.** A second profile, `backtrack-read`, uses the `backtrack-admin` session to switch into the role. Set it up once, after the apply, from the repo root:
 
   ```bash
@@ -82,16 +76,16 @@ About the read-only role (PR 4):
 
 About the sync function (PR 5):
 
-- **What it is.** A Lambda function, `backtrack-sync`, that runs the same sync as the workflow ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). Lambda runs code on AWS's servers when something starts it, and bills for the time it runs. This one runs Python 3.12 on arm64 with 256 MB of memory. It stops after 15 minutes and is never retried. Nothing caps how many copies run at once yet: the account's Lambda limit is too low for AWS to allow a cap, and the ADR says what keeps runs apart until it is raised. Its code is `build/sync.zip`, built by `make package` and uploaded by `terraform apply` from the laptop.
-- **What starts it.** From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour (Auckland time, never from 2 am to 8 am). "About the schedule and alarm" below says how. The sync workflow's cron is gone since the cutover, so nothing else starts the sync by itself. The workflow stays as the fallback I start by hand until the clean-up.
-- **Its role** is `backtrack-sync-function`. It can add new files under `raw/`, under the same rule as the workflow's role, write its own logs and read its own four parameters, and nothing else. The budget action stops this role too.
+- **What it is.** A Lambda function, `backtrack-sync`, that runs the same sync as `make sync` ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). Lambda runs code on AWS's servers when something starts it, and bills for the time it runs. This one runs Python 3.12 on arm64 with 256 MB of memory. It stops after 15 minutes and is never retried. Nothing caps how many copies run at once yet: the account's Lambda limit is too low for AWS to allow a cap, and the ADR says what keeps runs apart until it is raised. Its code is `build/sync.zip`, built by `make package` and uploaded by `terraform apply` from the laptop. It uploads to the bucket because Terraform gives it two settings, `SYNC_TARGET=s3` and the bucket name as `RAW_BUCKET`, and Lambda sets `AWS_REGION` itself ([ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md)).
+- **What starts it.** From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour (Auckland time, never from 2 am to 8 am). "About the schedule and alarm" below says how. Nothing else starts the sync by itself: the workflow that ran it first is gone.
+- **Its role** is `backtrack-sync-function`. It can add a file under `raw/` (`s3:PutObject`), and only when the upload sends the `If-None-Match: *` header, which means "only if this name is free". An upload without the header is refused (AccessDenied), and so is one whose name is taken (412 Precondition Failed). It can't read, list, overwrite or delete an object. It can also write its own logs and read its own four parameters, and nothing else. The budget action stops this role too.
 - **Its logs** go to one log group, `/aws/lambda/backtrack-sync`, kept 30 days. They are private, and they still say nothing about plays or credentials.
 - **Its secrets** are four Parameter Store `SecureString` parameters: `/backtrack/sync/spotify_client_id`, `/backtrack/sync/spotify_client_secret`, `/backtrack/sync/spotify_refresh_token` and `/backtrack/sync/heartbeat_url`. Parameter Store is AWS's key-value store for settings, and it keeps a `SecureString` encrypted. Terraform creates each one with a write-only placeholder, a dummy value it sends to AWS and never saves, so no real value ever reaches the state file.
 - **First run, before the values are in.** After the apply, start one run by hand: `aws lambda invoke --function-name backtrack-sync --profile backtrack-admin --cli-read-timeout 0 /dev/null`. The `0` makes the command wait for as long as the run takes. Without it the command gives up after a minute and starts the run again. It must fail, because the placeholders are not real credentials. The command itself still succeeds, so read what it prints: a failed run has a `FunctionError` line. This proves a broken run is loud.
 - **Putting the values in.** In the AWS console, open Systems Manager, then Parameter Store. Open each `/backtrack/sync/...` parameter, choose Edit, paste the value and choose Save changes. Change only the Value box and leave the rest of the form as it is. Terraform ignores a description typed there. Anything else changed on that form may show up in the next plan, or may not be noticed at all. The three Spotify values are the ones in `.env`. The heartbeat URL is the check's ping URL from the heartbeat service ([runbook](heartbeat-setup.md)). Never paste a value anywhere else.
 - **Second run, after the values are in.** Run the same command. It must succeed: no `FunctionError` line. Then look in two places. For this run, the function's log group (CloudWatch, then Log groups, in the console) holds only the runtime's own lines and the sync's one line, `Sync ok: saved 1 response.` And `aws s3 ls` on the bucket with the `backtrack-read` profile shows one new plays file under `raw/`, plus one for each playlist played from. The heartbeat check shows a new ping too.
 - **Then plan again.** A second `terraform plan` must show no changes. Terraform doesn't read a write-only value back, so the console edits should not show. If the plan wants to change a parameter, stop and don't apply: an apply could put the placeholder back.
-- **After `make auth`** gives a new refresh token, replace `/backtrack/sync/spotify_refresh_token` the same way. Update the workflow's Actions secret too, until the clean-up ([Spotify runbook](spotify-api-setup.md)).
+- **After `make auth`** gives a new refresh token, replace `/backtrack/sync/spotify_refresh_token` the same way. The parameter and `.env` are the only places the token lives ([Spotify runbook](spotify-api-setup.md)).
 - **Never raise `value_wo_version`** in `infra/modules/sync/sync_secrets.tf`. Terraform sends a write-only value again whenever that number changes, which puts the placeholder back over the real value. Renaming one of the four names there does the same to that parameter: Terraform deletes it and creates it again with the placeholder.
 
 About the schedule and alarm (PR 6):
@@ -107,7 +101,7 @@ About the schedule and alarm (PR 6):
 - **Fire drill.** Once the subscription is confirmed, set the alarm off by hand: `aws cloudwatch set-alarm-state --alarm-name backtrack-sync-errors --state-value ALARM --state-reason drill --profile backtrack-admin`. This only flips the alarm's state. No run is started and none is broken. The email should arrive within a few minutes, and the alarm goes back to OK at its next evaluation, within a minute or two, so look for the change under the alarm's History tab in the console. The drill is also the only proof that the alarm may publish to the topic: the topic has no policy of its own and relies on SNS's default access policy, which is unproven until this email arrives. If no email comes, check that the subscription is confirmed first.
 - **The first scheduled run.** At the next :17 or :47 outside the quiet hours, with nobody touching anything, the function should run by itself. Look where the second hand run was checked: a new log stream in the function's log group with the sync's line, `Sync ok: saved 1 response.`, and one new plays file under `raw/`. If nothing runs, check the schedule's role first: a role Scheduler can't use leaves a schedule that exists and starts nothing, and the alarm stays quiet, because no run failed.
 - **Pausing it.** Set `state = "DISABLED"` in `infra/modules/sync/sync_schedule.tf` and apply, so Terraform and AWS agree. Set it back to `"ENABLED"` the same way. Pause in the console only in an emergency, then match it in Terraform: otherwise the next apply switches the schedule back on.
-- **Since the cutover** this schedule is the only thing that starts the sync by itself: the sync workflow's cron is gone. The workflow stays as the fallback I start by hand (`gh workflow run sync`) until the clean-up, a later pull request that deletes the workflow, its role, the OIDC provider and the six repo secrets ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). Leave the workflow enabled: a disabled one can't be started by hand. A hand-started run beside a scheduled one is harmless: uploads are write-once and repeats are removed downstream ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md)).
+- **Nothing else starts the sync.** This schedule is the only thing that starts the sync by itself. GitHub Actions runs CI only, with no secret and no way into AWS: the clean-up removed the sync's workflow and its role ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). A run by hand is the `aws lambda invoke` command "A late night" above gives, and it needs the admin sign-in. There is no fallback: if the function breaks, the fix is to the function. A hand-started run beside a scheduled one is harmless: uploads are write-once and repeats are removed downstream ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md)).
 
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
@@ -119,7 +113,7 @@ For each pull request, from `infra/`:
 4. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 5. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
-After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`. Leave `SYNC_TARGET` empty there: the function uploads, and the workflow when I start it by hand. The laptop never does.
+After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`. Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does.
 
 After PR 5, do the first runs and put the four values in, in the order "About the sync function" gives.
 
@@ -131,11 +125,12 @@ Ask before any `terraform apply` or `terraform destroy` after the first. The buc
 
 ## Part 3: GitHub
 
-1. Store the Spotify credentials as Actions secrets ([Spotify runbook](spotify-api-setup.md)).
-2. Store the workflow role's ARN and the bucket name as Actions secrets too, so they are masked in the public logs. They are repo secrets, not in a GitHub environment ([ADR 0013](../adr/0013-sync-workflow-uses-repo-secrets.md)). Pipe each value straight from Terraform, so it is never shown: `terraform -chdir=infra output -raw sync_role_arn | gh secret set SYNC_ROLE_ARN`, and `raw_bucket_name` into `RAW_BUCKET` the same way. The sync uploads when the workflow gives it three settings: `SYNC_TARGET=s3`, the bucket name as `RAW_BUCKET`, and `AWS_REGION` ([ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md)).
-3. In the repo's Actions settings, set the default workflow token to read-only and require approval before workflows run on pull requests from forks.
-4. Add a ruleset on `main` (Settings, Rules), named `protect-main`: require a pull request, require the `test` and `terraform` checks to pass, and block force pushes and deleting the branch, with nobody on the bypass list. The workflow's role trusts any job on `main`, so this is what stands between a push and that role. It guards against mistakes, not against someone holding my GitHub account: an admin can switch a ruleset off.
-5. Turn on Dependabot alerts (Settings, Advanced Security), so GitHub reports a known vulnerability in a locked dependency.
+GitHub Actions runs CI only. It holds no secret and has no way into AWS, so nothing is stored here.
+
+1. In the repo's Actions settings, set the default workflow token to read-only and require approval before workflows run on pull requests from forks.
+2. Add a ruleset on `main` (Settings, Rules), named `protect-main`: require a pull request, require the `test` and `terraform` checks to pass, and block force pushes and deleting the branch, with nobody on the bypass list. It guards against mistakes, not against someone holding my GitHub account: an admin can switch a ruleset off.
+3. Turn on Dependabot alerts (Settings, Advanced Security), so GitHub reports a known vulnerability in a locked dependency.
+4. Never add a workflow that runs on `pull_request_target`. It would run a stranger's pull request with this repo's own token.
 
 ## Checks
 
@@ -146,10 +141,8 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 | Open any object's URL in a browser, signed out | Access denied |
 | `aws s3 ls` on the bucket with the `backtrack-read` profile | Lists the objects |
 | `aws s3 rm` on any object with the `backtrack-read` profile | Access denied |
-| Wait for the next :17 or :47 past the hour (Auckland time, never from 2 am to 8 am) | The function runs by itself and a new plays object appears under `raw/` ("The first scheduled run" above) |
-| Trigger the sync workflow by hand (`gh workflow run sync`). This checks the fallback, not the schedule | Goes green and a new plays object appears under `raw/`, plus one for each playlist played from |
+| Wait for the next :17 or :47 past the hour (Auckland time, never from 2 am to 8 am) | The function runs by itself and a new plays object appears under `raw/`, plus one for each playlist played from ("The first scheduled run" above) |
 | Read that run's log | Nothing about plays, no bucket name, no ARN |
-| Trigger the workflow by hand from a branch other than `main` | The job can't assume the role |
 | The Budgets page | One US$5 budget, three alerts, one action |
 
 ## Bulk uploads
@@ -159,13 +152,13 @@ The scheduled sync is the only thing that uploads without asking. Anything bigge
 ## If something looks wrong
 
 - **A cost alert email, or a bill above a few cents:** pause the schedule ("Pausing it" above), which is the only thing that starts the sync by itself, then look at Cost Explorer by service. S3 should be the only line.
-- **The budget action fired:** the workflow's uploads are blocked, from PR 5 the function's too, and from PR 6 Scheduler can't start the function. Collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
+- **The budget action fired:** the function's uploads are blocked and Scheduler can't start the function. Collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
 - **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
 - **The schedule stopped:** no run starts, so nothing fails and the alarm stays quiet. The heartbeat is how I find out: its alert email comes after two hours without a successful sync, or at 9:47 am if the 8:17 am run is the one that never came. Its [runbook](heartbeat-setup.md) says what to check: the schedule's state, Scheduler's metrics and the budget action.
 
 ## Rules
 
 - Never create a long-lived AWS access key, for the root user or anyone else.
-- Never commit Terraform state, or paste an ARN, account ID or bucket name into a workflow file.
-- Never print anything about plays in the function or the workflow. The workflow's logs are public.
+- Never commit Terraform state, or paste an ARN, account ID or bucket name into any file in this repo.
+- Never print anything about plays, in the function or in CI. The function's logs are private and CI's are public.
 - Never delete from the bucket by hand.

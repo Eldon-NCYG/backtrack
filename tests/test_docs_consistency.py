@@ -62,6 +62,9 @@ MOVED_TERRAFORM = {
     ),
     "cost": ("cost.tf", "budget_action.tf"),
 }
+# The one of the nine that is gone: the clean-up removed the workflow's role, and the file
+# that held it (ADR 0016). ADR 0017 still names it, with a pointer to what changed.
+REMOVED_BY_THE_CLEAN_UP = "workflow_role.tf"
 # One of the nine named where it used to be, straight under `infra/`. The new paths end
 # with the same file names, but a module folder sits between, so they don't match.
 OLD_FLAT_PATH = re.compile(
@@ -127,13 +130,13 @@ def _unwrapped(text: str) -> str:
     return re.sub(r"\n[ \t]*#[ \t]*", " ", text)
 
 
-# The parts of GitHub Actions a doc may name now that AWS schedules the sync (ADR 0016),
-# and the words that show which part a sentence means. The old phase 2's nightly build on
-# GitHub Actions was a fourth, until ADR 0019 gave its job to phase 4's Dagster.
+# The parts of GitHub Actions a doc may name now that it runs CI only (ADR 0016), and the
+# words that show which part a sentence means. There were two more: the fallback workflow
+# and its secrets, which the clean-up removed, and the old phase 2's nightly build, until
+# ADR 0019 gave its job to phase 4's Dagster.
 GITHUB_ACTIONS_PARTS = {
-    "CI": ("(CI)", "GitHub Actions CI"),
+    "CI": ("GitHub Actions (CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
     "the sync's first version": ("It first ran on", "ran it first"),
-    "the fallback workflow and its secrets": ("until the clean-up",),
 }
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
 # schedule or cron, or a schedule or cron within a few words of "GitHub" on either side.
@@ -150,6 +153,25 @@ GITHUB_SCHEDULE = re.compile(
     r"(?:timer|every 30 minutes|every half hour|30-minute)",
     re.IGNORECASE,
 )
+# What a runbook would say if GitHub still held a secret for the sync or still ran it:
+# the two repo secrets that were never anything else, the commands that set a secret or
+# start a workflow, and the words for them. "There is no fallback" is not on the list.
+REPO_SECRET_WORDING = (
+    "SYNC_ROLE_ARN",
+    "HEARTBEAT_URL",
+    "gh secret",
+    "gh workflow",
+    "gh run",
+    "repo secret",
+    "Actions secret",
+    "Actions tab",
+    "sync workflow",
+    "the fallback",
+    "a fallback",
+    "fallback workflow",
+    "until the clean-up",
+)
+
 # The words that show a sentence about a schedule on GitHub is about the past.
 BEFORE_THE_CUTOVER = ("first ran", "ran it first")
 
@@ -790,7 +812,6 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     for phrase in (
         "MFA",
         "IAM Identity Center",
-        "OIDC",
         "`s3:PutObject`",
         "`terraform plan`",
         "US$5",
@@ -805,16 +826,29 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "SSE-C uploads blocked",
         "Old versions are kept for good",
         "`terraform output -raw raw_bucket_name`",
-        # The workflow's role: its own pull request, who it trusts and what it may do.
-        "| 3a | the GitHub OIDC provider and one IAM role for the workflow",
+        # The workflow's role had its own pull request. The row stays as the record of
+        # what that pull request added, and says the clean-up removed it.
+        "| 3a | the GitHub OIDC provider and one IAM role for the workflow that ran the sync "
+        "first. Both are gone: the clean-up removed them with the workflow "
+        f"([ADR 0016](../adr/{ADR_0016})) |",
         "| 3b | the budget action",
-        "`repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main`",
-        "actions/oidc/customization/sub",
-        "never add a workflow that runs on `pull_request_target`",
+        # What the role that uploads may do, said once, in the function's section.
         "`If-None-Match: *`",
-        "`terraform output -raw sync_role_arn`",
+        # GitHub Actions runs CI only, and one rule about workflows still stands.
+        "Never add a workflow that runs on `pull_request_target`",
     ):
         assert phrase in runbook, phrase
+    # The workflow's role is gone, and so is everything that said how to use it: its
+    # section, the subject GitHub's token carried, and the output that held its ARN.
+    for gone in (
+        "About the workflow's role",
+        "repo:Eldon-NCYG",
+        "refs/heads/main",
+        "actions/oidc/customization/sub",
+        "sync_role_arn",
+        "Don't give the sync job an `environment`",
+    ):
+        assert gone not in runbook, gone
     # The budget action: what it attaches, what it can't promise, and how to lift it.
     # Looked for inside its own section, so the section can't be emptied.
     _, found, rest = runbook.partition("About the budget action (PR 3b):")
@@ -822,7 +856,8 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     budget_action = rest.partition("\nAbout the read-only role (PR 4):")[0]
     assert budget_action != rest, "the budget action section should end at the read-only role's"
     for phrase in (
-        "attaches the policy `backtrack-sync-stop` to the workflow's role",
+        "attaches the policy `backtrack-sync-stop` to the sync function's role and the "
+        "schedule's role",
         "through the role `backtrack-budget-action`",
         "billing data that can be up to a day old",
         "the budget counts every charge in the account",
@@ -873,7 +908,7 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
         "docs/adr/0005-cloud-sync-in-phase-1.md"
     )
 
-    assert "GitHub Actions secrets" in _read("docs/runbooks/spotify-api-setup.md")
+    assert "GitHub Actions secrets" not in _read("docs/runbooks/spotify-api-setup.md")
 
     env = _read(".env.example")
     phase_1, marker, _ = env.partition("# Phase 3")
@@ -939,17 +974,30 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
         "so no real value ever reaches the state file",
     ):
         assert phrase in function, phrase
-    # What starts it changed in the next pull request, and since the cutover nothing else
-    # does: the workflow is the fallback. "Past the hour", so the ban on the old cadence's
-    # wording holds. The clock and the quiet hours are ADR 0018's.
+    # What starts it changed in the next pull request, and nothing else does: the
+    # workflow is gone. "Past the hour", so the ban on the old cadence's wording holds.
+    # The clock and the quiet hours are ADR 0018's.
     starts = bullet("What starts it.")
     for phrase in (
         f"From PR 6, EventBridge Scheduler starts it at :17 and :47 past the hour {RUN_CLOCK}.",
-        "The sync workflow's cron is gone since the cutover, so nothing else starts the sync "
-        "by itself",
-        "The workflow stays as the fallback I start by hand until the clean-up",
+        "Nothing else starts the sync by itself: the workflow that ran it first is gone.",
     ):
         assert phrase in starts, phrase
+    assert "fallback" not in starts
+    # It runs the same sync as `make sync`, and its role's rule on uploads is said here
+    # in full, now that the workflow's role is not there to point at.
+    assert "that runs the same sync as `make sync`" in bullet("What it is.")
+    role = bullet("Its role")
+    for phrase in (
+        "It can add a file under `raw/` (`s3:PutObject`), and only when the upload sends "
+        'the `If-None-Match: *` header, which means "only if this name is free".',
+        "An upload without the header is refused (AccessDenied), and so is one whose name "
+        "is taken (412 Precondition Failed).",
+        "It can't read, list, overwrite or delete an object.",
+        "The budget action stops this role too.",
+    ):
+        assert phrase in role, phrase
+    assert "the workflow's role" not in function
     assert "still runs too" not in runbook
     assert "Nothing runs it on a schedule yet" not in runbook
     # The parameters are the ones the handler reads, so the two can't drift.
@@ -1010,9 +1058,14 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
 
     # Two things to remember later: where a new refresh token goes, and the one number
     # that would put the placeholder back.
-    assert "replace `/backtrack/sync/spotify_refresh_token` the same way" in bullet(
-        "After `make auth`"
-    )
+    token = bullet("After `make auth`")
+    assert "replace `/backtrack/sync/spotify_refresh_token` the same way" in token
+    # The parameter is the only copy outside `.env`. Nothing goes to GitHub.
+    assert (
+        "The parameter and `.env` are the only places the token lives "
+        "([Spotify runbook](spotify-api-setup.md))."
+    ) in token
+    assert "Actions secret" not in token
     never = bullet("Never raise `value_wo_version`")
     assert "`infra/modules/sync/sync_secrets.tf`" in never
     assert "puts the placeholder back over the real value" in never
@@ -1023,55 +1076,51 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "backtrack-raw-" not in function
     assert not re.search(r"\d{12}", function)
 
-    # The budget action stops the function's role and the schedule's as well as the
-    # workflow's: three roles, each named with the pull request that added it.
+    # The budget action stops the function's role and the schedule's: two roles, since
+    # the clean-up removed the workflow's.
     budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
         "\nAbout the read-only role (PR 4):"
     )[0]
     for phrase in (
-        "to the workflow's role, from PR 5 to the sync function's role and from PR 6 to the "
-        "schedule's role",
-        "on the workflow's role, from PR 5 the function's and from PR 6 the schedule's",
-        "From PR 6 that means all three roles",
+        "to the sync function's role and the schedule's role",
+        "all it can do is attach or detach this one policy on those two roles",
+        "That means both roles: the function's and the schedule's.",
     ):
         assert phrase in budget_action, phrase
-    assert "both roles" not in runbook
+    for stale in ("three roles", "the workflow's role", "from PR 5 to"):
+        assert stale not in runbook, stale
 
 
 def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
     architecture = _read("docs/architecture.md")
 
-    # The flow: what starts the sync, and that the workflow is only a fallback now. It
-    # ran the sync first, it has no schedule, and the clean-up deletes it.
+    # The flow: what starts the sync, and that the workflow that ran it first is gone.
     flow = _section(architecture, "## Flow")
     for phrase in (
         "The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function "
         f"that runs it ([ADR 0016](adr/{ADR_0016}), "
         "[ADR 0014](adr/0014-sync-runs-every-30-minutes.md)).",
         f"A heartbeat alerts me when it has stopped ([ADR 0015](adr/{ADR_0015})).",
-        "A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)).",
-        "That workflow has no schedule now: it stays as a fallback I start by hand until "
-        "the clean-up, a later change that deletes it.",
-        "The workflow's logs are public and the function's are private. The sync prints "
-        "nothing about plays in either",
+        "A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)), "
+        "and it is gone: GitHub Actions runs CI only.",
+        "The function's logs are private. The sync still prints nothing about plays in them",
     ):
         assert phrase in flow, phrase
     assert "beside it" not in flow
 
-    # The table: one scheduler, and the workflow only as the fallback. The whole cell, so
-    # a second scheduler can't be added to it unseen. Phase 1 has no warehouse to build,
-    # so `make all` by hand is the next phases' (ADR 0019), and Dagster is phase 4's.
+    # The table: one scheduler and nothing beside it. The whole cell, so a second
+    # scheduler can't be added to it unseen. Phase 1 has no warehouse to build, so
+    # `make all` by hand is the next phases' (ADR 0019), and Dagster is phase 4's.
     scheduling = _table_row(architecture, "Scheduling")
     assert scheduling[1] == (
         "EventBridge Scheduler starts the sync's Lambda function every 30 minutes, and "
-        "nothing else schedules it: the GitHub Actions workflow is a fallback I start by "
-        "hand until the clean-up"
+        "nothing else schedules it"
     )
     assert scheduling[2:] == ["The same, and `make all` by hand on my laptop", "Then Dagster"]
     assert _table_row(architecture, "")[1:] == ["Phase 1", "Phases 2 and 3", "Phase 4"]
 
     # No old wording that says GitHub Actions is what runs the sync, and no new one: the
-    # doc names GitHub Actions twice, as what ran the sync first and as the fallback. The
+    # doc names GitHub Actions once, as what ran the sync first and runs only CI now. The
     # table's cells are read one by one.
     for stale in (
         "every 30 min, GitHub Actions",
@@ -1079,13 +1128,16 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
         "runs every 30 minutes in GitHub Actions",
         "GitHub Actions runs the sync",
         "workflow's schedule",
+        "fallback I start by hand",
+        "The workflow's logs are public",
     ):
         assert stale not in architecture, stale
     mentions = [s.strip() for s in _sentences(architecture) if "GitHub Actions" in s]
-    assert len(mentions) == 2
-    markers = ("ran it first", "until the clean-up")
+    assert len(mentions) == 1
+    markers = ("ran it first",)
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
+    assert "GitHub Actions runs CI only" in mentions[0]
 
     # Its diagram and the README's draw the same two boxes with the same words.
     readme = _read("README.md")
@@ -1112,7 +1164,7 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
     assert any("GitHub Actions CI on fake API data" in text for text in words)
 
 
-def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fallback():
+def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_ci_only():
     readme = _read("README.md")
 
     # What collects plays now, and the decision behind it.
@@ -1130,12 +1182,17 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fal
     assert "GitHub Actions (CI)" in stack
     assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
 
-    # The cutover took the workflow's cron away, so the README says the workflow is only a
-    # fallback now, and what ends it.
+    # The clean-up deleted the workflow, so the README says it is gone and what GitHub
+    # Actions still does.
+    assert "The workflow is gone: GitHub Actions runs CI only." in readme
+    assert "The workflow has no schedule now" not in readme
+    # The status line: phase 1 is built, and its last step is done, not still due.
+    status = next(line for line in readme.splitlines() if line.startswith("> Status:"))
     assert (
-        "The workflow has no schedule now: it stays as a fallback I start by hand until "
-        "the clean-up, a later change that deletes it."
-    ) in readme
+        "Phase 1, the scheduled sync, is built, and its last step, the clean-up, came "
+        f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016}))."
+    ) in status
+    assert "is due" not in status
     # Nothing says GitHub Actions is what runs or schedules the sync today.
     for stale in (
         "it runs on GitHub Actions every 30 minutes",
@@ -1144,29 +1201,29 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fal
         "a scheduled GitHub Actions workflow runs the sync",
         "the sync workflow ([docs/runbooks/aws-setup.md]",
         "stays on beside it",
+        "fallback I start by hand",
     ):
         assert stale not in readme, stale
     # A list of old wordings can't catch a new one. So every sentence that names GitHub
-    # Actions has to say which of its three parts it means: where the sync first ran, CI,
-    # or the secrets it holds until the clean-up. In that order, one sentence each.
+    # Actions has to say which part it means: where the sync first ran, or CI, which is
+    # all it runs now. In that order, one sentence each.
     mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
     assert len(mentions) == 3
-    markers = ("It first ran on", "(CI)", "until the clean-up")
+    markers = ("It first ran on", "GitHub Actions runs CI only", "(CI)")
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
 
     # Where the credentials live now. The function reads its own from Parameter Store.
-    # The whole sentence, so a fourth place can't be added to it unseen.
+    # The whole sentence, so a third place can't be added to it unseen.
     privacy = _section(readme, "## Privacy")
     assert (
-        "Spotify credentials live in three places only: `.env`, which is gitignored; "
-        "AWS Parameter Store, encrypted; and, until the clean-up, GitHub Actions secrets."
+        "Spotify credentials live in two places only: `.env`, which is gitignored, and "
+        "AWS Parameter Store, encrypted."
     ) in privacy
-    # Both logs, and which of the two anyone can read.
-    assert (
-        "The sync prints nothing about plays, in the function's private logs or the "
-        "workflow's public ones."
-    ) in privacy
+    assert "GitHub" not in privacy
+    # The one log the sync writes, and that nobody else can read it.
+    assert "The sync prints nothing about plays, and the function's logs are private." in privacy
+    assert "public ones" not in privacy
 
 
 def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
@@ -1304,33 +1361,32 @@ def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_r
     ):
         assert phrase in pause, phrase
 
-    # One scheduler since the cutover. The workflow is the fallback until the clean-up,
-    # it must stay enabled to be startable, and a run of it beside a scheduled one is safe.
-    since = bullet("Since the cutover")
+    # One scheduler and no fallback. The clean-up removed the workflow, so the only run
+    # by hand is of the function itself, and one beside a scheduled run is safe.
+    only = bullet("Nothing else starts the sync.")
     for phrase in (
-        "this schedule is the only thing that starts the sync by itself",
-        "the sync workflow's cron is gone",
-        "The workflow stays as the fallback I start by hand (`gh workflow run sync`) until "
-        "the clean-up",
-        "a later pull request that deletes the workflow, its role, the OIDC provider and the "
-        "six repo secrets",
-        f"([ADR 0016](../adr/{ADR_0016}))",
-        "Leave the workflow enabled: a disabled one can't be started by hand",
+        "This schedule is the only thing that starts the sync by itself",
+        "GitHub Actions runs CI only, with no secret and no way into AWS",
+        f"the clean-up removed the sync's workflow and its role ([ADR 0016](../adr/{ADR_0016}))",
+        'A run by hand is the `aws lambda invoke` command "A late night" above gives, and '
+        "it needs the admin sign-in",
+        "There is no fallback: if the function breaks, the fix is to the function",
         "A hand-started run beside a scheduled one is harmless",
         "([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))",
     ):
-        assert phrase in since, phrase
+        assert phrase in only, phrase
+    assert bullet("A late night.")
+    assert "**Since the cutover**" not in runbook
 
     # The steps list sends me here after the apply, after the line for the function.
     after = "After PR 6, confirm the alert email's subscription, run the fire drill, then watch"
     assert after in runbook
     assert runbook.index("After PR 5, do the first runs") < runbook.index(after)
 
-    # A spent budget: the third role is named where I would look when the action fires.
+    # A spent budget: both roles are named where I would look when the action fires.
     wrong = _section(runbook, "## If something looks wrong")
-    assert "from PR 6 Scheduler can't start the function" in _bullet(
-        wrong, "The budget action fired:"
-    )
+    fired = _bullet(wrong, "The budget action fired:")
+    assert "the function's uploads are blocked and Scheduler can't start the function" in fired
     budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
         "\nAbout the read-only role (PR 4):"
     )[0]
@@ -1566,20 +1622,25 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
         _section(adr, "## Consequences")
     )
 
-    # The ADRs, the runbooks and the workflow name the same six secrets: the five in this
-    # ADR, and the heartbeat's, which ADR 0015 added.
-    workflow = _read(".github/workflows/sync.yml")
-    used = sorted(set(re.findall(r"secrets\.(\w+)", workflow)))
-    assert len(used) == 6
+    # The six secrets the workflow read, typed out here because the clean-up deleted the
+    # workflow (ADR 0016): the five in this ADR, and the heartbeat's, which ADR 0015 added.
+    used = [
+        "HEARTBEAT_URL",
+        "RAW_BUCKET",
+        "SPOTIFY_CLIENT_ID",
+        "SPOTIFY_CLIENT_SECRET",
+        "SPOTIFY_REFRESH_TOKEN",
+        "SYNC_ROLE_ARN",
+    ]
+    assert not (ROOT / ".github" / "workflows" / "sync.yml").exists()
     heartbeat = _section(_read(f"docs/adr/{ADR_0015}"), "## Decision")
-    runbooks = "".join(
-        _read(f"docs/runbooks/{runbook}.md")
-        for runbook in ("aws-setup", "spotify-api-setup", "heartbeat-setup")
-    )
     for secret in used:
         home = heartbeat if secret == "HEARTBEAT_URL" else decision
         assert f"`{secret}`" in home, secret
-        assert secret in runbooks, secret
+    # The runbooks said how to store each one. The secrets are deleted, so no runbook
+    # says how to set a repo secret any more.
+    for runbook in ("aws-setup", "spotify-api-setup", "heartbeat-setup"):
+        assert "gh secret" not in _read(f"docs/runbooks/{runbook}.md"), runbook
     assert "HEARTBEAT_URL" not in decision
     assert f"**Changed by:** [ADR 0015]({ADR_0015})" in adr
 
@@ -1593,7 +1654,6 @@ def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
     adr_0005 = _read("docs/adr/0005-cloud-sync-in-phase-1.md")
     assert "5 minute timeout" not in adr_0005.replace("15 minute timeout", "")
     assert "15 minute timeout" in adr_0005
-    assert re.search(r"^    timeout-minutes: 15$", workflow, re.MULTILINE)
     assert "stopped after 15 minutes" in spec
 
 
@@ -1665,11 +1725,15 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         _section(_read(f"docs/adr/{ADR_0018}"), "## Decision"),
     )
     assert cadence.groups() == scheduled.groups() == paused.groups() == ("17", "47")
-    # The cutover took the cron line out of the workflow, and nothing may put one back:
-    # a second scheduler would be a second collector.
-    workflow = _read(".github/workflows/sync.yml")
-    assert "cron:" not in workflow
-    assert "schedule:" not in workflow
+    # The cutover took the cron line out of the workflow and the clean-up deleted the
+    # workflow. No workflow may put a cron line back: a second scheduler would be a
+    # second collector. CI is the only workflow left.
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml"]
+    for path in workflows:
+        workflow = path.read_text(encoding="utf-8")
+        assert "cron:" not in workflow, path.name
+        assert "schedule:" not in workflow, path.name
     alternatives = _section(adr, "## Alternatives considered")
     for rejected in ("**Every hour,**", "**Every 15 minutes:**"):
         assert rejected in alternatives, rejected
@@ -1712,8 +1776,6 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         r"|(?<!of )\bevery hour\b(?! it's down)",
         re.IGNORECASE,
     )
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-    assert len(workflows) >= 2
     checked = [
         *_non_adr_docs(),
         *workflows,
@@ -1750,17 +1812,15 @@ def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
     ) in runbook
     assert "In running hours the alert comes two hours after the last ping" in runbook
     assert "**period 30 minutes, grace 90 minutes**" not in runbook
-    assert "`gh secret set HEARTBEAT_URL` and paste the URL at the prompt, which doesn't echo" in (
-        runbook
-    )
+    assert "gh secret set" not in runbook
     assert "Fire drill, before the schedule goes live." in runbook
     assert "before the schedule is merged" not in runbook
     # The alert steps start from the function since the cutover: the alarm's email, the
     # function's log, then the schedule. Pinned in full in the test further down.
     alert = _section(runbook, "## When the alert email arrives")
-    for step in ("`backtrack-sync-errors`", "invalid_grant", "`gh workflow run sync`"):
+    for step in ("`backtrack-sync-errors`", "invalid_grant", "start one run by hand"):
         assert step in alert, step
-    assert "gh workflow enable" not in runbook
+    assert "gh workflow" not in runbook
 
     # The spec no longer treats it as open, and the docs that send me here exist.
     spec = _read(PHASE_1)
@@ -1852,8 +1912,8 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     )
 
     # Why Lambda need not retry: the sync's own retries, worked out from its settings the
-    # way the workflow's test does. A 429 that names a longer wait is not counted, which
-    # is what "at the usual waits" says.
+    # way the infra test does. A 429 that names a longer wait is not counted, which is
+    # what "at the usual waits" says.
     from ingestion import sync_recently_played as sync
 
     one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
@@ -2005,6 +2065,15 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
     header = adr.partition("\n## Context\n")[0].splitlines()
     assert "- **Status:** accepted" in header
     assert "- **Date:** 2026-12-14" in header
+    # The clean-up of ADR 0016 removed one of the files this ADR names and three of the
+    # resources it counts. The ADR is left as written and points at the change from the
+    # last line of its header, the way the other ADRs do.
+    assert header[-1] == (
+        f"- **Changed by:** [ADR 0016]({ADR_0016}). Its clean-up removed `workflow_role.tf` "
+        "and the workflow's role, so there are 29 `moved` blocks, two outputs and two roles "
+        "for the budget action to stop. The three modules stand."
+    )
+    assert len([line for line in header if line.startswith("- **Changed by:**")]) == 1
 
     # What was there, who asked, and why folders are more than folders in Terraform.
     context = _section(adr, "## Context")
@@ -2080,14 +2149,18 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
         _read(ADR_INDEX)
     )
 
-    # The nine files are where the ADR says, and no longer where they were.
+    # The files are where the ADR says, and no longer where they were. The one the
+    # clean-up removed is in neither place.
+    assert REMOVED_BY_THE_CLEAN_UP in MOVED_TERRAFORM["sync"]
     for module, names in MOVED_TERRAFORM.items():
         for name in names:
-            assert (ROOT / "infra" / "modules" / module / name).is_file(), name
+            still_there = name != REMOVED_BY_THE_CLEAN_UP
+            assert (ROOT / "infra" / "modules" / module / name).is_file() == still_there, name
             assert not (ROOT / "infra" / name).exists(), name
-    # And the ADR's count of `moved` blocks is the number in the file.
+    # The ADR's count of `moved` blocks was the number in the file. The clean-up removed
+    # three resources and their blocks, and the pointer above gives the new count.
     moved = _read("infra/moved.tf")
-    assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32
+    assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32 - 3 == 29
 
 
 def _quiet_hours() -> dict[str, object]:
@@ -2552,9 +2625,14 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert [_table_row(phase_1, str(n))[1] for n in range(1, 5)] == steps
     for gone in ("DuckDB", "dbt", "`make load`", "dashboard"):
         assert gone not in phase_1, gone
+    # The clean-up's row gives the day it was due from and the day it came (ADR 0016).
     clean_up = _table_row(phase_1, "4")[2]
-    assert "from 28 December 2026, 14 days after the cutover" in clean_up
-    assert "six repo secrets are deleted" in clean_up
+    assert clean_up == (
+        "The fallback sync workflow, its OIDC provider, its `backtrack-sync` role and its "
+        "six repo secrets are deleted. That was due from 28 December 2026, 14 days after "
+        "the cutover, and came early, on 16 December "
+        f"([ADR 0016](../adr/{ADR_0016})). The runbooks stop naming them."
+    )
 
     # Phases 2 and 3 were swapped by ADR 0020, so their steps are in its test.
 
@@ -2576,7 +2654,9 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert "a day view page in the dashboard" in _section(phase_5, "## Photos")
 
     # CLAUDE.md: the new `ip_addr` rule, and the dashboard's phase. The other privacy rules
-    # are word for word as they were. The current phase is in the ADR 0020 test.
+    # are word for word as the clean-up left them: it took GitHub out of the rule on where
+    # the Spotify credentials live and out of the rule on logs. The current phase is in the
+    # ADR 0020 test.
     instructions = _read("CLAUDE.md")
     assert "Don't build the export loader in phase 1" not in instructions
     rules = [line for line in _section(instructions, "## Privacy rules").splitlines() if line]
@@ -2584,7 +2664,7 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     others = "\n".join(line for line in rules if "ip_addr" not in line)
     assert len(rules) == 7
     assert hashlib.sha256(others.encode("utf-8")).hexdigest() == (
-        "61c0af8ea551e1da80d5d900e51c8e57bb52349236779898e6d3b646697c5eab"
+        "0b5f1727607b3d43a3507d8c8295d31f12aa54fb277d8037507f51a9c7e5f6ef"
     )
     assert "dashboard/     Evidence site (phase 4)" in _section(instructions, "## Folder map")
     # The Notion phase pages follow the phases: one per phase, not the old "API MVP" page.
@@ -3223,18 +3303,22 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
 
 def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
     # An older ADR is history: a later one may add a `Changed by` pointer to its header and
-    # nothing else (ADR 0018 did). Each fingerprint is of the file as it was before ADR
-    # 0018, with its pointer lines left out, so a new pointer passes and any other edit
-    # fails. The tests above pin what the pointers themselves say.
+    # nothing else (ADR 0018 did, and so did the clean-up of ADR 0016 on ADR 0017). Each
+    # fingerprint is of the file with its pointer lines left out, so a new pointer passes
+    # and any other edit fails. The tests above pin what the pointers themselves say, and
+    # the test of ADR 0019 holds the fingerprints of every other older ADR.
+    #
+    # The clean-up removed the sync's workflow, which the older ADRs describe as running.
+    # They are left as they were. ADR 0016 owns the clean-up, so its fingerprint is of the
+    # file after the clean-up was dated on its Cutover line and in its "The old path"
+    # bullet. The last test in this file pins both.
     as_written = {
         ADR_0014: "70720d41067e42acd547abb934dccd2034a5b3824e0647c3be3106bc3f32c21c",
         ADR_0015: "73988403b7673f875a37337708d43096b5a2d2a540df890ac9bf7dba1806a310",
-        ADR_0016: "844487242d48125d49a3982a91ec0e2b0aaa91de0a6d1bed2d23a08da89b6192",
+        ADR_0016: "006c24782505db90606f872bae1baf998bd175d5e611c24f05d7e3448eacbb9c",
     }
     for name, fingerprint in as_written.items():
-        lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
-        kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
-        assert hashlib.sha256(kept.encode("utf-8")).hexdigest() == fingerprint, name
+        assert _without_pointers(name) == fingerprint, name
 
 
 def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
@@ -3248,6 +3332,49 @@ def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
         assert not re.search(r"(?<!\d)\d{12}(?!\d)", text), name
         assert "arn:aws" not in text, name
         assert not re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text), name
+
+
+def _names_the_account_or_an_inbox(text: str) -> list[str]:
+    """What in a lowercased text looks like an account ID, an ARN or an email address."""
+    found = re.findall(r"(?<!\d)\d{12}(?!\d)", text)
+    found += re.findall(r"arn:aws[a-z0-9:/_-]*", text)
+    found += re.findall(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text)
+    return found
+
+
+def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
+    # The test above reads the docs and the infra test reads `infra/`. This one reads the
+    # rest of what git tracks: the workflow, the env template, the Makefile and the code.
+    # The tests are left out, because they spell out made-up leaks to prove the checks,
+    # and so is the lock file, which is hashes and package URLs.
+    # One 12-digit number is not an account: the date the Makefile stamps on every file
+    # in the zip, so that two builds of the same code are the same bytes.
+    build_date = "touch -t 200001010000"
+    checked = [
+        (name, text)
+        for name, text in _tracked_texts()
+        if not name.endswith(".md")
+        and not name.startswith(("infra/", "tests/"))
+        and name != "uv.lock"
+    ]
+    assert len(checked) > 10
+    names = {name for name, _ in checked}
+    assert {".github/workflows/ci.yml", ".env.example", "Makefile"} <= names
+    assert any(name.startswith("ingestion/") for name in names)
+    for name, text in checked:
+        if name == "Makefile":
+            assert text.count(build_date) == 1
+            text = text.replace(build_date, "")
+        assert not _names_the_account_or_an_inbox(text), name
+
+    # The check catches what it is for, and leaves a timestamp in milliseconds alone.
+    for leak in (
+        "role-to-assume: arn:aws:iam::123456789012:role/backtrack-sync",
+        "raw_bucket=example-123456789012-us-east-1-an",
+        "alert_email=someone@example.org",
+    ):
+        assert _names_the_account_or_an_inbox(leak), leak
+    assert not _names_the_account_or_an_inbox("played_at_ms = 1765843200000")
 
 
 def test_no_tracked_file_still_gives_the_quiet_hours_that_ended_at_7_am():
@@ -3445,12 +3572,14 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
         assert phrase in three, phrase
     assert len(re.findall(r"^\| \d[ab]? \|", runbook, re.MULTILINE)) == 7
 
-    # Each module's bullet names its folder and every file in it.
+    # Each module's bullet names its folder and every file in it. The file the clean-up
+    # removed is named nowhere in the runbook.
     for module, names in MOVED_TERRAFORM.items():
         holds = bullet(f"`{module}`")
         assert f"(`infra/modules/{module}/`)" in holds, module
         for name in names:
-            assert f"(`{name}`)" in holds, name
+            assert (f"(`{name}`)" in holds) == (name != REMOVED_BY_THE_CLEAN_UP), name
+    assert REMOVED_BY_THE_CLEAN_UP not in runbook
 
     top = bullet("The top level")
     top_level = ("main.tf", "moved.tf", "versions.tf", "providers.tf", "variables.tf", "outputs.tf")
@@ -3465,7 +3594,7 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
 
     wiring = bullet("The wiring goes one way.")
     assert "`raw_zone` gives the bucket to `sync`" in wiring
-    assert "`sync` gives `cost` the three roles the budget action stops" in wiring
+    assert "`sync` gives `cost` the two roles the budget action stops" in wiring
 
     init = bullet("Run `terraform init` once")
     assert "after pulling this change" in init
@@ -3478,9 +3607,11 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
         "Anything to add or destroy means stop and do not apply",
         "The bucket's `prevent_destroy` does not help here",
         "so Terraform would plan the delete",
-        "For all 32 resources, reading the plan is the only check",
+        "For every resource, reading the plan is the only check",
     ):
         assert phrase in plan, phrase
+    # No count of resources: there were 32 at the move and the clean-up removed three.
+    assert "32" not in section
     # The steps send a pull request that only moves resources here.
     steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
         "\nAfter PR 4,"
@@ -3536,8 +3667,8 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     # catch a new one, so every sentence is read. The ADRs are left out: they record the
     # old plans. The workflows and the env template are read too, with their wrapped
     # comments joined up.
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-    assert len(workflows) >= 2
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert [path.name for path in workflows] == ["ci.yml"]
     checked = [(path, path.read_text(encoding="utf-8")) for path in _non_adr_docs()]
     checked += [
         (path, _unwrapped(path.read_text(encoding="utf-8")))
@@ -3546,7 +3677,7 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
 
     # The pattern finds a schedule on GitHub in the wordings the docs used before the
     # cutover and in ones they never used. It leaves alone AWS's scheduler, the function's
-    # own scheduled runs and the workflow as a fallback.
+    # own scheduled runs and a sentence that says the workflow is gone.
     for wrong in (
         "A scheduled workflow runs the sync.",
         "It first ran on a scheduled GitHub Actions workflow.",
@@ -3578,7 +3709,7 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     for fine in (
         "EventBridge Scheduler starts the function, and GitHub Actions is CI only.",
         "The next scheduled run, 30 minutes later, is the main retry.",
-        "Nothing else schedules it: the GitHub Actions workflow is a fallback.",
+        "The workflow is gone: GitHub Actions runs CI only.",
         "A service outside GitHub and AWS expects a ping every 30 minutes.",
     ):
         assert not GITHUB_SCHEDULE.search(fine), fine
@@ -3596,8 +3727,8 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
         for sentence in _sentences(text):
             # A marker counts in any case, so it can open a sentence.
             lowered = sentence.lower()
-            # Every sentence that names GitHub Actions says which part it means: CI, the
-            # sync's first version, the fallback until the clean-up, or phase 2's build.
+            # Every sentence that names GitHub Actions says which part it means: CI or
+            # the sync's first version.
             if "GitHub Actions" in sentence:
                 named += 1
                 found = [marker for marker in markers if marker.lower() in lowered]
@@ -3608,8 +3739,7 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
             if GITHUB_SCHEDULE.search(sentence) and not _is_about_the_past(sentence):
                 problems.append(f"{name}: a schedule on GitHub, as if today: {sentence.strip()}")
         # GitHub schedules nothing, so there is nothing to switch back on and no 60-day
-        # rule to blame. And a disabled workflow can't be started by hand, which would
-        # remove the fallback, so no doc says to disable it.
+        # rule to blame. The sync's workflow is gone, so no doc says to enable or disable it.
         for gone in ("gh workflow enable", "gh workflow disable", "GitHub disables schedules"):
             if gone in text:
                 problems.append(f"{name}: still says '{gone}'")
@@ -3618,6 +3748,197 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     # needs it.
     assert named >= 10
     assert used == set(markers)
+
+
+# The words that show a sentence about the sync's workflow says it is over: it ran the sync
+# first, and the clean-up removed it.
+WORKFLOW_IS_GONE = (
+    "first ran on",
+    "ran it first",
+    "ran the sync first",
+    "first version of the sync",
+    "workflow is gone",
+    "are deleted",
+    "went with the clean-up",
+    "the clean-up removed",
+    "the clean-up has removed",
+)
+# The other things a sentence outside the ADRs may mean by "workflow": CI's own file and
+# its lint step, the repo's settings for workflows, and the rules on what never goes in one.
+OTHER_WORKFLOW_TALK = (
+    "only workflow",
+    "are valid workflows",
+    "lint the workflows",
+    "workflow token",
+    "workflows run on pull requests from forks",
+    "pull_request_target",
+    "never put them in github",
+)
+# What no sentence may say, whatever else is in it: a true clause beside one of these
+# clears nothing. The wait for the clean-up and its due date, the commands that started
+# the workflow or set a secret, the secret that held its role, the trigger that let it be
+# started by hand, its file, and the plain claims that it still runs or stands by.
+NEVER_SAID = (
+    # "There were three until the clean-up removed the first" is the past, and true.
+    r"until the clean-up(?! removed)",
+    r"clean-up,? is due",
+    r"gh workflow",
+    r"gh secret",
+    r"SYNC_ROLE_ARN",
+    r"workflow_dispatch",
+    r"sync\.yml",
+    r"GitHub secrets?\b",
+    r"\bActions tab\b",
+    r"\b(?:start|trigger) the sync workflow\b",
+    r"\bis the fallback\b",
+    r"\bworkflow (?:still|also)\b",
+    r"\b(?:still|also) runs the sync\b",
+)
+# The words that show a sentence about a fallback means phase 4's MusicBrainz genres.
+GENRE_FALLBACK = ("musicbrainz", "fallback genres", "genre fallback", "the gaps spotify leaves")
+
+
+def _diagram_labels(text: str) -> list[str]:
+    """The text of each label in an Excalidraw file, which is JSON on a few long lines."""
+    return re.findall(r'"(?:text|originalText)": "((?:[^"\\]|\\.)*)"', text)
+
+
+def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
+    """Each way one file's text still treats the sync's workflow, or its secrets, as there."""
+    problems = []
+    # What a sentence that names GitHub Actions may be about: CI or the sync's first
+    # version. The last marker is the sync's own note on the variables CI sets.
+    parts = [marker.lower() for part in GITHUB_ACTIONS_PARTS.values() for marker in part]
+    parts += [*WORKFLOW_IS_GONE, "github actions sets both ci"]
+    # Comments are wrapped by hand, so they are joined up before anything is looked for.
+    text = _unwrapped(text)
+    for gone in NEVER_SAID:
+        if re.search(gone, text, re.IGNORECASE):
+            problems.append(f"{name}: still says what matches '{gone}'")
+    # A diagram is JSON on a few long lines, so each of its labels is judged alone.
+    # Everything else is cut into sentences.
+    units = _diagram_labels(text) if name.endswith(".excalidraw") else _sentences(text)
+    for sentence in units:
+        lowered = sentence.lower()
+        said = sentence.strip()
+        # A workflow is named only as something that is gone, or as one of CI's own things.
+        if "workflow" in lowered and not any(
+            marker in lowered for marker in WORKFLOW_IS_GONE + OTHER_WORKFLOW_TALK
+        ):
+            problems.append(f"{name}: a workflow, as if the sync still had one: {said}")
+        if "github actions" in lowered and not any(marker in lowered for marker in parts):
+            problems.append(f"{name}: which part of GitHub Actions? {said}")
+        # No fallback is left: one is named only as what the clean-up removed. Phase 4's
+        # fallback for genres, which fills the gaps Spotify leaves, is something else.
+        if "fallback" in lowered and not any(
+            marker in lowered for marker in (*WORKFLOW_IS_GONE, "no fallback", *GENRE_FALLBACK)
+        ):
+            problems.append(f"{name}: a fallback, as if there were one: {said}")
+        # A secret in GitHub is named only to say it went, or that none is or may be there.
+        in_github = "repo secret" in lowered or "actions secret" in lowered
+        in_github = in_github or ("github" in lowered and "secret" in lowered)
+        if in_github and not any(
+            marker in lowered
+            for marker in (*WORKFLOW_IS_GONE, "never put them in github", "no secret")
+        ):
+            problems.append(f"{name}: a secret in GitHub, as if one were still there: {said}")
+    return problems
+
+
+def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
+    # The clean-up removed the sync's workflow, its AWS role and its repo secrets
+    # (ADR 0016). The tests above pin the sentences that say so. This one reads every
+    # other sentence: in the docs, the comments in the code, the Terraform and the
+    # workflow, and the env template. The ADRs are left out, because they record the old
+    # plans, and so are the tests, which name the old wording to forbid it.
+    listed = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    checked = [
+        name
+        for name in listed
+        if not name.startswith(("docs/adr/", "tests/"))
+        and name != "uv.lock"
+        and (ROOT / name).is_file()
+    ]
+    assert len(checked) > 40
+    for folder in ("docs/runbooks/", "docs/phases/", "infra/", "ingestion/", ".github/"):
+        assert any(name.startswith(folder) for name in checked), folder
+
+    problems = []
+    for name in checked:
+        text = (ROOT / name).read_text(encoding="utf-8", errors="ignore")
+        problems += _what_still_says_the_workflow_exists(name, text)
+    assert not problems, "\n".join(problems)
+    # The diagram's labels were found, so it was read label by label and not skipped.
+    diagram = (ROOT / "docs" / "architecture.excalidraw").read_text(encoding="utf-8")
+    assert len(_diagram_labels(diagram)) > 20
+    assert any("GitHub Actions CI" in label for label in _diagram_labels(diagram))
+
+    # The tests are read for two things only, and so is every other file: the command
+    # that started the workflow and the secret that held its role are written nowhere
+    # outside the ADRs. This file is left out, because it names both on the lines above.
+    this_file = Path(__file__).resolve()
+    for name in listed:
+        path = ROOT / name
+        if name.startswith("docs/adr/") or path.resolve() == this_file or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for gone in ("gh workflow run", "SYNC_ROLE_ARN", "until the clean-up"):
+            assert gone not in text, f"{name}: {gone}"
+
+    # The check catches what it is for, in the wordings the docs used before the clean-up
+    # and in ones they never used.
+    for wrong in (
+        "The workflow stays as the fallback I start by hand.",
+        "It stays as a fallback I start by hand until the clean-up.",
+        "Trigger the sync workflow by hand (`gh workflow run sync`).",
+        "The sync workflow's logs are public.",
+        "Store the Spotify credentials as Actions secrets.",
+        "The workflow reads its own copies from the repo secrets.",
+        "Pipe the ARN into `gh secret set SYNC_ROLE_ARN`.",
+        "# The sync also runs in a workflow,\n# started by hand.",
+        "The workflow can be started by hand.",
+        "The clean-up is due from 28 December.",
+        "Its last step, the clean-up, is due from 28 December.",
+        "The sync runs on GitHub Actions.",
+        "GitHub Actions holds the Spotify credentials.",
+        # A true clause, or a word that elsewhere means CI, clears nothing beside it.
+        "The sync workflow lives in .github/workflows/sync.yml and runs every 30 minutes.",
+        "The workflow still runs the sync, and the old role is gone.",
+        "The sync workflow is the fallback if the function is gone.",
+        "Start the sync workflow from the Actions tab (it is gone only after the next deploy).",
+        "GitHub Actions also runs the sync (CI).",
+        "GitHub Actions holds the heartbeat URL as a secret (CI).",
+        "The Spotify credentials are also kept in GitHub secrets.",
+        "Run gh secret set HEARTBEAT_URL after each deploy.",
+        "Use the sync.yml run as a backup.",
+    ):
+        assert _what_still_says_the_workflow_exists("example", wrong), wrong
+    for fine in (
+        "The workflow is gone: GitHub Actions runs CI only.",
+        "A GitHub Actions workflow ran it first, and it is gone.",
+        "That workflow, its AWS role and its repo secrets went with the clean-up.",
+        "It is the only workflow in this repo: GitHub Actions runs CI and nothing else.",
+        "There is no fallback: if the function breaks, the fix is to the function.",
+        "The clean-up has removed the fallback workflow and its secrets.",
+        "The fallback sync workflow and its six repo secrets are deleted.",
+        "The order matters: the fallback only fills the gaps Spotify leaves.",
+        "Phase 1's last step, the clean-up, came early, on 16 December.",
+        "The MusicBrainz fallback shows MusicBrainz which songs are in my history.",
+        "Never add a workflow that runs on `pull_request_target`.",
+        "# The role of the workflow that\n# ran the sync first.",
+        "The stack is Terraform and GitHub Actions (CI) in phase 1.",
+        "actionlint checks that the files in .github/workflows/ are valid workflows.",
+        "Every command still runs from there.",
+    ):
+        assert not _what_still_says_the_workflow_exists("example", fine), fine
+    # A diagram file is one long line, so each label in it is judged alone: a label
+    # about CI clears nothing in the label beside it.
+    labels = '{"text": "GitHub Actions CI on fake API data"}, {"text": "S3 raw zone"}'
+    assert not _what_still_says_the_workflow_exists("example.excalidraw", labels)
+    labels = labels.replace("S3 raw zone", "GitHub Actions sync + make")
+    assert _what_still_says_the_workflow_exists("example.excalidraw", labels)
 
 
 def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_logs_hold():
@@ -3637,39 +3958,51 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
     ) in context
     assert "runs on GitHub Actions" not in instructions
 
-    # The loader contract's one exception covers both logs.
+    # The loader contract's one exception: nothing about plays in the function's logs.
     contract = _bullet(_section(instructions, "## Conventions"), "Loader contract:")
     assert contract.endswith(
         "The one exception is the sync: it prints nothing about plays, in the function's "
-        "logs or the workflow's, and the workflow's are public. `make load` prints the "
-        "count and date range for it."
+        "logs or anywhere else. `make load` prints the count and date range for it."
     )
 
-    # The privacy rules, each a whole line, so a fourth home for the credentials or a
+    # The privacy rules, each a whole line, so a third home for the credentials or a
     # log that may carry plays can't be added unseen.
     rules = _section(instructions, "## Privacy rules").splitlines()
     assert (
         "- Never print, log or commit Spotify credentials (client secret, access token, "
-        "refresh token). They live in `.env`, in AWS Parameter Store and, until the "
-        "clean-up, in GitHub Actions secrets. Nowhere else."
+        "refresh token). They live in `.env` and in AWS Parameter Store. Nowhere else."
     ) in rules
     assert (
-        "- The sync workflow's logs are public and the function's are private. Nothing "
-        "about plays goes in either: no track names, counts or timestamps."
+        "- The sync function's logs are private and CI's are public. Nothing about plays "
+        "goes in either: no track names, counts or timestamps."
     ) in rules
 
-    # What runs `make sync`'s code in the cloud.
+    # What runs `make sync`'s code in the cloud: the function's handler, and nothing else.
     commands = _section(instructions, "## Commands").splitlines()
     assert (
-        "make sync      # what the function's handler runs, and what the workflow runs "
-        "when started by hand: pull recent plays from the Spotify API into the raw zone"
+        "make sync      # what the function's handler runs: pull recent plays from the "
+        "Spotify API into the raw zone"
     ) in commands
 
-    # GitHub Actions is named once, for the secrets it holds until the clean-up.
-    mentions = [s for s in _sentences(instructions) if "GitHub Actions" in s]
-    assert len(mentions) == 1
-    assert "until the clean-up" in mentions[0]
-    for stale in ("scheduled workflow", "Actions logs", "GitHub Actions secrets only"):
+    # The clean-up is named once, as phase 1's last step and as done, with its ADR.
+    assert (
+        "**Current phase: 2 (DuckDB and dbt).** Phase 1's last step, the clean-up, came "
+        f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016})). "
+        "Don't build phase 3+ features unless I ask."
+    ) in instructions
+    assert instructions.count("clean-up") == 1
+    assert "is due from" not in instructions
+
+    # Nothing here still describes the sync's workflow, its secrets or its public logs.
+    # GitHub is named nowhere: CI is just "CI" in these instructions.
+    for stale in (
+        "GitHub",
+        "workflow",
+        "fallback",
+        "Actions secrets",
+        "Actions logs",
+        "started by hand",
+    ):
         assert stale not in instructions, stale
 
 
@@ -3688,22 +4021,41 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
         assert phrase in sync, phrase
     assert "workflow" not in sync
 
-    # The one sentence on the first version, and what the workflow is now.
+    # The one sentence on the first version, and that it is gone.
     built = next(line for line in spec.splitlines() if line.startswith("The sync script itself"))
     for phrase in (
         "was built early, in step 1,",
         "Step 3 adds the S3 upload and what runs the sync on a schedule.",
         f"A GitHub Actions workflow ran it first, and [ADR 0016](../adr/{ADR_0016}) has why "
         "EventBridge Scheduler and a Lambda function run it now.",
-        "It has no schedule now: it stays as a fallback I start by hand until the "
-        "clean-up, a later change that deletes it.",
+        "That workflow, its AWS role and its repo secrets "
+        "([ADR 0013](../adr/0013-sync-workflow-uses-repo-secrets.md)) went with the "
+        "clean-up, so GitHub Actions runs CI only.",
         "The function reads its own secrets from AWS Parameter Store.",
-        "which only the function and the workflow set",
+        "which only the function sets",
     ):
         assert phrase in built, phrase
+    for stale in ("It has no schedule now", "the function and the workflow set"):
+        assert stale not in spec, stale
+    # The fallback is named twice, both times as what the clean-up removes: in the
+    # clean-up's own row and in the phase's bar.
+    fallbacks = [s.strip() for s in _sentences(spec) if "fallback" in s]
+    assert len(fallbacks) == 2
+    assert "are deleted" in fallbacks[0]
+    assert "the clean-up has removed the fallback workflow and its secrets" in fallbacks[1]
     mentions = [s for s in _sentences(spec) if "GitHub Actions" in s]
-    assert len(mentions) == 1
+    assert len(mentions) == 2
     assert "ran it first" in mentions[0]
+    assert "GitHub Actions runs CI only" in mentions[1]
+
+    # Week 2: the role the checks are about is the one the sync uploads with.
+    raw_zone = _table_row(_section(spec, "## Scope"), "2")[2]
+    for phrase in (
+        "the raw bucket, the role the sync uploads with and the budget created with Terraform",
+        "the sync's role can add files and do nothing else to the bucket",
+    ):
+        assert phrase in raw_zone, phrase
+    assert "workflow" not in raw_zone
 
     # The known limits describe the function.
     limits = _section(spec, "## Known limits")
@@ -3731,21 +4083,24 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
     for stale in ("GitHub emails me", "workflow's 15-minute limit", "green run"):
         assert stale not in failures, stale
 
-    logs = _bullet(limits, "Public logs.")
+    logs = _bullet(limits, "Logs.")
     for phrase in (
         "The function's logs are private.",
-        "The workflow's are public, because this repo is",
-        "The sync prints nothing about plays or playlists in either: no names, IDs, "
+        "The sync still prints nothing about plays or playlists in them: no names, IDs, "
         "counts or timestamps.",
+        "CI's logs are public, because this repo is, and CI only ever sees fake data.",
     ):
         assert phrase in logs, phrase
+    assert "workflow" not in logs
+    assert "**Public logs.**" not in spec
 
     cost = _bullet(limits, "Cost.")
     assert (
-        "If the budget action fires it stops all three of the sync's roles: the workflow's, "
-        "the function's and the schedule's. Scheduler can no longer start the function and "
-        "nothing can upload, so collection stops until the block is lifted."
+        "If the budget action fires it stops both of the sync's roles: the function's and "
+        "the schedule's. Scheduler can no longer start the function and nothing can "
+        "upload, so collection stops until the block is lifted."
     ) in cost
+    assert "all three" not in cost
 
     # What is left out is worded for what runs the sync now.
     out_of_scope = _section(spec, "## Out of scope")
@@ -3775,43 +4130,50 @@ def test_roadmap_names_scheduler_and_lambda_as_what_runs_the_phase_1_sync():
     assert "GitHub" not in roadmap
 
 
-def test_env_example_says_the_function_uploads_to_s3_and_the_workflow_when_started_by_hand():
+def test_env_example_says_only_the_function_uploads_to_s3():
     template = _unwrapped(_read(".env.example"))
     # Where real plays land, said beside the local raw zone.
     assert (
-        "The sync's Lambda function lands real plays in S3 instead, and so does the sync "
-        "workflow when it is started by hand (see the AWS block)."
+        "The sync's Lambda function lands real plays in S3 instead (see the AWS block)."
     ) in template
-    # Who sets the switch. Terraform sets it on the function, and the workflow sets its own.
+    # Who sets the switch: Terraform sets it on the function, and nothing else does.
     assert (
-        "Only the sync's Lambda function and the sync workflow, when it is started by hand, "
-        "set this to s3, to upload to the bucket instead."
+        "Only the sync's Lambda function sets this to s3, to upload to the bucket instead."
     ) in template
     assert re.search(r'^ +SYNC_TARGET += "s3"$', _read("infra/modules/sync/sync_function.tf"), re.M)
-    assert re.search(r"^ +SYNC_TARGET: s3$", _read(".github/workflows/sync.yml"), re.MULTILINE)
-    for stale in ("Only the sync workflow sets", "The sync workflow lands"):
+    for stale in ("workflow", "started by hand", "GitHub"):
         assert stale not in template, stale
 
 
-def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_in_two():
+def test_spotify_runbook_keeps_the_credentials_in_two_places_and_a_new_token_in_its_parameter():
     from ingestion.lambda_handler import SPOTIFY_SETTINGS
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
 
-    # What runs the sync now, and what the workflow is until the clean-up.
+    # What runs the sync now, and that the workflow and its secrets are gone.
     intro = runbook.partition("\n## First time\n")[0]
     for phrase in (
         "EventBridge Scheduler starts a Lambda function that runs the sync "
         f"([ADR 0016](../adr/{ADR_0016}))",
-        "A GitHub Actions workflow ran it first ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md))",
-        "it stays as a fallback started by hand until the clean-up",
-        # The whole sentence, so a fourth place can't be added to it unseen.
-        "So the credentials live in three places: `.env` for `make auth`, AWS Parameter Store "
-        "for the function and, until the clean-up, GitHub Actions secrets for the workflow.",
+        "A GitHub Actions workflow ran it first "
+        "([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)), and it is gone, with the "
+        "copies of the credentials GitHub held for it.",
+        # The whole sentence, so a third place can't be added to it unseen.
+        "So the credentials live in two places: `.env` for `make auth`, and AWS Parameter "
+        "Store for the function.",
     ):
         assert phrase in intro, phrase
-    for stale in ("The sync runs on GitHub Actions", "two places", "GitHub emails"):
+    for stale in ("The sync runs on GitHub Actions", "three places", "GitHub emails"):
         assert stale not in runbook, stale
+    for gone in REPO_SECRET_WORDING:
+        # The one rule that says where the credentials must never go names repo secrets.
+        if gone != "repo secret":
+            assert gone not in runbook, gone
+    assert runbook.count("repo secret") == 1
+    assert (
+        "- Never put them in GitHub: not in a workflow file, a repo secret or a repo "
+        "variable. CI needs none of them."
+    ) in _section(runbook, "## Rules").splitlines()
 
     # The AWS runbook's bullets this runbook sends me to, by name, so a renamed bullet
     # can't leave a pointer to nothing.
@@ -3821,17 +4183,14 @@ def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_i
     assert _bullet(aws, "Putting the values in.")
     assert _bullet(aws, "The first scheduled run.")
 
-    # First time: the parameters, the way the AWS runbook says, and the repo secrets too
-    # until the clean-up. Then the next scheduled run, not a workflow run started by hand.
+    # First time: the parameters, the way the AWS runbook says, and nowhere else. Then
+    # the next scheduled run.
     first = [line for line in _section(runbook, "## First time").splitlines() if line[:1].isdigit()]
     assert [line.partition(". ")[0] for line in first] == [str(n) for n in range(1, 8)]
-    for phrase in (
-        "put the three values into its Parameter Store parameters",
-        f"the way {filling} describes",
-        "so until the clean-up store them there too: run `gh secret set SPOTIFY_REFRESH_TOKEN`",
-        "Do the same for `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`",
-    ):
-        assert phrase in first[5], phrase
+    assert first[5] == (
+        "6. Once the sync function exists, put the three values into its Parameter Store "
+        f"parameters, the way {filling} describes. They go nowhere else."
+    )
     for phrase in (
         f"Check the next scheduled run, at the next :17 or :47 past the hour {RUN_CLOCK},",
         f"the way {first_run} describes",
@@ -3839,29 +4198,24 @@ def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_i
     ):
         assert phrase in first[6], phrase
 
-    # Every 6 months: the new token goes to its parameter and, until the clean-up, to the
-    # repo secret. The parameter is the one the handler reads the token from.
+    # Every 6 months: the new token goes to its parameter only. The parameter is the one
+    # the handler reads the token from.
     again = _section(runbook, "## Every 6 months")
     steps = [line for line in again.splitlines() if line[:1].isdigit()]
-    assert len(steps) == 4
+    assert [line.partition(". ")[0] for line in steps] == ["1", "2", "3"]
     assert "Run `make auth` again" in steps[0]
     assert SPOTIFY_SETTINGS["spotify_refresh_token"] == "SPOTIFY_REFRESH_TOKEN"
     for phrase in (
         "Replace the value of the parameter `/backtrack/sync/spotify_refresh_token`",
         f"the way {filling} describes",
         "The function reads its parameters at the start of every run",
+        "That parameter is the only copy outside `.env`.",
     ):
         assert phrase in steps[1], phrase
-    assert (
-        "Update the repo secret too, until the clean-up: `gh secret set SPOTIFY_REFRESH_TOKEN`"
-    ) in steps[2]
-    for phrase in (
-        f"Check the next scheduled run, at the next :17 or :47 past the hour {RUN_CLOCK},",
-        f"the way {first_run} describes",
-        "A workflow run started by hand is not the check",
-        "it proves the repo secret, not the parameter the function reads",
-    ):
-        assert phrase in steps[3], phrase
+    assert steps[2] == (
+        f"3. Check the next scheduled run, at the next :17 or :47 past the hour {RUN_CLOCK}, "
+        f"the way {first_run} describes."
+    )
 
     # A failed run emails through the alarm now, and the alarm's name is the AWS runbook's.
     assert "The alarm, `backtrack-sync-errors`, emails you about the failed run" in again
@@ -3871,7 +4225,7 @@ def test_spotify_runbook_keeps_the_credentials_in_three_places_and_a_new_token_i
     for repeated in ("Systems Manager", "aws lambda invoke", "Save changes"):
         assert repeated not in runbook, repeated
     # Nothing here still checks the sync by starting the workflow.
-    for stale in ("Trigger the sync workflow", "gh workflow run"):
+    for stale in ("Trigger the sync workflow", "workflow run", "started by hand"):
         assert stale not in runbook, stale
 
 
@@ -3893,8 +4247,8 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         assert phrase in intro, phrase
     assert "GitHub sends no email" not in runbook
 
-    # Step 4: the URL lives in its parameter, the one the handler reads, and the repo
-    # secret stays until the clean-up. The AWS runbook's commands are linked to.
+    # Step 4: the URL lives in its parameter, the one the handler reads, and nowhere
+    # else. The AWS runbook's commands are linked to.
     setup = _section(runbook, "## Set it up")
     (store,) = [line for line in setup.splitlines() if line.startswith("4. ")]
     parameter = f"`/backtrack/sync/{lambda_handler.HEARTBEAT_PARAMETER}`"
@@ -3903,18 +4257,19 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         f"Store the check's ping URL in its Parameter Store parameter, {parameter}",
         'the way "Putting the values in" in the [AWS runbook](aws-setup.md) describes',
         "The parameter must hold the URL before the schedule goes live",
-        "The repo secret stays until the clean-up, for the fallback workflow: "
-        "run `gh secret set HEARTBEAT_URL`",
+        "The parameter is the only place the URL is stored.",
     ):
         assert phrase in store, phrase
+    for gone in REPO_SECRET_WORDING:
+        assert gone not in runbook, gone
     assert _bullet(aws, "Putting the values in.")
     assert "Systems Manager" not in runbook
 
-    # Check it: the function's next scheduled run pings, and its log shows no URL. The
-    # workflow is checked as the fallback only.
+    # Check it: the function's next scheduled run pings, and its log shows no URL. No
+    # row starts a workflow.
     check = _section(runbook, "## Check it")
     rows = [line for line in check.splitlines() if line.startswith("| ")][1:]
-    assert len(rows) == 3
+    assert len(rows) == 2
     pinged = _table_row(
         check, f"The check's page, after the next :17 or :47 past the hour {RUN_CLOCK}"
     )
@@ -3926,15 +4281,10 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
     )
     assert log[1] == "The sync's one line, `Sync ok: saved 1 response.`, and no URL"
     assert _bullet(aws, "The first scheduled run.")
-    fallback = _table_row(
-        check,
-        "The fallback, until the clean-up: trigger the sync workflow by hand "
-        "(`gh workflow run sync`)",
-    )
-    assert fallback[1] == "Goes green, and the check shows a ping at that time"
+    assert "workflow" not in check
 
     # When the alert arrives: the alarm's email sorts failed runs from no runs, in that
-    # order, and the fallback comes after both.
+    # order, and what to do meanwhile comes after both.
     alert = _section(runbook, "## When the alert email arrives")
     steps = [line for line in alert.splitlines() if line[:1].isdigit()]
     assert len(steps) == 5
@@ -3942,7 +4292,7 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
     leads = (
         "**The alarm emailed too:**",
         "**No alarm email:**",
-        "**Meanwhile, until the clean-up,**",
+        "**Meanwhile,**",
     )
     for step, lead in zip(steps[1:4], leads, strict=True):
         assert step.partition(". ")[2].startswith(lead), lead
@@ -3982,24 +4332,31 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         '"Pausing it" in the AWS runbook says how to switch it back on',
         "Check Scheduler's metrics in CloudWatch, in the `AWS/Scheduler` namespace",
         '"About the budget action" in the AWS runbook says how to lift the block',
-        "GitHub has nothing to re-enable: it schedules nothing since the cutover",
+        "Nothing but the schedule starts the sync, so there is nowhere else to look",
     ):
         assert phrase in none, phrase
+    assert "GitHub" not in none
     assert _bullet(aws, "Pausing it.")
 
-    # Meanwhile the fallback fills the gap, and a run started by hand can hide a stopped
-    # schedule, because it pings too.
+    # Meanwhile there is no fallback. A run of the function by hand fills the gap only
+    # when the schedule is the fault, and it can hide a stopped schedule, because it
+    # pings too. The command is the AWS runbook's, linked to and not repeated.
     for phrase in (
-        "fill the gap with the fallback: `gh workflow run sync`",
-        "it helps only when the fault is in the function or the schedule",
+        "there is no fallback: nothing but the function runs the sync",
+        'start one run by hand, with the command "A late night" in the AWS runbook gives',
+        "It helps only when the fault is in the schedule",
         "A run started by hand pings too, so it can hide a stopped schedule for two hours",
     ):
         assert phrase in steps[3], phrase
+    assert _bullet(aws, "A late night.")
+    assert "aws lambda invoke" not in runbook
     assert steps[4] == "5. Once a run succeeds, the check goes back up on its own."
 
-    # GitHub schedules nothing now: nothing to list, nothing to re-enable, no 60-day rule.
-    # And a disabled workflow can't be started by hand, so nothing says to disable it.
+    # GitHub runs nothing of the sync now: nothing to list, nothing to start, nothing to
+    # re-enable, no 60-day rule.
     for gone in (
+        "GitHub",
+        "workflow",
         "gh workflow enable",
         "gh workflow disable",
         "gh run list",
@@ -4055,11 +4412,12 @@ def test_aws_runbook_sends_a_cost_alert_and_a_stopped_schedule_to_the_schedule()
     for named in ("the schedule's state", "Scheduler's metrics", "the budget action"):
         assert named in alert, named
 
-    # A disabled workflow can't be started by hand, which would remove the fallback. So
-    # nothing in the runbook says to disable it, and nothing still blames GitHub's rule.
+    # The sync's workflow is gone, so nothing in the runbook says to disable it, enable
+    # it or start it, and nothing still blames GitHub's rule.
     for gone in (
-        "gh workflow disable",
+        "gh workflow",
         "disable the workflow",
+        "Leave the workflow enabled",
         "GitHub disables schedules",
         "60 days",
         "Re-enable the workflow",
@@ -4067,41 +4425,69 @@ def test_aws_runbook_sends_a_cost_alert_and_a_stopped_schedule_to_the_schedule()
         assert gone not in runbook, gone
 
 
-def test_aws_runbook_treats_the_workflow_as_the_fallback_until_the_clean_up():
+def test_aws_runbook_names_no_repo_secret_and_no_workflow_check():
     runbook = _read(AWS_RUNBOOK)
+    for gone in REPO_SECRET_WORDING:
+        assert gone not in runbook, gone
 
-    # A new refresh token goes to the repo secret too, but only until the clean-up.
-    token = _bullet(runbook, "After `make auth`")
+    # Part 3 says what GitHub Actions is for, and its steps store nothing.
+    github = _section(runbook, "## Part 3: GitHub")
     assert (
-        "Update the workflow's Actions secret too, until the clean-up "
-        "([Spotify runbook](spotify-api-setup.md))"
-    ) in token
+        "GitHub Actions runs CI only. It holds no secret and has no way into AWS, so "
+        "nothing is stored here."
+    ) in github
+    steps = [line for line in github.splitlines() if line[:1].isdigit()]
+    assert [line.partition(". ")[0] for line in steps] == ["1", "2", "3", "4"]
+    for step, said in zip(
+        steps,
+        (
+            "set the default workflow token to read-only",
+            "Add a ruleset on `main` (Settings, Rules), named `protect-main`",
+            "Turn on Dependabot alerts",
+            "Never add a workflow that runs on `pull_request_target`",
+        ),
+        strict=True,
+    ):
+        assert said in step, said
+    for stale in ("Store the", "secrets", "RAW_BUCKET", "The workflow's role trusts"):
+        assert stale not in github, stale
+
+    # A new refresh token goes to its parameter and nowhere else.
+    token = _bullet(runbook, "After `make auth`")
+    assert "replace `/backtrack/sync/spotify_refresh_token` the same way" in token
     assert "While the workflow still runs" not in runbook
 
-    # Who uploads: the function, and the workflow when started by hand. Never the laptop.
+    # Who uploads: the function. Never the laptop.
     assert (
-        "Leave `SYNC_TARGET` empty there: the function uploads, and the workflow when I start "
-        "it by hand. The laptop never does."
+        "Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does."
     ) in runbook
     assert "only the workflow uploads" not in runbook
 
-    # The checks: the schedule has its own row, and the hand-started run is a check of the
-    # fallback, not of the schedule.
+    # The checks: every row, in order. The schedule has its own row, the log read is of
+    # that run, and no row starts a workflow.
     checks = _section(runbook, "## Checks")
+    rows = [line for line in checks.splitlines() if line.startswith("| ")][1:]
+    assert [row.strip("| ").split(" | ")[0] for row in rows] == [
+        "Open any object's URL in a browser, signed out",
+        "`aws s3 ls` on the bucket with the `backtrack-read` profile",
+        "`aws s3 rm` on any object with the `backtrack-read` profile",
+        f"Wait for the next :17 or :47 past the hour {RUN_CLOCK}",
+        "Read that run's log",
+        "The Budgets page",
+    ]
     scheduled = _table_row(checks, f"Wait for the next :17 or :47 past the hour {RUN_CLOCK}")
     assert scheduled[1] == (
-        "The function runs by itself and a new plays object appears under `raw/` "
-        '("The first scheduled run" above)'
+        "The function runs by itself and a new plays object appears under `raw/`, plus one "
+        'for each playlist played from ("The first scheduled run" above)'
     )
     assert _bullet(runbook, "The first scheduled run.")
-    by_hand = _table_row(
-        checks,
-        "Trigger the sync workflow by hand (`gh workflow run sync`). This checks the fallback, "
-        "not the schedule",
+    assert _table_row(checks, "Read that run's log")[1] == (
+        "Nothing about plays, no bucket name, no ARN"
     )
-    assert by_hand[1].startswith("Goes green and a new plays object appears under `raw/`")
+    assert "Trigger" not in checks
+    assert "workflow" not in checks
 
-    # The schedule's minutes are ADR 0014's. The workflow's cron is not what they match.
+    # The schedule's minutes are ADR 0014's. No workflow's cron is what they match.
     schedule = _bullet(runbook, "What starts the function.")
     assert (
         "at :17 and :47 past the hour, the minutes "
@@ -4109,23 +4495,69 @@ def test_aws_runbook_treats_the_workflow_as_the_fallback_until_the_clean_up():
     ) in schedule
     assert "the same minutes as the workflow's cron" not in runbook
 
+    # The rules: nothing about the account in any file, and nothing about plays in a log.
+    rules = _section(runbook, "## Rules").splitlines()
+    assert (
+        "- Never commit Terraform state, or paste an ARN, account ID or bucket name into "
+        "any file in this repo."
+    ) in rules
+    assert (
+        "- Never print anything about plays, in the function or in CI. The function's logs "
+        "are private and CI's are public."
+    ) in rules
 
-def test_adr_0016_dates_the_cutover_and_the_earliest_clean_up_14_days_later():
+    # What the page is for, in its opening lines.
+    assert (
+        "The Terraform in `infra/` and the sync's Lambda function are phase 1 deliverables "
+        "(steps 2 and 3)."
+    ) in runbook
+    # The laptop's read-only role: which other roles can't reach it.
+    assert "The sync's two roles and the Budgets role can't switch into it." in runbook
+
+    # Every sentence that still says "workflow" is about the record of what was built and
+    # removed, about CI's own settings, or the one rule on new workflows.
+    allowed = (
+        "for the workflow that ran the sync first",
+        "the clean-up removed them with the workflow",
+        "the workflow that ran it first is gone",
+        "the clean-up removed the sync's workflow and its role",
+        "set the default workflow token to read-only",
+        "before workflows run on pull requests from forks",
+        "Never add a workflow that runs on `pull_request_target`",
+    )
+    for sentence in _sentences(runbook):
+        if "workflow" in sentence.lower():
+            assert any(phrase in sentence for phrase in allowed), sentence.strip()
+
+
+def test_adr_0016_dates_the_cutover_and_the_clean_up_that_came_12_days_early():
     from datetime import date, timedelta
 
     adr = _read(f"docs/adr/{ADR_0016}")
     header = adr.partition("\n## Context\n")[0].splitlines()
     (cutover,) = [line for line in header if line.startswith("- **Cutover:** ")]
-    assert "The clean-up is due from" in cutover
-    assert cutover.endswith(", 14 days later.")
 
-    # Two dates on the line, the cutover's first, read from the ADR and not typed again.
+    # Three dates on the line, in the order it gives them and read from it, not typed
+    # again: the cutover, the day the clean-up was first due from, and the day it was done.
     found = re.findall(r"\d{4}-\d{2}-\d{2}", cutover)
-    assert len(found) == 2
-    happened, due = (date.fromisoformat(day) for day in found)
+    assert len(found) == 3
+    happened, due, done = (date.fromisoformat(day) for day in found)
     assert cutover.startswith(f"- **Cutover:** {happened.isoformat()}, ")
-    assert f"due from {due.isoformat()}" in cutover
+    assert f"The clean-up was due from {due.isoformat()}, 14 days later." in cutover
     assert due - happened == timedelta(days=14)
+    # The clean-up is done, so nothing on the line still says it is to come.
+    assert "is due from" not in cutover
+
+    # When it was done, that it was early and by how much, and why. The whole of what
+    # the line says about it, so the reason can't be reworded unseen.
+    early = (due - done).days
+    assert happened < done < due
+    assert (done.isoformat(), early) == ("2026-12-16", 12)
+    assert cutover.endswith(
+        f" Clean-up: {done.isoformat()}, {early} days early, to get the secrets out of "
+        "GitHub: the Spotify secrets and an unused AWS role sit behind a public repo, and "
+        "Parameter Store already holds the same values."
+    )
 
     # The cutover came after the decision, and the 14 days are the two weeks the decision
     # gave the fallback.
@@ -4133,9 +4565,31 @@ def test_adr_0016_dates_the_cutover_and_the_earliest_clean_up_14_days_later():
     assert happened > date.fromisoformat(decided.removeprefix("- **Date:** "))
     old_path = _bullet(_section(adr, "## Decision"), "The old path:")
     assert "startable by hand for two weeks" in old_path
+    # The bullet keeps the plan as it was decided, then says how it ended: early, in one
+    # pull request, with the apply and the secrets after its merge, and what that gives up.
+    planned, found_it, ended = old_path.partition(" The clean-up came early, ")
+    assert found_it
+    assert planned.endswith("and the six repo secrets are deleted.")
+    for phrase in (
+        f"on {done.isoformat()}, {early} days before the two weeks were up",
+        "One pull request removes the workflow, the OIDC provider and the `backtrack-sync` "
+        "role from the repo",
+        "the `terraform apply` that destroys them in AWS and the deleting of the six repo "
+        "secrets follow its merge",
+        "the only way to start a run by hand is `aws lambda invoke` on the function",
+        "if the function breaks, the fix is forward only",
+    ):
+        assert phrase in ended, phrase
 
-    # No runbook repeats either date: the docs say "until the clean-up" and the ADR alone
-    # holds the dates.
+    # The index says the same in one line: what runs the sync, and what GitHub Actions
+    # is left with.
+    assert (
+        f"- [0016]({ADR_0016}): EventBridge Scheduler starts the sync every 30 minutes and a "
+        "Lambda function runs it, with its secrets in Parameter Store. GitHub Actions runs CI "
+        "only: the clean-up removed the sync workflow, its AWS role and its repo secrets."
+    ) in _read(ADR_INDEX).splitlines()
+
+    # No runbook repeats any of the dates: the ADR alone holds them.
     for name in ("aws-setup", "spotify-api-setup", "heartbeat-setup"):
         text = _read(f"docs/runbooks/{name}.md")
         for day in found:

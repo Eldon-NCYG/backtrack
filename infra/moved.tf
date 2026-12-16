@@ -9,10 +9,13 @@
 # A `moved` block says the two addresses are the same thing. Terraform renames the
 # entry in its state and leaves the real resource alone.
 #
-# There is one block for each `resource` block, 32 in all. A resource made in a loop
+# There is one block for each `resource` block, 29 in all. A resource made in a loop
 # (the four parameters) needs one block for the whole resource, not one for each
 # copy. `data` blocks need none: they are lookups, read again on every run, so
 # nothing was built that has to be kept.
+#
+# There were 32. The clean-up removed three resources (ADR 0016), and their blocks
+# here went with them: a `moved` block must point at a resource that is still there.
 #
 # The first plan after the move must show these moves and nothing else: no resource
 # added, changed or destroyed. Anything else means a setting changed on the way, and
@@ -60,23 +63,8 @@ moved {
   to   = module.raw_zone.aws_iam_role_policy.read_only
 }
 
-# Into the sync module: workflow_role.tf, sync_function.tf, sync_secrets.tf,
-# sync_schedule.tf, then sync_alarm.tf.
-
-moved {
-  from = aws_iam_openid_connect_provider.github
-  to   = module.sync.aws_iam_openid_connect_provider.github
-}
-
-moved {
-  from = aws_iam_role.sync
-  to   = module.sync.aws_iam_role.sync
-}
-
-moved {
-  from = aws_iam_role_policy.sync_upload
-  to   = module.sync.aws_iam_role_policy.sync_upload
-}
+# Into the sync module: sync_function.tf, sync_secrets.tf, sync_schedule.tf, then
+# sync_alarm.tf.
 
 moved {
   from = aws_cloudwatch_log_group.sync

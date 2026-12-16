@@ -1,6 +1,6 @@
 # What starts the sync's Lambda function (ADR 0016): EventBridge Scheduler, an AWS
 # service that starts something at the times a schedule gives. GitHub's cron was
-# meant to do this and starts only a run or two a day.
+# meant to do this and started only a run or two a day.
 #
 # In this file: the role Scheduler acts as, the one thing that role may do, and the
 # schedule itself. The function is in sync_function.tf, and the alarm that emails
