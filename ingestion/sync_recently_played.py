@@ -8,9 +8,9 @@ Run it with `make sync`, which loads .env first. Each run:
 4. asks for the details of each playlist those plays were started from, and saves each
    answer as its own file (ADR 0008)
 
-The raw zone is a local folder (RAW_ROOT) unless SYNC_TARGET=s3, which only the sync
-workflow sets. Then each file is uploaded to the S3 bucket instead, as delivered, with a
-write that can add an object but never replace one (ADR 0012).
+The raw zone is a local folder (RAW_ROOT) unless SYNC_TARGET=s3, which only the sync's
+Lambda function sets. Then each file is uploaded to the S3 bucket instead, as delivered,
+with a write that can add an object but never replace one (ADR 0012).
 
 It keeps no cursor and never looks at earlier files (ADR 0006). Consecutive responses
 overlap, and the loader drops the repeats.
@@ -18,9 +18,10 @@ overlap, and the loader drops the repeats.
 Step 4 can never cost a play. The plays are saved first, and a playlist that can't be
 fetched is left for the next run: the run still succeeds.
 
-This same script will run in a GitHub Actions workflow whose logs are public. So it
-prints nothing about plays or playlists: no names, no IDs, no counts, no play times. It
-never prints a credential either. To see what a run fetched, open the files it saved.
+This same script runs in a Lambda function (ADR 0016). The function's logs are private,
+and still it prints nothing about plays or playlists: no names, no IDs, no counts, no
+play times. It never prints a credential either. To see what a run fetched, open the
+files it saved.
 On my laptop, a bug also prints where it happened, but never the error's message.
 """
 
@@ -103,7 +104,7 @@ NO_ANSWER = (requests.ConnectionError, requests.Timeout, requests.exceptions.Chu
 
 
 class SyncError(Exception):
-    """A failed sync, with a short reason that is safe to print in a public log."""
+    """A failed sync, with a short reason that is safe to print in any log, even a public one."""
 
 
 class PlaylistProblem(SyncError):
@@ -357,8 +358,8 @@ def publish(path: Path, body: bytes) -> None:
 def s3_client(region: str):
     """An S3 client for the uploads.
 
-    It finds its own sign-in. On the sync workflow that is the short-lived credentials
-    GitHub's OIDC token was swapped for. No credential passes through this code.
+    It finds its own sign-in. In the Lambda function that is the short-lived credentials
+    of the function's role, which Lambda hands it. No credential passes through this code.
     """
     config = Config(
         retries={"mode": "standard", "total_max_attempts": S3_ATTEMPTS},
@@ -372,7 +373,7 @@ def upload(client, bucket: str, key: str, body: bytes) -> None:
     """Add one object to the raw zone in S3. Never overwrites.
 
     One PutObject with If-None-Match: S3 refuses it with a 412 if the name is taken. The
-    workflow's role is allowed nothing else, so the sync can't check first or read back.
+    function's role is allowed nothing else, so the sync can't check first or read back.
     """
     try:
         client.put_object(
@@ -386,8 +387,9 @@ def upload(client, bucket: str, key: str, body: bytes) -> None:
         answered = problem.response.get("ResponseMetadata", {})
         if answered.get("HTTPStatusCode") == 412:
             # The name is taken. If boto3 had already retried, it was taken by this
-            # upload's own earlier try: S3 saved it and the answer never arrived. The
-            # workflow runs one sync at a time, so no other run is writing this name.
+            # upload's own earlier try: S3 saved it and the answer never arrived. Runs
+            # start 30 minutes apart and none lasts past 15 (ADR 0016), so no other run
+            # should be writing this name.
             if answered.get("RetryAttempts", 0) > 0:
                 return
             raise SyncError(ALREADY_SAVED) from None
@@ -489,13 +491,14 @@ def main() -> None:
     try:
         path, playlist_problem = run()
     except SyncError as problem:
-        # A non-zero exit is what turns the workflow run red and sends the email.
+        # A non-zero exit is what fails the run: the function's handler turns it into
+        # an error, and the alarm on the function's errors sends the email.
         print(f"Sync failed: {problem}", file=sys.stderr)
         sys.exit(1)
     except Exception as problem:
-        # A bug, or something nobody planned for. A traceback would go into a public log
-        # and its text can't be vouched for, so only the kind of error is named. On my
-        # laptop, where it happened is printed first.
+        # A bug, or something nobody planned for. A traceback would go into the
+        # function's log and its text can't be vouched for, so only the kind of error is
+        # named. On my laptop, where it happened is printed first.
         show_where_on_my_laptop(problem)
         print(f"Sync failed: unexpected {type(problem).__name__}.", file=sys.stderr)
         sys.exit(1)

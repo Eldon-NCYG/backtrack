@@ -1,18 +1,17 @@
 # The one guardrail that acts (ADR 0005). The budget in cost.tf only emails. When the
 # month's spend passes the whole budget, AWS Budgets attaches a policy that denies
-# everything to the sync's three roles, so its uploads stop. It works from billing data
+# everything to the sync's two roles, so its uploads stop. It works from billing data
 # that can be a day old, so it limits a problem; it doesn't prevent one.
 #
-# Three roles because the sync is moving (ADR 0016): the workflow's role in
-# workflow_role.tf, the Lambda function's role in sync_function.tf, and the role the
-# schedule starts the function with in sync_schedule.tf. Blocking the last one means
-# the schedule can't start the function at all, so the runs stop at the source. Left
-# out, it would start a run every 30 minutes, each would fail on the function's
+# Two roles (ADR 0016): the Lambda function's role in sync_function.tf, and the role
+# the schedule starts the function with in sync_schedule.tf. Blocking the second one
+# means the schedule can't start the function at all, so the runs stop at the source.
+# Left out, it would start a run every 30 minutes, each would fail on the function's
 # blocked role, and each would set off the alarm in sync_alarm.tf.
 #
-# Those four files are in the sync module (../sync), and a module can't see into
-# another one. The three roles come in as var.roles_to_stop: a list the sync module
-# hands out, with each role's ARN and name, which main.tf passes on to this module.
+# Those files are in the sync module (../sync), and a module can't see into another
+# one. The two roles come in as var.roles_to_stop: a list the sync module hands out,
+# with each role's ARN and name, which main.tf passes on to this module.
 #
 # Three pieces: the policy that gets attached, a role AWS Budgets uses to attach it,
 # and the action that says when.
@@ -37,8 +36,9 @@ data "aws_iam_policy_document" "sync_stop" {
 # Terraform creates it and attaches it to nothing. Only the budget action attaches it.
 # IAM has no way to edit a managed policy's description, so changing that line makes
 # Terraform delete the policy and create it again under the same name. That is why it
-# still names only backtrack-sync, though the action below attaches it to all three
-# roles.
+# still names backtrack-sync, the role of the workflow that ran the sync first. The
+# clean-up removed that role (ADR 0016), and the action below attaches the policy to
+# the two roles that are left.
 resource "aws_iam_policy" "sync_stop" {
   name        = "backtrack-sync-stop"
   description = "Denies everything. AWS Budgets attaches it to backtrack-sync when the monthly budget is spent."
@@ -76,13 +76,13 @@ data "aws_iam_policy_document" "budget_action_trust" {
 
 resource "aws_iam_role" "budget_action" {
   name               = "backtrack-budget-action"
-  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync, backtrack-sync-function and backtrack-sync-schedule. Nothing else."
+  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync-function and backtrack-sync-schedule. Nothing else."
   assume_role_policy = data.aws_iam_policy_document.budget_action_trust.json
 
   max_session_duration = 3600
 }
 
-# What the Budgets role may do: attach or detach that one policy, on the sync's three
+# What the Budgets role may do: attach or detach that one policy, on the sync's two
 # roles. AWS's example allows any policy on anything, and being able to attach any
 # policy to any role is a way to become an admin, so this is narrowed on both sides.
 #
