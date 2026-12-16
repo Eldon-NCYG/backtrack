@@ -1,8 +1,8 @@
 # Runbook: set up AWS for the raw zone
 
-Needed once, in phase 1 week 2, before the sync can run in the cloud. It implements the guardrails in [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md). Read that first: this page is the how, the ADR is the why.
+Needed once, in phase 1, step 2, before the sync can run in the cloud. It implements the guardrails in [ADR 0005](../adr/0005-cloud-sync-in-phase-1.md). Read that first: this page is the how, the ADR is the why.
 
-The Terraform in `infra/` and the sync workflow are phase 1 deliverables (weeks 2 and 3). Part 1 can be done before they exist.
+The Terraform in `infra/` and the sync workflow are phase 1 deliverables (steps 2 and 3). Part 1 can be done before they exist.
 
 **What it costs:** cents a month. AWS has no spending cap, so parts 1 and 3 set up the alerts and limits before anything can spend.
 
@@ -154,7 +154,7 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 
 ## Bulk uploads
 
-The scheduled sync is the only thing that uploads without asking. Anything bigger (the export in phase 2, photos in phase 3) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag.
+The scheduled sync is the only thing that uploads without asking. Anything bigger (the export in phase 2, photos in phase 5) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag.
 
 ## If something looks wrong
 
