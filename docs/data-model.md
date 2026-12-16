@@ -22,6 +22,11 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `stg_playlists` | One playlist, from its latest answer | Phase 2, step 3 |
 | `int_sessions` | One play, with a session number (new session after a 30 min gap) | Phase 2, step 4 |
 | `fct_plays` | One play | Phase 2, step 4 |
+| `dim_track` | One track | Phase 2, step 4 |
+| `dim_album` | One album release | Phase 2, step 4 |
+| `dim_artist` | One artist | Phase 2, step 4 |
+| `bridge_track_artist` | One track–artist pair | Phase 2, step 4 |
+| `bridge_album_artist` | One album–artist pair | Phase 2, step 4 |
 | `dim_playlist` | One playlist played from | Phase 2, step 4 |
 | `fct_sessions` | One listening session | Phase 2, step 4 |
 | `dim_date` | One NZ calendar day | Phase 2, step 4 |

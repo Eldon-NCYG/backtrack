@@ -20,10 +20,10 @@ flowchart LR
 
     RAW[("Raw zone<br/>S3 bucket")]
 
-    LOAD["make load (P2)<br/>API + export, safe to re-run"]
+    LOAD["make load (P2)<br/>API, then the export (P3), safe to re-run"]
 
     subgraph WH["Warehouse: DuckDB"]
-        R["raw (P2)<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
+        R["raw (P2)<br/>plays_api; from P3: plays_export, tracks;<br/>from P4: artists, weather"]
         S["staging (P2)<br/>stg_plays"]
         M["marts (P2)<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
         R -->|dbt| S -->|dbt| M
