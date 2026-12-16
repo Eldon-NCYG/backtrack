@@ -39,7 +39,7 @@ My private notes for this project live in Notion under `Personal Projects / Back
 There are two kinds of page, and they are kept apart:
 
 - **`Learning Log`:** every dated note goes here, whichever phase it belongs to. Append only.
-- **Phase pages** (currently `Phase 1: API MVP`): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
+- **Phase pages** (one per phase, from `Phase 1: Scheduled sync` to `Phase 4: Dashboard`; phase 5 gets one when it starts): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
 
 Keep every page short. Link to an explanation that already exists rather than repeat it, and add no change-history callouts: Notion keeps page history.
 
