@@ -17,6 +17,6 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0013](0013-sync-workflow-uses-repo-secrets.md): the sync workflow keeps its secrets as repo secrets, not in a GitHub environment, which would change who AWS sees.
 - [0014](0014-sync-runs-every-30-minutes.md): the sync runs every 30 minutes, not every hour, so two dropped runs in a row lose nothing even when the tracks are short.
 - [0015](0015-heartbeat-from-a-ping-service.md): a ping service outside GitHub and AWS sends the heartbeat alert, from the workflow's last step and a sixth repo secret.
-- [0016](0016-scheduler-and-lambda-run-the-sync.md): EventBridge Scheduler starts the sync every 30 minutes and a Lambda function runs it, with its secrets in Parameter Store. GitHub Actions goes back to CI only.
+- [0016](0016-scheduler-and-lambda-run-the-sync.md): EventBridge Scheduler starts the sync every 30 minutes and a Lambda function runs it, with its secrets in Parameter Store. GitHub Actions runs CI only: the clean-up removed the sync workflow, its AWS role and its repo secrets.
 - [0017](0017-terraform-grouped-into-modules.md): the Terraform is grouped into three modules by use case, `raw_zone`, `sync` and `cost`. A `moved` block per resource renames it in the state, and nothing in AWS changes.
 - [0018](0018-sync-pauses-from-2-to-8-am.md): the sync pauses from 2 am to 8 am, when I'm asleep and nothing plays. The schedule follows Auckland's clock, so daylight saving doesn't move the quiet hours.
