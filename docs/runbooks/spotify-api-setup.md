@@ -2,7 +2,7 @@
 
 Needed once before the phase 1 sync can run, then again every 6 months.
 
-The sync is a phase 1 week 3 deliverable. Steps 1 to 5 can be done before it exists. EventBridge Scheduler starts a Lambda function that runs the sync ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). A GitHub Actions workflow ran it first ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)), and it is gone, with the copies of the credentials GitHub held for it. So the credentials live in two places: `.env` for `make auth`, and AWS Parameter Store for the function.
+The sync is a phase 1, step 3 deliverable. Steps 1 to 5 can be done before it exists. EventBridge Scheduler starts a Lambda function that runs the sync ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). A GitHub Actions workflow ran it first ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)), and it is gone, with the copies of the credentials GitHub held for it. So the credentials live in two places: `.env` for `make auth`, and AWS Parameter Store for the function.
 
 ## First time
 

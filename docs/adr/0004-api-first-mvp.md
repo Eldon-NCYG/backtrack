@@ -4,6 +4,7 @@
 - **Date:** 2026-11-25
 - **Changes:** the phase order in the original plan. [ADR 0003](0003-full-refresh-export-loader.md) still stands, for a loader that now arrives in phase 2.
 - **Changed by:** [ADR 0005](0005-cloud-sync-in-phase-1.md). The sync runs on GitHub Actions and lands in S3, not on my laptop. The API-first order is unchanged.
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The export still comes in phase 2, uploaded to S3, and the warehouse, dbt and the dashboard move to phases 3 and 4.
 
 ## Context
 
