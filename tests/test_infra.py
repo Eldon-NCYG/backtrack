@@ -1508,6 +1508,33 @@ def test_a_failed_run_is_not_retried_and_an_event_older_than_the_timeout_is_drop
         assert other not in config, other
 
 
+def test_a_run_is_cut_off_before_the_next_one_starts_which_is_what_keeps_runs_from_overlapping():
+    # The workflow that ran the sync first had a concurrency group, so two runs could
+    # never overlap. Nothing in AWS holds a run back. What keeps two apart now is two
+    # numbers: Lambda stops a run at the function's timeout, and that is shorter than
+    # the shortest gap between two starts in the schedule.
+    (timeout,) = re.findall(r"^\s*timeout\s*=\s*(\d+)$", _function(), re.MULTILINE)
+    starts = [hour * 60 + minute for hour, minute in _run_times(_expression(_schedule()))]
+    gaps = [later - earlier for earlier, later in zip(starts, starts[1:], strict=False)]
+    gaps.append(starts[0] + 24 * 60 - starts[-1])  # the last run of a day to the first of the next
+    shortest = min(gaps) * 60
+    assert shortest == 30 * 60
+    assert int(timeout) < shortest, (
+        f"The function's timeout ({timeout} s) must stay shorter than the gap between two "
+        f"scheduled starts ({shortest} s): that is all that keeps two runs from overlapping "
+        "now that no concurrency group does."
+    )
+    # A start Scheduler retries can be late by up to its maximum event age. Even that run
+    # is cut off by the time the next one is due.
+    (late,) = re.findall(
+        r"^\s*maximum_event_age_in_seconds\s*=\s*(\d+)$", _target(_schedule()), re.MULTILINE
+    )
+    assert int(late) + int(timeout) <= shortest, (
+        f"A run started {late} s late and cut off after {timeout} s must end by the next "
+        f"start, {shortest} s after its own: that is what keeps runs from overlapping."
+    )
+
+
 def _schedule():
     return _resource(_code(_read("sync_schedule.tf")), "aws_scheduler_schedule")
 
