@@ -36,4 +36,4 @@ No sync has succeeded for two hours. An alert at 9:47 am means the morning's fir
 4. **Meanwhile,** there is no fallback: nothing but the function runs the sync. If the schedule is what stopped, start one run by hand, with the command "A late night" in the AWS runbook gives. It helps only when the fault is in the schedule: a run started by hand uses the same function, the same refresh token and the same role, so it fails the way a scheduled one does. A run started by hand pings too, so it can hide a stopped schedule for two hours, or until 9:47 am when it ran in the quiet hours: the check going back up doesn't mean the schedule is fixed.
 5. Once a run succeeds, the check goes back up on its own.
 
-Any plays lost show up as a possible gap in `make load`, and the phase 2 export fills them.
+Any plays lost show up as a possible gap in `make load` (phase 3), and the phase 2 export fills them.

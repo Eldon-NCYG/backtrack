@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-30
 - **Changed by:** [ADR 0010](0010-playlist-as-its-own-dimension.md). It settles the consequence left open below: `dim_playlist` keeps the latest name (type 1).
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The `make enrich` lookups this keeps apart from the sync move to phases 3 and 4.
 
 ## Context
 

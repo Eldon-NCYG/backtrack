@@ -3,7 +3,7 @@
 Each real choice in this project is recorded as an ADR (architecture decision record): the context, the decision, the alternatives and what follows from it. New ones start from [the template](0000-template.md).
 
 - [0001](0001-no-app-database.md): no app database. Plays go straight to the warehouse.
-- [0002](0002-duckdb-as-warehouse.md): DuckDB locally, MotherDuck in phase 2.
+- [0002](0002-duckdb-as-warehouse.md): DuckDB locally, MotherDuck later, at the end of phase 4 since ADR 0019.
 - [0003](0003-full-refresh-export-loader.md): the export loader does a full refresh, not incremental.
 - [0004](0004-api-first-mvp.md): the MVP starts from the API. The export is a phase 2 backfill.
 - [0005](0005-cloud-sync-in-phase-1.md): the sync runs in the cloud from phase 1, with access and cost guardrails for AWS.
@@ -20,3 +20,4 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0016](0016-scheduler-and-lambda-run-the-sync.md): EventBridge Scheduler starts the sync every 30 minutes and a Lambda function runs it, with its secrets in Parameter Store. GitHub Actions runs CI only: the clean-up removed the sync workflow, its AWS role and its repo secrets.
 - [0017](0017-terraform-grouped-into-modules.md): the Terraform is grouped into three modules by use case, `raw_zone`, `sync` and `cost`. A `moved` block per resource renames it in the state, and nothing in AWS changes.
 - [0018](0018-sync-pauses-from-2-to-8-am.md): the sync pauses from 2 am to 8 am, when I'm asleep and nothing plays. The schedule follows Auckland's clock, so daylight saving doesn't move the quiet hours.
+- [0019](0019-five-phases-each-ending-in-something-that-works.md): five phases, each ending in something that works: the scheduled sync, the export to S3, DuckDB and dbt, the dashboard, then photos and Google Timeline. No phase plans other people or other music services.

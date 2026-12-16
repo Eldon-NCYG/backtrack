@@ -39,7 +39,7 @@ My private notes for this project live in Notion under `Personal Projects / Back
 There are two kinds of page, and they are kept apart:
 
 - **`Learning Log`:** every dated note goes here, whichever phase it belongs to. Append only.
-- **Phase pages** (currently `Phase 1: API MVP`): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
+- **Phase pages** (one per phase, from `Phase 1: Scheduled sync` to `Phase 4: Dashboard`; phase 5 gets one when it starts): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
 
 Keep every page short. Link to an explanation that already exists rather than repeat it, and add no change-history callouts: Notion keeps page history.
 
@@ -75,13 +75,13 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 1 (local MVP).** Don't build phase 2+ features unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 2 (export to S3).** Phase 1's last step, the clean-up, is due from 28 December. Don't build phase 3+ features unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.
 - `docs/adr/`: decisions already made. Don't contradict one without saying so.
 
-**Phase 1 is API-first** ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)), except from 2 am to 8 am Auckland time ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), and it lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the dashboard stay on my laptop. The export is a phase 2 backfill. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan. Don't build the export loader in phase 1.
+**Phase 1 is the scheduled sync** ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)), built on the API first ([ADR 0004](docs/adr/0004-api-first-mvp.md)): a recently-played sync every 30 minutes ([ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)), except from 2 am to 8 am Auckland time ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), and it lands in a private S3 bucket ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)). In phase 2 the export lands in the same bucket. The warehouse and dbt come in phase 3 and the dashboard in phase 4, all on my laptop until phase 4's extras. The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, so the docs describe pieces that don't exist yet. Where code and docs disagree, the docs are the plan.
 
 ## Conventions
 
@@ -103,11 +103,11 @@ Read these before making changes:
 - Never create or store a long-lived AWS access key, and never print or commit AWS credentials, Terraform state, account IDs or ARNs. Sign-in is short-lived by design ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - The sync function's logs are private and CI's are public. Nothing about plays goes in either: no track names, counts or timestamps.
 - The raw zone (the S3 bucket for real plays) is the only copy of plays the API has since forgotten. Never delete from it, and never run `terraform apply`, `terraform destroy` or `make clean`, without asking.
-- The export's `ip_addr` field must be dropped at load time and never stored.
+- The export's `ip_addr` field must be dropped before upload and never stored.
 
 ## Commands
 
-The phase 1 targets. Not all exist yet: each one is added to the `Makefile` in the step that builds it.
+The targets arrive across the phases. Not all exist yet: each one is added to the `Makefile` in the phase and step that builds it.
 
 ```bash
 make setup     # create the virtualenv, install Python deps and dbt packages
@@ -126,10 +126,10 @@ make all       # load + build
 
 ```
 ingestion/     Python loaders (one per source) and the fake data generator
-transform/     dbt project: staging, intermediate, marts, tests
-dashboard/     Evidence site (phase 1, week 6)
-infra/         Terraform for the AWS resources (phase 1, week 2)
+transform/     dbt project: staging, intermediate, marts, tests (phase 3)
+dashboard/     Evidence site (phase 4)
+infra/         Terraform for the AWS resources (phase 1, step 2)
 docs/          architecture, data model, phase specs, ADRs, runbooks, retros
 tests/         pytest
-data/          gitignored: local warehouse and the fake-data raw zone (and the export in phase 2)
+data/          gitignored: the downloaded export, the local warehouse and the fake-data raw zone
 ```
