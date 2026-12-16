@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-01
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). `raw.playlists_api`, `stg_playlists` and `dim_playlist` are built in phase 3, though the sync saves the details from phase 1.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). `raw.playlists_api`, `stg_playlists` and `dim_playlist` are built in phase 2, not phase 3.
 
 ## Context
 
