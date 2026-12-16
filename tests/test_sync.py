@@ -2017,7 +2017,10 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     assert sorted(path.name for path in folder.glob("*.py")) == sorted(before_the_clean_up)
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
-        assert _what_the_code_does(source) == fingerprint, name
+        assert _what_the_code_does(source) == fingerprint, (
+            f"{name}: the clean-up set this pin to show it changed only comments: the next "
+            "change to the sync's code should update it or delete it on purpose."
+        )
 
     # The fingerprint sees code and nothing else.
     code = "def add(a, b):\n    return a + b\n"

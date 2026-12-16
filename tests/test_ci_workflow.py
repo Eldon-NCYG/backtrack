@@ -149,8 +149,8 @@ def _every_workflow():
 def test_ci_is_the_only_workflow_and_no_workflow_runs_on_a_schedule():
     # The sync's workflow is gone, and no new file stands beside this one: a workflow that
     # ran the sync on a schedule would be the second collector the cutover removed
-    # (ADR 0016). Phase 2's nightly build will need a schedule of its own, and this test
-    # changes with it.
+    # (ADR 0016). Phase 4's Dagster runs will need a schedule of their own, and this test
+    # changes if that is ever a workflow.
     assert not (WORKFLOWS / "sync.yml").exists()
     assert [path.name for path in WORKFLOWS.iterdir()] == ["ci.yml"]
     # Nothing else under .github/ either, such as a reusable action a workflow could call.
@@ -194,6 +194,9 @@ def test_the_clean_up_changed_only_the_header_comment():
     assert found
     assert hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest() == (
         "7fbd8ff92987306ca3e8184f3c577143875bd4e6ec006bd6febb7a01300cb202"
+    ), (
+        "The clean-up set this pin to show it changed only CI's header comment: the next "
+        "change to CI's steps should update it or delete it on purpose."
     )
     # Above it: the name, then comments only.
     lines = [line for line in header.splitlines() if line.strip()]
