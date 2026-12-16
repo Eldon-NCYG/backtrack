@@ -78,7 +78,8 @@ def _files_git_would_commit():
 # The three modules main.tf calls, in the order they depend on each other. For each one:
 # the files that were moved into it whole from the top level, which hold every resource,
 # and then the small files added so the module stands on its own. The sync module had a
-# fifth file, workflow_role.tf, until the clean-up removed the workflow's role (ADR 0016).
+# fifth file, workflow_role.tf, which went when the clean-up removed the workflow's role
+# (ADR 0016).
 LAYOUT = {
     "raw_zone": (
         ["bucket.tf", "read_role.tf"],
@@ -377,7 +378,7 @@ def test_every_module_variable_and_output_is_described_and_only_pass_through_arn
     # settings and into policies, and Terraform plans a change to a resource when one of
     # its values becomes sensitive, even though the value is the same. The move must
     # change nothing. The top-level output for the bucket's name is still sensitive.
-    # The workflow role's ARN was the second hidden one, until the clean-up removed it.
+    # The workflow role's ARN was the second hidden one, and the clean-up removed it.
     assert hidden == {("raw_zone", "output", "read_role_arn")}
 
 
@@ -778,7 +779,7 @@ def test_nothing_in_any_module_can_widen_who_or_what():
     # Four roles in all the modules: the Lambda function's, the one EventBridge Scheduler
     # starts the function with, the one AWS Budgets uses to block those two, and the
     # laptop's read-only one. Each has one way in, and nothing else lets anything assume
-    # a role. The workflow's role was the fifth, until the clean-up.
+    # a role. The workflow's role was the fifth, and the clean-up removed it.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
     assert sorted(roles) == ["budget_action", "read", "sync_function", "sync_schedule"]
     assert everything.count("assume_role_policy") == 4

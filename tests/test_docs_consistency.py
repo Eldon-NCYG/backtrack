@@ -2698,6 +2698,146 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     assert used == set(markers)
 
 
+# The words that show a sentence about the sync's workflow says it is over: it ran the sync
+# first, and the clean-up removed it.
+WORKFLOW_IS_GONE = (
+    "first ran on",
+    "ran it first",
+    "ran the sync first",
+    "first version of the sync",
+    "is gone",
+    "went with the clean-up",
+    "the clean-up removed",
+)
+# The other things a sentence outside the ADRs may mean by "workflow": CI's own file and
+# its lint step, the repo's settings for workflows, and the rules on what never goes in one.
+OTHER_WORKFLOW_TALK = (
+    "only workflow",
+    ".github/workflows/",
+    "lint the workflows",
+    "workflow token",
+    "workflows run on pull requests from forks",
+    "pull_request_target",
+    "never put them in github",
+)
+# One line the clean-up left as it was, for me to decide: the description of a Terraform
+# output that the clean-up's own rule said to keep. It still names an Actions secret.
+LEFT_AS_IT_WAS = {
+    "infra/outputs.tf": (
+        "  description = \"The raw zone bucket's name, for RAW_BUCKET in .env and the Actions "
+        'secret."'
+    ),
+}
+
+
+def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
+    """Each way one file's text still treats the sync's workflow, or its secrets, as there."""
+    problems = []
+    # What a sentence that names GitHub Actions may be about: CI, the sync's first
+    # version, or phase 2's build. The last marker is the sync's own note on the
+    # variables CI sets.
+    parts = [marker.lower() for part in GITHUB_ACTIONS_PARTS.values() for marker in part]
+    parts += [*WORKFLOW_IS_GONE, "github actions sets both ci"]
+    # Said nowhere, in any sentence: the wait for the clean-up, the command that started
+    # the workflow, the secret that held its role, and the trigger that let it be started.
+    for gone in ("until the clean-up", "gh workflow", "SYNC_ROLE_ARN", "workflow_dispatch"):
+        if gone in text:
+            problems.append(f"{name}: still says '{gone}'")
+    # Comments are wrapped by hand, so they are joined up before they are cut into sentences.
+    for sentence in _sentences(_unwrapped(text)):
+        lowered = sentence.lower()
+        said = sentence.strip()
+        # A workflow is named only as something that is gone, or as one of CI's own things.
+        if "workflow" in lowered and not any(
+            marker in lowered for marker in WORKFLOW_IS_GONE + OTHER_WORKFLOW_TALK
+        ):
+            problems.append(f"{name}: a workflow, as if the sync still had one: {said}")
+        if "github actions" in lowered and not any(marker in lowered for marker in parts):
+            problems.append(f"{name}: which part of GitHub Actions? {said}")
+        # No fallback is left. Phase 2's fallback for genres is something else.
+        if "fallback" in lowered and not any(
+            marker in lowered for marker in ("no fallback", "musicbrainz", "fallback genres")
+        ):
+            problems.append(f"{name}: a fallback, as if there were one: {said}")
+        # A secret in GitHub is named only to say it went, or that none may be put there.
+        if ("repo secret" in lowered or "actions secret" in lowered) and not any(
+            marker in lowered for marker in ("went with the clean-up", "never put them in github")
+        ):
+            problems.append(f"{name}: a secret in GitHub, as if one were still there: {said}")
+    return problems
+
+
+def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
+    # The clean-up removed the sync's workflow, its AWS role and its repo secrets
+    # (ADR 0016). The tests above pin the sentences that say so. This one reads every
+    # other sentence: in the docs, the comments in the code, the Terraform and the
+    # workflow, and the env template. The ADRs are left out, because they record the old
+    # plans, and so are the tests, which name the old wording to forbid it.
+    listed = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    checked = [
+        name
+        for name in listed
+        if not name.startswith(("docs/adr/", "tests/"))
+        and name != "uv.lock"
+        and (ROOT / name).is_file()
+    ]
+    assert len(checked) > 40
+    for folder in ("docs/runbooks/", "docs/phases/", "infra/", "ingestion/", ".github/"):
+        assert any(name.startswith(folder) for name in checked), folder
+
+    problems = []
+    for name in checked:
+        text = (ROOT / name).read_text(encoding="utf-8", errors="ignore")
+        if name in LEFT_AS_IT_WAS:
+            # The one line, there exactly once, and taken out before the rest is read.
+            assert text.count(LEFT_AS_IT_WAS[name] + "\n") == 1, name
+            text = text.replace(LEFT_AS_IT_WAS[name] + "\n", "")
+        problems += _what_still_says_the_workflow_exists(name, text)
+    assert not problems, "\n".join(problems)
+
+    # The tests are read for two things only, and so is every other file: the command
+    # that started the workflow and the secret that held its role are written nowhere
+    # outside the ADRs. This file is left out, because it names both on the lines above.
+    this_file = Path(__file__).resolve()
+    for name in listed:
+        path = ROOT / name
+        if name.startswith("docs/adr/") or path.resolve() == this_file or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for gone in ("gh workflow run", "SYNC_ROLE_ARN", "until the clean-up"):
+            assert gone not in text, f"{name}: {gone}"
+
+    # The check catches what it is for, in the wordings the docs used before the clean-up
+    # and in ones they never used.
+    for wrong in (
+        "The workflow stays as the fallback I start by hand.",
+        "It stays as a fallback I start by hand until the clean-up.",
+        "Trigger the sync workflow by hand (`gh workflow run sync`).",
+        "The sync workflow's logs are public.",
+        "Store the Spotify credentials as Actions secrets.",
+        "The workflow reads its own copies from the repo secrets.",
+        "Pipe the ARN into `gh secret set SYNC_ROLE_ARN`.",
+        "# The sync also runs in a workflow,\n# started by hand.",
+        "The workflow can be started by hand.",
+        "The sync runs on GitHub Actions.",
+        "GitHub Actions holds the Spotify credentials.",
+    ):
+        assert _what_still_says_the_workflow_exists("example", wrong), wrong
+    for fine in (
+        "The workflow is gone: GitHub Actions runs CI only.",
+        "A GitHub Actions workflow ran it first, and it is gone.",
+        "That workflow, its AWS role and its repo secrets went with the clean-up.",
+        "It is the only workflow in this repo: GitHub Actions runs CI and nothing else.",
+        "There is no fallback: if the function breaks, the fix is to the function.",
+        "The MusicBrainz fallback shows MusicBrainz which songs are in my history.",
+        "Never add a workflow that runs on `pull_request_target`.",
+        "# The role of the workflow that\n# ran the sync first.",
+    ):
+        assert not _what_still_says_the_workflow_exists("example", fine), fine
+
+
 def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_logs_hold():
     instructions = _read("CLAUDE.md")
 
