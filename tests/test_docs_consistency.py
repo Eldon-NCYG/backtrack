@@ -422,7 +422,8 @@ def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
     # 1's boxes name none, and the orchestration note names each phase it spans. Only
     # phase 4's extras are dashed: genres and weather, MotherDuck and the public site.
     # Since ADR 0020, `make load`, the warehouse and dbt are phase 2's, and the export,
-    # its uploader and the track lookups phase 3's.
+    # its uploader and the track lookups phase 3's. `make load` names both: it loads the
+    # API from phase 2 and the export from phase 3.
     phases = {
         "API": (),
         "SYNC": (),
@@ -430,7 +431,7 @@ def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
         "EXP": ("3",),
         "UPLOAD": ("3",),
         "ENRJ": ("3", "4"),
-        "LOAD": ("2",),
+        "LOAD": ("2", "3"),
         "R": ("2",),
         "S": ("2",),
         "M": ("2",),
@@ -2855,8 +2856,7 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         "The marts are built on the API plays first, in phase 2, then rebuilt with the export "
         "in phase 3.",
         "The track lookups move with the export to phase 3",
-        "The `load-api` work already under way, `make load` for the API's tables, is phase 2, "
-        "step 2.",
+        "`make load` for the API's tables is phase 2, step 2.",
         "ADR 0019's statement that the export had arrived was wrong.",
         "Older ADRs whose ADR 0019 pointer now names the wrong phase gain a second pointer, "
         "to this one: ADRs 0002, 0003, 0004, 0005, 0007, 0009 and 0010.",
@@ -2896,6 +2896,21 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     older_adrs = {path.name for path in (ROOT / "docs" / "adr").glob("00[01]*.md")}
     older_adrs.discard("0000-template.md")
     assert older_adrs == set(POINTED_TO_ADR_0020) | set(NOT_POINTED_TO_ADR_0020)
+    # The fingerprints leave out every `Changed by` line, wherever it sits, so a pointer
+    # is only allowed in the header: one in the body would change an ADR unseen.
+    for path in sorted((ROOT / "docs" / "adr").glob("00*.md")):
+        body = path.read_text(encoding="utf-8").partition("\n## ")[2]
+        assert "- **Changed by:**" not in body, path.name
+
+    # The index says what ADR 0020 decided, and that ADR 0004's backfill moved with it.
+    index = _read(ADR_INDEX)
+    assert (
+        f"- [0020]({ADR_0020}): DuckDB and dbt come before the export, which hadn't arrived. "
+        "Phase 2 builds the warehouse and the marts on the API plays, and phase 3 is the "
+        "export backfill."
+    ) in index.splitlines()
+    (row_0004,) = [line for line in index.splitlines() if line.startswith("- [0004]")]
+    assert row_0004.endswith("The export is a backfill, in phase 3 since ADR 0020.")
 
     # The roadmap: exactly the five rows, in the new order, each linking its spec.
     roadmap = _read(PHASES_INDEX)
@@ -3023,6 +3038,15 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     # marts rebuilt, in that order, so the lookups run before the marts that need them.
     phase_3 = _read(PHASE_3)
     assert f"([ADR 0020](../adr/{ADR_0020}))" in phase_3
+    assert (
+        "**Goal:** the lifetime extended streaming history in the S3 raw zone with no "
+        "`ip_addr`, loaded beside the API plays, so the marts reach back to my first play."
+    ) in phase_3.splitlines()
+    for phrase in (
+        "loading it adds it to the warehouse [phase 2](phase-2-duckdb-and-dbt.md) built",
+        "The bucket is storage, so `ip_addr` is dropped before the upload, not at load time.",
+    ):
+        assert phrase in phase_3, phrase
     scope = _section(phase_3, "## Scope")
     steps = [
         "A fake export",
@@ -3059,6 +3083,7 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         "`make load` also builds `raw.plays_export` as a full refresh "
         "([ADR 0003](../adr/0003-full-refresh-export-loader.md))"
     ) in load
+    assert "re-running gives identical row counts, and `ip_addr` is already gone." in load
     assert "Data profiled: date range, podcast share, nulls" in load
     union = _table_row(scope, "6")[2]
     for phrase in (
@@ -3089,7 +3114,8 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     for question in (
         "What prefix and file layout does the export get in the bucket?",
         "`conn_country`",
-        "downloaded original",
+        "What happens to the downloaded original, which still holds `ip_addr`, after the "
+        "upload?",
         "a separate upload role",
         "What does the export's earliest `ts` look like?",
         "Are there exact duplicate plays",
@@ -3125,11 +3151,19 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         _section(instructions, "## Privacy rules").splitlines()
     )
 
-    # ADR 0019 said the export had arrived, and it hadn't. No doc but the ADRs says it
-    # has, or that it had.
-    arrived = re.compile(r"\bha(?:s|d) arrived\b", re.IGNORECASE)
+    # ADR 0019 said the export had arrived, and it hadn't. No doc but the ADRs says that
+    # anything has arrived, however it is put. These are the only past-tense uses, and
+    # none is about the export.
+    not_the_export = (
+        "exactly as it arrived",  # the API's answer, saved as delivered
+        "never arrived",  # the morning's first sync run, in the heartbeat runbook
+        "which hadn't arrived",  # the ADR index, on why ADR 0020 was needed
+    )
     for path in [*_non_adr_docs(), ROOT / ".env.example"]:
-        assert not arrived.search(path.read_text(encoding="utf-8")), path.relative_to(ROOT)
+        text = path.read_text(encoding="utf-8")
+        for phrase in not_the_export:
+            text = text.replace(phrase, "")
+        assert not re.search(r"\barrived\b", text, re.IGNORECASE), path.relative_to(ROOT)
 
 
 def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
@@ -3178,7 +3212,9 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "The export is phase 3's input: phase 3 uploads it to the S3 raw zone and loads it",
             "**When to ask:** during phase 2, after the sync has started, so it arrives before "
             "phase 3 starts.",
-            "Run the uploader dry first (phase 3, step 4).",
+            "Spotify says up to 30 days; it's usually a few days.",
+            "Run the uploader dry first (phase 3, step 3).",
+            "then upload with the confirm flag (phase 3, step 4).",
             "It drops `ip_addr` before anything leaves the laptop.",
         ),
         "docs/runbooks/aws-setup.md": (
@@ -3209,6 +3245,11 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "| `raw.plays_export` | One row per play in the export | Phase 3, step 5 |",
             "| `raw.tracks` | One lookup answer per track that only the export has "
             "| Phase 3, step 7 |",
+            "| `dim_track` | One track | Phase 2, step 4 |",
+            "| `dim_album` | One album release | Phase 2, step 4 |",
+            "| `dim_artist` | One artist | Phase 2, step 4 |",
+            "| `bridge_track_artist` | One track–artist pair | Phase 2, step 4 |",
+            "| `bridge_album_artist` | One album–artist pair | Phase 2, step 4 |",
             "The track lookups in phase 3, step 7, give them their ISRC, album and artists "
             "before the marts are rebuilt in step 8",
             "## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)",
@@ -3249,6 +3290,29 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         text = _read(path)
         for phrase in phrases:
             assert phrase in text, f"{path}: {phrase}"
+
+    # A diagram box names the phase that first builds it, so a box that later phases add
+    # to says what each one adds.
+    for path in ("README.md", "docs/architecture.md"):
+        text = _read(path)
+        assert 'LOAD["make load (P2)<br/>API, then the export (P3), safe to re-run"]' in text
+        assert (
+            'R["raw (P2)<br/>plays_api; from P3: plays_export, tracks;<br/>'
+            'from P4: artists, weather"]'
+        ) in text, path
+    sketch = json.loads(_read("docs/architecture.excalidraw"))
+    labels = [element["text"] for element in sketch["elements"] if element["type"] == "text"]
+    assert (
+        "raw (P2)\nplays_api; from P3:\nplays_export, tracks;\nfrom P4: artists, weather"
+    ) in labels
+
+    # Every line outside the ADRs that names `ip_addr` says it is dropped, gone or not
+    # there, or that the downloaded original still holds it. None says a file keeps it.
+    kept_out = ("drop", "no `ip_addr`", "no object holds", "already gone", "made-up", "still holds")
+    for path in [*_non_adr_docs(), ROOT / ".env.example"]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "ip_addr" in line:
+                assert any(word in line for word in kept_out), f"{path.relative_to(ROOT)}: {line}"
 
     # What the docs said under ADR 0019, before the swap. No doc outside the ADRs and the
     # retros says any of it now.

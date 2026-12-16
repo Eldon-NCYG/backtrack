@@ -32,6 +32,6 @@ Phases 1, 4 and 5 are unchanged. The export is requested during phase 2, if it h
 
 - The marts are built on the API plays first, in phase 2, then rebuilt with the export in phase 3. Until then a song's first play is its first since the sync started. The dashboard comes after phase 3, so its pages never see that.
 - The track lookups move with the export to phase 3, because only the tracks that the export alone has need them.
-- The `load-api` work already under way, `make load` for the API's tables, is phase 2, step 2.
+- `make load` for the API's tables is phase 2, step 2.
 - ADR 0019's statement that the export had arrived was wrong. The rest of ADR 0019 stands, and it is left as written apart from a `Changed by` pointer to this one.
 - Older ADRs whose ADR 0019 pointer now names the wrong phase gain a second pointer, to this one: ADRs 0002, 0003, 0004, 0005, 0007, 0009 and 0010. So do ADRs 0014, 0016 and 0018, which say the phase 2 export fills a gap.
