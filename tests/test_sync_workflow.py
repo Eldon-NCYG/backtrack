@@ -51,8 +51,8 @@ def test_it_runs_only_when_started_by_hand():
 
 def test_no_workflow_in_the_repo_runs_on_a_schedule():
     # Not this workflow, and not a new file beside it: a second schedule that runs the sync
-    # would be the second collector the cutover removed (ADR 0016). Phase 2's nightly build
-    # will need a schedule of its own, and this test changes with it.
+    # would be the second collector the cutover removed (ADR 0016). Phase 4's Dagster runs
+    # will need a schedule of their own, and this test changes if that is ever a workflow.
     workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
     assert [path.name for path in workflows] == ["ci.yml", "sync.yml"]
     for path in workflows:

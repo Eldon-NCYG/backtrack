@@ -5,6 +5,7 @@
 - **Changes:** [ADR 0004](0004-api-first-mvp.md). Phase 1 is still API-first, but the sync no longer runs on my laptop. This takes up the alternative 0004 rejected, in a narrower form.
 - **Changed by:** [ADR 0014](0014-sync-runs-every-30-minutes.md). The sync runs every 30 minutes, not every hour. The rest stands.
 - **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). EventBridge Scheduler starts the sync and a Lambda function runs it, not a GitHub Actions workflow. The bucket, the budget and everything on my laptop stand.
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). Phase 1 is the sync alone: the warehouse and dbt move to phase 3, the dashboard and the rest of the cloud work to phase 4, and photos to phase 5.
 
 ## Context
 

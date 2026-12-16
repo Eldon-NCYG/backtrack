@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-25
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). DuckDB arrives in phase 3, and MotherDuck moves to the end of phase 4.
 
 ## Context
 

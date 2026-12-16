@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-03
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The export is loaded and the overlap compared in phase 3, and the check against stats.fm is at the end of phase 4.
 
 ## Context
 
