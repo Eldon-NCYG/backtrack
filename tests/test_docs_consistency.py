@@ -130,7 +130,7 @@ def _unwrapped(text: str) -> str:
 # and its secrets, which the clean-up removed, and the old phase 2's nightly build, until
 # ADR 0019 gave its job to phase 4's Dagster.
 GITHUB_ACTIONS_PARTS = {
-    "CI": ("(CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
+    "CI": ("GitHub Actions (CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
     "the sync's first version": ("It first ran on", "ran it first"),
 }
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
@@ -3294,7 +3294,7 @@ WORKFLOW_IS_GONE = (
     "ran it first",
     "ran the sync first",
     "first version of the sync",
-    "is gone",
+    "workflow is gone",
     "are deleted",
     "went with the clean-up",
     "the clean-up removed",
@@ -3304,15 +3304,40 @@ WORKFLOW_IS_GONE = (
 # its lint step, the repo's settings for workflows, and the rules on what never goes in one.
 OTHER_WORKFLOW_TALK = (
     "only workflow",
-    ".github/workflows/",
+    "are valid workflows",
     "lint the workflows",
     "workflow token",
     "workflows run on pull requests from forks",
     "pull_request_target",
     "never put them in github",
 )
+# What no sentence may say, whatever else is in it: a true clause beside one of these
+# clears nothing. The wait for the clean-up and its due date, the commands that started
+# the workflow or set a secret, the secret that held its role, the trigger that let it be
+# started by hand, its file, and the plain claims that it still runs or stands by.
+NEVER_SAID = (
+    # "There were three until the clean-up removed the first" is the past, and true.
+    r"until the clean-up(?! removed)",
+    r"clean-up,? is due",
+    r"gh workflow",
+    r"gh secret",
+    r"SYNC_ROLE_ARN",
+    r"workflow_dispatch",
+    r"sync\.yml",
+    r"GitHub secrets?\b",
+    r"\bActions tab\b",
+    r"\b(?:start|trigger) the sync workflow\b",
+    r"\bis the fallback\b",
+    r"\bworkflow (?:still|also)\b",
+    r"\b(?:still|also) runs the sync\b",
+)
 # The words that show a sentence about a fallback means phase 4's MusicBrainz genres.
 GENRE_FALLBACK = ("musicbrainz", "fallback genres", "genre fallback", "the gaps spotify leaves")
+
+
+def _diagram_labels(text: str) -> list[str]:
+    """The text of each label in an Excalidraw file, which is JSON on a few long lines."""
+    return re.findall(r'"(?:text|originalText)": "((?:[^"\\]|\\.)*)"', text)
 
 
 def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
@@ -3322,16 +3347,15 @@ def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
     # version. The last marker is the sync's own note on the variables CI sets.
     parts = [marker.lower() for part in GITHUB_ACTIONS_PARTS.values() for marker in part]
     parts += [*WORKFLOW_IS_GONE, "github actions sets both ci"]
-    # Said nowhere, in any sentence: the wait for the clean-up, the command that started
-    # the workflow, the secret that held its role, and the trigger that let it be started.
-    for gone in ("until the clean-up", "gh workflow", "SYNC_ROLE_ARN", "workflow_dispatch"):
-        if gone in text:
-            problems.append(f"{name}: still says '{gone}'")
-    # The clean-up is not still to come: it was due from 28 December and came on the 16th.
-    if re.search(r"clean-up,? is due", text):
-        problems.append(f"{name}: still says the clean-up is due")
-    # Comments are wrapped by hand, so they are joined up before they are cut into sentences.
-    for sentence in _sentences(_unwrapped(text)):
+    # Comments are wrapped by hand, so they are joined up before anything is looked for.
+    text = _unwrapped(text)
+    for gone in NEVER_SAID:
+        if re.search(gone, text, re.IGNORECASE):
+            problems.append(f"{name}: still says what matches '{gone}'")
+    # A diagram is JSON on a few long lines, so each of its labels is judged alone.
+    # Everything else is cut into sentences.
+    units = _diagram_labels(text) if name.endswith(".excalidraw") else _sentences(text)
+    for sentence in units:
         lowered = sentence.lower()
         said = sentence.strip()
         # A workflow is named only as something that is gone, or as one of CI's own things.
@@ -3347,9 +3371,12 @@ def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
             marker in lowered for marker in (*WORKFLOW_IS_GONE, "no fallback", *GENRE_FALLBACK)
         ):
             problems.append(f"{name}: a fallback, as if there were one: {said}")
-        # A secret in GitHub is named only to say it went, or that none may be put there.
-        if ("repo secret" in lowered or "actions secret" in lowered) and not any(
-            marker in lowered for marker in (*WORKFLOW_IS_GONE, "never put them in github")
+        # A secret in GitHub is named only to say it went, or that none is or may be there.
+        in_github = "repo secret" in lowered or "actions secret" in lowered
+        in_github = in_github or ("github" in lowered and "secret" in lowered)
+        if in_github and not any(
+            marker in lowered
+            for marker in (*WORKFLOW_IS_GONE, "never put them in github", "no secret")
         ):
             problems.append(f"{name}: a secret in GitHub, as if one were still there: {said}")
     return problems
@@ -3380,6 +3407,10 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         text = (ROOT / name).read_text(encoding="utf-8", errors="ignore")
         problems += _what_still_says_the_workflow_exists(name, text)
     assert not problems, "\n".join(problems)
+    # The diagram's labels were found, so it was read label by label and not skipped.
+    diagram = (ROOT / "docs" / "architecture.excalidraw").read_text(encoding="utf-8")
+    assert len(_diagram_labels(diagram)) > 20
+    assert any("GitHub Actions CI" in label for label in _diagram_labels(diagram))
 
     # The tests are read for two things only, and so is every other file: the command
     # that started the workflow and the secret that held its role are written nowhere
@@ -3409,6 +3440,16 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         "Its last step, the clean-up, is due from 28 December.",
         "The sync runs on GitHub Actions.",
         "GitHub Actions holds the Spotify credentials.",
+        # A true clause, or a word that elsewhere means CI, clears nothing beside it.
+        "The sync workflow lives in .github/workflows/sync.yml and runs every 30 minutes.",
+        "The workflow still runs the sync, and the old role is gone.",
+        "The sync workflow is the fallback if the function is gone.",
+        "Start the sync workflow from the Actions tab (it is gone only after the next deploy).",
+        "GitHub Actions also runs the sync (CI).",
+        "GitHub Actions holds the heartbeat URL as a secret (CI).",
+        "The Spotify credentials are also kept in GitHub secrets.",
+        "Run gh secret set HEARTBEAT_URL after each deploy.",
+        "Use the sync.yml run as a backup.",
     ):
         assert _what_still_says_the_workflow_exists("example", wrong), wrong
     for fine in (
@@ -3424,8 +3465,17 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         "The MusicBrainz fallback shows MusicBrainz which songs are in my history.",
         "Never add a workflow that runs on `pull_request_target`.",
         "# The role of the workflow that\n# ran the sync first.",
+        "The stack is Terraform and GitHub Actions (CI) in phase 1.",
+        "actionlint checks that the files in .github/workflows/ are valid workflows.",
+        "Every command still runs from there.",
     ):
         assert not _what_still_says_the_workflow_exists("example", fine), fine
+    # A diagram file is one long line, so each label in it is judged alone: a label
+    # about CI clears nothing in the label beside it.
+    labels = '{"text": "GitHub Actions CI on fake API data"}, {"text": "S3 raw zone"}'
+    assert not _what_still_says_the_workflow_exists("example.excalidraw", labels)
+    labels = labels.replace("S3 raw zone", "GitHub Actions sync + make")
+    assert _what_still_says_the_workflow_exists("example.excalidraw", labels)
 
 
 def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_logs_hold():
