@@ -3313,14 +3313,6 @@ OTHER_WORKFLOW_TALK = (
 )
 # The words that show a sentence about a fallback means phase 4's MusicBrainz genres.
 GENRE_FALLBACK = ("musicbrainz", "fallback genres", "genre fallback", "the gaps spotify leaves")
-# One line the clean-up left as it was, for me to decide: the description of a Terraform
-# output that the clean-up's own rule said to keep. It still names an Actions secret.
-LEFT_AS_IT_WAS = {
-    "infra/outputs.tf": (
-        "  description = \"The raw zone bucket's name, for RAW_BUCKET in .env and the Actions "
-        'secret."'
-    ),
-}
 
 
 def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
@@ -3387,10 +3379,6 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
     problems = []
     for name in checked:
         text = (ROOT / name).read_text(encoding="utf-8", errors="ignore")
-        if name in LEFT_AS_IT_WAS:
-            # The one line, there exactly once, and taken out before the rest is read.
-            assert text.count(LEFT_AS_IT_WAS[name] + "\n") == 1, name
-            text = text.replace(LEFT_AS_IT_WAS[name] + "\n", "")
         problems += _what_still_says_the_workflow_exists(name, text)
     assert not problems, "\n".join(problems)
 
