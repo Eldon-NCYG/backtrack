@@ -4,9 +4,9 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
-> Status: **Phase 2 (export to S3)** in progress. Phase 1, the scheduled sync, is built, and its last step, the clean-up, is due from 28 December. The phases are in [docs/phases/](docs/phases/README.md).
+> Status: **Phase 2 (DuckDB and dbt)** in progress. Phase 1, the scheduled sync, is built, and its last step, the clean-up, is due from 28 December. The phases are in [docs/phases/](docs/phases/README.md).
 >
-> On 2026-12-16 the roadmap was re-planned into five phases, each ending in something that works: the scheduled sync, the export to S3, DuckDB and dbt, the dashboard, then photos and Google Timeline ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)).
+> On 2026-12-16 the roadmap was re-planned into five phases, each ending in something that works ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)). The same day, DuckDB and dbt moved ahead of the export, which Spotify hadn't delivered yet ([ADR 0020](docs/adr/0020-duckdb-and-dbt-before-the-export.md)). The order is the scheduled sync, DuckDB and dbt, the export backfill, the dashboard, then photos and Google Timeline.
 >
 > Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 >
@@ -20,24 +20,24 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 flowchart LR
     subgraph SRC["Sources"]
         API["Spotify Web API<br/>last 50 plays"]
-        EXP["Spotify export (P2)<br/>lifetime JSON"]
+        EXP["Spotify export (P3)<br/>lifetime JSON"]
         ENR["MusicBrainz + Open-Meteo (P4)<br/>genres, weather"]:::extra
     end
 
     subgraph EL["Extract & load (Python)"]
         SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]
-        UPLOAD["Export uploader (P2)<br/>drops ip_addr, dry run first"]
+        UPLOAD["Export uploader (P3)<br/>drops ip_addr, dry run first"]
         ENRJ["make enrich<br/>track lookups (P3), genres + weather (P4)"]
     end
 
     RAW[("Raw zone<br/>S3 bucket")]
 
-    LOAD["make load (P3)<br/>API + export, safe to re-run"]
+    LOAD["make load (P2)<br/>API + export, safe to re-run"]
 
     subgraph WH["Warehouse: DuckDB"]
-        R["raw (P3)<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
-        S["staging (P3)<br/>stg_plays"]
-        M["marts (P3)<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
+        R["raw (P2)<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
+        S["staging (P2)<br/>stg_plays"]
+        M["marts (P2)<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
         R -->|dbt| S -->|dbt| M
     end
 
@@ -55,7 +55,7 @@ flowchart LR
     WH -.-> MD
     M --> DASH -.-> PUB
 
-    ORCH["Orchestration:<br/>EventBridge Scheduler sync (P1) + make (P3) → Dagster (P4)"]:::ops
+    ORCH["Orchestration:<br/>EventBridge Scheduler sync (P1) + make (P2) → Dagster (P4)"]:::ops
 
     classDef extra stroke-dasharray: 5 5
     classDef ops fill:#eee,stroke:#999
@@ -63,13 +63,13 @@ flowchart LR
 
 Each box names the phase that builds it, and a box with no phase is phase 1's. Dashed boxes are phase 4's extras. More detail in [docs/architecture.md](docs/architecture.md).
 
-**Stack:** Python, the Spotify Web API, AWS Lambda, EventBridge Scheduler, S3, Terraform and GitHub Actions (CI) in phase 1; DuckDB, Parquet and dbt in phase 3; Evidence in phase 4, then MotherDuck and Dagster as its extras.
+**Stack:** Python, the Spotify Web API, AWS Lambda, EventBridge Scheduler, S3, Terraform and GitHub Actions (CI) in phase 1; DuckDB, Parquet and dbt in phase 2; Evidence in phase 4, then MotherDuck and Dagster as its extras.
 
 **No app database:** plays are append-only history that's only analysed, so they go straight into the warehouse. See [ADR 0001](docs/adr/0001-no-app-database.md).
 
 ## Data model
 
-The target star schema, built in phase 3, with the `dim_artist` snapshot added in phase 4: one row in `fct_plays` per play, joined to the dimensions that describe it.
+The target star schema, built in phase 2 and rebuilt with the export in phase 3, with the `dim_artist` snapshot added in phase 4: one row in `fct_plays` per play, joined to the dimensions that describe it.
 
 ```mermaid
 erDiagram
@@ -102,7 +102,7 @@ make docs       # browse lineage and table docs in your browser
 make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 ```
 
-To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then, once phase 3 builds them, run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes, except from 2 am to 8 am Auckland time. Everything older comes from the lifetime export ([docs/runbooks/request-spotify-export.md](docs/runbooks/request-spotify-export.md)), uploaded to the bucket in phase 2. `data/` and `.env` are gitignored and nothing personal is committed.
+To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then, once phase 2 builds them, run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes, except from 2 am to 8 am Auckland time. Everything older comes from the lifetime export ([docs/runbooks/request-spotify-export.md](docs/runbooks/request-spotify-export.md)), uploaded to the bucket in phase 3. `data/` and `.env` are gitignored and nothing personal is committed.
 
 ## Repo layout
 

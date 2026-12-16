@@ -8,24 +8,24 @@ Editable diagram: [architecture.excalidraw](architecture.excalidraw) (open at ex
 flowchart LR
     subgraph SRC["Sources"]
         API["Spotify Web API<br/>last 50 plays"]
-        EXP["Spotify export (P2)<br/>lifetime JSON"]
+        EXP["Spotify export (P3)<br/>lifetime JSON"]
         ENR["MusicBrainz + Open-Meteo (P4)<br/>genres, weather"]:::extra
     end
 
     subgraph EL["Extract & load (Python)"]
         SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]
-        UPLOAD["Export uploader (P2)<br/>drops ip_addr, dry run first"]
+        UPLOAD["Export uploader (P3)<br/>drops ip_addr, dry run first"]
         ENRJ["make enrich<br/>track lookups (P3), genres + weather (P4)"]
     end
 
     RAW[("Raw zone<br/>S3 bucket")]
 
-    LOAD["make load (P3)<br/>API + export, safe to re-run"]
+    LOAD["make load (P2)<br/>API + export, safe to re-run"]
 
     subgraph WH["Warehouse: DuckDB"]
-        R["raw (P3)<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
-        S["staging (P3)<br/>stg_plays"]
-        M["marts (P3)<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
+        R["raw (P2)<br/>plays_api, plays_export,<br/>tracks, artists, weather"]
+        S["staging (P2)<br/>stg_plays"]
+        M["marts (P2)<br/>fct_plays, fct_sessions,<br/>dim_track, dim_artist, dim_date"]
         R -->|dbt| S -->|dbt| M
     end
 
@@ -43,7 +43,7 @@ flowchart LR
     WH -.-> MD
     M --> DASH -.-> PUB
 
-    ORCH["Orchestration:<br/>EventBridge Scheduler sync (P1) + make (P3) → Dagster (P4)"]:::ops
+    ORCH["Orchestration:<br/>EventBridge Scheduler sync (P1) + make (P2) → Dagster (P4)"]:::ops
 
     classDef extra stroke-dasharray: 5 5
     classDef ops fill:#eee,stroke:#999
@@ -53,11 +53,11 @@ Each box names the phase that builds it, and a box with no phase is phase 1's. D
 
 ## Flow
 
-1. **Sources.** The Web API only returns the last 50 plays, so it can keep data current but can't backfill. Phase 1 syncs it every 30 minutes and builds history from the first sync onward. The extended streaming history export covers the account's lifetime: phase 2 uploads it to the raw zone, and phase 3 loads it to backfill everything earlier ([ADR 0019](adr/0019-five-phases-each-ending-in-something-that-works.md)). See [data-sources.md](data-sources.md).
-2. **Extract and load.** One Python loader per source, all with the same contract: land the extract in the raw zone, write one raw table, safe to re-run, row count and date range printed. The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](adr/0016-scheduler-and-lambda-run-the-sync.md), [ADR 0014](adr/0014-sync-runs-every-30-minutes.md)). It pauses from 2 am to 8 am Auckland time, when I'm asleep ([ADR 0018](adr/0018-sync-pauses-from-2-to-8-am.md)). A heartbeat alerts me when it has stopped ([ADR 0015](adr/0015-heartbeat-from-a-ping-service.md)). A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)). That workflow has no schedule now: it stays as a fallback I start by hand until the clean-up, a later change that deletes it. The workflow's logs are public and the function's are private. The sync prints nothing about plays in either, and `make load` prints the row count and date range for it. It keeps no cursor: every run saves the last 50 plays, and the repeats are removed downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). Once the plays are saved, the same run saves the details of each playlist they were started from, and a failed lookup never fails the run ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). The export's uploader (phase 2) drops `ip_addr` and uploads only after a dry run, and the export loader (phase 3) is a full refresh ([ADR 0003](adr/0003-full-refresh-export-loader.md)).
-3. **Raw zone.** A copy of every extract as delivered, partitioned by source and year or date. The one exception is the privacy rule: the export's `ip_addr` is dropped before anything lands. The warehouse can always be rebuilt from it. Real plays land in a private S3 bucket from phase 1, the export joins them in phase 2, and fake data uses a local `data/fake/raw/` folder. Both use one layout: in the bucket a plays response is `raw/spotify_api/recently_played/dt=<fetch date>/<fetch time>.json`, uploaded as delivered ([ADR 0012](adr/0012-uploads-are-as-delivered-and-write-once.md)). The bucket is the only copy of plays the API has since forgotten, so nothing in daily use can delete from it and versioning keeps anything that is overwritten. Access and cost guardrails: [ADR 0005](adr/0005-cloud-sync-in-phase-1.md).
-4. **Warehouse.** DuckDB from phase 3, with three schemas: `raw` (written by loaders), `staging` and `marts` (written by dbt). It moves to MotherDuck at the end of phase 4.
-5. **Transform.** dbt models from phase 3: staging (rename, cast, filter), intermediate (sessions), marts (facts and dimensions).
+1. **Sources.** The Web API only returns the last 50 plays, so it can keep data current but can't backfill. Phase 1 syncs it every 30 minutes and builds history from the first sync onward. The extended streaming history export covers the account's lifetime: after phase 2 builds the warehouse on the API plays, phase 3 uploads the export to the raw zone and loads it to backfill everything earlier ([ADR 0019](adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](adr/0020-duckdb-and-dbt-before-the-export.md)). See [data-sources.md](data-sources.md).
+2. **Extract and load.** One Python loader per source, all with the same contract: land the extract in the raw zone, write one raw table, safe to re-run, row count and date range printed. The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function that runs it ([ADR 0016](adr/0016-scheduler-and-lambda-run-the-sync.md), [ADR 0014](adr/0014-sync-runs-every-30-minutes.md)). It pauses from 2 am to 8 am Auckland time, when I'm asleep ([ADR 0018](adr/0018-sync-pauses-from-2-to-8-am.md)). A heartbeat alerts me when it has stopped ([ADR 0015](adr/0015-heartbeat-from-a-ping-service.md)). A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)). That workflow has no schedule now: it stays as a fallback I start by hand until the clean-up, a later change that deletes it. The workflow's logs are public and the function's are private. The sync prints nothing about plays in either, and `make load` prints the row count and date range for it. It keeps no cursor: every run saves the last 50 plays, and the repeats are removed downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). Once the plays are saved, the same run saves the details of each playlist they were started from, and a failed lookup never fails the run ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). The export's uploader (phase 3) drops `ip_addr` and uploads only after a dry run, and the export loader (phase 3) is a full refresh ([ADR 0003](adr/0003-full-refresh-export-loader.md)).
+3. **Raw zone.** A copy of every extract as delivered, partitioned by source and year or date. The one exception is the privacy rule: the export's `ip_addr` is dropped before anything lands. The warehouse can always be rebuilt from it. Real plays land in a private S3 bucket from phase 1, the export joins them in phase 3, and fake data uses a local `data/fake/raw/` folder. Both use one layout: in the bucket a plays response is `raw/spotify_api/recently_played/dt=<fetch date>/<fetch time>.json`, uploaded as delivered ([ADR 0012](adr/0012-uploads-are-as-delivered-and-write-once.md)). The bucket is the only copy of plays the API has since forgotten, so nothing in daily use can delete from it and versioning keeps anything that is overwritten. Access and cost guardrails: [ADR 0005](adr/0005-cloud-sync-in-phase-1.md).
+4. **Warehouse.** DuckDB from phase 2, with three schemas: `raw` (written by loaders), `staging` and `marts` (written by dbt). It moves to MotherDuck at the end of phase 4.
+5. **Transform.** dbt models from phase 2: staging (rename, cast, filter), intermediate (sessions), marts (facts and dimensions).
 6. **Serve.** An Evidence dashboard, in phase 4, that reads only from `marts`. Its pages are planned in [dashboard/README.md](../dashboard/README.md).
 
 ## From the bucket to the warehouse
@@ -70,22 +70,22 @@ The S3 bucket is the landing zone for the API calls, and the permanent archive. 
 - **The bucket is the real record.** The warehouse is a copy that can be deleted and rebuilt from the bucket at any time.
 - **Collecting and loading run on different clocks.** The sync runs every 30 minutes in the cloud, whether or not my laptop is on. The warehouse changes only when I run `make load` or `make all` by hand, so the dashboard is as fresh as my last run. Not loading for a week loses nothing: the files wait in the bucket. At the end of phase 4, Dagster replaces the manual load with a scheduled one.
 
-`make load`, built in phase 3, does four things on my laptop:
+`make load`, built in phase 2, does four things on my laptop:
 
 1. **Signs in** to AWS with read-only access to the bucket.
 2. **Reads the files.** Each one is a single API response holding up to 50 plays.
-3. **Turns them into rows.** Every play becomes one row. A play can appear in more than one file, so repeats are dropped before the marts. Where and how is an open question in the [phase 3 spec](phases/phase-3-duckdb-and-dbt.md).
+3. **Turns them into rows.** Every play becomes one row. A play can appear in more than one file, so repeats are dropped before the marts. Where and how is an open question in the [phase 2 spec](phases/phase-2-duckdb-and-dbt.md).
 4. **Saves a table.** It writes the rows to `raw.plays_api` in the local DuckDB file, then prints how many plays there are and what dates they cover.
 
-It loads the export's files the same way, into `raw.plays_export`, as a full refresh. After that, dbt works only from those tables and never touches S3. With fake data the same steps read a local folder, and there is no sign-in.
+From phase 3 it loads the export's files the same way, into `raw.plays_export`, as a full refresh. After that, dbt works only from those tables and never touches S3. With fake data the same steps read a local folder, and there is no sign-in.
 
 ## Phase by phase
 
 | | Phase 1 | Phases 2 and 3 | Phase 4 |
 |---|---|---|---|
-| Sources | API | API + export, and Spotify track lookups | API + export + enrichment |
-| History covered | From the first sync | Account lifetime | Account lifetime |
-| Raw zone | S3 bucket (Terraform) for API plays; `data/fake/raw/` for fake data | The same bucket, plus the export | The same |
-| Warehouse | None | `data/listening.duckdb` (phase 3) | Then MotherDuck |
+| Sources | API | API, then the export and Spotify track lookups (phase 3) | API + export + enrichment |
+| History covered | From the first sync | From the first sync, then the account lifetime (phase 3) | Account lifetime |
+| Raw zone | S3 bucket (Terraform) for API plays; `data/fake/raw/` for fake data | The same bucket, plus the export (phase 3) | The same |
+| Warehouse | None | `data/listening.duckdb` (phase 2) | Then MotherDuck |
 | Scheduling | EventBridge Scheduler starts the sync's Lambda function every 30 minutes, and nothing else schedules it: the GitHub Actions workflow is a fallback I start by hand until the clean-up | The same, and `make all` by hand on my laptop | Then Dagster |
 | Dashboard | None | None | Local, then a public site |

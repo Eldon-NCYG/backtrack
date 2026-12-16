@@ -37,4 +37,4 @@ No sync has succeeded for two hours. An alert at 9:47 am means the morning's fir
 4. **Meanwhile, until the clean-up,** fill the gap with the fallback: `gh workflow run sync`. It uses the same refresh token, and the budget action blocks its role too, so it helps only when the fault is in the function or the schedule. A run started by hand pings too, so it can hide a stopped schedule for two hours, or until 9:47 am when it ran in the quiet hours: the check going back up doesn't mean the schedule is fixed.
 5. Once a run succeeds, the check goes back up on its own.
 
-Any plays lost show up as a possible gap in `make load` (phase 3), and the phase 2 export fills them.
+Any plays lost show up as a possible gap in `make load` (phase 2), and the phase 3 export fills them.
