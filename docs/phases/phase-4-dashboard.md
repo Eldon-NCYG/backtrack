@@ -2,7 +2,7 @@
 
 **Goal:** a dashboard over my whole listening history, first on my laptop, then public and kept fresh with no manual steps.
 
-[Phase 3](phase-3-duckdb-and-dbt.md) builds the marts on the whole history, so the dashboard is built once, on all of it ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)). Step 1 is the dashboard itself, and a place I could stop. Steps 2 to 5 are the extras.
+[Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and [phase 3](phase-3-export-backfill.md) adds the export to them, so the dashboard is built once, on the whole history ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). Step 1 is the dashboard itself, and a place I could stop. Steps 2 to 5 are the extras.
 
 ## Scope
 
@@ -20,7 +20,7 @@ Yesterday's plays appear on the public dashboard with no manual steps, and it sh
 
 ## How the extras work
 
-Step 2's lookups work like phase 3's track lookups, under the same rules ([phase 3](phase-3-duckdb-and-dbt.md#how-the-track-lookups-work)): each is a `make enrich` step, separate from the sync, cached in raw, landed as delivered, and nothing about tracks or artists goes in a public log. Each lands in raw (`raw.artists` and `raw.weather` in [the architecture](../architecture.md)), and dbt joins it onto the dimensions.
+Step 2's lookups work like phase 3's track lookups, under the same rules ([phase 3](phase-3-export-backfill.md#how-the-track-lookups-work)): each is a `make enrich` step, separate from the sync, cached in raw, landed as delivered, and nothing about tracks or artists goes in a public log. Each lands in raw (`raw.artists` and `raw.weather` in [the architecture](../architecture.md)), and dbt joins it onto the dimensions.
 
 | Order | Lookup | Source | Looked up for | Why |
 |---|---|---|---|---|
