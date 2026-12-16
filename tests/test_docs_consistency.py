@@ -2326,6 +2326,49 @@ def test_no_markdown_file_names_an_account_an_arn_or_an_inbox():
         assert not re.search(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text), name
 
 
+def _names_the_account_or_an_inbox(text: str) -> list[str]:
+    """What in a lowercased text looks like an account ID, an ARN or an email address."""
+    found = re.findall(r"(?<!\d)\d{12}(?!\d)", text)
+    found += re.findall(r"arn:aws[a-z0-9:/_-]*", text)
+    found += re.findall(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", text)
+    return found
+
+
+def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
+    # The test above reads the docs and the infra test reads `infra/`. This one reads the
+    # rest of what git tracks: the workflow, the env template, the Makefile and the code.
+    # The tests are left out, because they spell out made-up leaks to prove the checks,
+    # and so is the lock file, which is hashes and package URLs.
+    # One 12-digit number is not an account: the date the Makefile stamps on every file
+    # in the zip, so that two builds of the same code are the same bytes.
+    build_date = "touch -t 200001010000"
+    checked = [
+        (name, text)
+        for name, text in _tracked_texts()
+        if not name.endswith(".md")
+        and not name.startswith(("infra/", "tests/"))
+        and name != "uv.lock"
+    ]
+    assert len(checked) > 10
+    names = {name for name, _ in checked}
+    assert {".github/workflows/ci.yml", ".env.example", "Makefile"} <= names
+    assert any(name.startswith("ingestion/") for name in names)
+    for name, text in checked:
+        if name == "Makefile":
+            assert text.count(build_date) == 1
+            text = text.replace(build_date, "")
+        assert not _names_the_account_or_an_inbox(text), name
+
+    # The check catches what it is for, and leaves a timestamp in milliseconds alone.
+    for leak in (
+        "role-to-assume: arn:aws:iam::123456789012:role/backtrack-sync",
+        "raw_bucket=example-123456789012-us-east-1-an",
+        "alert_email=someone@example.org",
+    ):
+        assert _names_the_account_or_an_inbox(leak), leak
+    assert not _names_the_account_or_an_inbox("played_at_ms = 1765843200000")
+
+
 def test_no_tracked_file_still_gives_the_quiet_hours_that_ended_at_7_am():
     # The pause was first written to end at 7 am and was moved to 8 am before it merged.
     # The tests above pin the sentences that give the new times. This one catches an old
