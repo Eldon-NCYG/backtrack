@@ -8,6 +8,10 @@ The Terraform is three modules, each a folder under infra/modules/, and the top 
 only calls them. The first tests check that layout, how the modules are wired together,
 and that every resource has a `moved` block from the address it had before the split.
 
+GitHub has no way in. The first version of the sync was a GitHub Actions workflow with a
+role of its own, and the clean-up removed both (ADR 0016). The tests below check that
+nothing here trusts GitHub again.
+
 The Terraform files are checked as text: `terraform validate` in CI checks that they
 make sense, and these tests check that they say what the ADRs say. Nothing here signs
 in to AWS.
@@ -73,7 +77,8 @@ def _files_git_would_commit():
 
 # The three modules main.tf calls, in the order they depend on each other. For each one:
 # the files that were moved into it whole from the top level, which hold every resource,
-# and then the small files added so the module stands on its own.
+# and then the small files added so the module stands on its own. The sync module had a
+# fifth file, workflow_role.tf, until the clean-up removed the workflow's role (ADR 0016).
 LAYOUT = {
     "raw_zone": (
         ["bucket.tf", "read_role.tf"],
@@ -85,7 +90,6 @@ LAYOUT = {
             "sync_function.tf",
             "sync_schedule.tf",
             "sync_secrets.tf",
-            "workflow_role.tf",
         ],
         ["lookups.tf", "outputs.tf", "variables.tf", "versions.tf"],
     ),
@@ -215,6 +219,15 @@ ADDRESSES_BEFORE_THE_MOVE = [
     "aws_ssm_parameter.sync",
 ]
 
+# The three of those the clean-up removed (ADR 0016): GitHub's sign-in provider, the
+# workflow's role and its upload policy. Their blocks are gone, so their `moved` blocks
+# went with them: a `moved` block must point at a resource that is still there.
+REMOVED_BY_THE_CLEAN_UP = [
+    "aws_iam_openid_connect_provider.github",
+    "aws_iam_role.sync",
+    "aws_iam_role_policy.sync_upload",
+]
+
 # One `moved` block, the way terraform fmt writes it.
 MOVED = re.compile(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}\n?", re.MULTILINE)
 
@@ -251,14 +264,21 @@ def test_every_resource_has_one_moved_block_from_its_old_address_into_its_module
     # What should be there is read from the modules' own files, not typed again here.
     managed = {module: _managed(_module_code(module)) for module in LAYOUT}
     assert _move_problems(moves, managed) == []
-    # The number of resource blocks on the day of the move, counted by hand, in case
-    # both readings above miss the same block.
-    assert len(moves) == sum(len(addresses) for addresses in managed.values()) == 32
+    # The number of resource blocks, counted by hand, in case both readings above miss
+    # the same block: 32 on the day of the move, less the three the clean-up removed.
+    assert len(ADDRESSES_BEFORE_THE_MOVE) == 32
+    assert len(moves) == sum(len(addresses) for addresses in managed.values()) == 29
     # The addresses the state file knew the resources by before the move, typed out from
     # `main` on that day. The check above only says moved.tf agrees with the modules. If a
     # resource were renamed in both, they would still agree, and Terraform would find
     # nothing at the `from` address and plan to build the resource again.
-    assert sorted(source for source, _ in moves) == sorted(ADDRESSES_BEFORE_THE_MOVE)
+    still_there = set(ADDRESSES_BEFORE_THE_MOVE) - set(REMOVED_BY_THE_CLEAN_UP)
+    assert len(still_there) == 29
+    assert sorted(source for source, _ in moves) == sorted(still_there)
+    # None for a removed resource. Its block would name an address no module has.
+    for gone in REMOVED_BY_THE_CLEAN_UP:
+        assert gone in ADDRESSES_BEFORE_THE_MOVE, gone
+        assert not [move for move in moves if gone in move or f"module.sync.{gone}" in move], gone
     for source, target in moves:
         # A data block is a lookup, read again on every run. There is nothing to move.
         assert not re.search(r"(?:^|\.)data\.", source + " " + target), source
@@ -313,10 +333,7 @@ def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
     }
     assert names == {
         "raw_zone": ([], ["bucket_arn", "bucket_name", "read_role_arn"]),
-        "sync": (
-            ["alert_email", "raw_bucket_arn", "raw_bucket_name"],
-            ["roles_to_stop", "workflow_role_arn"],
-        ),
+        "sync": (["alert_email", "raw_bucket_arn", "raw_bucket_name"], ["roles_to_stop"]),
         "cost": (["alert_email", "roles_to_stop"], []),
     }
     assert "var." not in _module_code("raw_zone")
@@ -325,7 +342,6 @@ def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
     assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
     assert _handed_out("raw_zone", "bucket_name") == "aws_s3_bucket.raw.bucket"
     assert _handed_out("raw_zone", "read_role_arn") == "aws_iam_role.read.arn"
-    assert _handed_out("sync", "workflow_role_arn") == "aws_iam_role.sync.arn"
 
     # What comes in is used once each, where that direct reference was: the upload
     # policy, the function's settings and the alarm's subscription. The budget's five
@@ -356,15 +372,13 @@ def test_every_module_variable_and_output_is_described_and_only_pass_through_arn
                     hidden.add((module, kind, name))
                 else:
                     assert "sensitive" not in block, (module, name)
-    # The two ARNs that only go on to a top-level output are marked the way that output
+    # The one ARN that only goes on to a top-level output is marked the way that output
     # is. The bucket's name and ARN and the roles are not: they go into the function's
     # settings and into policies, and Terraform plans a change to a resource when one of
     # its values becomes sensitive, even though the value is the same. The move must
     # change nothing. The top-level output for the bucket's name is still sensitive.
-    assert hidden == {
-        ("raw_zone", "output", "read_role_arn"),
-        ("sync", "output", "workflow_role_arn"),
-    }
+    # The workflow role's ARN was the second hidden one, until the clean-up removed it.
+    assert hidden == {("raw_zone", "output", "read_role_arn")}
 
 
 def _roles_to_stop(field):
@@ -387,19 +401,24 @@ def _roles_to_stop(field):
     return [f"{role}.{field}" for role, _ in roles]
 
 
-def test_roles_to_stop_lists_the_workflows_the_functions_and_the_schedules_role_in_that_order():
-    # The order the budget action listed them in before the split, so AWS is sent the
-    # same list.
+def test_roles_to_stop_lists_the_functions_then_the_schedules_role_and_no_other():
+    # Two roles since the clean-up removed the workflow's, which was the first of three.
+    # The two that are left keep the order the budget action has always listed them in.
     assert _roles_to_stop("arn") == [
-        "aws_iam_role.sync.arn",
         "aws_iam_role.sync_function.arn",
         "aws_iam_role.sync_schedule.arn",
     ]
     assert _roles_to_stop("name") == [
-        "aws_iam_role.sync.name",
         "aws_iam_role.sync_function.name",
         "aws_iam_role.sync_schedule.name",
     ]
+    description = re.search(
+        r'^  description = "([^"]+)"$', _declared("sync", "output")["roles_to_stop"], re.MULTILINE
+    ).group(1)
+    assert description == (
+        "The roles the budget action blocks, each as its ARN and its name: the function's "
+        "and the schedule's."
+    )
     variable = _declared("cost", "variable")["roles_to_stop"]
     assert re.search(
         r"^  type\s*=\s*list\(object\(\{ arn = string, name = string \}\)\)$",
@@ -425,14 +444,12 @@ def test_roles_to_stop_lists_the_workflows_the_functions_and_the_schedules_role_
 
 def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive():
     # The names are what the runbook's `terraform output -raw <name>` commands ask for.
+    # There were three. The clean-up removed sync_role_arn, the workflow role's ARN, which
+    # only fed a repo secret, and left the other two as they were.
     expected = {
         "raw_bucket_name": (
             "The raw zone bucket's name, for RAW_BUCKET in .env and the Actions secret.",
             "module.raw_zone.bucket_name",
-        ),
-        "sync_role_arn": (
-            "The workflow role's ARN, for the Actions secret the sync signs in with.",
-            "module.sync.workflow_role_arn",
         ),
         "read_role_arn": (
             "The read-only role's ARN, for the backtrack-read profile on the laptop.",
@@ -447,6 +464,11 @@ def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive(
         assert re.search(rf"^  value\s*=\s*{re.escape(value)}$", output, re.MULTILINE), name
         # Each holds the account ID, so `terraform apply` must not print it.
         assert re.search(r"^  sensitive\s*=\s*true$", output, re.MULTILINE), name
+    # Neither the top-level output nor the module output it passed on is anywhere in
+    # infra/, comments included.
+    for name, text in _committed_text().items():
+        for gone in ("sync_role_arn", "workflow_role_arn"):
+            assert gone not in text, f"{name}: {gone}"
 
 
 def test_each_module_names_the_aws_provider_and_the_top_level_pins_stay_as_they_were():
@@ -703,58 +725,42 @@ def _block(text, header):
     )[0]
 
 
-# What GitHub puts in the token for a job on this repo's main branch. The numbers are the
-# owner's and the repo's GitHub IDs, which are public.
-GITHUB_MAIN = "repo:Eldon-NCYG@71125829/backtrack@1471143370:ref:refs/heads/main"
-
-
-def test_github_is_the_only_sign_in_provider_and_only_for_aws_tokens():
-    code = _code(_read("workflow_role.tf"))
-    provider = _resource(code, "aws_iam_openid_connect_provider")
-    assert re.search(r'url\s*=\s*"https://token\.actions\.githubusercontent\.com"', provider)
-    # A token GitHub made for some other service is refused.
-    assert re.search(r'client_id_list\s*=\s*\["sts\.amazonaws\.com"\]', provider)
-
-
-def test_role_trusts_only_a_job_on_this_repos_main_branch():
-    code = _code(_read("workflow_role.tf"))
-    assert re.search(
-        r'^\s*github_sync_subject\s*=\s*"' + re.escape(GITHUB_MAIN) + '"$', code, re.MULTILINE
+def test_nothing_in_infra_lets_github_into_aws():
+    # The first version of the sync was a GitHub Actions workflow. It signed in with a
+    # token GitHub signed (OIDC), which AWS swapped for a role named backtrack-sync. The
+    # clean-up removed the provider, the role and the file that held them (ADR 0016).
+    # Nothing here may bring that way in back.
+    assert not list(INFRA.rglob("workflow_role.tf"))
+    # Every file git would commit, comments included, moved.tf too.
+    committed = _committed_text()
+    assert len(committed) > 20
+    for name, text in committed.items():
+        lowered = text.lower()
+        for way_in in (
+            "aws_iam_openid_connect_provider",
+            "assumerolewithwebidentity",
+            "githubusercontent",
+            "oidc",
+            "federated",
+            "refs/heads/",
+        ):
+            assert way_in not in lowered, f"{name}: {way_in}"
+    # No role is named backtrack-sync. The function and the schedule have that name, and
+    # each has a role of its own under a longer one.
+    everything = _all_terraform()
+    roles = re.findall(
+        r'^resource "aws_iam_role" "\w+" \{\n  name\s*=\s*"([^"]+)"$', everything, re.MULTILINE
     )
-    # Defined once and used once: no second subject under a similar name.
-    assert code.count("github_sync_subject") == 2
-    assert code.count("refs/heads/") == 1
-
-    trust = _block(code, 'data "aws_iam_policy_document" "sync_trust"')
-    assert trust.count("statement {") == 1
-    assert re.search(r'effect\s*=\s*"Allow"', trust)
-    assert re.search(r'actions\s*=\s*\["sts:AssumeRoleWithWebIdentity"\]', trust)
-    # GitHub's tokens only: no AWS account, user or service can become the role.
-    assert trust.count("principals {") == 1
-    assert re.search(r'type\s*=\s*"Federated"', trust)
-    assert re.search(r"identifiers\s*=\s*\[aws_iam_openid_connect_provider\.github\.arn\]", trust)
-
-    conditions = _blocks(trust, "condition")
-    assert len(conditions) == trust.count("condition {") == 2
-    checked = {}
-    for condition in conditions:
-        # Exact matches only. StringLike would let a wildcard in.
-        assert re.search(r'test\s*=\s*"StringEquals"', condition)
-        variable = re.search(r'variable\s*=\s*"([^"]+)"', condition).group(1)
-        checked[variable] = re.search(r"values\s*=\s*\[(.+)\]", condition).group(1)
-    assert checked == {
-        "token.actions.githubusercontent.com:aud": '"sts.amazonaws.com"',
-        "token.actions.githubusercontent.com:sub": "local.github_sync_subject",
-    }
-
-    role = _block(code, 'resource "aws_iam_role" "sync"')
-    assert re.search(
-        r"assume_role_policy\s*=\s*data\.aws_iam_policy_document\.sync_trust\.json", role
-    )
+    assert sorted(roles) == [
+        "backtrack-budget-action",
+        "backtrack-read",
+        "backtrack-sync-function",
+        "backtrack-sync-schedule",
+    ]
+    assert len(roles) == everything.count('resource "aws_iam_role" ')
 
 
-def test_nothing_in_the_roles_file_can_widen_who_or_what():
-    code = _code(_read("workflow_role.tf"))
+def test_nothing_in_any_module_can_widen_who_or_what():
     everything = _all_terraform()
     # No wildcard matching, no "everything except", no loops, merged-in policies or
     # permissions written inside the role itself. Looked for in every file.
@@ -769,32 +775,23 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "inline_policy",
     ):
         assert loophole not in everything, loophole
-    # Five roles in the whole module: the workflow's, the Lambda function's, the one
-    # EventBridge Scheduler starts the function with, the one AWS Budgets uses to block
-    # those three, and the laptop's read-only one. Each has one way in, and nothing else
-    # lets anything assume a role.
+    # Four roles in all the modules: the Lambda function's, the one EventBridge Scheduler
+    # starts the function with, the one AWS Budgets uses to block those two, and the
+    # laptop's read-only one. Each has one way in, and nothing else lets anything assume
+    # a role. The workflow's role was the fifth, until the clean-up.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(roles) == ["budget_action", "read", "sync", "sync_function", "sync_schedule"]
-    assert everything.count("assume_role_policy") == 5
-    assert sorted(re.findall(r'"(sts:\w+)"', everything)) == [
-        "sts:AssumeRole",
-        "sts:AssumeRole",
-        "sts:AssumeRole",
-        "sts:AssumeRole",
-        "sts:AssumeRoleWithWebIdentity",
-    ]
-    assert everything.count("sts:") == 5
-    # Every AWS service named anywhere. Three may become a role: Budgets its own, Lambda
-    # the function's, Scheduler the schedule's. The other two lines are the audience of
-    # GitHub's token.
+    assert sorted(roles) == ["budget_action", "read", "sync_function", "sync_schedule"]
+    assert everything.count("assume_role_policy") == 4
+    assert re.findall(r'"(sts:\w+)"', everything) == ["sts:AssumeRole"] * 4
+    assert everything.count("sts:") == 4
+    # Every AWS service named anywhere. Each may become one role: Budgets its own, Lambda
+    # the function's, Scheduler the schedule's.
     assert sorted(re.findall(r'"([\w.-]+\.amazonaws\.com)"', everything)) == [
         "budgets.amazonaws.com",
         "lambda.amazonaws.com",
         "scheduler.amazonaws.com",
-        "sts.amazonaws.com",
-        "sts.amazonaws.com",
     ]
-    # Every policy document is one these tests read. A fourteenth would be unchecked.
+    # Every policy document is one these tests read. A thirteenth would be unchecked.
     documents = re.findall(r'^data "aws_iam_policy_document" "(\w+)"', everything, re.MULTILINE)
     assert sorted(documents) == [
         "budget_action_attach",
@@ -808,59 +805,18 @@ def test_nothing_in_the_roles_file_can_widen_who_or_what():
         "sync_schedule_invoke",
         "sync_schedule_trust",
         "sync_stop",
-        "sync_trust",
         "sync_upload",
     ]
-    # The only * in the file is the end of the raw/ prefix.
-    assert code.count("*") == 1
+    # The function's file has two wildcards: the end of the raw/ prefix, and every stream
+    # of its own log group.
+    code = _code(_read("sync_function.tf"))
+    assert code.count("*") == 2
     assert '"${var.raw_bucket_arn}/raw/*"' in code
+    assert '"${aws_cloudwatch_log_group.sync.arn}:*"' in code
     # And that variable is the raw zone bucket's own ARN: the raw_zone module hands it
     # out and main.tf passes it in.
     assert _module_call("sync")["raw_bucket_arn"] == "module.raw_zone.bucket_arn"
     assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
-
-
-def test_role_can_only_add_files_under_raw_whose_name_is_free():
-    code = _code(_read("workflow_role.tf"))
-    upload = _block(code, 'data "aws_iam_policy_document" "sync_upload"')
-    assert upload.count("statement {") == 1
-    assert re.search(r'effect\s*=\s*"Allow"', upload)
-    # One action. No read, list or delete.
-    assert re.search(r'actions\s*=\s*\["s3:PutObject"\]', upload)
-    assert re.search(r'resources\s*=\s*\["\$\{var\.raw_bucket_arn\}/raw/\*"\]', upload)
-    # The bucket is the raw zone's: its module hands the ARN out and main.tf passes it in.
-    assert _module_call("sync")["raw_bucket_arn"] == "module.raw_zone.bucket_arn"
-    assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
-    # The upload must carry If-None-Match, so S3 refuses a name that is taken.
-    assert upload.count("condition {") == 1
-    assert re.search(r'test\s*=\s*"Null"', upload)
-    assert re.search(r'variable\s*=\s*"s3:if-none-match"', upload)
-    assert re.search(r'values\s*=\s*\["false"\]', upload)
-
-    attached = _block(code, 'resource "aws_iam_role_policy" "sync_upload"')
-    assert re.search(r"role\s*=\s*aws_iam_role\.sync\.id", attached)
-    assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.sync_upload\.json", attached)
-    # That inline policy is everything Terraform gives the role. The other inline policies
-    # in the module belong to the Budgets role, the laptop's read-only role, the Lambda
-    # function's role, which has three, and the role the schedule starts the function with.
-    everything = _all_terraform()
-    inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(inline) == [
-        "budget_action",
-        "read_only",
-        "sync_function_logs",
-        "sync_function_parameters",
-        "sync_function_upload",
-        "sync_schedule_invoke",
-        "sync_upload",
-    ]
-    assert "aws_iam_role_policy_attachment" not in everything
-    assert "aws_iam_policy_attachment" not in everything
-
-
-def test_role_sessions_last_an_hour_at_most():
-    role = _block(_code(_read("workflow_role.tf")), 'resource "aws_iam_role" "sync"')
-    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
 
 
 def test_no_long_lived_credential_is_created():
@@ -894,8 +850,8 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
     assert re.search(r'^\s*name\s*=\s*"backtrack-sync-stop"$', policy, re.MULTILINE)
     # The description is the one the policy was created with. IAM cannot edit a managed
     # policy's description, so any other wording makes Terraform delete the guardrail and
-    # create it again. It names only the first role; budget_action.tf's comments name all
-    # three.
+    # create it again. It names backtrack-sync, the workflow's role, which the clean-up
+    # removed. budget_action.tf's comments name the two roles the action attaches it to.
     assert (
         'description = "Denies everything. AWS Budgets attaches it to backtrack-sync when '
         'the monthly budget is spent."'
@@ -953,15 +909,15 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
         re.MULTILINE,
     )
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
-    # Its description names the three roles it may touch. Unlike a managed policy's, a
+    # Its description names the two roles it may touch. Unlike a managed policy's, a
     # role's description can be edited in place.
     assert (
         'description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop '
-        'on backtrack-sync, backtrack-sync-function and backtrack-sync-schedule. Nothing else."'
+        'on backtrack-sync-function and backtrack-sync-schedule. Nothing else."'
     ) in role
 
 
-def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_sync_roles():
+def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_roles():
     code = _code(_read("budget_action.tf"))
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     assert attach.count("statement {") == 1
@@ -971,14 +927,12 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_syn
         attach,
         re.MULTILINE,
     )
-    # Three roles and no other: the workflow's, the Lambda function's, and the one the
-    # schedule starts the function with. Attaching a policy to any role would be a route
-    # to full admin.
+    # Two roles and no other: the Lambda function's, and the one the schedule starts the
+    # function with. Attaching a policy to any role would be a route to full admin.
     # They reach this module as a list: the ARN of each role in it, and nothing added.
     resources = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
     assert resources == "for role in var.roles_to_stop : role.arn"
     assert _roles_to_stop("arn") == [
-        "aws_iam_role.sync.arn",
         "aws_iam_role.sync_function.arn",
         "aws_iam_role.sync_schedule.arn",
     ]
@@ -1018,21 +972,20 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
         r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn$", action, re.MULTILINE
     )
 
-    # The stop policy, on the sync's three roles and nothing else: the workflow's, the
-    # Lambda function's, and the one the schedule starts the function with (ADR 0016).
-    # With the last one blocked the schedule can't start the function, so the runs stop
-    # at the source instead of each one failing and setting off the alarm.
+    # The stop policy, on the sync's two roles and nothing else: the Lambda function's,
+    # and the one the schedule starts the function with (ADR 0016). With the second one
+    # blocked the schedule can't start the function, so the runs stop at the source
+    # instead of each one failing and setting off the alarm.
     assert action.count("iam_action_definition {") == 1
     assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
     # They reach this module as a list: the name of each role in it, and nothing added.
     roles = re.search(r"^\s*roles\s*=\s*\[(.+)\]$", action, re.MULTILINE).group(1)
     assert roles == "for role in var.roles_to_stop : role.name"
     assert _roles_to_stop("name") == [
-        "aws_iam_role.sync.name",
         "aws_iam_role.sync_function.name",
         "aws_iam_role.sync_schedule.name",
     ]
-    # The same three, in the same order, that the Budgets role is allowed to touch.
+    # The same two, in the same order, that the Budgets role is allowed to touch.
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     allowed = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
     assert allowed.replace(".arn", ".name") == roles
@@ -1218,15 +1171,50 @@ def _function_role_policy(code, block, name, document):
     )
 
 
-def test_function_role_adds_raw_files_under_the_same_rule_as_the_workflows_role():
+def test_function_role_can_only_add_files_under_raw_whose_name_is_free():
+    # The document was written for the workflow's role, and the function's role used the
+    # same one. The clean-up removed the workflow's role and moved the document here, beside
+    # the one role that still uses it, with its statement as it was.
     code = _code(_read("sync_function.tf"))
-    # The document the workflow's role uses, not a copy of it. That document is checked
-    # in test_role_can_only_add_files_under_raw_whose_name_is_free.
+    upload = _block(code, 'data "aws_iam_policy_document" "sync_upload"')
+    assert upload.count("statement {") == 1
+    assert re.search(r'sid\s*=\s*"AddNewRawFilesOnly"', upload)
+    assert re.search(r'effect\s*=\s*"Allow"', upload)
+    # One action. No read, list or delete.
+    assert re.search(r'^\s*actions\s*=\s*\["s3:PutObject"\]$', upload, re.MULTILINE)
+    assert re.search(
+        r'^\s*resources\s*=\s*\["\$\{var\.raw_bucket_arn\}/raw/\*"\]$', upload, re.MULTILINE
+    )
+    # The bucket is the raw zone's: its module hands the ARN out and main.tf passes it in.
+    assert _module_call("sync")["raw_bucket_arn"] == "module.raw_zone.bucket_arn"
+    assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
+    # The upload must carry If-None-Match, so S3 refuses a name that is taken.
+    assert upload.count("condition {") == 1
+    assert re.search(r'test\s*=\s*"Null"', upload)
+    assert re.search(r'variable\s*=\s*"s3:if-none-match"', upload)
+    assert re.search(r'values\s*=\s*\["false"\]', upload)
+
+    # The function's role is given that document, and nothing else is.
     _function_role_policy(code, "sync_function_upload", "add-new-raw-files", "sync_upload")
     everything = _all_terraform()
-    assert everything.count("data.aws_iam_policy_document.sync_upload.json") == 2
-    # Still one place in the module that allows a write to the bucket.
+    assert everything.count("data.aws_iam_policy_document.sync_upload.json") == 1
+    assert everything.count('data "aws_iam_policy_document" "sync_upload"') == 1
+    # Still one place in all the modules that allows a write to the bucket.
     assert everything.count('"s3:PutObject"') == 1
+    # Every inline policy Terraform gives a role: the Budgets role's, the laptop's
+    # read-only role's, the function's three and the schedule's. The workflow role's own
+    # went with the role.
+    inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
+    assert sorted(inline) == [
+        "budget_action",
+        "read_only",
+        "sync_function_logs",
+        "sync_function_parameters",
+        "sync_function_upload",
+        "sync_schedule_invoke",
+    ]
+    assert "aws_iam_role_policy_attachment" not in everything
+    assert "aws_iam_policy_attachment" not in everything
 
 
 def test_function_role_can_only_write_to_the_streams_of_its_own_log_group():
@@ -1254,8 +1242,10 @@ def test_function_role_can_only_write_to_the_streams_of_its_own_log_group():
         "logs:PutLogEvents",
     ]
     assert everything.count("logs:") == 2
-    # The only * in the file is "every stream in the log group".
-    assert code.count("*") == 1
+    # One of the file's two wildcards is "every stream in the log group". The other is
+    # the end of the raw/ prefix in the upload document, which has its own test.
+    assert logs.count("*") == 1
+    assert code.count("*") == 2
 
 
 def test_function_role_can_only_read_its_own_four_parameters():
@@ -1895,14 +1885,6 @@ def test_read_role_arn_is_a_sensitive_output():
     output = _block(_code(_read("outputs.tf")), 'output "read_role_arn"')
     assert re.search(r"value\s*=\s*module\.raw_zone\.read_role_arn$", output, re.MULTILINE)
     assert _handed_out("raw_zone", "read_role_arn") == "aws_iam_role.read.arn"
-    # An ARN holds the account ID, so `terraform apply` must not print it.
-    assert re.search(r"sensitive\s*=\s*true", output)
-
-
-def test_role_arn_is_a_sensitive_output():
-    output = _block(_code(_read("outputs.tf")), 'output "sync_role_arn"')
-    assert re.search(r"value\s*=\s*module\.sync\.workflow_role_arn$", output, re.MULTILINE)
-    assert _handed_out("sync", "workflow_role_arn") == "aws_iam_role.sync.arn"
     # An ARN holds the account ID, so `terraform apply` must not print it.
     assert re.search(r"sensitive\s*=\s*true", output)
 
