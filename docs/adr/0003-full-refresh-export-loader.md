@@ -4,6 +4,7 @@
 - **Date:** 2026-11-25
 - **Note:** the export loader moved from phase 1 to phase 2 under [ADR 0004](0004-api-first-mvp.md). The decision is unchanged.
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The export loader moves to phase 3, after phase 2 uploads the export to S3.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The export upload and the export loader are both in phase 3, after DuckDB and dbt in phase 2.
 
 ## Context
 

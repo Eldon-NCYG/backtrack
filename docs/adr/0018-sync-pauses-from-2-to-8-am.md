@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-15
 - **Changes:** [ADR 0014](0014-sync-runs-every-30-minutes.md), [ADR 0015](0015-heartbeat-from-a-ping-service.md) and [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The sync no longer runs in every hour of the day, and its schedule follows Auckland's clock, not UTC. The heartbeat's check expects its pings at the same times, not every 30 minutes. The two minutes, the function and the ping service stand.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The export that fills the gaps is uploaded and loaded in phase 3, not phase 2.
 
 ## Context
 
