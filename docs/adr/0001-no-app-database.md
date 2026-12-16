@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-25
+- **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The front end for other people, which would have needed Postgres for app data, is dropped, and phase 5 is now photos and Google Timeline.
 
 ## Context
 

@@ -14,8 +14,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PHASE_1 = "docs/phases/phase-1-local-mvp.md"
-PHASE_2 = "docs/phases/phase-2-automated-cloud.md"
+PHASE_1 = "docs/phases/phase-1-scheduled-sync.md"
+PHASE_2 = "docs/phases/phase-2-export-to-s3.md"
+PHASE_3 = "docs/phases/phase-3-duckdb-and-dbt.md"
+PHASE_4 = "docs/phases/phase-4-dashboard.md"
+PHASE_5 = "docs/phases/phase-5-photos-and-timeline.md"
 # The list of every ADR, and the roadmap. Neither is in the README.
 ADR_INDEX = "docs/adr/README.md"
 ADR_0014 = "0014-sync-runs-every-30-minutes.md"
@@ -23,6 +26,15 @@ ADR_0015 = "0015-heartbeat-from-a-ping-service.md"
 ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
 ADR_0017 = "0017-terraform-grouped-into-modules.md"
 ADR_0018 = "0018-sync-pauses-from-2-to-8-am.md"
+ADR_0019 = "0019-five-phases-each-ending-in-something-that-works.md"
+# The roadmap ADR 0019 set: each phase's row in the roadmap, in order, and its spec.
+ROADMAP = (
+    ("1. Scheduled sync", PHASE_1),
+    ("2. Export to S3", PHASE_2),
+    ("3. DuckDB and dbt", PHASE_3),
+    ("4. Dashboard", PHASE_4),
+    ("5. Photos and Google Timeline", PHASE_5),
+)
 # The hours with no run, the way the docs write them. ADR 0018's test works them out from
 # the expression it decides, so this can't drift from the schedule.
 QUIET_HOURS = "2 am to 8 am"
@@ -2190,6 +2202,339 @@ def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
         assert QUIET_HOURS in said, number
     cutover = _read(f"docs/adr/{ADR_0016}").partition("\n## Context\n")[0].splitlines()[-2]
     assert cutover.startswith("- **Cutover:** ")
+
+
+# The older ADRs whose phase or week no longer holds under ADR 0019, each with what it
+# says moved, and its fingerprint: the file as it was before ADR 0019, with its
+# `Changed by` lines left out.
+POINTED_TO_ADR_0019 = {
+    "0001-no-app-database.md": (
+        "phase 5 is now photos and Google Timeline",
+        "cab218a42016134a2416bd88ee5e7e9433ef7278a35ca61f74a8afb8a1ec6b3a",
+    ),
+    "0002-duckdb-as-warehouse.md": (
+        "MotherDuck moves to the end of phase 4",
+        "e26bc0fa83534d1cc8c811227d436e953e47a8c990ad743b2e80125e943787f2",
+    ),
+    "0003-full-refresh-export-loader.md": (
+        "The export loader moves to phase 3",
+        "eb22ec0ac374abfb8df5542dacba7b3c53a5e89f6e8976f20f41151fb093639d",
+    ),
+    "0004-api-first-mvp.md": (
+        "the warehouse, dbt and the dashboard move to phases 3 and 4",
+        "fda3d875e7132df9100be7228645bd4af7adc938f10d71a97aea40e20ba9ab3f",
+    ),
+    "0005-cloud-sync-in-phase-1.md": (
+        "Phase 1 is the sync alone",
+        "0c1679b59d4d3b0fcc3640e1f01fe3077b8bb48099e698fe6e82309181058cf7",
+    ),
+    "0007-album-as-its-own-dimension.md": (
+        "`dim_album` is built in phase 3",
+        "de699f45726958ee0d531fa469f8c91bcaef5cbd4fbdb71fd245b9e9c6fe9029",
+    ),
+    "0008-sync-fetches-playlist-details.md": (
+        "move to phases 3 and 4",
+        "b35db3b3f92f73ddb4602dc8fc02728b268f234c6c2ec6a24a8a9500613c3984",
+    ),
+    "0009-artists-only-through-bridges.md": (
+        "The bridges are built in phase 3",
+        "a3a5ebb41b5571c1322cfe183edb1c30704c781af136db99cb8bd8e0f2c41999",
+    ),
+    "0010-playlist-as-its-own-dimension.md": (
+        "are built in phase 3",
+        "a76307fa3d8723e589239b035412787cc8fd00bfc3e04a26aea777b85e71aac6",
+    ),
+    "0011-count-plays-not-minutes.md": (
+        "the overlap compared in phase 3",
+        "21c18c4ea9a05d73777c9efd40a960deba5e1a1984e61010810cbba765a63245",
+    ),
+}
+# The older ADRs whose phase statements still hold, so they gained no pointer, with the
+# same fingerprint. ADRs 0014 to 0016 are fingerprinted in the test after this one.
+NOT_POINTED_TO_ADR_0019 = {
+    "0006-sync-keeps-no-cursor.md": (
+        "20e8a670b51f3a58e6abc2de4644442e7f6c1dc9c1318f5becf1c3e78767b6e4"
+    ),
+    "0012-uploads-are-as-delivered-and-write-once.md": (
+        "f1cb9c145713ff6eae04bc01af1d430d2bf85bae3c11ef616ca97c548ffb6ae4"
+    ),
+    "0013-sync-workflow-uses-repo-secrets.md": (
+        "12b5408856a7a90a0bdc40c21bfbe60310d7a482b98b0226b51ef20a4b1fde3f"
+    ),
+    ADR_0017: "ebf8fb3710b383d2984e30c273eb83580e2416b18d95f0d852efd913afc6f639",
+    ADR_0018: "2e14c79481f3fb5b0eec863eb29800606b0562bfc1f5e847e0a62d707948219b",
+}
+
+
+def _without_pointers(name: str) -> str:
+    """SHA-256 of an ADR with its `Changed by` lines left out."""
+    lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
+    kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
+    return hashlib.sha256(kept.encode("utf-8")).hexdigest()
+
+
+def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
+    adr = _read(f"docs/adr/{ADR_0019}")
+    assert adr.startswith("# 0019: Five phases, each ending in something that works\n")
+    header = adr.partition("\n## Context\n")[0].splitlines()
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-16" in header
+
+    # The old roadmap, phase by phase, and why it changes now.
+    context = _section(adr, "## Context")
+    for fact in (
+        "Phase 1 bundled the sync, DuckDB, dbt and a local dashboard",
+        "Phase 2 held the export backfill, enrichment, MotherDuck, orchestration and a "
+        "public dashboard",
+        "Phases 3 and 4 were photos and Google Timeline",
+        "Phase 5 was a front end for other people",
+        "The sync is built and runs on AWS",
+        "I have less time for the project than when it started",
+    ):
+        assert fact in context, fact
+
+    # The five phases, in order, each opening a numbered line in the decision.
+    decision = _section(adr, "## Decision")
+    named = re.findall(r"^\d\. \*\*([^*]+):\*\*", decision, re.MULTILINE)
+    assert named == [row.split(". ", 1)[1] for row, _ in ROADMAP]
+    for moved in (
+        "the track lookups go to phase 3",
+        "genres, weather, the `dim_artist` snapshot, MotherDuck, Dagster and the public "
+        "dashboard go to the end of phase 4",
+        "No phase plans other people or other music services.",
+    ):
+        assert moved in decision, moved
+
+    # The reason is mine, in the first person, and the repo is public: less time, and
+    # nothing about why. "One job" is what each phase does, so the word itself is allowed.
+    why = _section(adr, "## Why")
+    for reason in (
+        "The order makes more sense to me.",
+        "I have less time than when this started",
+        "ends with something that works, a place I could stop",
+        "built once, on the whole history, instead of on weeks of API plays and then reworked",
+        "Nobody else will use it, so the multi-user phase goes.",
+    ):
+        assert reason in why, reason
+    for personal in ("employer", "employment", "career", "interview", "boss", "workplace"):
+        assert not re.search(rf"\b{personal}\b", adr, re.IGNORECASE), personal
+
+    alternatives = _section(adr, "## Alternatives considered")
+    assert "reworked when the export arrived" in _bullet(alternatives, "Keep the old order:")
+    inside = _bullet(alternatives, "Put the export before the dashboard inside phase 1:")
+    assert "phase 1 would never end" in inside
+    assert "the export would stay on the laptop" in inside
+
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "Phase 1 is all but done.",
+        "the warehouse, dbt and the dashboard leave phase 1",
+        "dropped before the upload, not at load time, because S3 is storage",
+        "(`infra/modules/raw_zone/read_role.tf`)",
+        "a narrow upload permission on one export prefix, with no delete",
+        "That means a Terraform change.",
+        "phase 3's track lookups must run before the marts that need them",
+        "the `user_id` convention loses its reason. That is decided separately.",
+        "Older ADRs keep their phase numbers as written.",
+    ):
+        assert fact in consequences, fact
+
+    assert re.search(rf"^- \[0019\]\({re.escape(ADR_0019)}\): five phases", _read(ADR_INDEX), re.M)
+
+    # The roadmap: exactly the five rows, in order, and a link to each spec.
+    roadmap = _read(PHASES_INDEX)
+    rows = [line for line in roadmap.splitlines() if re.match(r"\| \d\. ", line)]
+    assert [line.split("|")[1].strip() for line in rows] == [row for row, _ in ROADMAP]
+    specs = next(line for line in roadmap.splitlines() if line.startswith("The specs: "))
+    for row, spec in ROADMAP:
+        assert len(_table_row(roadmap, row)) == 3, row
+        assert f"]({spec.removeprefix('docs/phases/')})" in specs, spec
+        assert (ROOT / spec).is_file(), spec
+    assert (
+        "No phase plans other people, a front end for them, or other music services "
+        f"([ADR 0019](../adr/{ADR_0019}))."
+    ) in roadmap.splitlines()
+
+    # The three old spec files are gone, and no tracked file links one.
+    old = ("phase-1-local-mvp.md", "phase-2-automated-cloud.md", "later-phases.md")
+    for name in old:
+        assert not (ROOT / "docs" / "phases" / name).exists(), name
+    for path, text in _tracked_texts():
+        for name in old:
+            assert name not in text, f"{path}: {name}"
+
+    # Each spec's title, and the finish line it ends on. No spec keeps an estimate in
+    # weeks: each numbers its own steps.
+    finish = {
+        PHASE_1: (
+            "# Phase 1: scheduled sync",
+            "The scheduled sync has run for a week without me touching it, with my laptop off "
+            "for part of it, and the clean-up has removed the fallback workflow and its secrets.",
+        ),
+        PHASE_2: (
+            "# Phase 2: export to S3",
+            "Every file of the real export is in the raw zone with no `ip_addr`, uploaded once "
+            "after a dry run, and the runbook's check confirms both.",
+        ),
+        PHASE_3: (
+            "# Phase 3: DuckDB and dbt",
+            "From a fresh clone, `make setup && make fake && make all` builds every model from "
+            "fake API data and a fake export. The real marts reach back to the export's first "
+            "play.",
+        ),
+        PHASE_4: (
+            "# Phase 4: dashboard",
+            "Yesterday's plays appear on the public dashboard with no manual steps, and it "
+            "shows what I played in June 2022.",
+        ),
+        PHASE_5: (
+            "# Phase 5: photos and Google Timeline",
+            "The day view shows where I was, what I played and my photos, with a map.",
+        ),
+    }
+    for spec, (title, done_when) in finish.items():
+        text = _read(spec)
+        assert text.splitlines()[0] == title, spec
+        assert _section(text, "## Done when").strip() == done_when, spec
+        assert "**Estimate:**" not in text, spec
+        if spec != PHASE_5:
+            scope = _section(text, "## Scope")
+            assert "| Step | Deliverable | Acceptance criteria |" in scope, spec
+
+    # Phase 1 is the sync alone, and ends with the clean-up.
+    phase_1 = _section(_read(PHASE_1), "## Scope")
+    steps = ["Skeleton and access", "Cloud raw zone", "Sync", "Clean-up"]
+    assert [_table_row(phase_1, str(n))[1] for n in range(1, 5)] == steps
+    for gone in ("DuckDB", "dbt", "`make load`", "dashboard"):
+        assert gone not in phase_1, gone
+    clean_up = _table_row(phase_1, "4")[2]
+    assert "from 28 December 2026, 14 days after the cutover" in clean_up
+    assert "six repo secrets are deleted" in clean_up
+
+    # Phase 2 lands the export in S3 without `ip_addr`, dry run first, and loads nothing.
+    phase_2 = _read(PHASE_2)
+    scope = _section(phase_2, "## Scope")
+    steps = ["A fake export", "An upload permission", "The uploader", "Upload"]
+    assert [_table_row(scope, str(n))[1] for n in range(1, 5)] == steps
+    permission = _table_row(scope, "2")[2]
+    for phrase in ("one export prefix only", "no delete and no overwrite", "Terraform"):
+        assert phrase in permission, phrase
+    uploader = _table_row(scope, "3")[2]
+    for phrase in (
+        "(`EXPORT_GLOB`)",
+        "drops `ip_addr` from every record before anything leaves the laptop",
+        "It runs dry by default",
+        "the file count, total size and estimated monthly cost",
+        "uploads only with a confirm flag",
+        "A name already taken fails.",
+    ):
+        assert phrase in uploader, phrase
+    assert "`raw.plays_export`" not in scope
+    assert "DuckDB" not in scope
+    assert "`raw.plays_export` (phase 3)" in _section(phase_2, "## Out of scope")
+    questions = _section(phase_2, "## Open questions")
+    for question in ("prefix", "`conn_country`", "downloaded original", "upload role"):
+        assert question in questions, question
+
+    # Phase 3 loads both sources, and looks the export-only tracks up before the marts.
+    phase_3 = _read(PHASE_3)
+    scope = _section(phase_3, "## Scope")
+    steps = ["Skeleton", "Load", "Staging", "Track lookups", "Marts"]
+    assert [_table_row(scope, str(n))[1] for n in range(1, 6)] == steps
+    load = _table_row(scope, "2")[2]
+    for phrase in ("`raw.plays_api`", "`raw.playlists_api`", "`raw.plays_export`"):
+        assert phrase in load, phrase
+    assert "as a full refresh ([ADR 0003](../adr/0003-full-refresh-export-loader.md))" in load
+    staging = _table_row(scope, "3")[2]
+    for phrase in ("the export wins where they overlap", "`ms_played`, skips and the 30-second"):
+        assert phrase in staging, phrase
+    lookups = _table_row(scope, "4")[2]
+    for phrase in ("`make enrich`", "`GET /tracks/{id}`", "`raw.tracks`", "429"):
+        assert phrase in lookups, phrase
+    questions = _section(phase_3, "## Open questions")
+    for question in (
+        "Where are the repeats removed?",
+        "What is the key for `raw.plays_api`?",
+        "Does `played_at` mark the start or the end of a play?",
+        "What does the export's earliest `ts` look like?",
+        f"during the sync's quiet hours, from {QUIET_HOURS} Auckland time",
+    ):
+        assert question in questions, question
+
+    # Phase 4: the pages first, then the extras.
+    phase_4 = _read(PHASE_4)
+    scope = _section(phase_4, "## Scope")
+    steps = ["Dashboard", "Genres and weather", "Cloud warehouse", "Orchestration", "Ship"]
+    assert [_table_row(scope, str(n))[1] for n in range(1, 6)] == steps
+    assert "time machine and eras" in _table_row(scope, "1")[2]
+    assert "MusicBrainz" in _table_row(scope, "2")[2]
+    questions = _section(phase_4, "## Open questions")
+    for question in ("Which Evidence?", "at the start of phase 4", "EventBridge Scheduler"):
+        assert question in questions, question
+
+    # Phase 5: photos, then Google Timeline, in one phase, with the day view a dashboard page.
+    phase_5 = _read(PHASE_5)
+    headings = [line for line in phase_5.splitlines() if line.startswith("## ")]
+    assert headings.index("## Photos") < headings.index("## Google Timeline")
+    assert "a day view page in the dashboard" in _section(phase_5, "## Photos")
+
+    # CLAUDE.md: the current phase, the new `ip_addr` rule, and the dashboard's phase. The
+    # other privacy rules are word for word as they were.
+    instructions = _read("CLAUDE.md")
+    assert "**Current phase: 2 (export to S3).**" in instructions
+    assert "Don't build the export loader in phase 1" not in instructions
+    rules = [line for line in _section(instructions, "## Privacy rules").splitlines() if line]
+    assert "- The export's `ip_addr` field must be dropped before upload and never stored." in rules
+    others = "\n".join(line for line in rules if "ip_addr" not in line)
+    assert len(rules) == 7
+    assert hashlib.sha256(others.encode("utf-8")).hexdigest() == (
+        "61c0af8ea551e1da80d5d900e51c8e57bb52349236779898e6d3b646697c5eab"
+    )
+    assert "dashboard/     Evidence site (phase 4)" in _section(instructions, "## Folder map")
+
+    # No doc outside the ADRs plans the multi-user phase, or keeps a phrase of the old
+    # roadmap. The ADRs record old plans, and the retros what happened.
+    gone = ("next.js", "fastapi", "postgres for app data", "youtube music", "apple music")
+    gone += ("upload flow",)
+    stale = (
+        "local mvp",
+        "phase 1 pages",
+        "phase 2 backfill",
+        "(phases 3 to 5)",
+        "end of phase 2",
+        "motherduck in phase 2",
+        "phase 2 week 9",
+        "phase 2, week 9",
+        "nightly build",
+    )
+    in_weeks = re.compile(r"\bweeks? \d")
+    for path in _non_adr_docs():
+        if "retros" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8").lower()
+        for phrase in (*gone, *stale):
+            assert phrase not in text, f"{path.relative_to(ROOT)}: {phrase}"
+        found = in_weeks.search(text)
+        assert not found, f"{path.relative_to(ROOT)}: {found.group(0) if found else ''}"
+
+    # Each older ADR whose phase statement no longer holds points here from the last
+    # bullet of its header, in one sentence, and is otherwise as written. The rest gained
+    # nothing.
+    lead = f"- **Changed by:** [ADR 0019]({ADR_0019}). "
+    for name, (moved, fingerprint) in POINTED_TO_ADR_0019.items():
+        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        assert "- **Status:** accepted" in older, name
+        assert [line for line in older if line.startswith(lead)] == [older[-1]], name
+        said = older[-1].removeprefix(lead)
+        assert said.endswith(".") and len(_sentences(said)) == 1, name
+        assert moved in said, name
+        assert _without_pointers(name) == fingerprint, name
+    for name, fingerprint in NOT_POINTED_TO_ADR_0019.items():
+        assert ADR_0019 not in _read(f"docs/adr/{name}"), name
+        assert _without_pointers(name) == fingerprint, name
+    older_adrs = {path.name for path in (ROOT / "docs" / "adr").glob("00[01]*.md")}
+    older_adrs -= {"0000-template.md", ADR_0014, ADR_0015, ADR_0016, ADR_0019}
+    assert older_adrs == set(POINTED_TO_ADR_0019) | set(NOT_POINTED_TO_ADR_0019)
 
 
 def test_adrs_0014_to_0016_are_as_written_apart_from_their_changed_by_pointers():
