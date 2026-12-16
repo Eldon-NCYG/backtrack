@@ -1141,6 +1141,13 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_c
     # Actions still does.
     assert "The workflow is gone: GitHub Actions runs CI only." in readme
     assert "The workflow has no schedule now" not in readme
+    # The status line: phase 1 is built, and its last step is done, not still due.
+    status = next(line for line in readme.splitlines() if line.startswith("> Status:"))
+    assert (
+        "Phase 1, the scheduled sync, is built, and its last step, the clean-up, came "
+        f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016}))."
+    ) in status
+    assert "is due" not in status
     # Nothing says GitHub Actions is what runs or schedules the sync today.
     for stale in (
         "it runs on GitHub Actions every 30 minutes",
@@ -2578,9 +2585,14 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert [_table_row(phase_1, str(n))[1] for n in range(1, 5)] == steps
     for gone in ("DuckDB", "dbt", "`make load`", "dashboard"):
         assert gone not in phase_1, gone
+    # The clean-up's row gives the day it was due from and the day it came (ADR 0016).
     clean_up = _table_row(phase_1, "4")[2]
-    assert "from 28 December 2026, 14 days after the cutover" in clean_up
-    assert "six repo secrets are deleted" in clean_up
+    assert clean_up == (
+        "The fallback sync workflow, its OIDC provider, its `backtrack-sync` role and its "
+        "six repo secrets are deleted. That was due from 28 December 2026, 14 days after "
+        "the cutover, and came early, on 16 December "
+        f"([ADR 0016](../adr/{ADR_0016})). The runbooks stop naming them."
+    )
 
     # Phase 2 lands the export in S3 without `ip_addr`, dry run first, and loads nothing.
     phase_2 = _read(PHASE_2)
@@ -3283,8 +3295,10 @@ WORKFLOW_IS_GONE = (
     "ran the sync first",
     "first version of the sync",
     "is gone",
+    "are deleted",
     "went with the clean-up",
     "the clean-up removed",
+    "the clean-up has removed",
 )
 # The other things a sentence outside the ADRs may mean by "workflow": CI's own file and
 # its lint step, the repo's settings for workflows, and the rules on what never goes in one.
@@ -3297,6 +3311,8 @@ OTHER_WORKFLOW_TALK = (
     "pull_request_target",
     "never put them in github",
 )
+# The words that show a sentence about a fallback means phase 4's MusicBrainz genres.
+GENRE_FALLBACK = ("musicbrainz", "fallback genres", "genre fallback", "the gaps spotify leaves")
 # One line the clean-up left as it was, for me to decide: the description of a Terraform
 # output that the clean-up's own rule said to keep. It still names an Actions secret.
 LEFT_AS_IT_WAS = {
@@ -3320,6 +3336,9 @@ def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
     for gone in ("until the clean-up", "gh workflow", "SYNC_ROLE_ARN", "workflow_dispatch"):
         if gone in text:
             problems.append(f"{name}: still says '{gone}'")
+    # The clean-up is not still to come: it was due from 28 December and came on the 16th.
+    if re.search(r"clean-up,? is due", text):
+        problems.append(f"{name}: still says the clean-up is due")
     # Comments are wrapped by hand, so they are joined up before they are cut into sentences.
     for sentence in _sentences(_unwrapped(text)):
         lowered = sentence.lower()
@@ -3331,14 +3350,15 @@ def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
             problems.append(f"{name}: a workflow, as if the sync still had one: {said}")
         if "github actions" in lowered and not any(marker in lowered for marker in parts):
             problems.append(f"{name}: which part of GitHub Actions? {said}")
-        # No fallback is left. Phase 2's fallback for genres is something else.
+        # No fallback is left: one is named only as what the clean-up removed. Phase 4's
+        # fallback for genres, which fills the gaps Spotify leaves, is something else.
         if "fallback" in lowered and not any(
-            marker in lowered for marker in ("no fallback", "musicbrainz", "fallback genres")
+            marker in lowered for marker in (*WORKFLOW_IS_GONE, "no fallback", *GENRE_FALLBACK)
         ):
             problems.append(f"{name}: a fallback, as if there were one: {said}")
         # A secret in GitHub is named only to say it went, or that none may be put there.
         if ("repo secret" in lowered or "actions secret" in lowered) and not any(
-            marker in lowered for marker in ("went with the clean-up", "never put them in github")
+            marker in lowered for marker in (*WORKFLOW_IS_GONE, "never put them in github")
         ):
             problems.append(f"{name}: a secret in GitHub, as if one were still there: {said}")
     return problems
@@ -3398,6 +3418,8 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         "Pipe the ARN into `gh secret set SYNC_ROLE_ARN`.",
         "# The sync also runs in a workflow,\n# started by hand.",
         "The workflow can be started by hand.",
+        "The clean-up is due from 28 December.",
+        "Its last step, the clean-up, is due from 28 December.",
         "The sync runs on GitHub Actions.",
         "GitHub Actions holds the Spotify credentials.",
     ):
@@ -3408,6 +3430,10 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         "That workflow, its AWS role and its repo secrets went with the clean-up.",
         "It is the only workflow in this repo: GitHub Actions runs CI and nothing else.",
         "There is no fallback: if the function breaks, the fix is to the function.",
+        "The clean-up has removed the fallback workflow and its secrets.",
+        "The fallback sync workflow and its six repo secrets are deleted.",
+        "The order matters: the fallback only fills the gaps Spotify leaves.",
+        "Phase 1's last step, the clean-up, came early, on 16 December.",
         "The MusicBrainz fallback shows MusicBrainz which songs are in my history.",
         "Never add a workflow that runs on `pull_request_target`.",
         "# The role of the workflow that\n# ran the sync first.",
@@ -3456,12 +3482,20 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
         "Spotify API into the raw zone"
     ) in commands
 
+    # The clean-up is named once, as phase 1's last step and as done, with its ADR.
+    assert (
+        "**Current phase: 2 (export to S3).** Phase 1's last step, the clean-up, came "
+        f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016})). "
+        "Don't build phase 3+ features unless I ask."
+    ) in instructions
+    assert instructions.count("clean-up") == 1
+    assert "is due from" not in instructions
+
     # Nothing here still describes the sync's workflow, its secrets or its public logs.
     # GitHub is named nowhere: CI is just "CI" in these instructions.
     for stale in (
         "GitHub",
         "workflow",
-        "clean-up",
         "fallback",
         "Actions secrets",
         "Actions logs",
@@ -3499,8 +3533,14 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
         "which only the function sets",
     ):
         assert phrase in built, phrase
-    for stale in ("It has no schedule now", "fallback", "the function and the workflow set"):
+    for stale in ("It has no schedule now", "the function and the workflow set"):
         assert stale not in spec, stale
+    # The fallback is named twice, both times as what the clean-up removes: in the
+    # clean-up's own row and in the phase's bar.
+    fallbacks = [s.strip() for s in _sentences(spec) if "fallback" in s]
+    assert len(fallbacks) == 2
+    assert "are deleted" in fallbacks[0]
+    assert "the clean-up has removed the fallback workflow and its secrets" in fallbacks[1]
     mentions = [s for s in _sentences(spec) if "GitHub Actions" in s]
     assert len(mentions) == 2
     assert "ran it first" in mentions[0]

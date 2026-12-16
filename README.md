@@ -4,7 +4,7 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
-> Status: **Phase 2 (export to S3)** in progress. Phase 1, the scheduled sync, is built, and its last step, the clean-up, is due from 28 December. The phases are in [docs/phases/](docs/phases/README.md).
+> Status: **Phase 2 (export to S3)** in progress. Phase 1, the scheduled sync, is built, and its last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). The phases are in [docs/phases/](docs/phases/README.md).
 >
 > On 2026-12-16 the roadmap was re-planned into five phases, each ending in something that works: the scheduled sync, the export to S3, DuckDB and dbt, the dashboard, then photos and Google Timeline ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)).
 >
