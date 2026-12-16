@@ -3264,8 +3264,8 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
         for sentence in _sentences(text):
             # A marker counts in any case, so it can open a sentence.
             lowered = sentence.lower()
-            # Every sentence that names GitHub Actions says which part it means: CI, the
-            # sync's first version, or phase 2's build.
+            # Every sentence that names GitHub Actions says which part it means: CI or
+            # the sync's first version.
             if "GitHub Actions" in sentence:
                 named += 1
                 found = [marker for marker in markers if marker.lower() in lowered]
@@ -3318,9 +3318,8 @@ GENRE_FALLBACK = ("musicbrainz", "fallback genres", "genre fallback", "the gaps 
 def _what_still_says_the_workflow_exists(name: str, text: str) -> list[str]:
     """Each way one file's text still treats the sync's workflow, or its secrets, as there."""
     problems = []
-    # What a sentence that names GitHub Actions may be about: CI, the sync's first
-    # version, or phase 2's build. The last marker is the sync's own note on the
-    # variables CI sets.
+    # What a sentence that names GitHub Actions may be about: CI or the sync's first
+    # version. The last marker is the sync's own note on the variables CI sets.
     parts = [marker.lower() for part in GITHUB_ACTIONS_PARTS.values() for marker in part]
     parts += [*WORKFLOW_IS_GONE, "github actions sets both ci"]
     # Said nowhere, in any sentence: the wait for the clean-up, the command that started
