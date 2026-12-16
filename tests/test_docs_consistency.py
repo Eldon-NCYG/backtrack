@@ -1,9 +1,10 @@
-"""The docs must agree on the phase plan recorded in ADR 0004 and ADR 0005.
+"""The docs must agree on the phase plan recorded in ADRs 0004, 0005 and 0019.
 
-Phase 1 is built on the Spotify Web API. EventBridge Scheduler starts a Lambda function
-that runs its sync every 30 minutes (ADR 0016), and the sync lands in S3. The export is a
-phase 2 backfill. These tests fail if a doc, a diagram or the env template drifts back to
-an older plan.
+Phase 1 is the scheduled sync of the Spotify Web API. EventBridge Scheduler starts a Lambda
+function that runs it every 30 minutes (ADR 0016), and the sync lands in S3. Phase 2
+uploads the export to S3, phase 3 builds DuckDB and dbt on both, phase 4 is the dashboard
+and its extras, and phase 5 is photos and Google Timeline (ADR 0019). These tests fail if a
+doc, a diagram or the env template drifts back to an older plan.
 """
 
 import hashlib
@@ -122,12 +123,12 @@ def _unwrapped(text: str) -> str:
 
 
 # The parts of GitHub Actions a doc may name now that AWS schedules the sync (ADR 0016),
-# and the words that show which part a sentence means.
+# and the words that show which part a sentence means. The old phase 2's nightly build on
+# GitHub Actions was a fourth, until ADR 0019 gave its job to phase 4's Dagster.
 GITHUB_ACTIONS_PARTS = {
     "CI": ("(CI)", "GitHub Actions CI"),
     "the sync's first version": ("It first ran on", "ran it first"),
     "the fallback workflow and its secrets": ("until the clean-up",),
-    "phase 2's nightly build, in its week 10": ("nightly build", "(week 10)"),
 }
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
 # schedule or cron, or a schedule or cron within a few words of "GitHub" on either side.
@@ -160,13 +161,17 @@ def _is_about_the_past(sentence: str) -> bool:
     return "since the cutover" in lowered and ("gone" in lowered or "nothing" in lowered)
 
 
-def _mermaid_dashed(text: str) -> dict[str, bool]:
-    """Node id -> True when the node carries the phase 2 class, which must draw a dashed line."""
+def _mermaid_nodes(text: str) -> dict[str, tuple[str, bool]]:
+    """Node id -> (label, True when the node carries the class for phase 4's extras).
+
+    That class, `extra`, must draw a dashed line, and no other class may.
+    """
     block = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL)
     assert block, "no mermaid diagram"
-    assert re.search(r"classDef p2 .*stroke-dasharray", block.group(1)), "p2 is not dashed"
-    nodes = re.findall(r'^\s*(\w+)\[\(?"[^"]*"\)?\](:::\w+)?', block.group(1), re.MULTILINE)
-    return {node_id: css == ":::p2" for node_id, css in nodes}
+    dashed = re.findall(r"^\s*classDef (\w+) .*stroke-dasharray", block.group(1), re.MULTILINE)
+    assert dashed == ["extra"], dashed
+    nodes = re.findall(r'^\s*(\w+)\[\(?"([^"]*)"\)?\](:::\w+)?', block.group(1), re.MULTILINE)
+    return {node_id: (label, css == ":::extra") for node_id, label, css in nodes}
 
 
 # A Mermaid ER relationship, e.g. `fct_plays }o--|| dim_track : track_id`.
@@ -221,33 +226,44 @@ def test_phase_1_is_built_on_the_api_and_leaves_the_export_out():
     goal = next(line for line in spec.splitlines() if line.startswith("**Goal:**"))
     assert "from the Spotify Web API alone" in goal
     assert "whether or not my laptop is on" in goal
+    assert "into the private S3 raw zone" in goal
     assert "export" not in goal.lower()
 
+    # Phase 1 lands the API's responses and builds no table from them (ADR 0019).
     scope = _section(spec, "## Scope")
-    assert "`raw.plays_api`" in scope
+    assert "lands each API response in the S3 raw zone" in _table_row(scope, "3")[2]
+    assert "`raw." not in scope
     assert "export" not in scope.lower()
 
     out_of_scope = _section(spec, "## Out of scope").splitlines()
     assert any(line.startswith("- The export") and "phase 2" in line for line in out_of_scope)
 
 
-def test_phase_1_done_when_needs_no_history_before_the_first_sync():
+def test_phase_1_done_when_needs_no_warehouse_and_no_dashboard():
     done_when = _section(_read(PHASE_1), "## Done when")
     assert "2022" not in done_when
     assert "export" not in done_when.lower()
-    assert "fake API data" in done_when
+    for later in ("make all", "dashboard", "model"):
+        assert later not in done_when, later
+    assert "has run for a week without me touching it" in done_when
+    assert "the clean-up has removed the fallback workflow and its secrets" in done_when
 
 
-def test_phase_2_holds_the_export_backfill_and_june_2022():
-    spec = _read(PHASE_2)
-    scope = _section(spec, "## Scope")
-    assert "`raw.plays_export`" in scope
-    assert "unions export and API" in scope
-    assert "export wins" in scope
-    # The sync is built in phase 1, and already runs in the cloud there.
-    assert "`raw.plays_api`" not in scope
+def test_phase_3_holds_the_export_backfill_and_phase_4_june_2022():
+    # Phase 3 loads both sources and unions them, with the export winning.
+    scope = _section(_read(PHASE_3), "## Scope")
+    for table in ("`raw.plays_api`", "`raw.playlists_api`", "`raw.plays_export`"):
+        assert table in _table_row(scope, "2")[2], table
+    staging = _table_row(scope, "3")[2]
+    assert "the export and the API unioned" in staging
+    assert "the export wins where they overlap" in staging
+    assert "June 2022" not in _section(_read(PHASE_3), "## Done when")
 
-    assert "June 2022" in _section(spec, "## Done when")
+    # Phase 2 only uploads the export: it builds no table.
+    assert "`raw." not in _section(_read(PHASE_2), "## Scope")
+
+    # The dashboard shows June 2022 once it is built, in phase 4.
+    assert "June 2022" in _section(_read(PHASE_4), "## Done when")
 
 
 def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
@@ -265,11 +281,14 @@ def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
     assert "logs say nothing about plays" in sync[2]
     assert "MotherDuck" in _section(spec, "## Out of scope")
 
-    # Phase 2 keeps the rest of the cloud work, and no longer creates the bucket.
+    # Phase 4's extras keep the rest of the cloud work. Phase 2 creates no bucket: it
+    # uploads to the one phase 1 made.
+    phase_4_scope = _section(_read(PHASE_4), "## Scope")
+    assert "MotherDuck" in _table_row(phase_4_scope, "3")[2]
+    assert "Dagster" in _table_row(phase_4_scope, "4")[2]
     phase_2_scope = _section(_read(PHASE_2), "## Scope")
-    assert "MotherDuck" in phase_2_scope
-    assert "Dagster" in phase_2_scope
     assert "S3 raw zone created" not in phase_2_scope
+    assert "MotherDuck" not in phase_2_scope
 
     architecture = _read("docs/architecture.md")
     assert "S3" in _table_row(architecture, "Raw zone")[1]
@@ -286,22 +305,34 @@ def test_no_doc_still_runs_the_sync_on_the_laptop():
 
 def test_docs_agree_on_which_source_belongs_to_which_phase():
     roadmap = _read(PHASES_INDEX)
-    phase_1_scope = _table_row(roadmap, "1. Local MVP")[1]
+    phase_1_scope = _table_row(roadmap, "1. Scheduled sync")[1]
     assert "API" in phase_1_scope
     assert "export" not in phase_1_scope.lower()
-    phase_2_row = next(line for line in roadmap.splitlines() if line.startswith("| 2."))
-    assert "export backfill" in phase_2_row
+    phase_2_scope = _table_row(roadmap, "2. Export to S3")[1]
+    assert "lifetime export" in phase_2_scope
+    assert "S3 raw zone" in phase_2_scope
+    assert "`make load` (API + export)" in _table_row(roadmap, "3. DuckDB and dbt")[1]
 
-    assert "Phase 1 is API-first" in _read("CLAUDE.md")
+    assert "**Phase 1 is the scheduled sync**" in _read("CLAUDE.md")
 
     sources_row = _table_row(_read("docs/architecture.md"), "Sources")
     assert sources_row[1] == "API"
     assert "export" in sources_row[2]
 
-    phase_1_models = _section(_read("docs/data-model.md"), "## Phase 1 models")
-    model_rows = [line for line in phase_1_models.splitlines() if line.startswith("|")]
-    assert any("`raw.plays_api`" in row for row in model_rows)
-    assert not any("plays_export" in row for row in model_rows)
+    # Every model, API and export alike, is built in phase 3, at the step its spec gives.
+    models = _section(_read("docs/data-model.md"), "## Phase 3 models")
+    built = {
+        cells[0]: cells[2]
+        for cells in (
+            [cell.strip() for cell in line.strip().strip("|").split("|")]
+            for line in models.splitlines()
+            if line.startswith("| `")
+        )
+    }
+    assert built["`raw.plays_api`"] == built["`raw.plays_export`"] == "Phase 3, step 2"
+    assert built["`raw.tracks`"] == "Phase 3, step 4"
+    assert built["`fct_plays`"] == "Phase 3, step 5"
+    assert all(step.startswith("Phase 3, step ") for step in built.values())
 
     sources = _read("docs/data-sources.md")
     headings = [line for line in sources.splitlines() if line.startswith("## ")]
@@ -313,10 +344,10 @@ def test_docs_agree_on_which_source_belongs_to_which_phase():
 
 def test_no_doc_still_carries_the_export_first_wording():
     # Phrases the export-first plan used. The ADRs are left out: they describe the old plan.
+    # "Fake export" was one of them until ADR 0019: phase 2 builds its uploader on one.
     stale = [
         r"from the (Spotify )?export alone",
         r"export only",
-        r"fake export",
         r"recently played \(phase 2\)",
         r"phase 2 sync",
         r"hourly sync \(phase 2\)",
@@ -328,43 +359,89 @@ def test_no_doc_still_carries_the_export_first_wording():
             assert not re.search(pattern, text, re.IGNORECASE), f"{path.name}: {pattern}"
 
 
-def test_diagrams_draw_the_api_solid_and_the_export_dashed():
+def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
+    # Each box that phase 1 doesn't build names the phase that does, as "(P<n>)". Phase
+    # 1's boxes name none, and the orchestration note names each phase it spans. Only
+    # phase 4's extras are dashed: genres and weather, MotherDuck and the public site.
+    phases = {
+        "API": (),
+        "SYNC": (),
+        "RAW": (),
+        "EXP": ("2",),
+        "UPLOAD": ("2",),
+        "ENRJ": ("3", "4"),
+        "LOAD": ("3",),
+        "R": ("3",),
+        "S": ("3",),
+        "M": ("3",),
+        "DASH": ("4",),
+        "ENR": ("4",),
+        "MD": ("4",),
+        "PUB": ("4",),
+        "ORCH": ("1", "3", "4"),
+    }
+    extras = {"ENR", "MD", "PUB"}
+    legend = (
+        "Each box names the phase that builds it, and a box with no phase is phase 1's. "
+        "Dashed boxes are phase 4's extras."
+    )
+    drawn = {}
     for path in ("README.md", "docs/architecture.md"):
-        dashed = _mermaid_dashed(_read(path))
-        assert dashed["API"] is False, path
-        assert dashed["SYNC"] is False, path
-        assert dashed["EXP"] is True, path
-        assert dashed["LOAD"] is True, path
+        text = _read(path)
+        nodes = _mermaid_nodes(text)
+        assert sorted(nodes) == sorted(phases), path
+        for node, (label, dashed) in nodes.items():
+            assert tuple(re.findall(r"\(P(\d)\)", label)) == phases[node], f"{path}: {node}"
+            assert dashed == (node in extras), f"{path}: {node}"
+        # The uploader writes the export to S3. Nothing loads it from the laptop.
+        block = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL).group(1)
+        assert "EXP --> UPLOAD" in block and "UPLOAD --> RAW" in block, path
+        assert "RAW --> LOAD --> R" in block, path
+        assert "load_export" not in block, path
+        assert legend in text, path
+        drawn[path] = nodes
+    # Both draw the same boxes with the same words.
+    assert drawn["README.md"] == drawn["docs/architecture.md"]
 
+    # The editable diagram can't add boxes, so it says the same with labels and styles.
     elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
     by_id = {element["id"]: element for element in elements}
+    texts = [element for element in elements if element["type"] == "text"]
+    assert (
+        "Each box names the phase that builds it, or none for phase 1. "
+        "Dashed boxes are phase 4's extras."
+    ) in [element["text"] for element in texts]
     expected = {
-        "Spotify Web API": "solid",
-        "sync_recently_played.py": "solid",
-        "Spotify export": "dashed",
-        "load_export.py": "dashed",
+        "Spotify Web API\n": "solid",
+        "sync_recently_played.py\n": "solid",
+        "Raw zone\n": "solid",
+        "Spotify export (P2)\n": "solid",
+        "Export uploader (P2)\n": "solid",
+        "make enrich\ntrack lookups (P3),\ngenres + weather (P4)": "solid",
+        "raw (P3)\n": "solid",
+        "staging (P3)\n": "solid",
+        "marts (P3)\n": "solid",
+        "Evidence dashboard (P4)\n": "solid",
+        "MusicBrainz + Open-Meteo\ngenres, weather (P4)": "dashed",
     }
     style_of_box: dict[str, str] = {}
     for label, style in expected.items():
-        text = next(
-            element
-            for element in elements
-            if element["type"] == "text" and element["text"].startswith(label)
-        )
+        (text,) = [element for element in texts if element["text"].startswith(label)]
         box = by_id[text["containerId"]]
         assert box["strokeStyle"] == style, label
         style_of_box[box["id"]] = style
+    assert not any("load_export" in element["text"] for element in texts)
 
-    # An arrow leaving one of those boxes is drawn the same way as the box.
-    arrows = [
-        element
-        for element in elements
-        if element["type"] == "arrow"
-        and (element.get("startBinding") or {}).get("elementId") in style_of_box
-    ]
-    assert len(arrows) == len(expected)
+    # Every arrow is drawn the same way as the box it leaves, and nothing else is dashed:
+    # not the frames that group the boxes either.
+    arrows = [element for element in elements if element["type"] == "arrow"]
+    assert len(arrows) == 10
     for arrow in arrows:
         assert arrow["strokeStyle"] == style_of_box[arrow["startBinding"]["elementId"]]
+    dashed = {element["id"] for element in elements if element["strokeStyle"] == "dashed"}
+    extra = next(box for box, style in style_of_box.items() if style == "dashed")
+    leaving = {arrow["id"] for arrow in arrows if arrow["startBinding"]["elementId"] == extra}
+    assert dashed == {extra} | leaving
 
 
 def test_readme_draws_the_same_joins_as_the_data_model_doc():
@@ -467,10 +544,19 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
         "downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md))"
     ) in _read("docs/architecture.md")
 
-    # No doc may still treat the cursor as undecided.
-    questions = _section(_read(PHASE_1), "## Open questions")
-    assert "Does the sync need a cursor" not in questions
-    assert "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))" in questions
+    # No doc may still treat the cursor as undecided. Phase 1 says so where its open
+    # questions were, and phase 3, which loads the files, builds its question on it.
+    decided = "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))"
+    for spec in (PHASE_1, PHASE_3):
+        questions = _section(_read(spec), "## Open questions")
+        assert "Does the sync need a cursor" not in questions, spec
+        assert decided in questions, spec
+    (repeats,) = [
+        line
+        for line in _section(_read(PHASE_3), "## Open questions").splitlines()
+        if line.startswith("- Where are the repeats removed?")
+    ]
+    assert decided in repeats
     # Other things may be open in the architecture doc. The cursor may not be.
     about_the_cursor = [
         line.lower()
@@ -529,16 +615,21 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
     assert "A playlist made by Spotify answers 404." in sources
     assert "`make fake` writes playlist answers with these same fields" in sources
 
-    # The phase 2 plan keeps its rule, and names the one exception beside it.
+    # The rule the ADR overrides was the old phase 2 plan's. Since ADR 0019 it is phase 3's,
+    # which builds the first lookups, and it still names the one exception beside it.
+    # Phase 4's lookups follow the same rules and don't repeat them.
     (separate,) = (
         line
-        for line in _read(PHASE_2).splitlines()
+        for line in _read(PHASE_3).splitlines()
         if line.startswith("- **Separate from the sync.**")
     )
     assert "never part of the sync" in separate
     assert "The one exception is playlist details" in separate
     assert f"([ADR 0008](../{link}))" in separate
-    assert "playlist names" not in _section(_read(PHASE_2), "## Open questions")
+    assert "- **Separate from the sync.**" not in _read(PHASE_4)
+    assert "under the same rules" in _section(_read(PHASE_4), "## How the extras work")
+    for spec in (PHASE_3, PHASE_4):
+        assert "playlist names" not in _section(_read(spec), "## Open questions"), spec
     assert f"([ADR 0008](../{link}))" in _read(PHASE_1)
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
@@ -726,13 +817,13 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     assert "aws login --profile <AWS_PROFILE below>" not in env_text
     assert "Never run aws login with this profile" in env_text
     # No access log is a choice, so the spec owns up to it.
-    spec = _read("docs/phases/phase-1-local-mvp.md")
+    spec = _read(PHASE_1)
     assert "**One sign-in on the laptop.**" in spec
     assert "**No access log.**" in spec
     # Neither the spec nor the ADR promises the block lasts until I lift it by hand, and
     # the spec owns up to the action being untested.
     assert "it has not been seen firing" in spec
-    for path in ("docs/phases/phase-1-local-mvp.md", "docs/adr/0005-cloud-sync-in-phase-1.md"):
+    for path in (PHASE_1, "docs/adr/0005-cloud-sync-in-phase-1.md"):
         assert "until I lift it" not in _read(path), path
     assert "possibly by AWS when the next month's budget starts" in _read(
         "docs/adr/0005-cloud-sync-in-phase-1.md"
@@ -923,17 +1014,20 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
     assert "beside it" not in flow
 
     # The table: one scheduler, and the workflow only as the fallback. The whole cell, so
-    # a second scheduler can't be added to it unseen.
-    today = _table_row(architecture, "Scheduling")[1]
-    assert today == (
+    # a second scheduler can't be added to it unseen. Phase 1 has no warehouse to build,
+    # so `make all` by hand is the next phases' (ADR 0019), and Dagster is phase 4's.
+    scheduling = _table_row(architecture, "Scheduling")
+    assert scheduling[1] == (
         "EventBridge Scheduler starts the sync's Lambda function every 30 minutes, and "
         "nothing else schedules it: the GitHub Actions workflow is a fallback I start by "
-        "hand until the clean-up; `make all` by hand on my laptop"
+        "hand until the clean-up"
     )
+    assert scheduling[2:] == ["The same, and `make all` by hand on my laptop", "Then Dagster"]
+    assert _table_row(architecture, "")[1:] == ["Phase 1", "Phases 2 and 3", "Phase 4"]
 
     # No old wording that says GitHub Actions is what runs the sync, and no new one: the
-    # doc names GitHub Actions three times, as what ran the sync first, as the fallback
-    # and as phase 2's nightly build. The table's cells are read one by one.
+    # doc names GitHub Actions twice, as what ran the sync first and as the fallback. The
+    # table's cells are read one by one.
     for stale in (
         "every 30 min, GitHub Actions",
         "GitHub Actions sync + make",
@@ -943,8 +1037,8 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
     ):
         assert stale not in architecture, stale
     mentions = [s.strip() for s in _sentences(architecture) if "GitHub Actions" in s]
-    assert len(mentions) == 3
-    markers = ("ran it first", "until the clean-up", "nightly build")
+    assert len(mentions) == 2
+    markers = ("ran it first", "until the clean-up")
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
 
@@ -967,9 +1061,7 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
         assert element["text"] == element["originalText"], element["id"]
     words = [element["text"] for element in texts]
     assert "sync_recently_played.py\nevery 30 min, on AWS" in words
-    assert any(
-        text.startswith("Orchestration:  AWS Scheduler sync + make (phase 1)") for text in words
-    )
+    assert "Orchestration:  AWS Scheduler sync (P1) + make (P3)  →  Dagster (P4)" in words
     assert not any("on GitHub" in text or "GitHub Actions sync" in text for text in words)
     # GitHub Actions still runs CI, and the diagram still says so.
     assert any("GitHub Actions CI on fake API data" in text for text in words)
@@ -987,7 +1079,7 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_the_workflow_is_a_fal
     assert (
         'SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]' in readme
     )
-    assert "EventBridge Scheduler sync + make (P1)" in readme
+    assert "EventBridge Scheduler sync (P1) + make (P3) → Dagster (P4)" in readme
     stack = next(line for line in readme.splitlines() if line.startswith("**Stack:**"))
     assert "AWS Lambda, EventBridge Scheduler" in stack
     assert "GitHub Actions (CI)" in stack
@@ -1390,8 +1482,9 @@ def test_docs_record_what_the_live_response_showed():
     assert "`context` is null on some plays" in live
     assert "`make fake`" in live
 
-    # The phase spec must not still ask a question the live check answered.
-    questions = _section(_read(PHASE_1), "## Open questions")
+    # The phase spec must not still ask a question the live check answered. The key is
+    # chosen when `make load` is built, in phase 3.
+    questions = _section(_read(PHASE_3), "## Open questions")
     assert "two different tracks with the same `played_at`" in questions
     assert "Check on real data before choosing the key" not in questions
 
@@ -1476,11 +1569,16 @@ def test_the_adr_index_lists_every_adr_once_with_a_link_that_resolves():
 
 
 def test_the_roadmap_lives_beside_the_phase_specs_and_nothing_points_at_the_readme_for_it():
+    # Five phases since ADR 0019, each with a spec of its own beside the roadmap.
     phases = _read(PHASES_INDEX)
     assert len([line for line in phases.splitlines() if re.match(r"\| \d\. ", line)]) == 5
-    for spec in ("phase-1-local-mvp.md", "phase-2-automated-cloud.md", "later-phases.md"):
-        assert f"]({spec})" in phases, spec
-        assert (ROOT / "docs" / "phases" / spec).is_file()
+    assert len(ROADMAP) == 5
+    for _, spec in ROADMAP:
+        name = spec.removeprefix("docs/phases/")
+        assert f"]({name})" in phases, name
+        assert (ROOT / spec).is_file(), name
+    specs = sorted(path.name for path in (ROOT / "docs" / "phases").glob("*.md"))
+    assert specs == sorted(["README.md", *(spec.rpartition("/")[2] for _, spec in ROADMAP)])
 
     instructions = _read("CLAUDE.md")
     assert "README's list of ADRs" not in instructions
@@ -1816,14 +1914,21 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     # Each older ADR points here from its header and is otherwise left as written. The
     # new bullet was the last one, so an earlier `Changed by` is still the first. ADR 0018
     # then changed two of the four, and its pointer went in after this one: on those two
-    # this pointer is second to last and ADR 0018's is last.
+    # this pointer is second to last and ADR 0018's is last. ADR 0019 then changed ADR
+    # 0005's phases, and its pointer went in last there.
     earlier = {"0005": ADR_0014, "0013": ADR_0015}
     later = {"0014": ADR_0018, "0015": ADR_0018}
+    after_0016 = {"0005": ADR_0019}
     assert sorted(earlier | later) == sorted(changed)
     for number, name in changed.items():
         older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
         assert "- **Status:** accepted" in older, number
         pointers = [line for line in older if line.startswith("- **Changed by:**")]
+        if number in after_0016:
+            last_pointer = f"- **Changed by:** [ADR 0019]({after_0016[number]}). "
+            assert pointers.pop().startswith(last_pointer), number
+            assert older[-1].startswith(last_pointer), number
+            older = older[:-1]
         assert len(pointers) == 2, number
         assert older[-2:] == pointers, number
         here = f"- **Changed by:** [ADR 0016]({ADR_0016}). "
@@ -2938,13 +3043,15 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
 def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_logs_hold():
     instructions = _read("CLAUDE.md")
 
-    # Where the sync runs: Scheduler and Lambda, landing in the bucket.
+    # Where the sync runs: Scheduler and Lambda, landing in the bucket. The export joins it
+    # there in phase 2, and the rest stays on the laptop until phase 4's extras (ADR 0019).
     context = _section(instructions, "## Project context")
     assert (
         "EventBridge Scheduler starts a Lambda function that runs it "
         f"([ADR 0016](docs/adr/{ADR_0016})), and it lands in a private S3 bucket "
-        "([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)); the warehouse, dbt and the "
-        "dashboard stay on my laptop."
+        "([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)). In phase 2 the export lands "
+        "in the same bucket. The warehouse and dbt come in phase 3 and the dashboard in "
+        "phase 4, all on my laptop until phase 4's extras."
     ) in context
     assert "runs on GitHub Actions" not in instructions
 
@@ -2987,7 +3094,7 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
 def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_stops():
     spec = _read(PHASE_1)
 
-    # Week 3: what runs the sync, and the limits that are the function's now.
+    # Step 3: what runs the sync, and the limits that are the function's now.
     sync = _table_row(_section(spec, "## Scope"), "3")[2]
     for phrase in (
         f"EventBridge Scheduler starts a Lambda function ([ADR 0016](../adr/{ADR_0016})) "
@@ -3002,7 +3109,8 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
     # The one sentence on the first version, and what the workflow is now.
     built = next(line for line in spec.splitlines() if line.startswith("The sync script itself"))
     for phrase in (
-        "Week 3 adds the S3 upload and what runs the sync on a schedule.",
+        "was built early, in step 1,",
+        "Step 3 adds the S3 upload and what runs the sync on a schedule.",
         f"A GitHub Actions workflow ran it first, and [ADR 0016](../adr/{ADR_0016}) has why "
         "EventBridge Scheduler and a Lambda function run it now.",
         "It has no schedule now: it stays as a fallback I start by hand until the "
@@ -3062,25 +3170,25 @@ def test_phase_1_spec_says_the_function_runs_the_sync_and_what_happens_when_it_s
     assert (
         "The only cloud pieces in phase 1 are the sync's schedule and function, and its S3 bucket."
     ) in out_of_scope
-    assert "- Orchestration beyond `make` and the sync's one schedule (phase 2)." in (
+    # Orchestration beyond the sync's schedule is Dagster's, in phase 4 (ADR 0019).
+    assert "- Orchestration beyond `make` and the sync's one schedule (phase 4)." in (
         out_of_scope.splitlines()
     )
     assert "workflow" not in out_of_scope
 
-    # The phase's bar did not move.
+    # The phase's bar keeps the week of untouched runs with the laptop off. The models and
+    # the dashboard moved to phases 3 and 4, and the clean-up joined it (ADR 0019).
     assert _section(spec, "## Done when").strip() == (
-        "From a fresh clone, `make setup && make fake && make all` builds every model from "
-        "fake API data. The scheduled sync has run for a week without me touching it, with "
-        "my laptop off for part of it, and after `make all` the dashboard shows what I "
-        "played yesterday."
+        "The scheduled sync has run for a week without me touching it, with my laptop off "
+        "for part of it, and the clean-up has removed the fallback workflow and its secrets."
     )
 
 
 def test_roadmap_names_scheduler_and_lambda_as_what_runs_the_phase_1_sync():
     roadmap = _read(PHASES_INDEX)
-    assert _table_row(roadmap, "1. Local MVP")[1] == (
-        "API sync every 30 minutes (EventBridge Scheduler + Lambda → S3) → DuckDB → dbt → "
-        "local dashboard"
+    assert _table_row(roadmap, "1. Scheduled sync")[1] == (
+        "API sync every 30 minutes (EventBridge Scheduler + Lambda → S3), with an alarm and "
+        "a heartbeat"
     )
     assert "GitHub" not in roadmap
 
