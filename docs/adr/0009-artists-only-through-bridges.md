@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-30
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The bridges are built in phase 3, after the track lookups that give export-only tracks their artist IDs.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The bridges are built in phase 2 from the API plays, and the export-only tracks get their bridge rows in phase 3, after the track lookups.
 
 ## Context
 

@@ -5,6 +5,7 @@
 - **Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md), which ran the sync every hour. Everything else in it stands.
 - **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). The schedule moves from the cron line in `sync.yml` to EventBridge Scheduler. The cadence and the two minutes stand.
 - **Changed by:** [ADR 0018](0018-sync-pauses-from-2-to-8-am.md). The sync pauses from 2 am to 8 am, and its hours are read on Auckland's clock, not UTC.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The export that fills the gaps is uploaded and loaded in phase 3, not phase 2.
 
 ## Context
 

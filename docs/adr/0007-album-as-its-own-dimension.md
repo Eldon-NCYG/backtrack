@@ -4,6 +4,7 @@
 - **Date:** 2026-11-29
 - **Changed by:** [ADR 0009](0009-artists-only-through-bridges.md). `dim_track.primary_artist_id` is gone, so the outrigger in the last consequence no longer exists. The album decision is unchanged.
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). `dim_album` is built in phase 3, after the track lookups that give export-only plays their album ID.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). `dim_album` is built in phase 2 from the API plays, and the export-only albums join it in phase 3, after the track lookups.
 
 ## Context
 

@@ -1,10 +1,11 @@
-"""The docs must agree on the phase plan recorded in ADRs 0004, 0005 and 0019.
+"""The docs must agree on the phase plan recorded in ADRs 0004, 0005, 0019 and 0020.
 
 Phase 1 is the scheduled sync of the Spotify Web API. EventBridge Scheduler starts a Lambda
 function that runs it every 30 minutes (ADR 0016), and the sync lands in S3. Phase 2
-uploads the export to S3, phase 3 builds DuckDB and dbt on both, phase 4 is the dashboard
-and its extras, and phase 5 is photos and Google Timeline (ADR 0019). These tests fail if a
-doc, a diagram or the env template drifts back to an older plan.
+builds DuckDB and dbt on the API plays, phase 3 uploads the export to S3 and adds it to
+the warehouse (ADR 0020), phase 4 is the dashboard and its extras, and phase 5 is photos
+and Google Timeline (ADR 0019). These tests fail if a doc, a diagram or the env template
+drifts back to an older plan.
 """
 
 import hashlib
@@ -16,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PHASE_1 = "docs/phases/phase-1-scheduled-sync.md"
-PHASE_2 = "docs/phases/phase-2-export-to-s3.md"
-PHASE_3 = "docs/phases/phase-3-duckdb-and-dbt.md"
+PHASE_2 = "docs/phases/phase-2-duckdb-and-dbt.md"
+PHASE_3 = "docs/phases/phase-3-export-backfill.md"
 PHASE_4 = "docs/phases/phase-4-dashboard.md"
 PHASE_5 = "docs/phases/phase-5-photos-and-timeline.md"
 # The list of every ADR, and the roadmap. Neither is in the README.
@@ -28,11 +29,15 @@ ADR_0016 = "0016-scheduler-and-lambda-run-the-sync.md"
 ADR_0017 = "0017-terraform-grouped-into-modules.md"
 ADR_0018 = "0018-sync-pauses-from-2-to-8-am.md"
 ADR_0019 = "0019-five-phases-each-ending-in-something-that-works.md"
-# The roadmap ADR 0019 set: each phase's row in the roadmap, in order, and its spec.
+ADR_0020 = "0020-duckdb-and-dbt-before-the-export.md"
+# How an ADR's header line that points to ADR 0020 opens, up to what it says.
+ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
+# The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
+# the roadmap, in order, and its spec.
 ROADMAP = (
     ("1. Scheduled sync", PHASE_1),
-    ("2. Export to S3", PHASE_2),
-    ("3. DuckDB and dbt", PHASE_3),
+    ("2. DuckDB and dbt", PHASE_2),
+    ("3. Export backfill", PHASE_3),
     ("4. Dashboard", PHASE_4),
     ("5. Photos and Google Timeline", PHASE_5),
 )
@@ -1915,13 +1920,14 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     # new bullet was the last one, so an earlier `Changed by` is still the first. ADR 0018
     # then changed two of the four, and its pointer went in after this one: on those two
     # this pointer is second to last and ADR 0018's is last. ADR 0019 then changed ADR
-    # 0005's phases, and its pointer went in last there.
+    # 0005's phases, and its pointer went in last there. ADR 0020's pointer, last on ADRs
+    # 0005 and 0014, is left out here: its own test checks it.
     earlier = {"0005": ADR_0014, "0013": ADR_0015}
     later = {"0014": ADR_0018, "0015": ADR_0018}
     after_0016 = {"0005": ADR_0019}
     assert sorted(earlier | later) == sorted(changed)
     for number, name in changed.items():
-        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        older = _header_before_adr_0020(name)
         assert "- **Status:** accepted" in older, number
         pointers = [line for line in older if line.startswith("- **Changed by:**")]
         if number in after_0016:
@@ -2295,9 +2301,10 @@ def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
     assert f"[0018]({ADR_0018}): the sync pauses from {QUIET_HOURS}" in _read(ADR_INDEX)
 
     # Each older ADR points here from the last bullet of its header, in one sentence, and
-    # is otherwise left as written. On ADR 0016 that is after the cutover's date.
+    # is otherwise left as written. On ADR 0016 that is after the cutover's date. ADR
+    # 0020's pointer went in after it on ADRs 0014 and 0016, and its own test checks it.
     for number, name in changed.items():
-        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        older = _header_before_adr_0020(name)
         assert "- **Status:** accepted" in older, number
         lead = f"- **Changed by:** [ADR 0018]({ADR_0018}). "
         assert older[-1].startswith(lead), number
@@ -2305,7 +2312,7 @@ def test_adr_0018_pauses_the_sync_at_night_and_older_adrs_point_to_it():
         said = older[-1].removeprefix(lead)
         assert said.endswith(".") and len(_sentences(said)) == 1, number
         assert QUIET_HOURS in said, number
-    cutover = _read(f"docs/adr/{ADR_0016}").partition("\n## Context\n")[0].splitlines()[-2]
+    cutover = _header_before_adr_0020(ADR_0016)[-2]
     assert cutover.startswith("- **Cutover:** ")
 
 
@@ -2376,6 +2383,20 @@ def _without_pointers(name: str) -> str:
     lines = _read(f"docs/adr/{name}").splitlines(keepends=True)
     kept = "".join(line for line in lines if not line.startswith("- **Changed by:**"))
     return hashlib.sha256(kept.encode("utf-8")).hexdigest()
+
+
+def _header(name: str) -> list[str]:
+    """The lines of an ADR above its context: its title, status, date and pointers."""
+    return _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+
+
+def _header_before_adr_0020(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0020, which put its pointer in last.
+
+    The tests of the ADRs before 0020 check where their own pointers sit, so they read
+    the header without that one line. ADR 0020's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0020_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -2629,10 +2650,11 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
 
     # Each older ADR whose phase statement no longer holds points here from the last
     # bullet of its header, in one sentence, and is otherwise as written. The rest gained
-    # nothing.
+    # nothing. Where ADR 0020 corrected a pointer, its own pointer went in after this one,
+    # and its test checks it.
     lead = f"- **Changed by:** [ADR 0019]({ADR_0019}). "
     for name, (moved, fingerprint) in POINTED_TO_ADR_0019.items():
-        older = _read(f"docs/adr/{name}").partition("\n## Context\n")[0].splitlines()
+        older = _header_before_adr_0020(name)
         assert "- **Status:** accepted" in older, name
         assert [line for line in older if line.startswith(lead)] == [older[-1]], name
         said = older[-1].removeprefix(lead)
@@ -2653,6 +2675,411 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert hashlib.sha256(_read("docs/retros/README.md").encode("utf-8")).hexdigest() == (
         "a7fb816e02de48c948cebb6eef7895493af31208283f4ca6377d4d0252dabf11"
     )
+
+
+# The ADRs whose phase for the warehouse or the export no longer holds under ADR 0020,
+# each with what its pointer says. Each had an ADR 0019 pointer, or says the phase 2
+# export fills a gap, or is ADR 0019 itself.
+POINTED_TO_ADR_0020 = {
+    ADR_0019: (
+        "The export hadn't arrived, so DuckDB and dbt now come before it, in phase 2, and "
+        "the export backfill is phase 3."
+    ),
+    "0002-duckdb-as-warehouse.md": (
+        "DuckDB arrives in phase 2, on the API plays, before the export in phase 3."
+    ),
+    "0003-full-refresh-export-loader.md": (
+        "The export upload and the export loader are both in phase 3, after DuckDB and dbt "
+        "in phase 2."
+    ),
+    "0004-api-first-mvp.md": (
+        "The export is uploaded and loaded in phase 3, after the warehouse and dbt in phase "
+        "2, and the dashboard stays in phase 4."
+    ),
+    "0005-cloud-sync-in-phase-1.md": (
+        "The warehouse and dbt come in phase 2, before the export in phase 3."
+    ),
+    "0007-album-as-its-own-dimension.md": (
+        "`dim_album` is built in phase 2 from the API plays, and the export-only albums join "
+        "it in phase 3, after the track lookups."
+    ),
+    "0009-artists-only-through-bridges.md": (
+        "The bridges are built in phase 2 from the API plays, and the export-only tracks get "
+        "their bridge rows in phase 3, after the track lookups."
+    ),
+    "0010-playlist-as-its-own-dimension.md": (
+        "`raw.playlists_api`, `stg_playlists` and `dim_playlist` are built in phase 2, not "
+        "phase 3."
+    ),
+    ADR_0014: "The export that fills the gaps is uploaded and loaded in phase 3, not phase 2.",
+    ADR_0016: "The export that fills the gaps is uploaded and loaded in phase 3, not phase 2.",
+    ADR_0018: "The export that fills the gaps is uploaded and loaded in phase 3, not phase 2.",
+}
+# The older ADRs whose phase statements still hold under ADR 0020, so they gained nothing.
+NOT_POINTED_TO_ADR_0020 = (
+    "0001-no-app-database.md",
+    "0006-sync-keeps-no-cursor.md",
+    "0008-sync-fetches-playlist-details.md",
+    "0011-count-plays-not-minutes.md",
+    "0012-uploads-are-as-delivered-and-write-once.md",
+    "0013-sync-workflow-uses-repo-secrets.md",
+    ADR_0015,
+    ADR_0017,
+)
+
+
+def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it():
+    adr = _read(f"docs/adr/{ADR_0020}")
+    assert adr.startswith("# 0020: DuckDB and dbt before the export\n")
+    header = _header(ADR_0020)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-16" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    assert f"[ADR 0019]({ADR_0019})" in changes
+
+    # What ADR 0019 assumed, and why its order couldn't work.
+    context = _section(adr, "## Context")
+    for fact in (
+        "put the export upload in phase 2, before DuckDB and dbt in phase 3",
+        "It said the lifetime export had been requested and had arrived, but it hadn't.",
+        "a separate package from Spotify's account data",
+        "can take up to 30 days",
+        "So phase 2 couldn't finish until Spotify delivered it, and nothing after it could "
+        "start.",
+    ):
+        assert fact in context, fact
+
+    # The swap: phases 2 and 3 trade places, and the rest stands.
+    decision = _section(adr, "## Decision")
+    named = re.findall(r"^(\d)\. \*\*([^*]+):\*\*", decision, re.MULTILINE)
+    assert named == [("2", "DuckDB and dbt"), ("3", "Export backfill")]
+    (phase_2,) = [line for line in decision.splitlines() if line.startswith("2. ")]
+    for piece in ("`raw.plays_api`", "`raw.playlists_api`", "staging", "marts", "API plays"):
+        assert piece in phase_2, piece
+    assert "export" not in phase_2
+    (phase_3,) = [line for line in decision.splitlines() if line.startswith("3. ")]
+    for piece in (
+        "the fake export",
+        "the upload permission",
+        "the uploader",
+        "the real upload",
+        "`raw.plays_export`",
+        "the union into `stg_plays`",
+        "the track lookups",
+        "the marts rebuilt on the whole history",
+    ):
+        assert piece in phase_3, piece
+    assert "Phases 1, 4 and 5 are unchanged." in decision
+    assert "so it arrives before phase 3 starts" in decision
+
+    # The reasons are mine, in the first person, and the repo is public.
+    why = _section(adr, "## Why")
+    for reason in (
+        "Phase 2 as planned waits on Spotify, and DuckDB and dbt don't need the export",
+        "so I can build them while I wait",
+        "The dashboard still comes after the export, so I still build it once, on the "
+        "whole history.",
+        "adds to them rather than redesigning them",
+        "a second raw table, a union in `stg_plays`, new columns and the lookups",
+        "The grain doesn't change.",
+    ):
+        assert reason in why, reason
+    for personal in ("employer", "employment", "career", "interview", "boss", "workplace"):
+        assert not re.search(rf"\b{personal}\b", adr, re.IGNORECASE), personal
+    assert "arn:aws" not in adr
+    assert not re.search(r"\d{12}", adr)
+    assert "http" not in adr
+
+    alternatives = _section(adr, "## Alternatives considered")
+    wait = _bullet(
+        alternatives,
+        "Keep the order and build the export steps that don't need the real file, then wait:",
+    )
+    assert "still end waiting on Spotify" in wait
+    alongside = _bullet(alternatives, "Keep the numbers and run phase 3 alongside phase 2:")
+    assert "neither phase could finish" in alongside
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == 2
+
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "The marts are built on the API plays first, in phase 2, then rebuilt with the export "
+        "in phase 3.",
+        "The track lookups move with the export to phase 3",
+        "The `load-api` work already under way, `make load` for the API's tables, is phase 2, "
+        "step 2.",
+        "ADR 0019's statement that the export had arrived was wrong.",
+        "Older ADRs whose ADR 0019 pointer now names the wrong phase gain a second pointer, "
+        "to this one: ADRs 0002, 0003, 0004, 0005, 0007, 0009 and 0010.",
+        "So do ADRs 0014, 0016 and 0018, which say the phase 2 export fills a gap.",
+    ):
+        assert fact in consequences, fact
+
+    assert re.search(
+        rf"^- \[0020\]\({re.escape(ADR_0020)}\): DuckDB and dbt come before the export",
+        _read(ADR_INDEX),
+        re.MULTILINE,
+    )
+
+    # ADR 0019 is as written apart from its pointer here, and so is every ADR that gained
+    # one: each pointer is one sentence and the last line of the header, straight after
+    # the line it corrects. The fingerprints of the older ADRs, which leave out pointer
+    # lines, are in the tests of ADRs 0018 and 0019 and the one after this.
+    assert _without_pointers(ADR_0019) == (
+        "c37175d680ae26000c85ff789f1d99aabb4f03c848ca53e9b08ab9522263429a"
+    )
+    corrects = {
+        ADR_0019: "- **Changes:** ",
+        ADR_0014: f"- **Changed by:** [ADR 0018]({ADR_0018}). ",
+        ADR_0016: f"- **Changed by:** [ADR 0018]({ADR_0018}). ",
+        ADR_0018: "- **Changes:** ",
+    }
+    for name, said in POINTED_TO_ADR_0020.items():
+        older = _header(name)
+        assert "- **Status:** accepted" in older, name
+        assert older[-1] == ADR_0020_POINTER + said, name
+        assert [line for line in older if line.startswith(ADR_0020_POINTER)] == [older[-1]]
+        assert said.endswith(".") and len(_sentences(said)) == 1, name
+        follows = corrects.get(name, f"- **Changed by:** [ADR 0019]({ADR_0019}). ")
+        assert older[-2].startswith(follows), name
+    for name in NOT_POINTED_TO_ADR_0020:
+        assert ADR_0020 not in _read(f"docs/adr/{name}"), name
+    older_adrs = {path.name for path in (ROOT / "docs" / "adr").glob("00[01]*.md")}
+    older_adrs.discard("0000-template.md")
+    assert older_adrs == set(POINTED_TO_ADR_0020) | set(NOT_POINTED_TO_ADR_0020)
+
+    # The roadmap: exactly the five rows, in the new order, each linking its spec.
+    roadmap = _read(PHASES_INDEX)
+    rows = [line for line in roadmap.splitlines() if re.match(r"\| \d\. ", line)]
+    assert [line.split("|")[1].strip() for line in rows] == [
+        "1. Scheduled sync",
+        "2. DuckDB and dbt",
+        "3. Export backfill",
+        "4. Dashboard",
+        "5. Photos and Google Timeline",
+    ]
+    assert [row for row, _ in ROADMAP] == [line.split("|")[1].strip() for line in rows]
+    specs = next(line for line in roadmap.splitlines() if line.startswith("The specs: "))
+    for row, spec in ROADMAP:
+        assert len(_table_row(roadmap, row)) == 3, row
+        assert f"]({spec.removeprefix('docs/phases/')})" in specs, spec
+        assert (ROOT / spec).is_file(), spec
+    assert f"([ADR 0020](../adr/{ADR_0020}))" in roadmap
+
+    # The two specs were moved, not copied: the old names are gone and nothing links one.
+    moved = ("phase-2-export-to-s3.md", "phase-3-duckdb-and-dbt.md")
+    for name in moved:
+        assert not (ROOT / "docs" / "phases" / name).exists(), name
+    for path, text in _tracked_texts():
+        for name in moved:
+            assert name not in text, f"{path}: {name}"
+
+    # Each spec's title, and the finish line it ends on.
+    finish = {
+        PHASE_1: (
+            "# Phase 1: scheduled sync",
+            "The scheduled sync has run for a week without me touching it, with my laptop off "
+            "for part of it, and the clean-up has removed the fallback workflow and its secrets.",
+        ),
+        PHASE_2: (
+            "# Phase 2: DuckDB and dbt",
+            "From a fresh clone, `make setup && make fake && make all` builds every model from "
+            "fake API data. The real marts hold every play since the first sync.",
+        ),
+        PHASE_3: (
+            "# Phase 3: export backfill",
+            "Every file of the real export is in the raw zone with no `ip_addr`, uploaded once "
+            "after a dry run, and the runbook's check confirms both. From a fresh clone, "
+            "`make setup && make fake && make all` builds every model from fake API data and "
+            "a fake export. The real marts reach back to the export's first play.",
+        ),
+        PHASE_4: (
+            "# Phase 4: dashboard",
+            "Yesterday's plays appear on the public dashboard with no manual steps, and it "
+            "shows what I played in June 2022.",
+        ),
+        PHASE_5: (
+            "# Phase 5: photos and Google Timeline",
+            "The day view shows where I was, what I played and my photos, with a map.",
+        ),
+    }
+    for spec, (title, done_when) in finish.items():
+        text = _read(spec)
+        assert text.splitlines()[0] == title, spec
+        assert _section(text, "## Done when").strip() == done_when, spec
+        assert "**Estimate:**" not in text, spec
+        if spec != PHASE_5:
+            scope = _section(text, "## Scope")
+            assert "| Step | Deliverable | Acceptance criteria |" in scope, spec
+    assert "export" not in _section(_read(PHASE_2), "## Done when")
+
+    # Phase 2 builds the warehouse on the API plays alone, and asks for the export now so
+    # it is there for phase 3.
+    phase_2 = _read(PHASE_2)
+    assert f"([ADR 0020](../adr/{ADR_0020}))" in phase_2
+    scope = _section(phase_2, "## Scope")
+    steps = ["Skeleton", "Load", "Staging", "Marts"]
+    assert [_table_row(scope, str(n))[1] for n in range(1, 5)] == steps
+    assert len(re.findall(r"^\| \d+ \|", scope, re.MULTILINE)) == len(steps)
+    assert "export" not in scope.lower()
+    load = _table_row(scope, "2")[2]
+    for phrase in (
+        "`make load` builds `raw.plays_api` and `raw.playlists_api` from the raw zone",
+        "safe to re-run",
+        "my laptop's read-only role",
+        "flagged as a possible gap",
+    ):
+        assert phrase in load, phrase
+    staging = _table_row(scope, "3")[2]
+    for phrase in ("`stg_plays` from the API plays", "UTC timestamps", "(`date_nz`)"):
+        assert phrase in staging, phrase
+    assert "`stg_playlists`" in staging
+    marts = _table_row(scope, "4")[2]
+    for mart in (
+        "`int_sessions`",
+        "`fct_plays`",
+        "`fct_sessions`",
+        "`dim_date`",
+        "`dim_playlist`",
+        "`mart_monthly_top`",
+        "the track, album and artist dimensions and bridges",
+    ):
+        assert mart in marts, mart
+    assert (
+        "Request the export now, if it hasn't been requested yet, so it arrives before phase "
+        "3 starts ([runbook](../runbooks/request-spotify-export.md))."
+    ) in _section(phase_2, "## During this phase")
+    limits = _section(phase_2, "## Known limits")
+    first_plays = _bullet(limits, "First plays.")
+    assert "Until phase 3 loads the export" in first_plays
+    assert "the dashboard comes after phase 3" in first_plays
+    for lead in ("Freshness.", "One writer."):
+        assert _bullet(limits, lead), lead
+    questions = _section(phase_2, "## Open questions")
+    for question in (
+        "Where are the repeats removed?",
+        "Does `make load` read S3 directly, or mirror the bucket to a local folder first?",
+        "What is the key for `raw.plays_api`?",
+        "Does `played_at` mark the start or the end of a play?",
+    ):
+        assert question in questions, question
+    for question in ("earliest `ts`", "exact duplicate", "lookups' responses", "quiet hours"):
+        assert question not in questions, question
+    out_of_scope = _section(phase_2, "## Out of scope").splitlines()
+    (export,) = [line for line in out_of_scope if line.startswith("- The export")]
+    for piece in ("(phase 3)", "`raw.plays_export`", "the union in `stg_plays`", "track lookups"):
+        assert piece in export, piece
+
+    # Phase 3: the export's upload first, then its load, the union, the lookups and the
+    # marts rebuilt, in that order, so the lookups run before the marts that need them.
+    phase_3 = _read(PHASE_3)
+    assert f"([ADR 0020](../adr/{ADR_0020}))" in phase_3
+    scope = _section(phase_3, "## Scope")
+    steps = [
+        "A fake export",
+        "An upload permission",
+        "The uploader",
+        "Upload",
+        "Load the export",
+        "The union",
+        "Track lookups",
+        "Marts rebuilt",
+    ]
+    assert [_table_row(scope, str(n))[1] for n in range(1, 9)] == steps
+    assert len(re.findall(r"^\| \d+ \|", scope, re.MULTILINE)) == len(steps)
+    assert "made-up `ip_addr`" in _table_row(scope, "1")[2]
+    permission = _table_row(scope, "2")[2]
+    for phrase in ("one export prefix only", "no delete and no overwrite", "Terraform"):
+        assert phrase in permission, phrase
+    uploader = _table_row(scope, "3")[2]
+    for phrase in (
+        "(`EXPORT_GLOB`)",
+        "drops `ip_addr` from every record before anything leaves the laptop",
+        "Each file otherwise goes up as delivered",
+        "It runs dry by default",
+        "the file count, total size and estimated monthly cost",
+        "uploads only with a confirm flag",
+        "A name already taken fails.",
+    ):
+        assert phrase in uploader, phrase
+    upload = _table_row(scope, "4")[2]
+    assert "uploaded once after a dry run" in upload
+    assert "no object holds `ip_addr`" in upload
+    load = _table_row(scope, "5")[2]
+    assert (
+        "`make load` also builds `raw.plays_export` as a full refresh "
+        "([ADR 0003](../adr/0003-full-refresh-export-loader.md))"
+    ) in load
+    assert "Data profiled: date range, podcast share, nulls" in load
+    union = _table_row(scope, "6")[2]
+    for phrase in (
+        "the export and the API unioned",
+        "the export wins where they overlap",
+        "`ms_played`, skips and the 30-second stream flag come from the export",
+        "podcasts are filtered out",
+    ):
+        assert phrase in union, phrase
+    lookups = _table_row(scope, "7")[2]
+    for phrase in ("`make enrich`", "`GET /tracks/{id}`", "`raw.tracks`", "separate from the"):
+        assert phrase in lookups, phrase
+    assert "backs off on a 429" in lookups
+    rebuilt = _table_row(scope, "8")[2]
+    for phrase in (
+        "`dim_date` starts at the export's first play",
+        "the export-only tracks get their albums and bridge rows",
+        "([ADR 0011](../adr/0011-count-plays-not-minutes.md))",
+    ):
+        assert phrase in rebuilt, phrase
+    assert "So the lookups run before the marts are rebuilt." in (
+        _section(phase_3, "## How the track lookups work")
+    )
+    before = _section(phase_3, "## Before starting")
+    assert "([runbook](../runbooks/request-spotify-export.md))" in before
+    assert "It must be requested after the sync started, so the two overlap" in before
+    questions = _section(phase_3, "## Open questions")
+    for question in (
+        "What prefix and file layout does the export get in the bucket?",
+        "`conn_country`",
+        "downloaded original",
+        "a separate upload role",
+        "What does the export's earliest `ts` look like?",
+        "Are there exact duplicate plays",
+        "Where do the lookups' responses land?",
+        f"during the sync's quiet hours, from {QUIET_HOURS} Auckland time",
+        "Does `played_at` mark the start or the end of a play?",
+        "([phase 2's question](phase-2-duckdb-and-dbt.md#open-questions))",
+    ):
+        assert question in questions, question
+
+    # CLAUDE.md: the current phase, the phase paragraph and the folder map follow. The
+    # Notion phase pages are still one per phase, and the privacy rules are as they were.
+    instructions = _read("CLAUDE.md")
+    assert "**Current phase: 2 (DuckDB and dbt).**" in instructions
+    assert "export to S3" not in instructions
+    context = _section(instructions, "## Project context")
+    assert (
+        f"([ADR 0019](docs/adr/{ADR_0019}), [ADR 0020](docs/adr/{ADR_0020}))" in context
+    )
+    for phrase in (
+        "The warehouse and dbt come in phase 2, on the API plays.",
+        "In phase 3 the export lands in the same bucket and joins the warehouse.",
+        "The dashboard comes in phase 4.",
+    ):
+        assert phrase in context, phrase
+    folders = _section(instructions, "## Folder map")
+    assert "transform/     dbt project: staging, intermediate, marts, tests (phase 2)" in folders
+    (pages,) = [line for line in instructions.splitlines() if line.startswith("- **Phase pages**")]
+    for name in ("`Phase 1: Scheduled sync`", "`Phase 4: Dashboard`"):
+        assert name in pages, name
+    privacy = _section(instructions, "## Privacy rules")
+    assert hashlib.sha256(privacy.encode("utf-8")).hexdigest() == (
+        "1ca70d619c36ea4d48e88053423415d72268ebf7dd33ab5efcd33789b2617939"
+    )
+
+    # ADR 0019 said the export had arrived, and it hadn't. No doc but the ADRs says it
+    # has, or that it had.
+    arrived = re.compile(r"\bha(?:s|d) arrived\b", re.IGNORECASE)
+    for path in [*_non_adr_docs(), ROOT / ".env.example"]:
+        assert not arrived.search(path.read_text(encoding="utf-8")), path.relative_to(ROOT)
 
 
 def test_every_other_doc_names_the_adr_0019_phase_of_each_piece_it_mentions():

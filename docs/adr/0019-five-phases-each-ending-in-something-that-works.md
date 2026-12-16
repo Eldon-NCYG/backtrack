@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-16
 - **Changes:** the roadmap in [docs/phases/](../phases/README.md), and the phase or week that ADRs 0001 to 0005 and 0007 to 0011 give for a piece of work. Each of those decisions stands.
+- **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The export hadn't arrived, so DuckDB and dbt now come before it, in phase 2, and the export backfill is phase 3.
 
 ## Context
 
