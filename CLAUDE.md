@@ -75,7 +75,7 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 2 (export to S3).** Phase 1's last step, the clean-up, is due from 28 December. Don't build phase 3+ features unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 2 (export to S3).** Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). Don't build phase 3+ features unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.
