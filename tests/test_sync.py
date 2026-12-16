@@ -1602,7 +1602,7 @@ def s3(monkeypatch, no_aws_sign_in):
 
 @pytest.fixture
 def s3_env(env, monkeypatch):
-    """The settings the sync workflow gives the sync: the S3 target and no local raw zone."""
+    """The settings the sync's function runs with: the S3 target and no local raw zone."""
     monkeypatch.setenv("SYNC_TARGET", "s3")
     monkeypatch.setenv("RAW_BUCKET", BUCKET)
     monkeypatch.setenv("AWS_REGION", REGION)
@@ -1633,7 +1633,7 @@ class TestUpload:
                 "Key": PLAYS_KEY,
                 "Body": body,
                 "ContentType": "application/json",
-                # Without this header the workflow's role is refused. With it, S3 refuses
+                # Without this header the function's role is refused. With it, S3 refuses
                 # a name that is taken, so an upload can add but never overwrite.
                 "IfNoneMatch": "*",
             }
@@ -1963,9 +1963,9 @@ def test_s3_keys_use_the_shared_layout_under_the_prefix_the_role_may_write_to():
         )
 
 
-def test_the_s3_prefix_is_the_one_the_workflow_role_allows():
+def test_the_s3_prefix_is_the_one_the_function_role_allows():
     root = Path(__file__).resolve().parents[1]
-    role = (root / "infra" / "modules" / "sync" / "workflow_role.tf").read_text()
+    role = (root / "infra" / "modules" / "sync" / "sync_function.tf").read_text()
 
     # The one statement that allows an upload, and the only place it may go.
     allowed = re.search(

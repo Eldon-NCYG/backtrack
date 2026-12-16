@@ -11,14 +11,6 @@ output "raw_bucket_name" {
   sensitive = true
 }
 
-output "sync_role_arn" {
-  description = "The workflow role's ARN, for the Actions secret the sync signs in with."
-  value       = module.sync.workflow_role_arn
-
-  # An ARN holds the account ID too.
-  sensitive = true
-}
-
 output "read_role_arn" {
   description = "The read-only role's ARN, for the backtrack-read profile on the laptop."
   value       = module.raw_zone.read_role_arn

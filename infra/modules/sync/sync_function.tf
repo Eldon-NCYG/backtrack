@@ -44,9 +44,34 @@ resource "aws_iam_role" "sync_function" {
 
 # The role gets three small policies, one for each thing the function does.
 #
-# First, the bucket: the very document the workflow's role uses (workflow_role.tf),
-# not a copy. So the function can do no more with the bucket than the workflow can:
-# add a file under raw/, and only when the name is free.
+# First, the bucket. What the role may do: add a file under raw/, and only when the
+# upload says "only if this name is free" (the If-None-Match header). S3 then refuses a
+# name that is taken (412 Precondition Failed), so the sync can't overwrite a play
+# file even with a bug. An upload without the header is not allowed at all
+# (AccessDenied). The role can't read, list or delete anything in the bucket.
+#
+# The bucket is built in the raw_zone module, and a module can't see into another
+# one. Its ARN comes in as var.raw_bucket_arn, which main.tf sets.
+#
+# The document was written for the role of the first version of the sync, a GitHub
+# Actions workflow, and this role used the same one. The clean-up removed that role
+# (ADR 0016) and moved the document here as it was, so this policy did not change.
+data "aws_iam_policy_document" "sync_upload" {
+  statement {
+    sid       = "AddNewRawFilesOnly"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${var.raw_bucket_arn}/raw/*"]
+
+    # Null = false means "the request must carry this header".
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["false"]
+    }
+  }
+}
+
 resource "aws_iam_role_policy" "sync_function_upload" {
   name   = "add-new-raw-files"
   role   = aws_iam_role.sync_function.id

@@ -44,6 +44,9 @@ MOVED_TERRAFORM = {
     ),
     "cost": ("cost.tf", "budget_action.tf"),
 }
+# The one of the nine that is gone: the clean-up removed the workflow's role, and the file
+# that held it (ADR 0016). ADR 0017 still names it, with a pointer to what changed.
+REMOVED_BY_THE_CLEAN_UP = "workflow_role.tf"
 # One of the nine named where it used to be, straight under `infra/`. The new paths end
 # with the same file names, but a module folder sits between, so they don't match.
 OLD_FLAT_PATH = re.compile(
@@ -1839,6 +1842,15 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
     header = adr.partition("\n## Context\n")[0].splitlines()
     assert "- **Status:** accepted" in header
     assert "- **Date:** 2026-12-14" in header
+    # The clean-up of ADR 0016 removed one of the files this ADR names and three of the
+    # resources it counts. The ADR is left as written and points at the change from the
+    # last line of its header, the way the other ADRs do.
+    assert header[-1] == (
+        f"- **Changed by:** [ADR 0016]({ADR_0016}). Its clean-up removed `workflow_role.tf` "
+        "and the workflow's role, so there are 29 `moved` blocks, two outputs and two roles "
+        "for the budget action to stop. The three modules stand."
+    )
+    assert len([line for line in header if line.startswith("- **Changed by:**")]) == 1
 
     # What was there, who asked, and why folders are more than folders in Terraform.
     context = _section(adr, "## Context")
@@ -1914,14 +1926,18 @@ def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per
         _read(ADR_INDEX)
     )
 
-    # The nine files are where the ADR says, and no longer where they were.
+    # The files are where the ADR says, and no longer where they were. The one the
+    # clean-up removed is in neither place.
+    assert REMOVED_BY_THE_CLEAN_UP in MOVED_TERRAFORM["sync"]
     for module, names in MOVED_TERRAFORM.items():
         for name in names:
-            assert (ROOT / "infra" / "modules" / module / name).is_file(), name
+            still_there = name != REMOVED_BY_THE_CLEAN_UP
+            assert (ROOT / "infra" / "modules" / module / name).is_file() == still_there, name
             assert not (ROOT / "infra" / name).exists(), name
-    # And the ADR's count of `moved` blocks is the number in the file.
+    # The ADR's count of `moved` blocks was the number in the file. The clean-up removed
+    # three resources and their blocks, and the pointer above gives the new count.
     moved = _read("infra/moved.tf")
-    assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32
+    assert len(re.findall(r"^moved \{", moved, re.MULTILINE)) == 32 - 3 == 29
 
 
 def _quiet_hours() -> dict[str, object]:
