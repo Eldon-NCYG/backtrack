@@ -158,7 +158,16 @@ def test_ci_is_the_only_workflow_and_no_workflow_runs_on_a_schedule():
     workflows = _every_workflow()
     assert [name for name, _ in workflows] == ["ci.yml"]
     for name, code in workflows:
-        for trigger in ("schedule", "cron", "workflow_dispatch", "workflow_run"):
+        # Nothing starts a workflow but a pull request or a push: no timer, no button,
+        # no other workflow, no call from outside GitHub and no call from another repo.
+        for trigger in (
+            "schedule",
+            "cron",
+            "workflow_dispatch",
+            "workflow_run",
+            "repository_dispatch",
+            "workflow_call",
+        ):
             assert trigger not in code, f"{name}: {trigger}"
 
 
@@ -192,11 +201,11 @@ def test_the_clean_up_changed_only_the_header_comment():
     # change to CI's steps changes it on purpose.
     header, found, body = WORKFLOW.partition("\non:\n")
     assert found
-    assert hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest() == (
-        "7fbd8ff92987306ca3e8184f3c577143875bd4e6ec006bd6febb7a01300cb202"
-    ), (
+    now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
+    assert now == "7fbd8ff92987306ca3e8184f3c577143875bd4e6ec006bd6febb7a01300cb202", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
-        "change to CI's steps should update it or delete it on purpose."
+        "change to CI's steps should update it or delete it on purpose. "
+        f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."
     )
     # Above it: the name, then comments only.
     lines = [line for line in header.splitlines() if line.strip()]
