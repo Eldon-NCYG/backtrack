@@ -10,7 +10,7 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 >
 > On 2026-11-27 the sync moved off my laptop and into the cloud. It lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
 >
-> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), except from 2 am to 8 am Auckland time, when I'm asleep ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). The workflow has no schedule now: it stays as a fallback I start by hand until the clean-up, a later change that deletes it.
+> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), except from 2 am to 8 am Auckland time, when I'm asleep ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). The workflow is gone: GitHub Actions runs CI only.
 
 ## Architecture
 
@@ -110,4 +110,4 @@ tests/         pytest
 
 ## Privacy
 
-This project processes personal data. Real listening data never leaves my machine or private storage. Spotify credentials live in three places only: `.env`, which is gitignored; AWS Parameter Store, encrypted; and, until the clean-up, GitHub Actions secrets. The sync prints nothing about plays, in the function's private logs or the workflow's public ones. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.
+This project processes personal data. Real listening data never leaves my machine or private storage. Spotify credentials live in two places only: `.env`, which is gitignored, and AWS Parameter Store, encrypted. The sync prints nothing about plays, and the function's logs are private. The export's IP address field is dropped at load time. Tests, CI and any public demo use generated fake data.
