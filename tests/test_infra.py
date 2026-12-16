@@ -446,10 +446,11 @@ def test_roles_to_stop_lists_the_functions_then_the_schedules_role_and_no_other(
 def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive():
     # The names are what the runbook's `terraform output -raw <name>` commands ask for.
     # There were three. The clean-up removed sync_role_arn, the workflow role's ARN, which
-    # only fed a repo secret, and left the other two as they were.
+    # only fed a repo secret. The other two keep their names and stay sensitive, and the
+    # bucket name's description no longer says it feeds an Actions secret: none is left.
     expected = {
         "raw_bucket_name": (
-            "The raw zone bucket's name, for RAW_BUCKET in .env and the Actions secret.",
+            "The raw zone bucket's name, for RAW_BUCKET in .env.",
             "module.raw_zone.bucket_name",
         ),
         "read_role_arn": (
@@ -468,7 +469,7 @@ def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive(
     # Neither the top-level output nor the module output it passed on is anywhere in
     # infra/, comments included.
     for name, text in _committed_text().items():
-        for gone in ("sync_role_arn", "workflow_role_arn"):
+        for gone in ("sync_role_arn", "workflow_role_arn", "Actions secret"):
             assert gone not in text, f"{name}: {gone}"
 
 
