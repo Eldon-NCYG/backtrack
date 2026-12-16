@@ -2596,6 +2596,11 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
         "61c0af8ea551e1da80d5d900e51c8e57bb52349236779898e6d3b646697c5eab"
     )
     assert "dashboard/     Evidence site (phase 4)" in _section(instructions, "## Folder map")
+    # The Notion phase pages follow the phases: one per phase, not the old "API MVP" page.
+    (pages,) = [line for line in instructions.splitlines() if line.startswith("- **Phase pages**")]
+    assert "API MVP" not in pages
+    for name in ("`Phase 1: Scheduled sync`", "`Phase 4: Dashboard`"):
+        assert name in pages, name
 
     # No doc outside the ADRs plans the multi-user phase, or keeps a phrase of the old
     # roadmap. The ADRs record old plans, and the retros what happened.
