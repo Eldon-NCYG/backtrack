@@ -6,7 +6,7 @@ The export is the only copy of the plays from before the first sync. Uploading i
 
 ## Before starting
 
-Request the export ([runbook](../runbooks/request-spotify-export.md)). It must have been requested after the sync started, so the two overlap and the export fills any gaps the sync left.
+The export ([runbook](../runbooks/request-spotify-export.md)). It must be requested after the sync started, so the two overlap and the export fills any gaps the sync left. Mine was requested after the sync started, and it has arrived.
 
 ## Scope
 
@@ -14,7 +14,7 @@ Request the export ([runbook](../runbooks/request-spotify-export.md)). It must h
 |---|---|---|
 | 1 | A fake export | The fake data generator (`make fake`) also writes files in the export's format, inside the fake-data raw zone, so the uploader is built and tested without real plays. Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it. |
 | 2 | An upload permission | Terraform lets my laptop upload to one export prefix only, with no delete and no overwrite: write-once, as in [ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md). The [AWS runbook](../runbooks/aws-setup.md)'s checks gain one: the laptop can upload to the export prefix and nowhere else. |
-| 3 | The uploader | It reads the downloaded export from a folder under `data/` (`EXPORT_GLOB`) and drops `ip_addr` from every record before anything leaves the laptop. It runs dry by default, printing the file count, total size and estimated monthly cost, and uploads only with a confirm flag ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)'s rule for bulk uploads). A name already taken fails. On my laptop it prints the row count and date range, and nothing about plays goes anywhere public. Tested on the fake export. |
+| 3 | The uploader | It reads the downloaded export from a folder under `data/` (`EXPORT_GLOB`) and drops `ip_addr` from every record before anything leaves the laptop. Each file otherwise goes up as delivered, as the sync's responses do. It runs dry by default, printing the file count, total size and estimated monthly cost, and uploads only with a confirm flag ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)'s rule for bulk uploads). A name already taken fails. On my laptop it prints the row count and date range, and nothing about plays goes anywhere public. Tested on the fake export. |
 | 4 | Upload | The real export, uploaded once after a dry run. The runbook's check then confirms that the object count matches the file count and that no object holds `ip_addr`. |
 
 ## Done when
