@@ -9,6 +9,7 @@ dependencies = [
     "dbt-duckdb>=1.10",
     "requests>=2.31",
     "boto3>=1.44.21",
+    "botocore[crt]>=1.44.21",
 ]
 
 [dependency-groups]
