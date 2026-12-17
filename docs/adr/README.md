@@ -22,3 +22,4 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0018](0018-sync-pauses-from-2-to-8-am.md): the sync pauses from 2 am to 8 am, when I'm asleep and nothing plays. The schedule follows Auckland's clock, so daylight saving doesn't move the quiet hours.
 - [0019](0019-five-phases-each-ending-in-something-that-works.md): five phases, each ending in something that works: the scheduled sync, the export to S3, DuckDB and dbt, the dashboard, then photos and Google Timeline. No phase plans other people or other music services.
 - [0020](0020-duckdb-and-dbt-before-the-export.md): DuckDB and dbt come before the export, which hadn't arrived. Phase 2 builds the warehouse and the marts on the API plays, and phase 3 is the export backfill.
+- [0021](0021-staging-removes-the-repeats.md): `raw.plays_api` keeps every copy of a play, one row per play per saved response, and `stg_plays` removes the repeats on `played_at` plus the track ID.

@@ -30,6 +30,7 @@ ADR_0017 = "0017-terraform-grouped-into-modules.md"
 ADR_0018 = "0018-sync-pauses-from-2-to-8-am.md"
 ADR_0019 = "0019-five-phases-each-ending-in-something-that-works.md"
 ADR_0020 = "0020-duckdb-and-dbt-before-the-export.md"
+ADR_0021 = "0021-staging-removes-the-repeats.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -608,20 +609,14 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     ) in _read("docs/architecture.md")
 
     # No doc may still treat the cursor as undecided. Phase 1 says so where its open
-    # questions were, and phase 2, which loads the files since ADR 0020, builds its
-    # question on it. Phase 3 asks nothing about the cursor.
+    # questions were. Phase 2's question built on it, where the repeats are removed, is
+    # answered by ADR 0021, so phases 2 and 3 ask nothing about the cursor.
     decided = "The sync keeps no cursor ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md))"
-    for spec in (PHASE_1, PHASE_2):
-        questions = _section(_read(spec), "## Open questions")
-        assert "Does the sync need a cursor" not in questions, spec
-        assert decided in questions, spec
-    (repeats,) = [
-        line
-        for line in _section(_read(PHASE_2), "## Open questions").splitlines()
-        if line.startswith("- Where are the repeats removed?")
-    ]
-    assert decided in repeats
-    assert "cursor" not in _section(_read(PHASE_3), "## Open questions")
+    questions = _section(_read(PHASE_1), "## Open questions")
+    assert "Does the sync need a cursor" not in questions
+    assert decided in questions
+    for spec in (PHASE_2, PHASE_3):
+        assert "cursor" not in _section(_read(spec), "## Open questions"), spec
     # Other things may be open in the architecture doc. The cursor may not be.
     about_the_cursor = [
         line.lower()
@@ -3020,10 +3015,10 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     for lead in ("Freshness.", "One writer."):
         assert _bullet(limits, lead), lead
     questions = _section(phase_2, "## Open questions")
+    # ADR 0021 answered where the repeats are removed. Its test checks that question left.
     for question in (
-        "Where are the repeats removed?",
         "Does `make load` read S3 directly, or mirror the bucket to a local folder first?",
-        "What is the key for `raw.plays_api`?",
+        "What is the key of a play?",
         "Does `played_at` mark the start or the end of a play?",
     ):
         assert question in questions, question
@@ -3265,7 +3260,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "dbt models from phase 2",
             "An Evidence dashboard, in phase 4,",
             "`make load`, built in phase 2,",
-            "an open question in the [phase 2 spec](phases/phase-2-duckdb-and-dbt.md)",
             "From phase 3 it loads the export's files the same way",
             "At the end of phase 4, Dagster replaces the manual load",
             "| Warehouse | None | `data/listening.duckdb` (phase 2) | Then MotherDuck |",
@@ -4658,3 +4652,123 @@ def test_adr_0016_dates_the_cutover_and_the_clean_up_that_came_12_days_early():
         text = _read(f"docs/runbooks/{name}.md")
         for day in found:
             assert day not in text, f"{name}: {day}"
+
+
+def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
+    adr = _read(f"docs/adr/{ADR_0021}")
+    assert adr.startswith(
+        "# 0021: Raw keeps every copy of a play, and staging removes the repeats\n"
+    )
+    header = _header(ADR_0021)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-15" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    for older in ("0005-cloud-sync-in-phase-1.md", "0006-sync-keeps-no-cursor.md"):
+        assert f"]({older})" in changes, older
+    assert "The repeats are removed in `stg_plays`, not by `make load`" in changes
+
+    decision = _section(adr, "## Decision")
+    for fact in (
+        "`raw.plays_api` keeps one row for every play in every saved response",
+        "`source_file`, `fetched_at` and `position`",
+        "`stg_plays` removes the repeats",
+        "`played_at` plus the track ID",
+        "`make load` checks the key every time it runs",
+    ):
+        assert fact in decision, fact
+    # The owner gave no reason with the pick, so the ADR says whose reasons these are.
+    assert "I took the recommendation and gave no reason of my own" in _section(adr, "## Why")
+    alternatives = _section(adr, "## Alternatives considered")
+    assert "the loader would hold logic" in _bullet(alternatives, "`make load` drops the repeats:")
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "ADR 0005 expected `make load` to remove the duplicates",
+        "It holds in the fake data",
+        "the first real load",
+    ):
+        assert fact in consequences, fact
+    assert "arn:aws" not in adr
+    assert not re.search(r"\d{12}", adr)
+    assert "http" not in adr
+    assert re.search(
+        rf"^- \[0021\]\({re.escape(ADR_0021)}\): `raw.plays_api` keeps every copy of a play",
+        _read(ADR_INDEX),
+        re.MULTILINE,
+    )
+
+    # The phase 2 spec: the repeats question is answered, the key holds in fake data and
+    # waits for real data, and the S3 question stays for the next step.
+    questions = _section(_read(PHASE_2), "## Open questions")
+    assert "Where are the repeats removed?" not in questions
+    assert (
+        "- Does `make load` read S3 directly, or mirror the bucket to a local folder first? "
+        "Decide when `make load` is built."
+    ) in questions.splitlines()
+    (key,) = [line for line in questions.splitlines() if line.startswith("- What is the key")]
+    assert key.startswith("- What is the key of a play?")
+    for phrase in (
+        f"([ADR 0021](../adr/{ADR_0021}))",
+        "It holds in the fake data",
+        "still to be confirmed on real data",
+    ):
+        assert phrase in key, phrase
+
+    # The architecture: the contract, where the files are, what the warehouse holds, and
+    # where the repeats go.
+    architecture = _read("docs/architecture.md")
+    flow = _section(architecture, "## Flow").splitlines()
+    (contract,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    assert "write one raw table," not in contract
+    assert "write one raw table per kind of file," in contract
+    (raw_zone,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
+    assert "`raw/spotify_api/playlists/dt=<fetch date>/<fetch time>_<playlist id>.json`" in (
+        raw_zone
+    )
+    (warehouse,) = [line for line in flow if line.startswith("4. **Warehouse.**")]
+    for piece in ("`raw.plays_api`", "`raw.playlists_api`", "`data/fake/listening.duckdb`"):
+        assert piece in warehouse, piece
+    loading = _section(architecture, "## From the bucket to the warehouse").splitlines()
+    steps = [line for line in loading if re.match(r"\d\. ", line)]
+    assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
+        "Signs in",
+        "Reads the files.",
+        "Turns them into rows.",
+        "Saves two tables.",
+    ]
+    assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[2]
+    assert "open question" not in steps[2]
+    for piece in ("`raw.plays_api`", "`raw.playlists_api`", "one transaction"):
+        assert piece in steps[3], piece
+    assert "`make load FAKE=1`" in "\n".join(loading)
+
+    # The data model: the grain of each raw table, and its columns as built.
+    model = _read("docs/data-model.md")
+    rows = model.splitlines()
+    assert "| `raw.plays_api` | One row per play per saved response | Phase 2, step 2 |" in rows
+    assert "| `raw.playlists_api` | One row per playlist answer saved by the sync " in model
+    models = _section(model, "## Phase 2 and 3 models")
+    assert (
+        "`stg_plays` removes the repeats on `played_at` plus the track ID "
+        f"([ADR 0021](adr/{ADR_0021}))"
+    ) in models
+    for column in ("`source_file`", "`fetched_at`", "`position`", "`item`", "`answer`"):
+        assert column in models, column
+
+    # How to run it, and what the two settings mean.
+    run_it = _section(_read("README.md"), "## Run it")
+    assert "make load       #" in run_it
+    for piece in (
+        "`make load FAKE=1`",
+        "`RAW_ROOT`",
+        "`WAREHOUSE`",
+        "`data/fake/listening.duckdb`",
+    ):
+        assert piece in run_it, piece
+    template = _read(".env.example")
+    for piece in ("`make load FAKE=1`", "data/fake/raw", "data/fake/listening.duckdb"):
+        assert piece in template, piece
+
+    # CLAUDE.md: `make load` writes two raw tables, so the contract no longer says one.
+    contract = _bullet(_section(_read("CLAUDE.md"), "## Conventions"), "Loader contract:")
+    assert "writes one raw table," not in contract
+    assert "writes one raw table per kind of file it reads," in contract
