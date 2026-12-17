@@ -88,7 +88,7 @@ Read these before making changes:
 - **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only.
 - **`user_id` on every table**, even though there is one user today. Default is `1`.
 - **Provider-neutral names:** `stg_plays` with a `source` column, not `stg_spotify_plays`. Provider IDs (Spotify URI, ISRC) are columns, not table names.
-- **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table, is safe to re-run, and prints row count and date range. The one exception is the sync: it prints nothing about plays, in the function's logs or anywhere else. `make load` prints the count and date range for it.
+- **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table per kind of file it reads, is safe to re-run, and prints row count and date range. The one exception is the sync: it prints nothing about plays, in the function's logs or anywhere else. `make load` prints the count and date range for it.
 - **Bulk uploads:** anything bigger than the scheduled sync is a dry run first. Print the file count, total size and estimated monthly cost, and upload only with an explicit confirm flag ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - **dbt layers:** `staging` (rename, cast, filter; no joins), `intermediate` (reusable logic), `marts` (facts and dimensions the dashboard reads). Document the grain of every mart in its `.yml`.
 - **Tests:** every primary key gets `unique` and `not_null` in dbt. Python logic gets pytest.
