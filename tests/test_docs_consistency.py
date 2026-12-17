@@ -31,6 +31,7 @@ ADR_0018 = "0018-sync-pauses-from-2-to-8-am.md"
 ADR_0019 = "0019-five-phases-each-ending-in-something-that-works.md"
 ADR_0020 = "0020-duckdb-and-dbt-before-the-export.md"
 ADR_0021 = "0021-staging-removes-the-repeats.md"
+ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -3015,9 +3016,9 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     for lead in ("Freshness.", "One writer."):
         assert _bullet(limits, lead), lead
     questions = _section(phase_2, "## Open questions")
-    # ADR 0021 answered where the repeats are removed. Its test checks that question left.
+    # ADR 0021 answered where the repeats are removed, and ADR 0022 whether `make load`
+    # reads S3 directly. Their tests check that those questions left.
     for question in (
-        "Does `make load` read S3 directly, or mirror the bucket to a local folder first?",
         "What is the key of a play?",
         "Does `played_at` mark the start or the end of a play?",
     ):
@@ -4696,14 +4697,11 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         re.MULTILINE,
     )
 
-    # The phase 2 spec: the repeats question is answered, the key holds in fake data and
-    # waits for real data, and the S3 question stays for the next step.
+    # The phase 2 spec: the repeats question is answered, and the key holds in fake data
+    # and waits for real data. The S3 question stayed for the next step, which answered
+    # it (ADR 0022, whose test checks that it left).
     questions = _section(_read(PHASE_2), "## Open questions")
     assert "Where are the repeats removed?" not in questions
-    assert (
-        "- Does `make load` read S3 directly, or mirror the bucket to a local folder first? "
-        "Decide when `make load` is built."
-    ) in questions.splitlines()
     (key,) = [line for line in questions.splitlines() if line.startswith("- What is the key")]
     assert key.startswith("- What is the key of a play?")
     for phrase in (
@@ -4729,16 +4727,18 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         assert piece in warehouse, piece
     loading = _section(architecture, "## From the bucket to the warehouse").splitlines()
     steps = [line for line in loading if re.match(r"\d\. ", line)]
+    # Five steps since ADR 0022, which put the top-up second.
     assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
         "Signs in",
-        "Reads the files.",
+        "Tops up the local copy.",
+        "Reads the files",
         "Turns them into rows.",
         "Saves two tables.",
     ]
-    assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[2]
-    assert "open question" not in steps[2]
+    assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[3]
+    assert "open question" not in steps[3]
     for piece in ("`raw.plays_api`", "`raw.playlists_api`", "one transaction"):
-        assert piece in steps[3], piece
+        assert piece in steps[4], piece
     assert "`make load FAKE=1`" in "\n".join(loading)
 
     # The data model: the grain of each raw table, and its columns as built.
@@ -4772,3 +4772,196 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
     contract = _bullet(_section(_read("CLAUDE.md"), "## Conventions"), "Loader contract:")
     assert "writes one raw table," not in contract
     assert "writes one raw table per kind of file it reads," in contract
+
+
+def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
+    adr = _read(f"docs/adr/{ADR_0022}")
+    assert adr.startswith("# 0022: `make load` tops up a local copy of the bucket, then loads it\n")
+    header = _header(ADR_0022)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-17" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    assert "](0005-cloud-sync-in-phase-1.md)" in changes
+    for phrase in (
+        "from a local copy of the bucket that it tops up first",
+        "Its read-only access for `make load` stands",
+    ):
+        assert phrase in changes, phrase
+
+    # What the top-up does, what it never does, and how the laptop signs in.
+    decision = _section(adr, "## Decision")
+    for lead, facts in (
+        ("The top-up.", ("`raw/spotify_api/`", "`.json`", "a different size", "without `raw/`")),
+        ("It only adds.", ("never deletes", "never writes to the bucket", "`make sync`")),
+        ("Two S3 calls.", ("ListObjectsV2 and GetObject", "the read-only role allows")),
+        ("No broken files.", ("`.partial`", "then renamed")),
+        ("One line.", ("`Top-up: N files in the bucket, N already here, N fetched.`",)),
+        ("Offline.", ("`make load OFFLINE=1`", "With no `RAW_BUCKET`", "never touches AWS")),
+        (
+            "A failed top-up",
+            ("before the warehouse is opened", "`aws login --profile backtrack-admin`"),
+        ),
+        (
+            "Sign-in.",
+            (
+                "`AWS_PROFILE=backtrack-read`",
+                "`AWS_REGION` and `RAW_BUCKET`",
+                "`botocore[crt]`",
+                "`awscrt`",
+                "`make setup`",
+                "not in the `lambda` dependency group",
+            ),
+        ),
+    ):
+        bullet = _bullet(decision, lead)
+        for fact in facts:
+            assert fact in bullet, f"{lead} {fact}"
+
+    # The lines the ADR quotes are the ones the loader prints. Its top-up line is an
+    # f-string over two lines, so the pieces are joined and each number read as N.
+    loader = re.sub(r'"\n\s*f?"', "", _read("ingestion/load_api.py"))
+    assert "Top-up: N files in the bucket, N already here, N fetched." in re.sub(
+        r"\{[^{}]*\}", "N", loader
+    )
+    assert "Run `aws login --profile backtrack-admin`" in loader
+    assert '"OFFLINE"' in loader
+
+    # The owner's reason for the copy, in their words, with the day of the pick and the
+    # day of the reason. For the sign-in they gave none, so the ADR says whose reason it is.
+    why = _section(adr, "## Why")
+    assert 'in my words: "Re-loads are free and offline"' in why
+    for day in ("2026-12-15", "2026-12-17"):
+        assert day in why, day
+    assert "For the sign-in I took the recommendation and gave no reason of my own" in why
+    assert "a load from a stale copy is never silent" in why
+
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("DuckDB's `httpfs` extension reads S3 directly:", "a second place that handles the AWS"),
+        ("`aws s3 sync` from the Makefile:", "its output and errors name the bucket"),
+        ("A `credential_process` profile:", "one more profile to set up"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "a second copy of real plays, inside `data/`, which git ignores",
+        "The bucket stays the real record",
+        "a new compiled dependency",
+        "The first real load is mine",
+        "S3 charges per request",
+        "one list request per 1,000 keys plus one get per new file",
+        "well under one US cent",
+        "ADR 0005 said `make load` builds the warehouse from the bucket",
+    ):
+        assert fact in consequences, fact
+    # The cost is worked out from the schedule, never from the bucket, and it gives no
+    # price per request: those differ by region.
+    assert "36 sync runs a day" in consequences
+    assert "$" not in adr
+
+    # The repo is public: no ARN, no account ID, no address. And no em dash.
+    assert "arn:aws" not in adr
+    assert not re.search(r"\d{12}", adr)
+    assert "://" not in adr
+    assert "\u2014" not in adr
+    assert re.search(
+        rf"^- \[0022\]\({re.escape(ADR_0022)}\): `make load` tops up a local copy of the bucket",
+        _read(ADR_INDEX),
+        re.MULTILINE,
+    )
+    # ADR 0005 is left as written. Like ADR 0021, this one names it in its own header.
+    assert "0022" not in _read("docs/adr/0005-cloud-sync-in-phase-1.md")
+
+    # The phase 2 spec: the S3 question is answered, and the key question says what the
+    # first real load now goes through.
+    questions = _section(_read(PHASE_2), "## Open questions")
+    for gone in ("read S3 directly", "mirror the bucket"):
+        assert gone not in questions, gone
+    (key,) = [line for line in questions.splitlines() if line.startswith("- What is the key")]
+    assert "still to be confirmed on real data, at the first real load" in key
+    assert f"([ADR 0022](../adr/{ADR_0022}))" in key
+    assert len([line for line in questions.splitlines() if line.startswith("- ")]) == 2
+
+    # The architecture: the top-up is the second of five steps, and a load can skip it.
+    architecture = _read("docs/architecture.md")
+    loading = _section(architecture, "## From the bucket to the warehouse")
+    assert "does five things on my laptop:" in loading
+    assert "four things" not in architecture
+    steps = [line for line in loading.splitlines() if re.match(r"\d\. ", line)]
+    assert len(steps) == 5
+    assert "the `backtrack-read` profile" in steps[0]
+    for piece in (
+        "`RAW_ROOT`",
+        "never deletes",
+        "never writes to the bucket",
+        "before the warehouse is opened",
+        f"([ADR 0022](adr/{ADR_0022}))",
+    ):
+        assert piece in steps[1], piece
+    assert "from the local copy" in steps[2]
+    assert "`make load OFFLINE=1` skips steps 1 and 2" in loading
+    assert "there is no sign-in and no top-up" in loading
+
+    # How to run it: what `RAW_BUCKET` adds, and the flag that skips it.
+    run_it = _section(_read("README.md"), "## Run it")
+    for piece in (
+        "With `RAW_BUCKET` set too, `make load` first tops up `RAW_ROOT` from the S3 bucket",
+        f"([ADR 0022](docs/adr/{ADR_0022}))",
+        "`make load OFFLINE=1` skips the top-up",
+    ):
+        assert piece in run_it, piece
+
+    # The env template: what each setting is to `make load`. `OFFLINE` is a flag on the
+    # command line, so it has no line of its own.
+    template = _read(".env.example")
+    comments = _unwrapped(template)
+    for piece in (
+        "the local copy of the bucket's API files",
+        "`make load` uses the three settings below to top up RAW_ROOT from the bucket.",
+        "`make load OFFLINE=1` skips the top-up.",
+        "OFFLINE is a flag on the command line, not a setting",
+        "The read-only profile `make load` reads the bucket with.",
+        "Leave it empty and `make load` loads the local copy only.",
+    ):
+        assert piece in comments, piece
+    assert not re.search(r"^#? ?OFFLINE=", template, re.MULTILINE)
+    assert re.search(r"^AWS_PROFILE=backtrack-read$", template, re.MULTILINE)
+    assert re.search(r"^AWS_REGION=$", template, re.MULTILINE)
+    assert re.search(r"^RAW_BUCKET=$", template, re.MULTILINE)
+
+    # The AWS runbook: who reads the bucket through the profile, what `make setup` adds
+    # for it, and what `make load` says when the sign-in has expired.
+    runbook = _read(AWS_RUNBOOK)
+    use = _bullet(runbook, "How `make load` uses it.")
+    for piece in (
+        "through this profile with boto3",
+        f"([ADR 0022](../adr/{ADR_0022}))",
+        "`awscrt`",
+        "`make setup` installs it",
+        "`make load` stops and says to run `aws login --profile backtrack-admin`",
+        "`make load OFFLINE=1`",
+    ):
+        assert piece in use, piece
+    read_role = runbook.partition("About the read-only role (PR 4):")[2].partition(
+        "\nAbout the sync function (PR 5):"
+    )[0]
+    assert use in read_role
+    (env_step,) = [line for line in runbook.splitlines() if line.startswith("After PR 4,")]
+    assert "`make load` uses the three to top up its local copy" in env_step
+    assert (
+        "Here there is one sign-in, and a read-only role reached through it (PR 4). "
+        f"`make load` reads the bucket through that role ([ADR 0022](../adr/{ADR_0022}))."
+    ) in runbook
+
+    # The Spotify runbook's last step: the line the top-up prints comes first.
+    spotify = _section(_read("docs/runbooks/spotify-api-setup.md"), "## First time")
+    (last,) = [line for line in spotify.splitlines() if line.startswith("7. ")]
+    assert "Its first line, `Top-up: ...`, shows how many files it fetched from the bucket" in last
+    assert "the printed row count is up to 50" not in last
+
+    # No doc outside the ADRs still asks the question, or says the load reads S3 itself.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in ("read S3 directly", "mirror the bucket", "Decide when `make load` is built"):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
