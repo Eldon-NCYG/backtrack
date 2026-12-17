@@ -36,6 +36,5 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 
 ## Open questions
 
-- Does `make load` read S3 directly, or mirror the bucket to a local folder first? Decide when `make load` is built.
-- What is the key of a play? A live response on 2026-11-28 had two different tracks with the same `played_at`, so `played_at` alone isn't enough ([data-sources.md](../data-sources.md)). `played_at` plus the track ID is the candidate, and `stg_plays` removes the repeats on it ([ADR 0021](../adr/0021-staging-removes-the-repeats.md)). It holds in the fake data: `make load`'s key check finds no response with the same pair twice. It is still to be confirmed on real data, at the first real load.
+- What is the key of a play? A live response on 2026-11-28 had two different tracks with the same `played_at`, so `played_at` alone isn't enough ([data-sources.md](../data-sources.md)). `played_at` plus the track ID is the candidate, and `stg_plays` removes the repeats on it ([ADR 0021](../adr/0021-staging-removes-the-repeats.md)). It holds in the fake data: `make load`'s key check finds no response with the same pair twice. It is still to be confirmed on real data, at the first real load, now that `make load` reads the bucket ([ADR 0022](../adr/0022-make-load-tops-up-a-local-copy.md)).
 - Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly, and phase 3 needs the answer to match plays across the two sources. See [data-sources.md](../data-sources.md).

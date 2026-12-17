@@ -18,7 +18,7 @@ Terraform needs something to sign in with, so these steps can't be automated.
 6. Install the AWS CLI (2.32 or later) and run `aws login --profile backtrack-admin --region ap-southeast-2`. A browser tab opens; sign in and pick your project. The CLI then holds credentials that last 12 hours and renew themselves for up to 90 days, so there is no key on disk.
 7. Sign out of the root user. From here on, sign in with `aws login --profile backtrack-admin`.
 
-ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses. It also planned a second, read-only sign-in for `make load`. Here there is one sign-in, and a read-only role reached through it (PR 4).
+ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses. It also planned a second, read-only sign-in for `make load`. Here there is one sign-in, and a read-only role reached through it (PR 4). `make load` reads the bucket through that role ([ADR 0022](../adr/0022-make-load-tops-up-a-local-copy.md)).
 
 ## Part 2: the resources (Terraform)
 
@@ -72,6 +72,7 @@ About the read-only role (PR 4):
   ```
 
   They print nothing. The first one writes the role's ARN into `~/.aws/config`, which is outside the repo. When the sign-in expires, run `aws login --profile backtrack-admin`. Never `aws login --profile backtrack-read`: that would replace the profile with a full-access sign-in.
+- **How `make load` uses it.** `make load` reads the bucket through this profile with boto3, AWS's Python library: it lists the bucket and downloads the files its local copy doesn't have yet ([ADR 0022](../adr/0022-make-load-tops-up-a-local-copy.md)). boto3 can only use an `aws login` session with the AWS Common Runtime package, `awscrt`, and `make setup` installs it. When the sign-in expires, `make load` stops and says to run `aws login --profile backtrack-admin`. `make load OFFLINE=1` loads the copy already on the laptop and needs no sign-in.
 - **What it doesn't protect against.** Someone holding the admin session can already do everything. The read-only role guards against mistakes, not a stolen session.
 
 About the sync function (PR 5):
@@ -113,7 +114,7 @@ For each pull request, from `infra/`:
 4. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 5. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
-After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`. Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does.
+After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`: `make load` uses the three to top up its local copy ("How `make load` uses it" above). Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does.
 
 After PR 5, do the first runs and put the four values in, in the order "About the sync function" gives.
 
