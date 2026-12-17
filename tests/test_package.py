@@ -302,6 +302,13 @@ def test_awscrt_is_locked_for_the_project_and_is_not_among_what_the_lambda_group
             to_follow += [(each["name"], tuple(each.get("extra", []))) for each in brought]
         return found
 
+    # pyproject.toml asks for the extra by name, on a line of its own beside boto3's.
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "botocore[crt]>=1.44.21" in pyproject["project"]["dependencies"]
+    assert not [
+        line for line in pyproject["dependency-groups"]["lambda"] if line.startswith("botocore")
+    ]
+
     project = packages["backtrack"]
     assert "awscrt" in packages
     assert "awscrt" in needed(project["dependencies"])

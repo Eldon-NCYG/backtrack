@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
+import botocore.session
 import duckdb
 import pytest
 import urllib3.exceptions
@@ -88,23 +89,37 @@ def folder(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_real_aws(monkeypatch):
-    """No test here can reach AWS: asking for a real S3 client fails the test.
+def no_real_aws(request, monkeypatch):
+    """No test here can reach AWS: making an AWS client, by any route, fails the test.
 
     `make test` passes on .env, so RAW_BUCKET and AWS_PROFILE can name the real bucket and
-    a real sign-in. The top-up's tests swap in a stubbed client (the `bucket` fixture).
-    Gives the regions a client was asked for, which stays empty.
+    a real sign-in. The loader's own way to a client and boto3's are all replaced, so a
+    client made anywhere in the loader is caught, not only one made through `s3_client`.
+    The top-up's tests swap in a stubbed client (the `bucket` fixture). Gives the routes
+    a client was asked for by, which stays empty.
     """
+    # The stubbed client is a real boto3 one, so it is built first, while boto3 still can.
+    if "stubbed_s3" in request.fixturenames:
+        request.getfixturevalue("stubbed_s3")
     asked: list[str] = []
 
-    def refuse(region):
-        asked.append(region)
-        raise AssertionError("a test asked for a real S3 client")
+    def refuse(route: str):
+        def refused(*args, **kwargs):
+            asked.append(route)
+            raise AssertionError(f"a test made an AWS client ({route})")
 
-    monkeypatch.setattr(load_api, "s3_client", refuse)
+        return refused
+
+    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
+    monkeypatch.setattr(boto3, "resource", refuse("boto3.resource"))
+    monkeypatch.setattr(boto3, "Session", refuse("boto3.Session"))
+    monkeypatch.setattr(
+        botocore.session.Session, "create_client", refuse("botocore's create_client")
+    )
     yield asked
     # The loader turns any error into one line, so the check is made here too.
-    assert asked == [], "a test asked for a real S3 client"
+    assert asked == [], "a test made an AWS client"
 
 
 @pytest.fixture
@@ -1126,11 +1141,8 @@ class StubbedBucket:
 
 
 @pytest.fixture
-def bucket(real_zone, monkeypatch):
-    """A real zone with the bucket's settings, and a stubbed client standing in for S3.
-
-    data/raw starts with the first 30 fake responses, as `real_zone` leaves it.
-    """
+def stubbed_s3(folder, monkeypatch):
+    """The stubbed client. `no_real_aws` asks for it first, while boto3 can still build one."""
     # Nothing of this machine's AWS setup reaches the client: no profile, no config file.
     for name in ("AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
@@ -1139,6 +1151,18 @@ def bucket(real_zone, monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
     stubbed = StubbedBucket()
+    yield stubbed
+    stubbed.stubber.deactivate()
+    # An answer a test queued and the loader never asked for is a call that didn't happen.
+    stubbed.stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def bucket(real_zone, stubbed_s3, monkeypatch):
+    """A real zone with the bucket's settings, and a stubbed client standing in for S3.
+
+    data/raw starts with the first 30 fake responses, as `real_zone` leaves it.
+    """
     # The loader's own settings, set after the client is built so boto3 never looks the
     # profile up.
     monkeypatch.setenv("RAW_BUCKET", BUCKET)
@@ -1146,14 +1170,11 @@ def bucket(real_zone, monkeypatch):
     monkeypatch.setenv("AWS_PROFILE", PROFILE)
 
     def s3_client(region):
-        stubbed.regions.append(region)
-        return stubbed.client
+        stubbed_s3.regions.append(region)
+        return stubbed_s3.client
 
     monkeypatch.setattr(load_api, "s3_client", s3_client)
-    yield stubbed
-    stubbed.stubber.deactivate()
-    # An answer a test queued and the loader never asked for is a call that didn't happen.
-    stubbed.stubber.assert_no_pending_responses()
+    return stubbed_s3
 
 
 def in_the_bucket(responses=(), answers=()) -> dict[str, bytes]:
@@ -1344,6 +1365,14 @@ NEW_KEY, NEW_BODY = PREFIX + "recently_played/dt=2026-11-08/20261108T000000Z.jso
         "raw/spotify_api/recently_played/./20261108T010000Z.json",
         "raw/spotify_api/recently_played\\dt=2026-11-08\\20261108T010000Z.json",
         "raw/spotify_api/recently_played/dt=2026-11-08/..\\..\\escaped.json",
+        "raw/export/x.json",
+        "raw/spotify_api.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T01\x000000Z.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T010000Z\n.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08\r/20261108T010000Z.json",
+        "raw/spotify_api/other/\tx.json",
+        "raw/spotify_api/other/x\x7f.json",
+        "raw/spotify_api/other/\x1fx.json",
     ],
     ids=[
         "outside raw/",
@@ -1358,6 +1387,14 @@ NEW_KEY, NEW_BODY = PREFIX + "recently_played/dt=2026-11-08/20261108T000000Z.jso
         "a dot part",
         "backslashes",
         "backslashes and dot-dots",
+        "under raw/ but outside the prefix that was listed",
+        "beside the prefix, not under it",
+        "a NUL",
+        "a newline",
+        "a carriage return in a folder",
+        "a tab",
+        "a delete character",
+        "the last control character",
     ],
 )
 def test_a_key_outside_the_raw_zones_layout_stops_the_load_before_anything_is_written(
@@ -1395,6 +1432,140 @@ def test_a_key_that_a_link_leads_out_of_raw_root_stops_the_load_before_anything_
     assert list(elsewhere.iterdir()) == []
     assert not here(NEW_KEY).exists()
     assert not REAL_WAREHOUSE.exists()
+
+
+def test_a_link_that_loops_inside_raw_root_stops_the_load_with_the_same_line(bucket, capsys):
+    # Following the key's place never ends. That is a refused key, not a crash.
+    day = REAL_RAW_ROOT / "spotify_api" / "recently_played" / "dt=2026-11-09"
+    day.symlink_to(day.name, target_is_directory=True)
+    key = PREFIX + "recently_played/dt=2026-11-09/20261109T000000Z.json"
+    bucket.lists([(NEW_KEY, len(NEW_BODY)), (key, 13)])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == OUTSIDE_LINE
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert not here(NEW_KEY).exists()
+    assert not REAL_WAREHOUSE.exists()
+
+
+NOT_A_FETCH_LINE = (
+    "Load failed: The bucket holds a .json file not named for the fetch it holds. "
+    "Nothing was fetched.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "raw/spotify_api/recently_played/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20261399T000000Z.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20260101T000000Z_SECRETNAME.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20260101t000000z.json",
+        "raw/spotify_api/recently_played/dt=/SECRET-NAME.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/20260101T000000Z.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/20261399T000000Z_SECRETNAME.json",
+        "raw/spotify_api/Recently_Played/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/playlists/DT=2026-01-01/SECRET-NAME.json",
+    ],
+    ids=[
+        "plays: not a fetch time",
+        "plays: a time that never was",
+        "plays: named like a playlist answer",
+        "plays: the stamp in small letters",
+        "plays: a day folder with no date",
+        "playlists: not a fetch time",
+        "playlists: named like a plays file",
+        "playlists: a time that never was",
+        "plays: the folder in other letters, which a Mac reads as the same folder",
+        "playlists: the day folder in capitals, which a Mac reads as the same folder",
+    ],
+)
+def test_a_json_key_the_loader_would_refuse_once_here_stops_the_load_before_any_download(
+    bucket, capsys, key
+):
+    # Fetched, it would stop this load and every later one, OFFLINE=1 too, until the file
+    # was deleted by hand. So it is refused while it is still only in the bucket.
+    tables = a_good_load_first(bucket, capsys)
+    # A well-named new file is listed first: it must not be fetched either.
+    bucket.lists(
+        [(name, len(data)) for name, data in already_here().items()]
+        + [(NEW_KEY, len(NEW_BODY)), (key, 13)]
+    )
+    before = files_under(Path.cwd())
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == NOT_A_FETCH_LINE
+    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    bucket.stubber.assert_no_pending_responses()
+    assert files_under(Path.cwd()) == before
+    assert not here(NEW_KEY).exists()
+    assert not here(key).exists()
+    assert real_tables() == tables
+    for leak in ("SECRET", "dt=", "spotify_api", "20261399", "20260101"):
+        assert leak not in out + err, leak
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "raw/spotify_api/other/dt=2026-01-01/x.json",
+        "raw/spotify_api/recently_played/x.json",
+        "raw/spotify_api/recently_played/kept/x.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/deeper/x.json",
+        "raw/spotify_api/playlists/kept/dt=2026-01-01/x.json",
+        "raw/spotify_api/x.json",
+    ],
+    ids=[
+        "another folder",
+        "not in a day folder",
+        "in a folder beside the day folders",
+        "deeper than a day folder",
+        "a day folder that is not directly under playlists",
+        "straight under the prefix",
+    ],
+)
+def test_a_json_key_in_a_place_the_loader_never_reads_is_still_fetched_and_the_load_goes_on(
+    bucket, capsys, key
+):
+    body = b"anything at all"
+    bucket.holds({**already_here(), key: body}, fetched=[key])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    assert here(key).read_bytes() == body
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+
+
+def test_a_file_with_no_bytes_is_fetched_as_it_is_then_stops_the_load_by_name(bucket, capsys):
+    # The bucket's copy is the true one, so an empty object is an empty file here. The
+    # loader then says which file it can't read, as it does for any file that isn't JSON.
+    not_json = (
+        "Load failed: spotify_api/recently_played/dt=2026-11-08/20261108T000000Z.json "
+        "is not valid JSON.\n"
+    )
+    sizes = [(name, len(data)) for name, data in already_here().items()]
+    bucket.lists([*sizes, (NEW_KEY, 0)])
+    bucket.gives(NEW_KEY, io.BytesIO(b""), 0)
+
+    code, out, err = load(capsys)
+
+    said = "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    assert a_load_failure(code, out, err, said=said) == not_json
+    assert here(NEW_KEY).read_bytes() == b""
+
+    # A second run finds it here, at the size listed, and does not fetch it again.
+    bucket.lists([*sizes, (NEW_KEY, 0)])
+
+    code, out, err = load(capsys)
+
+    said = "Top-up: 31 files in the bucket, 31 already here, 0 fetched."
+    assert a_load_failure(code, out, err, said=said) == not_json
+    assert bucket.operations() == ["ListObjectsV2", "GetObject", "ListObjectsV2"]
 
 
 def test_a_refused_key_is_never_printed(bucket, capsys):
@@ -1620,6 +1791,53 @@ def test_a_file_that_cannot_be_saved_is_one_line_and_leaves_no_partial_and_no_js
     assert not here(key).exists()
     assert not list(Path("data").rglob("*.partial"))
     assert real_tables() == tables
+
+
+def test_a_folder_where_a_json_file_should_go_is_one_line_and_the_folder_stays(bucket, capsys):
+    tables = a_good_load_first(bucket, capsys)
+    in_the_way = here(NEW_KEY)
+    in_the_way.mkdir(parents=True)
+    (in_the_way / "kept.txt").write_text("still here", encoding="utf-8")
+    # Listed at the very size the folder reports, so only "is it a file?" tells them apart.
+    body = b" " * in_the_way.stat().st_size
+    bucket.holds({**already_here(), NEW_KEY: body}, fetched=[NEW_KEY])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: Could not save a file from the bucket (IsADirectoryError).\n"
+    assert in_the_way.is_dir()
+    assert [path.name for path in in_the_way.iterdir()] == ["kept.txt"]
+    assert (in_the_way / "kept.txt").read_text(encoding="utf-8") == "still here"
+    assert not list(Path("data").rglob("*.partial"))
+    assert real_tables() == tables
+
+
+def test_each_downloaded_body_is_closed_once_it_is_read(bucket, capsys):
+    # An unread or unclosed body holds its connection open.
+    new = in_the_bucket(WEEK[30:32])
+    bodies = {key: io.BytesIO(data) for key, data in new.items()}
+    bucket.lists([(key, len(data)) for key, data in {**already_here(), **new}.items()])
+    for key, body in bodies.items():
+        bucket.gives(key, body, len(new[key]))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert [body.closed for body in bodies.values()] == [True, True]
+    assert [here(key).read_bytes() for key in new] == list(new.values())
+
+
+def test_a_body_that_is_the_wrong_size_is_closed_too(bucket, capsys):
+    new = in_the_bucket(WEEK[30:31])
+    ((key, data),) = new.items()
+    body = io.BytesIO(data[:-1])
+    bucket.lists([(key, len(data))])
+    bucket.gives(key, body, len(data) - 1)
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == WRONG_SIZE_LINE
+    assert body.closed
 
 
 def test_a_different_size_file_whose_download_fails_keeps_the_copy_it_had(bucket, capsys):
