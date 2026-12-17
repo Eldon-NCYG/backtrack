@@ -37,6 +37,7 @@ from ingestion.raw_zone import PLAYLIST_DIR, SOURCE_DIR
 from ingestion.sync_recently_played import DATA_ZONE, FAKE_ZONE, PAGE_SIZE, REPO_FAKE_ZONE
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
+MAX_USER_ID = 2**31 - 1
 
 # The names ingestion/raw_zone.py gives the files: the fetch time, then for a playlist
 # answer the playlist's ID.
@@ -85,9 +86,21 @@ class Summary:
     repeated: int
 
 
+def folded(path: Path) -> tuple[str, ...]:
+    return tuple(part.casefold() for part in path.parts)
+
+
 def in_fake_zone(path: Path) -> bool:
-    resolved = path.resolve()
-    return resolved.is_relative_to(FAKE_ZONE.resolve()) or resolved.is_relative_to(REPO_FAKE_ZONE)
+    """True if the path leads into data/fake, here or in this repo, in any case.
+
+    A Mac's folders ignore case, so data/FAKE is the fake zone there. Case is folded only
+    to refuse: on Linux data/FAKE is another folder, and refusing it too is only stricter.
+    """
+    resolved = folded(path.resolve())
+    for zone in (FAKE_ZONE.resolve(), REPO_FAKE_ZONE):
+        if resolved[: len(zone.parts)] == folded(zone):
+            return True
+    return False
 
 
 def check_real(name: str, value: str) -> Path:
@@ -124,7 +137,8 @@ def check_fake_warehouse() -> Path:
 
 def read_user_id() -> int:
     value = os.environ.get("USER_ID", "").strip() or "1"
-    if not (value.isascii() and value.isdigit()) or int(value) < 1:
+    # The column is an INTEGER, so the largest it holds is 2**31 - 1.
+    if not (value.isascii() and value.isdigit()) or not 1 <= int(value) <= MAX_USER_ID:
         raise LoadError("USER_ID must be a whole number, 1 or more.")
     return int(value)
 
@@ -158,12 +172,14 @@ def fetch_time(stamp: str) -> datetime | None:
 def find(raw_root: Path, folder: Path, name: re.Pattern) -> list[RawFile]:
     """Every saved file in one folder of the raw zone, oldest first.
 
-    Only `dt=<date>/<name>.json` counts. A `.partial` file, left by a sync that stopped
-    mid-write, or any file that isn't .json, doesn't match. A .json file not named for its
-    fetch stops the load: nothing is skipped.
+    Only a file at `dt=<date>/<name>.json` counts. A `.partial` file, left by a sync that
+    stopped mid-write, a file that isn't .json, or a folder, doesn't. A .json file not named
+    for its fetch stops the load: nothing is skipped.
     """
     found = []
     for path in sorted((raw_root / folder).glob("dt=*/*.json")):
+        if not path.is_file():
+            continue
         source_file = path.relative_to(raw_root).as_posix()
         matched = name.fullmatch(path.name)
         fetched_at = fetch_time(matched[1]) if matched else None
@@ -235,8 +251,8 @@ def read_files(con: duckdb.DuckDBPyConnection, files: list[RawFile], table: str)
     (matched,) = con.execute(f"select count(*) from {table}").fetchone()
     if delivered != len(files) or matched != len(files):
         raise LoadError(
-            "DuckDB read other files than the ones found. "
-            "Is there a glob character, such as * or ?, in RAW_ROOT?"
+            "DuckDB read other files than the ones found: a file went missing during the "
+            "load, or RAW_ROOT has a glob character such as * or ?."
         )
 
 

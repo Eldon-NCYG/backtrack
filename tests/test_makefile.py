@@ -66,6 +66,28 @@ def test_fake_1_on_the_command_line_reaches_the_loader_over_env(tmp_path):
     assert _run_load(tmp_path, "FAKE=1") == "-m ingestion.load_api FAKE=1 RAW_ROOT=data/raw"
 
 
+def test_the_lambda_zip_takes_the_syncs_five_files_and_never_the_loader(tmp_path):
+    # The function runs the sync and nothing else: `make load` stays on my laptop.
+    probe = "\nprobe-sources:\n\t@echo $(LAMBDA_SOURCES)\n"
+    (tmp_path / "Makefile").write_text((ROOT / "Makefile").read_text() + probe)
+    result = subprocess.run(
+        ["make", "-s", "--no-print-directory", "probe-sources"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin"},
+        check=True,
+    )
+
+    assert result.stdout.split() == [
+        "ingestion/__init__.py",
+        "ingestion/auth.py",
+        "ingestion/lambda_handler.py",
+        "ingestion/raw_zone.py",
+        "ingestion/sync_recently_played.py",
+    ]
+
+
 def test_load_is_a_phony_target_and_build_and_all_wait_for_dbt():
     makefile = (ROOT / "Makefile").read_text().splitlines()
 
