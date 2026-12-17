@@ -74,6 +74,9 @@ MAX_USER_ID = 2**31 - 1
 STAMP = "%Y%m%dT%H%M%SZ"
 PLAYS_NAME = re.compile(r"(\d{8}T\d{6}Z)\.json")
 PLAYLIST_NAME = re.compile(r"(\d{8}T\d{6}Z)_([A-Za-z0-9]+)\.json")
+# The two folders the loader reads, each with the names its files must have.
+READ_FOLDERS = ((SOURCE_DIR, PLAYS_NAME), (PLAYLIST_DIR, PLAYLIST_NAME))
+DAY_FOLDER = "dt="
 
 # Times are printed in UTC: played_at in Spotify's own format, fetch times to the second.
 PLAYED = "%Y-%m-%dT%H:%M:%S.%gZ"
@@ -92,6 +95,7 @@ NO_BUCKET_LINE = "No RAW_BUCKET set: loading the local copy only."
 # The top-up's failures. None quotes AWS: its messages hold the bucket's name and the
 # role's ARN, and both hold the account ID.
 OUTSIDE_LAYOUT = "The bucket holds a key outside the raw zone's layout. Nothing was fetched."
+NOT_A_FETCH = "The bucket holds a .json file not named for the fetch it holds. Nothing was fetched."
 TOO_BIG = f"A file in the bucket is over {MAX_BYTES // (1024 * 1024)} MB. Nothing was fetched."
 WRONG_SIZE = "A download was not the size the bucket listed. Run `make load` again."
 NO_AWSCRT = "boto3 can't read the `aws login` sign-in without the awscrt package. Run `make setup`."
@@ -266,24 +270,53 @@ def aws_errors():
         raise LoadError(f"Could not read the bucket ({type(problem).__name__}).") from None
 
 
+def read_by_find(parts: list[str]) -> re.Pattern | None:
+    """The names `find` asks of a file at this place in a raw zone, or None if it never reads it.
+
+    `find` reads the files directly inside a day folder (`dt=...`) of each of the two
+    folders. Case is folded only to refuse, as in `in_fake_zone`: on a Mac a key spelt
+    `Recently_Played` or `DT=` lands in the folder `find` reads.
+    """
+    for folder, name in READ_FOLDERS:
+        in_folder = folded(Path(*parts[:-2])) == folded(folder)
+        if in_folder and parts[-2].casefold().startswith(DAY_FOLDER):
+            return name
+    return None
+
+
 def place(raw_root: Path, key: str) -> Path | None:
     """Where a key of the bucket belongs under RAW_ROOT: the key minus `raw/`.
 
     None for a key the loader has no use for: a folder marker, or a file that isn't .json.
-    A key that would land anywhere but inside RAW_ROOT stops the load. It is never
-    printed: a key is a file's name, and that holds a fetch time.
+    A key that would land anywhere but inside RAW_ROOT stops the load, and so does one
+    that `find` would refuse once it was here: fetched, it would stop every later load,
+    OFFLINE=1 too, until it was deleted by hand. The key is never printed: it is a file's
+    name, and that holds a fetch time. Nothing but a LoadError comes out of here.
     """
-    if not key.startswith(KEY_ROOT):
+    # Only what was asked for. The listing's Prefix is not the only thing keeping the
+    # rest of raw/ out.
+    if not key.startswith(API_PREFIX):
         raise LoadError(OUTSIDE_LAYOUT)
     if key.endswith("/") or not key.endswith(".json"):
         return None
     parts = key.removeprefix(KEY_ROOT).split("/")
-    if "\\" in key or any(part in ("", ".", "..") for part in parts):
+    # A control character, such as a NUL, is in no name the sync gives, and a path can't
+    # be made of one.
+    control = any(ord(ch) < 32 or ord(ch) == 127 for ch in key)
+    if control or "\\" in key or any(part in ("", ".", "..") for part in parts):
         raise LoadError(OUTSIDE_LAYOUT)
     path = raw_root.joinpath(*parts)
-    # A link inside RAW_ROOT could still lead a well-formed key out of it.
-    if not path.resolve().is_relative_to(raw_root.resolve()):
+    try:
+        # A link inside RAW_ROOT could still lead a well-formed key out of it.
+        inside = path.resolve().is_relative_to(raw_root.resolve())
+    except (ValueError, OSError, RuntimeError):
+        # A place that can't be followed to its end, such as a link that loops.
+        inside = False
+    if not inside:
         raise LoadError(OUTSIDE_LAYOUT)
+    name = read_by_find(parts)
+    if name is not None and fetch_named(name, parts[-1]) is None:
+        raise LoadError(NOT_A_FETCH)
     return path
 
 
@@ -400,6 +433,19 @@ def fetch_time(stamp: str) -> datetime | None:
         return None
 
 
+def fetch_named(name: re.Pattern, file_name: str) -> tuple[datetime, str | None] | None:
+    """What a file's name says: when it was fetched, and for a playlist answer its ID.
+
+    None if the name is not one the sync gives a file of this kind. `find` stops the load
+    at such a file, and the top-up refuses to fetch one.
+    """
+    matched = name.fullmatch(file_name)
+    fetched_at = fetch_time(matched[1]) if matched else None
+    if fetched_at is None:
+        return None
+    return fetched_at, (matched[2] if name.groups > 1 else None)
+
+
 def find(raw_root: Path, folder: Path, name: re.Pattern) -> list[RawFile]:
     """Every saved file in one folder of the raw zone, oldest first.
 
@@ -408,15 +454,14 @@ def find(raw_root: Path, folder: Path, name: re.Pattern) -> list[RawFile]:
     for its fetch stops the load: nothing is skipped.
     """
     found = []
-    for path in sorted((raw_root / folder).glob("dt=*/*.json")):
+    for path in sorted((raw_root / folder).glob(f"{DAY_FOLDER}*/*.json")):
         if not path.is_file():
             continue
         source_file = path.relative_to(raw_root).as_posix()
-        matched = name.fullmatch(path.name)
-        fetched_at = fetch_time(matched[1]) if matched else None
-        if fetched_at is None:
+        named = fetch_named(name, path.name)
+        if named is None:
             raise LoadError(f"{source_file} is not named for the fetch it holds.")
-        playlist_id = matched[2] if name.groups > 1 else None
+        fetched_at, playlist_id = named
         found.append(RawFile(path, source_file, fetched_at, playlist_id))
     return found
 
