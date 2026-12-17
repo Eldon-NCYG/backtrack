@@ -374,6 +374,31 @@ def test_the_key_check_counts_a_response_that_holds_the_same_play_twice(folder, 
     )
 
 
+def with_repeats(pair: tuple[datetime, dict], positions: list[int]) -> tuple[datetime, dict]:
+    """A copy of a response with the items at `positions` each saved twice."""
+    fetched_at, response = copy.deepcopy(pair)
+    for position in sorted(positions, reverse=True):
+        response["items"].insert(position + 1, copy.deepcopy(response["items"][position]))
+    return fetched_at, response
+
+
+@pytest.mark.parametrize(
+    "repeats, counted",
+    [({100: [0, 1]}, 1), ({99: [0], 100: [0]}, 2)],
+    ids=["two pairs in one response", "one pair in each of two responses"],
+)
+def test_the_key_check_counts_responses_not_repeated_pairs(folder, capsys, repeats, counted):
+    responses = [with_repeats(WEEK[index], repeats.get(index, [])) for index in (99, 100)]
+    assert all(len(WEEK[index][1]["items"]) >= 2 for index in (99, 100))
+    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, responses)
+
+    code, out, _ = load(capsys)
+
+    assert code == 0
+    key_check = summary(out)["Key check, responses with the same played_at and track ID twice"]
+    assert key_check == str(counted)
+
+
 # AC4: one playlists_api row per answer file.
 
 
@@ -446,6 +471,18 @@ def test_playlists_api_columns_and_types(fake_week, capsys):
     ]
 
 
+def test_a_zone_with_plays_but_no_playlists_folder_gets_an_empty_playlists_table(real_zone, capsys):
+    assert not (REAL_RAW_ROOT / "spotify_api" / "playlists").exists()
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert query(REAL_WAREHOUSE, "select count(*) from raw.playlists_api") == [(0,)]
+    assert "Playlist answers in raw.playlists_api: 0, from 0 different playlists" in (
+        out.splitlines()
+    )
+
+
 # AC5: safe to re-run, and a failed run changes nothing.
 
 
@@ -514,9 +551,11 @@ def test_partial_and_non_json_files_are_ignored_and_an_empty_response_counts_as_
     assert files == [(source_file(WEEK[100][0]),)]
 
 
-def test_a_file_that_is_not_valid_json_stops_the_load_and_is_named(fake_week, capsys):
+@pytest.mark.parametrize("body", ['{"items": [', ""], ids=["cut short", "zero bytes"])
+def test_a_file_that_is_not_valid_json_stops_the_load_and_is_named(fake_week, capsys, body):
     bad = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[50][0])
-    bad.write_text('{"items": [', encoding="utf-8")
+    bad.write_text(body, encoding="utf-8")
+    assert bad.stat().st_size == len(body)
 
     err = a_load_failure(*load(capsys))
 
@@ -620,10 +659,21 @@ def test_a_file_list_duckdb_reads_differently_stops_the_load(real_zone, monkeypa
     err = a_load_failure(*load(capsys))
 
     assert err == (
-        "Load failed: DuckDB read other files than the ones found. "
-        "Is there a glob character, such as * or ?, in RAW_ROOT?\n"
+        "Load failed: DuckDB read other files than the ones found: a file went missing "
+        "during the load, or RAW_ROOT has a glob character such as * or ?.\n"
     )
     assert no_tables(REAL_WAREHOUSE)
+
+
+def test_a_folder_named_like_a_plays_file_is_not_a_file_and_is_ignored(fake_week, capsys):
+    folder_like_a_file = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[-1][0] + timedelta(minutes=1))
+    folder_like_a_file.mkdir()
+    (folder_like_a_file / "inside.json").write_text('{"items": []}', encoding="utf-8")
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert summary(out)["Plays files read"].startswith(f"{len(WEEK)} (")
 
 
 # AC7: possible gaps.
@@ -685,27 +735,57 @@ def test_the_first_response_is_not_a_gap(folder, capsys):
 # AC8: fake and real never mix, and a refused path is never printed.
 
 
-def test_a_real_load_into_the_fake_warehouse_is_refused(real_zone, monkeypatch, capsys):
-    monkeypatch.setenv("WAREHOUSE", str(FAKE_WAREHOUSE))
+FAKE_WAREHOUSE_REFUSED = (
+    "Load failed: WAREHOUSE points into data/fake. Real plays can't go in the fake warehouse.\n"
+)
+FAKE_RAW_ROOT_REFUSED = (
+    "Load failed: RAW_ROOT points into data/fake. Fake plays can't go in the real "
+    "warehouse: run `make load FAKE=1` for them.\n"
+)
+
+
+# A Mac's folders ignore case, so data/FAKE is data/fake there. Linux's don't, and
+# refusing data/FAKE there too is only stricter.
+@pytest.mark.parametrize(
+    "warehouse", [str(FAKE_WAREHOUSE), "data/FAKE/listening.duckdb", "data/Fake/x.duckdb"]
+)
+def test_a_real_load_into_the_fake_warehouse_is_refused(real_zone, monkeypatch, capsys, warehouse):
+    FAKE_WAREHOUSE.parent.mkdir(parents=True)
+    monkeypatch.setenv("WAREHOUSE", warehouse)
 
     err = a_load_failure(*load(capsys))
 
-    assert err == (
-        "Load failed: WAREHOUSE points into data/fake. Real plays can't go in the fake warehouse.\n"
-    )
-    assert not FAKE_WAREHOUSE.exists()
+    assert err == FAKE_WAREHOUSE_REFUSED
+    assert list(FAKE_WAREHOUSE.parent.iterdir()) == []
+    assert not Path(warehouse).exists()
 
 
-def test_a_real_load_from_the_fake_raw_zone_is_refused(real_zone, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "raw_root", [str(fake_api.FAKE_RAW_ROOT), "data/FAKE/raw", "data/fAkE/raw"]
+)
+def test_a_real_load_from_the_fake_raw_zone_is_refused(real_zone, monkeypatch, capsys, raw_root):
     fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK[:10])
-    monkeypatch.setenv("RAW_ROOT", str(fake_api.FAKE_RAW_ROOT))
+    monkeypatch.setenv("RAW_ROOT", raw_root)
 
     err = a_load_failure(*load(capsys))
 
-    assert err == (
-        "Load failed: RAW_ROOT points into data/fake. Fake plays can't go in the real "
-        "warehouse: run `make load FAKE=1` for them.\n"
-    )
+    assert err == FAKE_RAW_ROOT_REFUSED
+    assert not REAL_WAREHOUSE.exists()
+
+
+@pytest.mark.parametrize("folder_name", ["fake", "FAKE"])
+def test_a_real_load_from_the_repos_own_fake_raw_zone_is_refused(
+    real_zone, monkeypatch, capsys, folder_name
+):
+    # Run from another folder, data/fake is a different place: the repo's own fake raw
+    # zone must still be refused, given as a full path.
+    raw_root = load_api.REPO_FAKE_ZONE.parent / folder_name / "raw"
+    assert not raw_root.resolve().is_relative_to(Path.cwd())
+    monkeypatch.setenv("RAW_ROOT", str(raw_root))
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == FAKE_RAW_ROOT_REFUSED
     assert not REAL_WAREHOUSE.exists()
 
 
@@ -786,7 +866,9 @@ def test_timestamps_are_utc_whatever_the_machines_time_zone(fake_week):
     assert first == [(fake_api.to_ms(stated),)]
 
 
-@pytest.mark.parametrize("setting, expected", [(None, 1), ("7", 7), (" 2 ", 2)])
+@pytest.mark.parametrize(
+    "setting, expected", [(None, 1), ("7", 7), (" 2 ", 2), ("2147483647", 2**31 - 1)]
+)
 def test_user_id_comes_from_user_id_and_defaults_to_1(
     fake_week, monkeypatch, capsys, setting, expected
 ):
@@ -799,7 +881,8 @@ def test_user_id_comes_from_user_id_and_defaults_to_1(
         assert query(FAKE_WAREHOUSE, f"select distinct user_id from raw.{table}") == [(expected,)]
 
 
-@pytest.mark.parametrize("setting", ["abc", "0", "-1", "1.5", "١"])
+# The column is an INTEGER, so 2147483647 is the largest that fits.
+@pytest.mark.parametrize("setting", ["abc", "0", "-1", "1.5", "١", "2147483648", "99999999999"])
 def test_a_user_id_that_is_not_a_whole_number_is_refused(fake_week, monkeypatch, capsys, setting):
     monkeypatch.setenv("USER_ID", setting)
 
@@ -835,6 +918,39 @@ def test_a_warehouse_another_program_has_open_is_one_line_and_a_non_zero_exit(fa
         "Load failed: The warehouse is open in another program. "
         "Close it, then run `make load` again.\n"
     )
+
+
+@pytest.mark.parametrize("kind", ["a folder", "not a DuckDB file"])
+def test_a_warehouse_duckdb_cannot_open_is_one_line_and_a_non_zero_exit(
+    real_zone, monkeypatch, capsys, kind
+):
+    warehouse = Path("data/unopenable.duckdb")
+    if kind == "a folder":
+        warehouse.mkdir()
+    else:
+        warehouse.write_text("notes-not-a-warehouse " * 20, encoding="utf-8")
+    monkeypatch.setenv("WAREHOUSE", str(warehouse))
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: Could not open the warehouse (IOException).\n"
+    assert "notes-not-a-warehouse" not in err
+
+
+def test_a_duckdb_error_names_only_its_kind_never_what_the_file_holds(fake_week, capsys):
+    # DuckDB won't read a file that isn't UTF-8 as text, and its message names the file.
+    # What the loader prints names only the kind of error: no path, and no content.
+    bad = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[50][0])
+    bad.write_bytes(b'{"items": [{"played_at": "SECRET-PLAY-\xff\xfe"}]}')
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == (
+        "Load failed: DuckDB stopped with InvalidInputException.\n"
+    )
+    for leak in ("SECRET-PLAY", source_file(WEEK[50][0]), "dt="):
+        assert leak not in out + err, leak
+    assert no_tables(FAKE_WAREHOUSE)
 
 
 def test_the_loader_never_makes_an_aws_client(fake_week, monkeypatch, capsys):
