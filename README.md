@@ -97,10 +97,13 @@ Needs [uv](https://docs.astral.sh/uv/) and `make`. uv installs the pinned Python
 ```bash
 make setup      # virtualenv + dependencies
 make fake       # no Spotify app yet? generate fake API responses (kept apart from real data)
+make load       # load the raw zone into the warehouse's raw tables (safe to re-run)
 make all        # load the raw zone, then build and test every dbt model
 make docs       # browse lineage and table docs in your browser
 make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 ```
+
+With no `.env`, `make load` loads the fake raw zone, `data/fake/raw`, into a warehouse of its own, `data/fake/listening.duckdb`. With one, `RAW_ROOT` is the folder of real raw files to load and `WAREHOUSE` is the DuckDB file they load into, both inside `data/`. `make load FAKE=1` loads the fake data whatever `.env` says.
 
 To use your real data, create a Spotify developer app and authorise it once ([docs/runbooks/spotify-api-setup.md](docs/runbooks/spotify-api-setup.md)), set up the S3 bucket, the sync's Lambda function and its schedule ([docs/runbooks/aws-setup.md](docs/runbooks/aws-setup.md)) and its heartbeat ([docs/runbooks/heartbeat-setup.md](docs/runbooks/heartbeat-setup.md)), then, once phase 2 builds them, run `make all` to load and build. The API only returns the last 50 plays, so history builds up from the first sync; EventBridge Scheduler starts the sync every 30 minutes, except from 2 am to 8 am Auckland time. Everything older comes from the lifetime export ([docs/runbooks/request-spotify-export.md](docs/runbooks/request-spotify-export.md)), uploaded to the bucket in phase 3. `data/` and `.env` are gitignored and nothing personal is committed.
 
