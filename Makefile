@@ -12,7 +12,7 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
 	ingestion/raw_zone.py ingestion/sync_recently_played.py
 
-.PHONY: setup auth fake sync package test lint
+.PHONY: setup auth fake sync package load test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -49,6 +49,10 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 	TZ=UTC find build/package -exec touch -t 200001010000 {} +
 	cd build/package && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q ../sync.zip -@
 	shasum -a 256 build/sync.zip
+
+# Fake data with no .env (no RAW_ROOT), or with `make load FAKE=1`. Real plays otherwise.
+load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
+	$(PY) -m ingestion.load_api
 
 test:   ## run pytest
 	$(PY) -m pytest -q
