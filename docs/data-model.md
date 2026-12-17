@@ -16,7 +16,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 
 | Model | Grain | Built in |
 |---|---|---|
-| `raw.plays_api` | One row per play returned by the API | Phase 2, step 2 |
+| `raw.plays_api` | One row per play per saved response | Phase 2, step 2 |
 | `raw.playlists_api` | One row per playlist answer saved by the sync | Phase 2, step 2 |
 | `stg_plays` | One music play | Phase 2, step 3 |
 | `stg_playlists` | One playlist, from its latest answer | Phase 2, step 3 |
@@ -33,6 +33,8 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `mart_monthly_top` | One track per NZ month, ranked | Phase 2, step 4 |
 | `raw.plays_export` | One row per play in the export | Phase 3, step 5 |
 | `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 7 |
+
+`make load` builds the two API raw tables. `raw.plays_api` keeps every copy of a play: the sync keeps no cursor, so a play is in each response until 50 newer plays push it out, and `stg_plays` removes the repeats on `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Each row says where it came from: `source_file` (the file's path in the raw zone), `fetched_at` and `position` (0 is the first item, the newest play). Beside those are `user_id`, `played_at`, `track_id`, the whole play as JSON in `item`, and `loaded_at`. `raw.playlists_api` has one row per answer file: `user_id`, `fetched_at`, `playlist_id`, the answer as JSON in `answer`, `source_file` and `loaded_at`.
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
