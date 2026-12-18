@@ -1,23 +1,43 @@
 """Tests for `make load`: the raw zone into the warehouse's two raw tables.
 
 Fake data only. Each test builds its raw zone in a temporary folder from the fake
-generator's functions and runs the loader there, so no test reads real plays or makes an
-AWS client.
+generator's functions and runs the loader there, so no test reads real plays. None can
+reach AWS either: the top-up's tests hand the loader a real boto3 client whose calls are
+answered by botocore's Stubber, and a test that asks for a client any other way fails.
 """
 
+import ast
 import copy
+import io
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import boto3
+import botocore.session
 import duckdb
 import pytest
+import urllib3.exceptions
+from botocore.exceptions import (
+    EndpointConnectionError,
+    LoginInsufficientPermissions,
+    LoginRefreshRequired,
+    LoginTokenLoadError,
+    MissingDependencyException,
+    NoCredentialsError,
+    ProfileNotFound,
+)
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
 
 from ingestion import fake_api, load_api
-from ingestion.raw_zone import playlist_path, raw_path
+from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, playlist_path, raw_path
+from ingestion.sync_recently_played import MAX_BYTES
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_WAREHOUSE = Path("data/fake/listening.duckdb")
@@ -54,9 +74,52 @@ def stamp(fetched_at: datetime) -> str:
 def folder(tmp_path, monkeypatch):
     """An empty folder to run in, with none of .env's settings: `make test` passes them on."""
     monkeypatch.chdir(tmp_path)
-    for name in ("FAKE", "RAW_ROOT", "WAREHOUSE", "USER_ID"):
+    for name in (
+        "FAKE",
+        "RAW_ROOT",
+        "WAREHOUSE",
+        "USER_ID",
+        "RAW_BUCKET",
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "OFFLINE",
+    ):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def no_real_aws(request, monkeypatch):
+    """No test here can reach AWS: making an AWS client, by any route, fails the test.
+
+    `make test` passes on .env, so RAW_BUCKET and AWS_PROFILE can name the real bucket and
+    a real sign-in. The loader's own way to a client and boto3's are all replaced, so a
+    client made anywhere in the loader is caught, not only one made through `s3_client`.
+    The top-up's tests swap in a stubbed client (the `bucket` fixture). Gives the routes
+    a client was asked for by, which stays empty.
+    """
+    # The stubbed client is a real boto3 one, so it is built first, while boto3 still can.
+    if "stubbed_s3" in request.fixturenames:
+        request.getfixturevalue("stubbed_s3")
+    asked: list[str] = []
+
+    def refuse(route: str):
+        def refused(*args, **kwargs):
+            asked.append(route)
+            raise AssertionError(f"a test made an AWS client ({route})")
+
+        return refused
+
+    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
+    monkeypatch.setattr(boto3, "resource", refuse("boto3.resource"))
+    monkeypatch.setattr(boto3, "Session", refuse("boto3.Session"))
+    monkeypatch.setattr(
+        botocore.session.Session, "create_client", refuse("botocore's create_client")
+    )
+    yield asked
+    # The loader turns any error into one line, so the check is made here too.
+    assert asked == [], "a test made an AWS client"
 
 
 @pytest.fixture
@@ -88,9 +151,10 @@ def load(capsys) -> tuple[int, str, str]:
 
 
 def summary(out: str) -> dict[str, str]:
-    """The `label: value` lines the loader prints, after its first line."""
-    lines = out.splitlines()[1:]
-    return dict(line.split(": ", 1) for line in lines if not line.startswith(" "))
+    """The `label: value` lines the loader prints, after the line naming the zone."""
+    lines = out.splitlines()
+    (zone_line,) = [n for n, line in enumerate(lines) if line.startswith("Loaded the ")]
+    return dict(line.split(": ", 1) for line in lines[zone_line + 1 :] if not line.startswith(" "))
 
 
 def query(warehouse: Path, sql: str, params=None) -> list[tuple]:
@@ -125,10 +189,17 @@ def write_plays(root: Path, fetched_at: datetime, items: list[dict]) -> None:
     fake_api.write_responses(root, [(fetched_at, body)])
 
 
-def a_load_failure(code: int, out: str, err: str) -> str:
-    """The one line a failed load prints. Fails the test if it printed more, or exited 0."""
+# What a real load says first when no bucket is set, as in the `real_zone` fixture.
+NO_BUCKET = "No RAW_BUCKET set: loading the local copy only."
+
+
+def a_load_failure(code: int, out: str, err: str, said: str = "") -> str:
+    """The one line a failed load prints. Fails the test if it printed more, or exited 0.
+
+    `said` is the line a real load printed before the load began, if it got that far.
+    """
     assert code == 1
-    assert out == ""
+    assert out == (f"{said}\n" if said else "")
     assert err.count("\n") == 1, err
     assert err.startswith("Load failed: ")
     assert "Traceback" not in err
@@ -202,7 +273,11 @@ def test_with_raw_root_and_warehouse_set_the_real_zone_is_loaded(real_zone, caps
     code, out, err = load(capsys)
 
     assert (code, err) == (0, "")
-    assert out.splitlines()[0] == "Loaded the real raw zone into data/listening.duckdb"
+    # No RAW_BUCKET here, so nothing is fetched and the first line says so.
+    assert out.splitlines()[:2] == [
+        NO_BUCKET,
+        "Loaded the real raw zone into data/listening.duckdb",
+    ]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
     assert not FAKE_WAREHOUSE.exists()
 
@@ -486,8 +561,8 @@ def test_a_zone_with_plays_but_no_playlists_folder_gets_an_empty_playlists_table
 # AC5: safe to re-run, and a failed run changes nothing.
 
 
-def loaded_at(table: str) -> list[tuple]:
-    return query(FAKE_WAREHOUSE, f"select distinct loaded_at from raw.{table}")
+def loaded_at(table: str, warehouse: Path = FAKE_WAREHOUSE) -> list[tuple]:
+    return query(warehouse, f"select distinct loaded_at from raw.{table}")
 
 
 def test_a_second_run_gives_the_same_rows_apart_from_loaded_at(fake_week, capsys):
@@ -624,7 +699,7 @@ def test_a_real_zone_with_no_files_says_how_to_try_the_fake_one(real_zone, capsy
     for path in sorted(REAL_RAW_ROOT.rglob("*.json")):
         path.unlink()
 
-    err = a_load_failure(*load(capsys))
+    err = a_load_failure(*load(capsys), said=NO_BUCKET)
 
     assert "`make fake`" in err
     assert "make load FAKE=1" in err
@@ -656,7 +731,7 @@ def test_a_file_list_duckdb_reads_differently_stops_the_load(real_zone, monkeypa
     shutil.copytree(globbed, "data/rawX")
     monkeypatch.setenv("RAW_ROOT", str(globbed))
 
-    err = a_load_failure(*load(capsys))
+    err = a_load_failure(*load(capsys), said=NO_BUCKET)
 
     assert err == (
         "Load failed: DuckDB read other files than the ones found: a file went missing "
@@ -931,7 +1006,7 @@ def test_a_warehouse_duckdb_cannot_open_is_one_line_and_a_non_zero_exit(
         warehouse.write_text("notes-not-a-warehouse " * 20, encoding="utf-8")
     monkeypatch.setenv("WAREHOUSE", str(warehouse))
 
-    err = a_load_failure(*load(capsys))
+    err = a_load_failure(*load(capsys), said=NO_BUCKET)
 
     assert err == "Load failed: Could not open the warehouse (IOException).\n"
     assert "notes-not-a-warehouse" not in err
@@ -963,3 +1038,1111 @@ def test_the_loader_never_makes_an_aws_client(fake_week, monkeypatch, capsys):
     monkeypatch.setattr(boto3, "resource", no_aws)
 
     assert load(capsys)[0] == 0
+
+
+# The top-up: before a real load, the bucket's files that aren't in RAW_ROOT are fetched.
+
+BUCKET = "test-raw-zone"
+REGION = "ap-southeast-2"
+PROFILE = "test-read-profile"
+PREFIX = "raw/spotify_api/"
+# The kind of text AWS puts in an error message. None of it may be printed.
+AWS_MESSAGE = (
+    "User: arn:aws:sts::000000000000:assumed-role/test-read/laptop is not authorized to "
+    f"perform: s3:ListBucket on resource: arn:aws:s3:::{BUCKET}"
+)
+ENDPOINT = f"https://{BUCKET}.s3.{REGION}.amazonaws.com/"
+NEVER_PRINTED = (BUCKET, PROFILE, "arn:aws", "000000000000", "not authorized", "amazonaws")
+
+SIGN_IN_LINE = (
+    "Load failed: The AWS sign-in has expired or is missing. Run "
+    "`aws login --profile backtrack-admin`, then `make load` again. "
+    "`make load OFFLINE=1` loads the copy already here.\n"
+)
+NO_AWSCRT_LINE = (
+    "Load failed: boto3 can't read the `aws login` sign-in without the awscrt package. "
+    "Run `make setup`.\n"
+)
+NO_PROFILE_LINE = (
+    "Load failed: AWS_PROFILE names a profile that isn't set up on this machine. "
+    "See docs/runbooks/aws-setup.md.\n"
+)
+OUTSIDE_LINE = (
+    "Load failed: The bucket holds a key outside the raw zone's layout. Nothing was fetched.\n"
+)
+
+
+class StubbedBucket:
+    """A real boto3 S3 client that can't reach AWS. Tests queue the answers it gives.
+
+    .calls holds every operation the loader asked for and its parameters, in order.
+    .regions holds the region each time the loader asked for a client.
+    """
+
+    def __init__(self):
+        self.client = boto3.client(
+            "s3", region_name=REGION, aws_access_key_id="fake", aws_secret_access_key="fake"
+        )
+        self.calls: list[tuple[str, dict]] = []
+        self.regions: list[str] = []
+        self.client.meta.events.register_first("provide-client-params.s3", self._called)
+        self.stubber = Stubber(self.client)
+        self.stubber.activate()
+
+    def _called(self, params, event_name, **_):
+        self.calls.append((event_name.rsplit(".", 1)[1], dict(params)))
+
+    def operations(self) -> list[str]:
+        return [operation for operation, _ in self.calls]
+
+    def lists(self, *pages: list[tuple[str, int]]) -> None:
+        """Queue one listing, a page at a time. Each page is (key, size) pairs."""
+        for number, page in enumerate(pages, start=1):
+            asked = {"Bucket": BUCKET, "Prefix": PREFIX}
+            if number > 1:
+                asked["ContinuationToken"] = f"page-{number}"
+            answer = {"IsTruncated": number < len(pages), "KeyCount": len(page)}
+            if page:
+                # S3 leaves Contents out of a page with no keys.
+                answer["Contents"] = [{"Key": key, "Size": size} for key, size in page]
+            if number < len(pages):
+                answer["NextContinuationToken"] = f"page-{number + 1}"
+            self.stubber.add_response("list_objects_v2", answer, asked)
+
+    def gives(self, key: str, body, length: int) -> None:
+        """Queue one GetObject answer: a stream to read, and the length S3 says it has."""
+        self.stubber.add_response(
+            "get_object",
+            {"Body": StreamingBody(body, length), "ContentLength": length},
+            {"Bucket": BUCKET, "Key": key},
+        )
+
+    def holds(self, objects: dict[str, bytes], fetched: list[str] | None = None) -> None:
+        """Queue a one-page listing of these objects, and a download for each one fetched."""
+        self.lists([(key, len(data)) for key, data in objects.items()])
+        for key in objects if fetched is None else fetched:
+            self.gives(key, io.BytesIO(objects[key]), len(objects[key]))
+
+    def refuses(self, operation: str, code: str, status: int = 403) -> None:
+        self.stubber.add_client_error(
+            operation,
+            service_error_code=code,
+            service_message=AWS_MESSAGE,
+            http_status_code=status,
+        )
+
+    def breaks(self, operation: str, problem: Exception) -> None:
+        """From now on this operation fails inside botocore, before AWS is asked."""
+
+        def stop(**_):
+            raise problem
+
+        self.client.meta.events.register_first(f"provide-client-params.s3.{operation}", stop)
+
+
+@pytest.fixture
+def stubbed_s3(folder, monkeypatch):
+    """The stubbed client. `no_real_aws` asks for it first, while boto3 can still build one."""
+    # Nothing of this machine's AWS setup reaches the client: no profile, no config file.
+    for name in ("AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+    stubbed = StubbedBucket()
+    yield stubbed
+    stubbed.stubber.deactivate()
+    # An answer a test queued and the loader never asked for is a call that didn't happen.
+    stubbed.stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def bucket(real_zone, stubbed_s3, monkeypatch):
+    """A real zone with the bucket's settings, and a stubbed client standing in for S3.
+
+    data/raw starts with the first 30 fake responses, as `real_zone` leaves it.
+    """
+    # The loader's own settings, set after the client is built so boto3 never looks the
+    # profile up.
+    monkeypatch.setenv("RAW_BUCKET", BUCKET)
+    monkeypatch.setenv("AWS_REGION", REGION)
+    monkeypatch.setenv("AWS_PROFILE", PROFILE)
+
+    def s3_client(region):
+        stubbed_s3.regions.append(region)
+        return stubbed_s3.client
+
+    monkeypatch.setattr(load_api, "s3_client", s3_client)
+    return stubbed_s3
+
+
+def in_the_bucket(responses=(), answers=()) -> dict[str, bytes]:
+    """Fake files as the bucket holds them: each key and its bytes, in the order S3 lists."""
+    staged = Path("staged")
+    objects = {}
+    fake_api.write_responses(staged / S3_ROOT, list(responses))
+    fake_api.write_playlist_answers(staged / S3_ROOT, list(answers))
+    paths = [raw_path(staged / S3_ROOT, fetched_at) for fetched_at, _ in responses]
+    paths += [
+        playlist_path(staged / S3_ROOT, fetched_at, playlist_id)
+        for fetched_at, playlist_id, _ in answers
+    ]
+    for path in paths:
+        objects[path.relative_to(staged).as_posix()] = path.read_bytes()
+    return dict(sorted(objects.items()))
+
+
+def here(key: str) -> Path:
+    """Where a key of the bucket belongs on this machine: under RAW_ROOT, minus `raw/`."""
+    assert key.startswith("raw/")
+    return REAL_RAW_ROOT / key.removeprefix("raw/")
+
+
+def already_here() -> dict[str, bytes]:
+    """The 30 responses `real_zone` wrote to data/raw, as the bucket would hold them."""
+    return in_the_bucket(WEEK[:30])
+
+
+def files_under(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file under a folder: its bytes and when it was last written."""
+    return {
+        path.as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def real_tables() -> tuple:
+    """Both real tables' rows and the moment each was loaded."""
+    return (
+        plays_rows(REAL_WAREHOUSE),
+        playlist_rows(REAL_WAREHOUSE),
+        loaded_at("plays_api", REAL_WAREHOUSE),
+        loaded_at("playlists_api", REAL_WAREHOUSE),
+    )
+
+
+def a_good_load_first(bucket, capsys) -> tuple:
+    """Load the 30 files already here, so a later failure has tables to leave alone."""
+    bucket.holds(already_here(), fetched=[])
+    code, out, err = load(capsys)
+    assert (code, err) == (0, ""), err
+    return real_tables()
+
+
+# Top-up AC1: a file only in the bucket is fetched to its place, and loaded.
+
+
+def test_a_file_only_in_the_bucket_is_fetched_to_its_place_byte_for_byte_and_its_plays_load(
+    bucket, capsys
+):
+    new = in_the_bucket(WEEK[30:32])
+    assert not any(here(key).exists() for key in new)
+    bucket.holds({**already_here(), **new}, fetched=list(new))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert bucket.regions == [REGION]
+    for (fetched_at, _), (key, data) in zip(WEEK[30:32], new.items(), strict=True):
+        # The key minus `raw/`, under RAW_ROOT: the place the loader reads it from.
+        assert here(key) == raw_path(REAL_RAW_ROOT, fetched_at)
+        assert here(key).read_bytes() == data
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:32]))
+    for fetched_at, response in WEEK[30:32]:
+        rows = query(
+            REAL_WAREHOUSE,
+            "select count(*) from raw.plays_api where source_file = ?",
+            [source_file(fetched_at)],
+        )
+        assert rows == [(len(response["items"]),)]
+    assert any(response["items"] for _, response in WEEK[30:32])
+    assert not list(Path("data").rglob("*.partial"))
+
+
+def test_a_playlist_answer_in_the_bucket_lands_under_playlists_and_loads_into_playlists_api(
+    bucket, capsys
+):
+    answers = in_the_bucket(answers=ANSWERS[:3])
+    bucket.holds({**answers, **already_here()}, fetched=list(answers))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    for (fetched_at, playlist_id, _), (key, data) in zip(
+        sorted(ANSWERS[:3], key=lambda answer: playlist_path(Path(), *answer[:2])),
+        answers.items(),
+        strict=True,
+    ):
+        assert here(key) == playlist_path(REAL_RAW_ROOT, fetched_at, playlist_id)
+        assert here(key).is_relative_to(REAL_RAW_ROOT / "spotify_api" / "playlists")
+        assert here(key).read_bytes() == data
+    loaded = query(REAL_WAREHOUSE, "select source_file from raw.playlists_api order by 1")
+    assert loaded == [(key.removeprefix("raw/"),) for key in answers]
+
+
+# Top-up AC2: which files are fetched, and the line that counts them.
+
+
+def test_a_file_already_here_with_the_listed_size_is_not_fetched(bucket, capsys):
+    before = files_under(REAL_RAW_ROOT)
+    bucket.holds(already_here(), fetched=[])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert out.splitlines()[0] == "Top-up: 30 files in the bucket, 30 already here, 0 fetched."
+    assert files_under(REAL_RAW_ROOT) == before
+
+
+def test_a_file_here_with_a_different_size_is_fetched_again_and_replaced_by_the_buckets_bytes(
+    bucket, capsys
+):
+    objects = already_here()
+    key = list(objects)[5]
+    here(key).write_text('{"items": []}', encoding="utf-8")
+    assert here(key).stat().st_size != len(objects[key])
+    bucket.holds(objects, fetched=[key])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert here(key).read_bytes() == objects[key]
+    assert out.splitlines()[0] == "Top-up: 30 files in the bucket, 29 already here, 1 fetched."
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+
+
+def test_the_line_before_the_report_counts_the_buckets_files_those_here_and_those_fetched(
+    bucket, capsys
+):
+    new = in_the_bucket(WEEK[30:32], ANSWERS[:1])
+    objects = {**already_here(), **new}
+    changed = list(already_here())[0]
+    here(changed).write_bytes(objects[changed] + b"\n")
+    bucket.holds(dict(sorted(objects.items())), fetched=sorted([changed, *new]))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[0] == "Top-up: 33 files in the bucket, 29 already here, 4 fetched."
+    # The report follows as it was.
+    assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
+    assert lines[2].startswith("Plays files read: 32 (")
+    assert lines[-1] == "Key check, responses with the same played_at and track ID twice: 0"
+    assert len(lines) == 11
+
+
+def test_a_bucket_with_no_files_yet_fetches_nothing_and_the_local_copy_loads(bucket, capsys):
+    bucket.lists([])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Top-up: 0 files in the bucket, 0 already here, 0 fetched."
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+
+
+# Top-up AC3: a key outside the layout stops the load before anything is written.
+
+NEW_KEY, NEW_BODY = PREFIX + "recently_played/dt=2026-11-08/20261108T000000Z.json", b'{"items": []}'
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "other/spotify_api/recently_played/dt=2026-11-08/20261108T010000Z.json",
+        "rawer/spotify_api/recently_played/dt=2026-11-08/20261108T010000Z.json",
+        "/raw/spotify_api/recently_played/dt=2026-11-08/20261108T010000Z.json",
+        "other/notes.txt",
+        "raw/spotify_api/recently_played/../../../../escaped.json",
+        "raw/../escaped.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/../20261108T010000Z.json",
+        "raw/spotify_api//recently_played/dt=2026-11-08/20261108T010000Z.json",
+        "raw//escaped.json",
+        "raw/spotify_api/recently_played/./20261108T010000Z.json",
+        "raw/spotify_api/recently_played\\dt=2026-11-08\\20261108T010000Z.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/..\\..\\escaped.json",
+        "raw/export/x.json",
+        "raw/spotify_api.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T01\x000000Z.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T010000Z\n.json",
+        "raw/spotify_api/recently_played/dt=2026-11-08\r/20261108T010000Z.json",
+        "raw/spotify_api/other/\tx.json",
+        "raw/spotify_api/other/x\x7f.json",
+        "raw/spotify_api/other/\x1fx.json",
+    ],
+    ids=[
+        "outside raw/",
+        "a prefix that only starts like raw",
+        "a leading slash",
+        "outside raw/ and not json",
+        "dot-dot parts out of the zone",
+        "dot-dot straight after raw/",
+        "a dot-dot part that stays inside",
+        "an empty part",
+        "an empty part after raw/",
+        "a dot part",
+        "backslashes",
+        "backslashes and dot-dots",
+        "under raw/ but outside the prefix that was listed",
+        "beside the prefix, not under it",
+        "a NUL",
+        "a newline",
+        "a carriage return in a folder",
+        "a tab",
+        "a delete character",
+        "the last control character",
+    ],
+)
+def test_a_key_outside_the_raw_zones_layout_stops_the_load_before_anything_is_written(
+    bucket, capsys, key
+):
+    before = files_under(Path.cwd())
+    # A good new file is listed first: it must not be fetched either.
+    bucket.lists([(NEW_KEY, len(NEW_BODY)), (key, 13)])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == OUTSIDE_LINE
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert files_under(Path.cwd()) == before
+    assert not here(NEW_KEY).exists()
+    assert not REAL_WAREHOUSE.exists()
+    assert not (Path.cwd().parent / "escaped.json").exists()
+
+
+def test_a_key_that_a_link_leads_out_of_raw_root_stops_the_load_before_anything_is_written(
+    bucket, capsys
+):
+    # The key's own parts are fine, but a folder inside RAW_ROOT is a link to somewhere else.
+    elsewhere = Path("elsewhere")
+    elsewhere.mkdir()
+    day = REAL_RAW_ROOT / "spotify_api" / "recently_played" / "dt=2026-11-09"
+    day.symlink_to(elsewhere.resolve(), target_is_directory=True)
+    key = PREFIX + "recently_played/dt=2026-11-09/20261109T000000Z.json"
+    bucket.lists([(NEW_KEY, len(NEW_BODY)), (key, 13)])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == OUTSIDE_LINE
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert list(elsewhere.iterdir()) == []
+    assert not here(NEW_KEY).exists()
+    assert not REAL_WAREHOUSE.exists()
+
+
+def test_a_link_that_loops_inside_raw_root_stops_the_load_with_the_same_line(bucket, capsys):
+    # Following the key's place never ends. That is a refused key, not a crash.
+    day = REAL_RAW_ROOT / "spotify_api" / "recently_played" / "dt=2026-11-09"
+    day.symlink_to(day.name, target_is_directory=True)
+    key = PREFIX + "recently_played/dt=2026-11-09/20261109T000000Z.json"
+    bucket.lists([(NEW_KEY, len(NEW_BODY)), (key, 13)])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == OUTSIDE_LINE
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert not here(NEW_KEY).exists()
+    assert not REAL_WAREHOUSE.exists()
+
+
+NOT_A_FETCH_LINE = (
+    "Load failed: The bucket holds a .json file not named for the fetch it holds. "
+    "Nothing was fetched.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "raw/spotify_api/recently_played/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20261399T000000Z.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20260101T000000Z_SECRETNAME.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/20260101t000000z.json",
+        "raw/spotify_api/recently_played/dt=/SECRET-NAME.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/20260101T000000Z.json",
+        "raw/spotify_api/playlists/dt=2026-01-01/20261399T000000Z_SECRETNAME.json",
+        "raw/spotify_api/Recently_Played/dt=2026-01-01/SECRET-NAME.json",
+        "raw/spotify_api/playlists/DT=2026-01-01/SECRET-NAME.json",
+    ],
+    ids=[
+        "plays: not a fetch time",
+        "plays: a time that never was",
+        "plays: named like a playlist answer",
+        "plays: the stamp in small letters",
+        "plays: a day folder with no date",
+        "playlists: not a fetch time",
+        "playlists: named like a plays file",
+        "playlists: a time that never was",
+        "plays: the folder in other letters, which a Mac reads as the same folder",
+        "playlists: the day folder in capitals, which a Mac reads as the same folder",
+    ],
+)
+def test_a_json_key_the_loader_would_refuse_once_here_stops_the_load_before_any_download(
+    bucket, capsys, key
+):
+    # Fetched, it would stop this load and every later one, OFFLINE=1 too, until the file
+    # was deleted by hand. So it is refused while it is still only in the bucket.
+    tables = a_good_load_first(bucket, capsys)
+    # A well-named new file is listed first: it must not be fetched either.
+    bucket.lists(
+        [(name, len(data)) for name, data in already_here().items()]
+        + [(NEW_KEY, len(NEW_BODY)), (key, 13)]
+    )
+    before = files_under(Path.cwd())
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == NOT_A_FETCH_LINE
+    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    bucket.stubber.assert_no_pending_responses()
+    assert files_under(Path.cwd()) == before
+    assert not here(NEW_KEY).exists()
+    assert not here(key).exists()
+    assert real_tables() == tables
+    for leak in ("SECRET", "dt=", "spotify_api", "20261399", "20260101"):
+        assert leak not in out + err, leak
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "raw/spotify_api/other/dt=2026-01-01/x.json",
+        "raw/spotify_api/recently_played/x.json",
+        "raw/spotify_api/recently_played/kept/x.json",
+        "raw/spotify_api/recently_played/dt=2026-01-01/deeper/x.json",
+        "raw/spotify_api/playlists/kept/dt=2026-01-01/x.json",
+        "raw/spotify_api/x.json",
+    ],
+    ids=[
+        "another folder",
+        "not in a day folder",
+        "in a folder beside the day folders",
+        "deeper than a day folder",
+        "a day folder that is not directly under playlists",
+        "straight under the prefix",
+    ],
+)
+def test_a_json_key_in_a_place_the_loader_never_reads_is_still_fetched_and_the_load_goes_on(
+    bucket, capsys, key
+):
+    body = b"anything at all"
+    bucket.holds({**already_here(), key: body}, fetched=[key])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    assert here(key).read_bytes() == body
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+
+
+def test_a_file_with_no_bytes_is_fetched_as_it_is_then_stops_the_load_by_name(bucket, capsys):
+    # The bucket's copy is the true one, so an empty object is an empty file here. The
+    # loader then says which file it can't read, as it does for any file that isn't JSON.
+    not_json = (
+        "Load failed: spotify_api/recently_played/dt=2026-11-08/20261108T000000Z.json "
+        "is not valid JSON.\n"
+    )
+    sizes = [(name, len(data)) for name, data in already_here().items()]
+    bucket.lists([*sizes, (NEW_KEY, 0)])
+    bucket.gives(NEW_KEY, io.BytesIO(b""), 0)
+
+    code, out, err = load(capsys)
+
+    said = "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    assert a_load_failure(code, out, err, said=said) == not_json
+    assert here(NEW_KEY).read_bytes() == b""
+
+    # A second run finds it here, at the size listed, and does not fetch it again.
+    bucket.lists([*sizes, (NEW_KEY, 0)])
+
+    code, out, err = load(capsys)
+
+    said = "Top-up: 31 files in the bucket, 31 already here, 0 fetched."
+    assert a_load_failure(code, out, err, said=said) == not_json
+    assert bucket.operations() == ["ListObjectsV2", "GetObject", "ListObjectsV2"]
+
+
+def test_a_refused_key_is_never_printed(bucket, capsys):
+    bucket.lists([("raw/spotify_api/../../SECRET-KEY-NAME.json", 13)])
+
+    code, out, err = load(capsys)
+
+    assert code == 1
+    assert "SECRET-KEY-NAME" not in out + err
+    assert ".." not in err
+
+
+def test_folder_markers_and_keys_that_are_not_json_are_skipped_not_fetched_and_not_counted(
+    bucket, capsys
+):
+    skipped = [
+        "raw/spotify_api/",
+        "raw/spotify_api/recently_played/dt=2026-11-08/",
+        "raw/spotify_api/recently_played/dt=2026-11-08/notes.txt",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T020000Z.json.gz",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T030000Z.json.4242.partial",
+        "raw/spotify_api/recently_played/dt=2026-11-08/20261108T040000Z.JSON",
+    ]
+    new = in_the_bucket(WEEK[30:31])
+    (new_key,) = new
+    listing = sorted([(key, 0 if key.endswith("/") else 13) for key in skipped])
+    bucket.lists([*listing, (new_key, len(new[new_key]))])
+    bucket.gives(new_key, io.BytesIO(new[new_key]), len(new[new_key]))
+    before = set(files_under(REAL_RAW_ROOT))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Top-up: 1 files in the bucket, 0 already here, 1 fetched."
+    assert bucket.operations() == ["ListObjectsV2", "GetObject"]
+    assert set(files_under(REAL_RAW_ROOT)) == before | {here(new_key).as_posix()}
+    assert not (REAL_RAW_ROOT / "spotify_api/recently_played/dt=2026-11-08").exists()
+
+
+def test_an_object_over_the_size_cap_is_refused_before_anything_is_downloaded(bucket, capsys):
+    before = files_under(Path.cwd())
+    big = PREFIX + "recently_played/dt=2026-11-08/20261108T010000Z.json"
+    bucket.lists([(NEW_KEY, len(NEW_BODY)), (big, MAX_BYTES + 1)])
+
+    err = a_load_failure(*load(capsys))
+
+    assert MAX_BYTES == 5 * 1024 * 1024
+    assert err == "Load failed: A file in the bucket is over 5 MB. Nothing was fetched.\n"
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert files_under(Path.cwd()) == before
+    assert not REAL_WAREHOUSE.exists()
+
+
+def test_an_object_exactly_at_the_size_cap_is_fetched(bucket, monkeypatch, capsys):
+    new = in_the_bucket(WEEK[30:31])
+    ((key, data),) = new.items()
+    # The cap is 5 MB. Lowered here to this file's size, so the test needn't hold 5 MB.
+    monkeypatch.setattr(load_api, "MAX_BYTES", len(data))
+    bucket.holds(new)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert here(key).read_bytes() == data
+
+
+# Top-up AC4: two S3 operations only, under one prefix, and every page of keys.
+
+
+def test_the_top_up_reads_every_page_of_keys_and_calls_only_list_and_get(bucket, capsys):
+    new = in_the_bucket(WEEK[30:33], ANSWERS[:1])
+    keys = list(new)
+    sizes = [(key, len(data)) for key, data in new.items()]
+    bucket.lists(sizes[:2], sizes[2:3], sizes[3:])
+    for key in keys:
+        bucket.gives(key, io.BytesIO(new[key]), len(new[key]))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    listing = {"Bucket": BUCKET, "Prefix": "raw/spotify_api/"}
+    assert bucket.calls == [
+        ("ListObjectsV2", listing),
+        ("ListObjectsV2", {**listing, "ContinuationToken": "page-2"}),
+        ("ListObjectsV2", {**listing, "ContinuationToken": "page-3"}),
+        *[("GetObject", {"Bucket": BUCKET, "Key": key}) for key in keys],
+    ]
+    bucket.stubber.assert_no_pending_responses()
+    # A key from each page is here, the last page's too.
+    assert [here(key).read_bytes() for key in keys] == list(new.values())
+    assert out.splitlines()[0] == "Top-up: 4 files in the bucket, 0 already here, 4 fetched."
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:33]))
+    assert len(playlist_rows(REAL_WAREHOUSE)) == 1
+
+
+def test_the_one_prefix_listed_covers_both_folders_the_loader_reads_and_not_all_of_raw():
+    # Phase 3 lands the export in the same bucket, under raw/ too. This loader lists only
+    # the API's files.
+    assert PLAYLIST_DIR.parent == SOURCE_DIR.parent
+    assert load_api.API_PREFIX == PREFIX == f"{S3_ROOT.as_posix()}/{SOURCE_DIR.parent.as_posix()}/"
+
+
+def test_the_loaders_code_asks_s3_for_a_listing_and_an_object_and_nothing_else():
+    # The read role allows ListBucket and GetObject. download_file would also call
+    # HeadObject, and nothing here may ever write to or delete from the bucket.
+    source = (ROOT / "ingestion" / "load_api.py").read_text()
+
+    assert sorted(set(re.findall(r"\bclient\.(\w+)\(", source))) == ["get_object", "get_paginator"]
+    assert re.findall(r"get_paginator\(([^)]*)\)", source) == ['"list_objects_v2"']
+    # Whatever the client is called, no method of these names is used anywhere in the file.
+    used = {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
+    never = {
+        "download_file",
+        "download_fileobj",
+        "head_object",
+        "head_bucket",
+        "put_object",
+        "copy_object",
+        "delete_object",
+        "delete_objects",
+        "upload_file",
+        "upload_fileobj",
+        "resource",
+    }
+    assert not used & never
+
+
+# Top-up AC5: a download that stops part-way leaves no .json and no changed table.
+
+
+class BrokenStream:
+    """A response body whose read fails the way urllib3 says a dropped connection does."""
+
+    def __init__(self, problem: Exception):
+        self.problem = problem
+
+    def read(self, amount=None):
+        raise self.problem
+
+    def close(self):
+        pass
+
+
+def cut_short(data: bytes):
+    return io.BytesIO(data[: len(data) // 2]), len(data)
+
+
+def shorter_than_listed(data: bytes):
+    return io.BytesIO(data[:-1]), len(data) - 1
+
+
+def longer_than_listed(data: bytes):
+    return io.BytesIO(data + b" "), len(data) + 1
+
+
+def connection_dropped(data: bytes):
+    return BrokenStream(urllib3.exceptions.ProtocolError("Connection broken")), len(data)
+
+
+def timed_out(data: bytes):
+    problem = urllib3.exceptions.ReadTimeoutError(None, ENDPOINT, "Read timed out.")
+    return BrokenStream(problem), len(data)
+
+
+WRONG_SIZE_LINE = (
+    "Load failed: A download was not the size the bucket listed. Run `make load` again.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "body, line",
+    [
+        (cut_short, "Load failed: Could not read the bucket (IncompleteReadError).\n"),
+        (connection_dropped, "Load failed: Could not read the bucket (ResponseStreamingError).\n"),
+        (timed_out, "Load failed: Could not read the bucket (ReadTimeoutError).\n"),
+        (shorter_than_listed, WRONG_SIZE_LINE),
+        (longer_than_listed, WRONG_SIZE_LINE),
+    ],
+    ids=["cut short", "connection dropped", "timed out", "shorter than listed", "longer"],
+)
+def test_a_download_that_stops_part_way_or_is_the_wrong_size_leaves_no_json_and_the_tables_alone(
+    bucket, capsys, body, line
+):
+    tables = a_good_load_first(bucket, capsys)
+    new = in_the_bucket(WEEK[30:32])
+    first, second = new
+    bucket.lists([(key, len(data)) for key, data in {**already_here(), **new}.items()])
+    bucket.gives(first, io.BytesIO(new[first]), len(new[first]))
+    bucket.gives(second, *body(new[second]))
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == line
+    assert not here(second).exists()
+    assert not list(Path("data").rglob("*.partial"))
+    # The file fetched before it stays: the next run finds it here and skips it.
+    assert here(first).read_bytes() == new[first]
+    assert real_tables() == tables
+    for leak in NEVER_PRINTED:
+        assert leak not in err, leak
+
+
+def test_a_file_that_cannot_be_saved_is_one_line_and_leaves_no_partial_and_no_json(
+    bucket, monkeypatch, capsys
+):
+    tables = a_good_load_first(bucket, capsys)
+    new = in_the_bucket(WEEK[30:31])
+    (key,) = new
+    bucket.holds({**already_here(), **new}, fetched=[key])
+    partials = []
+
+    def no_room(source, target):
+        partials.append((Path(source).name, Path(source).read_bytes()))
+        raise PermissionError(13, "Permission denied", str(target))
+
+    monkeypatch.setattr(os, "replace", no_room)
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: Could not save a file from the bucket (PermissionError).\n"
+    # It was written beside its place under a .partial name, which the loader never reads.
+    assert partials == [(f"{here(key).name}.{os.getpid()}.partial", new[key])]
+    assert not here(key).exists()
+    assert not list(Path("data").rglob("*.partial"))
+    assert real_tables() == tables
+
+
+def test_a_folder_where_a_json_file_should_go_is_one_line_and_the_folder_stays(bucket, capsys):
+    tables = a_good_load_first(bucket, capsys)
+    in_the_way = here(NEW_KEY)
+    in_the_way.mkdir(parents=True)
+    (in_the_way / "kept.txt").write_text("still here", encoding="utf-8")
+    # Listed at the very size the folder reports, so only "is it a file?" tells them apart.
+    body = b" " * in_the_way.stat().st_size
+    bucket.holds({**already_here(), NEW_KEY: body}, fetched=[NEW_KEY])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: Could not save a file from the bucket (IsADirectoryError).\n"
+    assert in_the_way.is_dir()
+    assert [path.name for path in in_the_way.iterdir()] == ["kept.txt"]
+    assert (in_the_way / "kept.txt").read_text(encoding="utf-8") == "still here"
+    assert not list(Path("data").rglob("*.partial"))
+    assert real_tables() == tables
+
+
+def test_each_downloaded_body_is_closed_once_it_is_read(bucket, capsys):
+    # An unread or unclosed body holds its connection open.
+    new = in_the_bucket(WEEK[30:32])
+    bodies = {key: io.BytesIO(data) for key, data in new.items()}
+    bucket.lists([(key, len(data)) for key, data in {**already_here(), **new}.items()])
+    for key, body in bodies.items():
+        bucket.gives(key, body, len(new[key]))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert [body.closed for body in bodies.values()] == [True, True]
+    assert [here(key).read_bytes() for key in new] == list(new.values())
+
+
+def test_a_body_that_is_the_wrong_size_is_closed_too(bucket, capsys):
+    new = in_the_bucket(WEEK[30:31])
+    ((key, data),) = new.items()
+    body = io.BytesIO(data[:-1])
+    bucket.lists([(key, len(data))])
+    bucket.gives(key, body, len(data) - 1)
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == WRONG_SIZE_LINE
+    assert body.closed
+
+
+def test_a_different_size_file_whose_download_fails_keeps_the_copy_it_had(bucket, capsys):
+    objects = already_here()
+    key = list(objects)[5]
+    here(key).write_text('{"items": []}', encoding="utf-8")
+    bucket.lists([(name, len(data)) for name, data in objects.items()])
+    bucket.gives(key, *cut_short(objects[key]))
+
+    a_load_failure(*load(capsys))
+
+    assert here(key).read_text(encoding="utf-8") == '{"items": []}'
+    assert not list(Path("data").rglob("*.partial"))
+
+
+# Top-up AC6: each sign-in or AWS error is its one line, and nothing of AWS's is printed.
+
+
+@pytest.mark.parametrize(
+    "problem, line",
+    [
+        (
+            MissingDependencyException(msg='You will need to pip install "botocore[crt]".'),
+            NO_AWSCRT_LINE,
+        ),
+        (
+            LoginTokenLoadError(error_msg=f"Unable to load a login session for {AWS_MESSAGE}"),
+            SIGN_IN_LINE,
+        ),
+        (ProfileNotFound(profile=PROFILE), NO_PROFILE_LINE),
+        (
+            EndpointConnectionError(endpoint_url=ENDPOINT),
+            "Load failed: Could not read the bucket (EndpointConnectionError).\n",
+        ),
+    ],
+    ids=["no awscrt", "no login session", "no such profile", "anything else from botocore"],
+)
+def test_a_client_that_cannot_be_made_is_one_line_and_leaves_the_tables_alone(
+    bucket, monkeypatch, capsys, problem, line
+):
+    tables = a_good_load_first(bucket, capsys)
+
+    def no_client(region):
+        raise problem
+
+    monkeypatch.setattr(load_api, "s3_client", no_client)
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == line
+    assert real_tables() == tables
+    for leak in NEVER_PRINTED:
+        assert leak not in out + err, leak
+
+
+@pytest.mark.parametrize(
+    "problem, line",
+    [
+        (LoginRefreshRequired(), SIGN_IN_LINE),
+        (LoginTokenLoadError(error_msg=f"Private key not found for {AWS_MESSAGE}"), SIGN_IN_LINE),
+        (NoCredentialsError(), SIGN_IN_LINE),
+        (
+            MissingDependencyException(msg='You will need to pip install "botocore[crt]".'),
+            NO_AWSCRT_LINE,
+        ),
+        (
+            EndpointConnectionError(endpoint_url=ENDPOINT),
+            "Load failed: Could not read the bucket (EndpointConnectionError).\n",
+        ),
+        (
+            LoginInsufficientPermissions(),
+            "Load failed: Could not read the bucket (LoginInsufficientPermissions).\n",
+        ),
+    ],
+    ids=[
+        "sign-in expired",
+        "login session unreadable",
+        "no credentials",
+        "no awscrt",
+        "no answer",
+        "another login error",
+    ],
+)
+@pytest.mark.parametrize("operation", ["ListObjectsV2", "GetObject"])
+def test_a_call_that_fails_inside_botocore_is_one_line_and_leaves_the_tables_alone(
+    bucket, capsys, operation, problem, line
+):
+    tables = a_good_load_first(bucket, capsys)
+    new = in_the_bucket(WEEK[30:31])
+    (key,) = new
+    if operation == "GetObject":
+        bucket.lists([(name, len(data)) for name, data in {**already_here(), **new}.items()])
+    bucket.breaks(operation, problem)
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == line
+    assert not here(key).exists()
+    assert real_tables() == tables
+    for leak in NEVER_PRINTED:
+        assert leak not in out + err, leak
+
+
+@pytest.mark.parametrize(
+    "code, status, line",
+    [
+        ("ExpiredToken", 400, SIGN_IN_LINE),
+        ("ExpiredTokenException", 400, SIGN_IN_LINE),
+        ("AccessDenied", 403, "Load failed: Could not read the bucket (AccessDenied).\n"),
+        ("NoSuchBucket", 404, "Load failed: Could not read the bucket (NoSuchBucket).\n"),
+        # Only plain characters of a code are printed, as the sync's `short` trims them.
+        ("Odd:code/\n<b>", 400, "Load failed: Could not read the bucket (Oddcodeb).\n"),
+        ("", 500, "Load failed: Could not read the bucket (unknown).\n"),
+    ],
+    ids=["expired", "expired, as STS says it", "denied", "no bucket", "odd code", "no code"],
+)
+@pytest.mark.parametrize("operation", ["list_objects_v2", "get_object"])
+def test_an_answer_from_aws_that_is_an_error_gives_only_its_short_code(
+    bucket, capsys, operation, code, status, line
+):
+    tables = a_good_load_first(bucket, capsys)
+    new = in_the_bucket(WEEK[30:31])
+    (key,) = new
+    if operation == "get_object":
+        bucket.lists([(name, len(data)) for name, data in {**already_here(), **new}.items()])
+    bucket.refuses(operation, code, status)
+
+    exit_code, out, err = load(capsys)
+
+    assert a_load_failure(exit_code, out, err) == line
+    assert not here(key).exists()
+    assert real_tables() == tables
+    for leak in NEVER_PRINTED:
+        assert leak not in out + err, leak
+
+
+@pytest.mark.parametrize("missing", ["AWS_REGION", "AWS_PROFILE"])
+@pytest.mark.parametrize("left", ["unset", "blank"])
+def test_a_bucket_with_no_region_or_profile_set_fails_before_any_client_is_made(
+    bucket, monkeypatch, capsys, missing, left
+):
+    if left == "unset":
+        monkeypatch.delenv(missing)
+    else:
+        monkeypatch.setenv(missing, "  ")
+
+    code, out, err = load(capsys)
+
+    assert a_load_failure(code, out, err) == (
+        f"Load failed: {missing} is not set. Fill it in .env (see docs/runbooks/aws-setup.md), "
+        "or run `make load OFFLINE=1` to load the copy already here.\n"
+    )
+    assert bucket.regions == []
+    assert bucket.calls == []
+    assert not REAL_WAREHOUSE.exists()
+    for leak in NEVER_PRINTED:
+        assert leak not in out + err, leak
+
+
+def test_the_top_up_line_is_printed_before_the_load_so_it_shows_even_if_the_load_then_fails(
+    bucket, capsys
+):
+    bad = PREFIX + "recently_played/dt=2026-11-08/20261108T000000Z.json"
+    body = b'{"items": ['
+    bucket.holds({**already_here(), bad: body}, fetched=[bad])
+
+    code, out, err = load(capsys)
+
+    said = "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    assert a_load_failure(code, out, err, said=said) == (
+        "Load failed: spotify_api/recently_played/dt=2026-11-08/20261108T000000Z.json "
+        "is not valid JSON.\n"
+    )
+
+
+# Top-up AC7: no AWS client for a fake load, a real one with no bucket, or OFFLINE=1.
+
+
+def with_the_buckets_settings(monkeypatch) -> None:
+    monkeypatch.setenv("RAW_BUCKET", BUCKET)
+    monkeypatch.setenv("AWS_REGION", REGION)
+    monkeypatch.setenv("AWS_PROFILE", PROFILE)
+
+
+@pytest.mark.parametrize("how", ["no RAW_ROOT", "FAKE=1"])
+def test_a_fake_load_makes_no_aws_client_even_with_the_buckets_settings(
+    fake_week, monkeypatch, capsys, no_real_aws, how
+):
+    with_the_buckets_settings(monkeypatch)
+    if how == "FAKE=1":
+        monkeypatch.setenv("RAW_ROOT", str(REAL_RAW_ROOT))
+        monkeypatch.setenv("WAREHOUSE", str(REAL_WAREHOUSE))
+        monkeypatch.setenv("FAKE", "1")
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert no_real_aws == []
+    # No line about the bucket either: a fake load prints what it always did.
+    assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
+    assert len(out.splitlines()) == 10
+    assert BUCKET not in out
+
+
+@pytest.mark.parametrize("raw_bucket", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_a_real_load_with_no_bucket_set_says_so_and_makes_no_aws_client(
+    real_zone, monkeypatch, capsys, no_real_aws, raw_bucket
+):
+    monkeypatch.setenv("AWS_REGION", REGION)
+    monkeypatch.setenv("AWS_PROFILE", PROFILE)
+    if raw_bucket is not None:
+        monkeypatch.setenv("RAW_BUCKET", raw_bucket)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert no_real_aws == []
+    lines = out.splitlines()
+    assert lines[0] == "No RAW_BUCKET set: loading the local copy only."
+    assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
+    assert len(lines) == 11
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+
+
+@pytest.mark.parametrize("signed_in", [True, False], ids=["bucket set", "nothing of AWS set"])
+def test_offline_1_skips_the_top_up_says_so_and_makes_no_aws_client(
+    real_zone, monkeypatch, capsys, no_real_aws, signed_in
+):
+    if signed_in:
+        with_the_buckets_settings(monkeypatch)
+    monkeypatch.setenv("OFFLINE", "1")
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert no_real_aws == []
+    lines = out.splitlines()
+    assert lines[0] == "Top-up skipped (OFFLINE=1): loading the local copy as it is."
+    assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
+    assert len(lines) == 11
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
+    assert BUCKET not in out
+
+
+@pytest.mark.parametrize("value", ["yes", "0", "true", "11"])
+@pytest.mark.parametrize("zone", ["fake", "real"])
+def test_offline_takes_only_1_or_nothing(fake_week, monkeypatch, capsys, no_real_aws, zone, value):
+    if zone == "real":
+        fake_api.write_responses(REAL_RAW_ROOT, WEEK[:5])
+        monkeypatch.setenv("RAW_ROOT", str(REAL_RAW_ROOT))
+        monkeypatch.setenv("WAREHOUSE", str(REAL_WAREHOUSE))
+        with_the_buckets_settings(monkeypatch)
+    monkeypatch.setenv("OFFLINE", value)
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: OFFLINE must be 1 or left empty.\n"
+    assert no_real_aws == []
+    assert not FAKE_WAREHOUSE.exists()
+    assert not REAL_WAREHOUSE.exists()
+
+
+@pytest.mark.parametrize("value", ["1", " 1 ", ""])
+def test_offline_changes_nothing_about_a_fake_load(fake_week, monkeypatch, capsys, value):
+    monkeypatch.setenv("OFFLINE", value)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
+    assert len(out.splitlines()) == 10
+
+
+# Top-up AC8: files only on the laptop are never deleted or changed, and they load.
+
+
+def test_files_only_on_the_laptop_are_never_changed_or_deleted_and_they_load(bucket, capsys):
+    # The bucket holds ten of the 30 files here and one new one. The other 20 are only
+    # here, as a hand-run `make sync` leaves them, beside two files the loader never reads.
+    shared = in_the_bucket(WEEK[10:20])
+    new = in_the_bucket(WEEK[30:31])
+    (new_key,) = new
+    day = raw_path(REAL_RAW_ROOT, WEEK[0][0]).parent
+    (day / "notes.txt").write_text("not a response", encoding="utf-8")
+    (day / "20261101T000000Z.json.4242.partial").write_text("{half a fi", encoding="utf-8")
+    before = files_under(REAL_RAW_ROOT)
+    assert len(before) == 32
+    bucket.holds({**shared, **new}, fetched=[new_key])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "Top-up: 11 files in the bucket, 10 already here, 1 fetched."
+    after = files_under(REAL_RAW_ROOT)
+    # Every file that was here is here still, with the same bytes, last written when it was.
+    assert {name: after[name] for name in before} == before
+    assert set(after) - set(before) == {here(new_key).as_posix()}
+    # The plays of the files only here are loaded, beside the bucket's.
+    local_only = [*WEEK[:10], *WEEK[20:30]]
+    assert items_of(local_only)
+    for fetched_at, response in local_only:
+        rows = query(
+            REAL_WAREHOUSE,
+            "select count(*) from raw.plays_api where source_file = ?",
+            [source_file(fetched_at)],
+        )
+        assert rows == [(len(response["items"]),)]
+    assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:31]))
