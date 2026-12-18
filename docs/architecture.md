@@ -66,18 +66,19 @@ Steps 3 and 4 of the flow, in plain terms.
 
 The S3 bucket is the landing zone for the API calls, and the permanent archive. Every 30 minutes the sync drops Spotify's answer there, exactly as it arrived, before anything reads it. The files then wait for `make load`.
 
-- **Copied, not moved.** Loading copies the files into the warehouse. They stay in the bucket for good.
-- **The bucket is the real record.** The warehouse is a copy that can be deleted and rebuilt from the bucket at any time.
+- **Copied, not moved.** Loading copies the files down to my laptop, then into the warehouse. They stay in the bucket for good.
+- **The bucket is the real record.** The local copy of its files and the warehouse can both be deleted and rebuilt from the bucket at any time.
 - **Collecting and loading run on different clocks.** The sync runs every 30 minutes in the cloud, whether or not my laptop is on. The warehouse changes only when I run `make load` or `make all` by hand, so the dashboard is as fresh as my last run. Not loading for a week loses nothing: the files wait in the bucket. At the end of phase 4, Dagster replaces the manual load with a scheduled one.
 
-`make load`, built in phase 2, does four things on my laptop:
+`make load`, built in phase 2, does five things on my laptop:
 
-1. **Signs in** to AWS with read-only access to the bucket.
-2. **Reads the files.** Each plays file is a single API response holding up to 50 plays. Beside them are the playlist answers.
-3. **Turns them into rows.** Every play in every file becomes one row, with the file it came from. A play can appear in more than one file, so `raw.plays_api` holds it more than once, and `stg_plays` removes the repeats ([ADR 0021](adr/0021-staging-removes-the-repeats.md)).
-4. **Saves two tables.** It replaces `raw.plays_api` and `raw.playlists_api` in the local DuckDB file, in one transaction, so a load that fails changes nothing. Then it prints how many rows and different plays there are, what dates they cover, any possible gaps and the key check.
+1. **Signs in** to AWS with read-only access to the bucket. boto3, AWS's Python library, uses the `backtrack-read` profile, which switches into the read-only role using my `aws login` session.
+2. **Tops up the local copy.** `RAW_ROOT` (`data/raw`) is a local copy of the bucket's API files. It lists the bucket and downloads the files that aren't in the copy yet. It only adds: it never deletes a file and never writes to the bucket. A top-up that fails stops the load before the warehouse is opened, so the tables are unchanged ([ADR 0022](adr/0022-make-load-tops-up-a-local-copy.md)).
+3. **Reads the files** from the local copy. Each plays file is a single API response holding up to 50 plays. Beside them are the playlist answers.
+4. **Turns them into rows.** Every play in every file becomes one row, with the file it came from. A play can appear in more than one file, so `raw.plays_api` holds it more than once, and `stg_plays` removes the repeats ([ADR 0021](adr/0021-staging-removes-the-repeats.md)).
+5. **Saves two tables.** It replaces `raw.plays_api` and `raw.playlists_api` in the local DuckDB file, in one transaction, so a load that fails changes nothing. Then it prints how many rows and different plays there are, what dates they cover, any possible gaps and the key check.
 
-From phase 3 it loads the export's files the same way, into `raw.plays_export`, as a full refresh. After that, dbt works only from those tables and never touches S3. With fake data the same steps read a local folder, `data/fake/raw`, into a warehouse of its own, `data/fake/listening.duckdb`, and there is no sign-in. `make load` uses fake data when `.env` sets no `RAW_ROOT`, or when it runs as `make load FAKE=1`.
+From phase 3 it loads the export's files the same way, into `raw.plays_export`, as a full refresh. After that, dbt works only from those tables and never touches S3. `make load OFFLINE=1` skips steps 1 and 2 and loads the copy as it is, so a re-load needs no network. With fake data the same steps read a local folder, `data/fake/raw`, into a warehouse of its own, `data/fake/listening.duckdb`, and there is no sign-in and no top-up. `make load` uses fake data when `.env` sets no `RAW_ROOT`, or when it runs as `make load FAKE=1`.
 
 ## Phase by phase
 

@@ -273,3 +273,45 @@ def test_the_lambda_group_locks_to_requests_boto3_and_only_what_they_need():
     for name in locked:
         assert not name.startswith(("duckdb", "dbt", "pytest", "ruff")), name
     assert len(locked) < 20
+
+
+def test_awscrt_is_locked_for_the_project_and_is_not_among_what_the_lambda_group_needs():
+    # boto3 can't read the `aws login` sign-in `make load` uses without awscrt (ADR 0022),
+    # and botocore brings it only when asked for its `crt` extra. The project asks. The
+    # lambda group doesn't, so the function's zip stays as it was.
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    packages = {package["name"]: package for package in lock["package"]}
+
+    def needed(asked: list[dict]) -> set[str]:
+        """Every package the asked-for ones bring, with the extras each one is asked for."""
+        found = set()
+        to_follow = [
+            (dependency["name"], tuple(dependency.get("extra", []))) for dependency in asked
+        ]
+        seen = set()
+        while to_follow:
+            name, extras = to_follow.pop()
+            if (name, extras) in seen:
+                continue
+            seen.add((name, extras))
+            found.add(name)
+            package = packages[name]
+            brought = list(package.get("dependencies", []))
+            for extra in extras:
+                brought += package["optional-dependencies"][extra]
+            to_follow += [(each["name"], tuple(each.get("extra", []))) for each in brought]
+        return found
+
+    # pyproject.toml asks for the extra by name, on a line of its own beside boto3's.
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "botocore[crt]>=1.44.21" in pyproject["project"]["dependencies"]
+    assert not [
+        line for line in pyproject["dependency-groups"]["lambda"] if line.startswith("botocore")
+    ]
+
+    project = packages["backtrack"]
+    assert "awscrt" in packages
+    assert "awscrt" in needed(project["dependencies"])
+    assert "awscrt" not in needed(project["dev-dependencies"]["lambda"])
+    # The group still brings botocore itself, without the extra.
+    assert "botocore" in needed(project["dev-dependencies"]["lambda"])

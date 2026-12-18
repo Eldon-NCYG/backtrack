@@ -10,9 +10,22 @@ It reads one raw zone folder and rebuilds two tables in a DuckDB file, in the sc
 Which raw zone it reads:
 
 - fake: data/fake/raw into data/fake/listening.duckdb, when RAW_ROOT is not set (a fresh
-  clone has no .env) or when FAKE=1 (`make load FAKE=1`).
+  clone has no .env) or when FAKE=1 (`make load FAKE=1`). No AWS client is ever made.
 - real: RAW_ROOT into WAREHOUSE, both inside data/ and neither in data/fake, so fake and
   real plays never meet.
+
+The real plays are in the S3 bucket, where the sync lands them. RAW_ROOT is this laptop's
+copy of the bucket's API files (ADR 0022), and a real load tops it up first:
+
+- RAW_BUCKET set: the bucket's files that aren't in RAW_ROOT yet, or are here with another
+  size, are downloaded to their places. Then the folder is loaded as before. It asks S3
+  for two things only, a listing and an object, which is all the read role allows. It
+  never deletes: a file only on this laptop stays, and loads.
+- RAW_BUCKET empty, or OFFLINE=1 (`make load OFFLINE=1`): no top-up and no AWS client. The
+  copy already here is loaded, and the first line printed says so.
+
+The top-up runs before the warehouse is opened, so one that fails leaves the tables as
+they were. Files it had already fetched stay, and the next run finds them here.
 
 Python finds the files and reads their names. DuckDB reads the files and unpacks them, in
 the same JSON SQL that staging uses. Both tables are replaced in one transaction, so a
@@ -31,10 +44,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    LoginRefreshRequired,
+    LoginTokenLoadError,
+    MissingDependencyException,
+    NoCredentialsError,
+    ProfileNotFound,
+)
 
 from ingestion.fake_api import FAKE_RAW_ROOT
-from ingestion.raw_zone import PLAYLIST_DIR, SOURCE_DIR
-from ingestion.sync_recently_played import DATA_ZONE, FAKE_ZONE, PAGE_SIZE, REPO_FAKE_ZONE
+from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR
+from ingestion.sync_recently_played import (
+    DATA_ZONE,
+    FAKE_ZONE,
+    MAX_BYTES,
+    PAGE_SIZE,
+    REPO_FAKE_ZONE,
+    s3_client,
+    short,
+)
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
 MAX_USER_ID = 2**31 - 1
@@ -44,10 +74,40 @@ MAX_USER_ID = 2**31 - 1
 STAMP = "%Y%m%dT%H%M%SZ"
 PLAYS_NAME = re.compile(r"(\d{8}T\d{6}Z)\.json")
 PLAYLIST_NAME = re.compile(r"(\d{8}T\d{6}Z)_([A-Za-z0-9]+)\.json")
+# The two folders the loader reads, each with the names its files must have.
+READ_FOLDERS = ((SOURCE_DIR, PLAYS_NAME), (PLAYLIST_DIR, PLAYLIST_NAME))
+DAY_FOLDER = "dt="
 
 # Times are printed in UTC: played_at in Spotify's own format, fetch times to the second.
 PLAYED = "%Y-%m-%dT%H:%M:%S.%gZ"
 FETCHED = "%Y-%m-%dT%H:%M:%SZ"
+
+# The part of the bucket the top-up lists: the folder the API's two folders share, not all
+# of raw/. Phase 3 lands the export, which is far larger, under raw/ too, and this loader
+# doesn't read it.
+API_PREFIX = (S3_ROOT / SOURCE_DIR.parent).as_posix() + "/"
+KEY_ROOT = S3_ROOT.as_posix() + "/"
+
+# What a real load prints first when it doesn't top up.
+OFFLINE_LINE = "Top-up skipped (OFFLINE=1): loading the local copy as it is."
+NO_BUCKET_LINE = "No RAW_BUCKET set: loading the local copy only."
+
+# The top-up's failures. None quotes AWS: its messages hold the bucket's name and the
+# role's ARN, and both hold the account ID.
+OUTSIDE_LAYOUT = "The bucket holds a key outside the raw zone's layout. Nothing was fetched."
+NOT_A_FETCH = "The bucket holds a .json file not named for the fetch it holds. Nothing was fetched."
+TOO_BIG = f"A file in the bucket is over {MAX_BYTES // (1024 * 1024)} MB. Nothing was fetched."
+WRONG_SIZE = "A download was not the size the bucket listed. Run `make load` again."
+NO_AWSCRT = "boto3 can't read the `aws login` sign-in without the awscrt package. Run `make setup`."
+SIGN_IN = (
+    "The AWS sign-in has expired or is missing. Run `aws login --profile backtrack-admin`, "
+    "then `make load` again. `make load OFFLINE=1` loads the copy already here."
+)
+NO_PROFILE = (
+    "AWS_PROFILE names a profile that isn't set up on this machine. See docs/runbooks/aws-setup.md."
+)
+# What S3 and STS each call a sign-in that has run out.
+EXPIRED_CODES = ("ExpiredToken", "ExpiredTokenException")
 
 
 class LoadError(Exception):
@@ -68,6 +128,13 @@ class RawFile:
     source_file: str  # where it is inside the raw zone, as the tables give it
     fetched_at: datetime
     playlist_id: str | None
+
+
+@dataclass(frozen=True)
+class Listed:
+    key: str  # its name in the bucket
+    size: int  # in bytes, as the bucket lists it
+    path: Path  # its place on this machine, under RAW_ROOT
 
 
 @dataclass(frozen=True)
@@ -162,11 +229,221 @@ def choose_zone() -> Zone:
     )
 
 
+def read_offline() -> bool:
+    offline = os.environ.get("OFFLINE", "").strip()
+    if offline not in ("", "1"):
+        raise LoadError("OFFLINE must be 1 or left empty.")
+    return bool(offline)
+
+
+def require_aws(name: str) -> str:
+    """A setting the top-up needs. Its value is never printed."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise LoadError(
+            f"{name} is not set. Fill it in .env (see docs/runbooks/aws-setup.md), or run "
+            "`make load OFFLINE=1` to load the copy already here."
+        )
+    return value
+
+
+@contextlib.contextmanager
+def aws_errors():
+    """Turn what boto3 raises into one line that says what to do, never AWS's own text."""
+    try:
+        yield
+    except MissingDependencyException:
+        raise LoadError(NO_AWSCRT) from None
+    except (LoginRefreshRequired, LoginTokenLoadError, NoCredentialsError):
+        # The `aws login` session behind the profile ran out, or was never started.
+        raise LoadError(SIGN_IN) from None
+    except ProfileNotFound:
+        raise LoadError(NO_PROFILE) from None
+    except ClientError as problem:
+        # AWS answered with an error. Only its short code, such as AccessDenied.
+        code = str(problem.response.get("Error", {}).get("Code", ""))
+        if code in EXPIRED_CODES:
+            raise LoadError(SIGN_IN) from None
+        raise LoadError(f"Could not read the bucket ({short(code)}).") from None
+    except BotoCoreError as problem:
+        # No answer, or a download that stopped part-way. Only the kind of error.
+        raise LoadError(f"Could not read the bucket ({type(problem).__name__}).") from None
+
+
+def read_by_find(parts: list[str]) -> re.Pattern | None:
+    """The names `find` asks of a file at this place in a raw zone, or None if it never reads it.
+
+    `find` reads the files directly inside a day folder (`dt=...`) of each of the two
+    folders. Case is folded only to refuse, as in `in_fake_zone`: on a Mac a key spelt
+    `Recently_Played` or `DT=` lands in the folder `find` reads.
+    """
+    for folder, name in READ_FOLDERS:
+        in_folder = folded(Path(*parts[:-2])) == folded(folder)
+        if in_folder and parts[-2].casefold().startswith(DAY_FOLDER):
+            return name
+    return None
+
+
+def place(raw_root: Path, key: str) -> Path | None:
+    """Where a key of the bucket belongs under RAW_ROOT: the key minus `raw/`.
+
+    None for a key the loader has no use for: a folder marker, or a file that isn't .json.
+    A key that would land anywhere but inside RAW_ROOT stops the load, and so does one
+    that `find` would refuse once it was here: fetched, it would stop every later load,
+    OFFLINE=1 too, until it was deleted by hand. The key is never printed: it is a file's
+    name, and that holds a fetch time. Nothing but a LoadError comes out of here.
+    """
+    # Only what was asked for. The listing's Prefix is not the only thing keeping the
+    # rest of raw/ out.
+    if not key.startswith(API_PREFIX):
+        raise LoadError(OUTSIDE_LAYOUT)
+    if key.endswith("/") or not key.endswith(".json"):
+        return None
+    parts = key.removeprefix(KEY_ROOT).split("/")
+    # A control character, such as a NUL, is in no name the sync gives, and a path can't
+    # be made of one.
+    control = any(ord(ch) < 32 or ord(ch) == 127 for ch in key)
+    if control or "\\" in key or any(part in ("", ".", "..") for part in parts):
+        raise LoadError(OUTSIDE_LAYOUT)
+    path = raw_root.joinpath(*parts)
+    try:
+        # A link inside RAW_ROOT could still lead a well-formed key out of it.
+        inside = path.resolve().is_relative_to(raw_root.resolve())
+    except (ValueError, OSError, RuntimeError):
+        # A place that can't be followed to its end, such as a link that loops.
+        inside = False
+    if not inside:
+        raise LoadError(OUTSIDE_LAYOUT)
+    name = read_by_find(parts)
+    if name is not None and fetch_named(name, parts[-1]) is None:
+        raise LoadError(NOT_A_FETCH)
+    return path
+
+
+def list_bucket(client, bucket: str, raw_root: Path) -> list[Listed]:
+    """Every .json file the bucket holds for this loader, each with its place here.
+
+    The whole listing is read and checked before anything is downloaded, so a key that
+    is refused, or a file over the size cap, stops the load with nothing written.
+    """
+    with aws_errors():
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=API_PREFIX)
+        objects = [
+            (each["Key"], each["Size"]) for page in pages for each in page.get("Contents", [])
+        ]
+    listed = []
+    for key, size in objects:
+        path = place(raw_root, key)
+        if path is None:
+            continue
+        if size > MAX_BYTES:
+            # A cost guard, the sync's own: a real response is far smaller.
+            raise LoadError(TOO_BIG)
+        listed.append(Listed(key, size, path))
+    return listed
+
+
+def save(path: Path, data: bytes) -> None:
+    """Write one downloaded file under a .partial name, then rename it into place.
+
+    A write that stops part-way leaves no broken .json: `find` never reads a .partial.
+    """
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(data)
+        os.replace(partial, path)
+    except OSError as problem:
+        raise LoadError(
+            f"Could not save a file from the bucket ({type(problem).__name__})."
+        ) from None
+    finally:
+        # Clearing up must not hide the real failure, or turn a good save into a bad one.
+        with contextlib.suppress(OSError):
+            partial.unlink()
+
+
+def fetch(client, bucket: str, wanted: Listed) -> None:
+    """Download one object to its place, with GetObject and nothing else.
+
+    boto3's own file download asks HeadObject first, which the read role isn't written for.
+    """
+    with aws_errors():
+        answer = client.get_object(Bucket=bucket, Key=wanted.key)
+        # closing(), not `with answer["Body"] as body`: that hands back the stream
+        # underneath, which skips botocore's length check and raises errors that aren't
+        # botocore's, so a download that stopped part-way would miss its line.
+        with contextlib.closing(answer["Body"]) as body:
+            data = body.read()
+    if len(data) != wanted.size:
+        raise LoadError(WRONG_SIZE)
+    save(wanted.path, data)
+
+
+def copy_down(raw_root: Path, bucket: str, region: str) -> str:
+    """Fetch the bucket's files that aren't in RAW_ROOT yet. Returns the line to print.
+
+    A file here with the listed size is left alone. One that is missing, or here with
+    another size, is fetched: the bucket is write-once (ADR 0012), so its copy is the true
+    one. Nothing here is ever deleted, and a file the bucket doesn't list isn't touched.
+    """
+    with aws_errors():
+        # Inside the handler: a profile that isn't set up fails here, before any call.
+        client = s3_client(region)
+    listed = list_bucket(client, bucket, raw_root)
+    missing = [
+        each
+        for each in listed
+        if not (each.path.is_file() and each.path.stat().st_size == each.size)
+    ]
+    for each in missing:
+        fetch(client, bucket, each)
+    already_here = len(listed) - len(missing)
+    return (
+        f"Top-up: {len(listed)} files in the bucket, {already_here} already here, "
+        f"{len(missing)} fetched."
+    )
+
+
+def top_up(zone: Zone) -> str | None:
+    """Bring a real zone's RAW_ROOT up to date with the bucket, unless told not to.
+
+    Returns the line to print before the load: what was fetched, or why nothing was.
+    None for the fake zone, which has no bucket.
+    """
+    offline = read_offline()
+    if zone.name == "fake":
+        return None
+    if offline:
+        return OFFLINE_LINE
+    bucket = os.environ.get("RAW_BUCKET", "").strip()
+    if not bucket:
+        return NO_BUCKET_LINE
+    region = require_aws("AWS_REGION")
+    # boto3 reads AWS_PROFILE itself. It must be set, so the load can never fall back to
+    # another account's default sign-in.
+    require_aws("AWS_PROFILE")
+    return copy_down(zone.raw_root, bucket, region)
+
+
 def fetch_time(stamp: str) -> datetime | None:
     try:
         return datetime.strptime(stamp, STAMP).replace(tzinfo=UTC)
     except ValueError:
         return None
+
+
+def fetch_named(name: re.Pattern, file_name: str) -> tuple[datetime, str | None] | None:
+    """What a file's name says: when it was fetched, and for a playlist answer its ID.
+
+    None if the name is not one the sync gives a file of this kind. `find` stops the load
+    at such a file, and the top-up refuses to fetch one.
+    """
+    matched = name.fullmatch(file_name)
+    fetched_at = fetch_time(matched[1]) if matched else None
+    if fetched_at is None:
+        return None
+    return fetched_at, (matched[2] if name.groups > 1 else None)
 
 
 def find(raw_root: Path, folder: Path, name: re.Pattern) -> list[RawFile]:
@@ -177,15 +454,14 @@ def find(raw_root: Path, folder: Path, name: re.Pattern) -> list[RawFile]:
     for its fetch stops the load: nothing is skipped.
     """
     found = []
-    for path in sorted((raw_root / folder).glob("dt=*/*.json")):
+    for path in sorted((raw_root / folder).glob(f"{DAY_FOLDER}*/*.json")):
         if not path.is_file():
             continue
         source_file = path.relative_to(raw_root).as_posix()
-        matched = name.fullmatch(path.name)
-        fetched_at = fetch_time(matched[1]) if matched else None
-        if fetched_at is None:
+        named = fetch_named(name, path.name)
+        if named is None:
             raise LoadError(f"{source_file} is not named for the fetch it holds.")
-        playlist_id = matched[2] if name.groups > 1 else None
+        fetched_at, playlist_id = named
         found.append(RawFile(path, source_file, fetched_at, playlist_id))
     return found
 
@@ -531,6 +807,10 @@ def report(zone: Zone, summary: Summary) -> list[str]:
 def main() -> None:
     try:
         zone = choose_zone()
+        topped_up = top_up(zone)
+        if topped_up:
+            # Printed before the load starts, so it shows even if the load then fails.
+            print(topped_up, flush=True)
         lines = report(zone, load(zone))
     except LoadError as problem:
         print(f"Load failed: {problem}", file=sys.stderr)
