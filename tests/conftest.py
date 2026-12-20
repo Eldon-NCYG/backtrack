@@ -1,7 +1,14 @@
 """Fixtures more than one test file uses."""
 
 import pytest
-from dbt_runs import TRANSFORM, duckdb_files_under, python_module, run_dbt, transform_listing
+from dbt_runs import (
+    TRANSFORM,
+    duckdb_files_under,
+    python_module,
+    raw_snapshot,
+    run_dbt,
+    transform_listing,
+)
 
 
 @pytest.fixture(scope="session")
@@ -17,6 +24,7 @@ def built(tmp_path_factory):
     warehouse = work / "data" / "fake" / "listening.duckdb"
     before = duckdb_files_under(TRANSFORM)
     listing = transform_listing()
+    raw_before = raw_snapshot(warehouse)
     result, target = run_dbt(work, warehouse, "clean")
     return {
         "work": work,
@@ -25,4 +33,5 @@ def built(tmp_path_factory):
         "target": target,
         "duckdb_files_before": before,
         "transform_before": listing,
+        "raw_before": raw_before,
     }
