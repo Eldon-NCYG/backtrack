@@ -98,11 +98,16 @@ def query(warehouse, sql):
 FIRST_FILE = "crafted/dt=2026-12-20/090000.json"
 TIED_FILE_EARLIER_NAME = "crafted/dt=2026-12-20/100000_a.json"
 TIED_FILE_LATER_NAME = "crafted/dt=2026-12-20/100000_b.json"
+# Fetched after every other file, with a name that sorts before all of them. Real file names
+# carry the fetch time, so name order and fetch order agree: here they are pulled apart, so
+# a model that picked the kept copy by file name alone would pick the wrong one.
+LAST_FETCH_EARLIEST_NAME = "crafted/dt=2026-12-20/000000_fetched_last.json"
 FETCHED_AT = {
     FIRST_FILE: "2026-12-20T09:00:00Z",
     # Two files fetched at the same instant: only their names can break the tie.
     TIED_FILE_EARLIER_NAME: "2026-12-20T10:00:00Z",
     TIED_FILE_LATER_NAME: "2026-12-20T10:00:00Z",
+    LAST_FETCH_EARLIEST_NAME: "2026-12-20T11:00:00Z",
 }
 NO_CONTEXT_KEY = object()
 
@@ -233,6 +238,31 @@ def crafted_rows():
                 {"type": "album", "uri": "spotify:album:copy_at_position_2"},
             ),
         ),
+        # One play in two responses, where the copy fetched last loses on both tie-breakers:
+        # its file name sorts first and its position is lower. Only fetched_at picks it.
+        (
+            1,
+            TIED_FILE_LATER_NAME,
+            9,
+            play(
+                "2026-12-02T10:00:00.000Z",
+                "track_fetch_order",
+                {"type": "album", "uri": "spotify:album:copy_fetched_earlier"},
+            ),
+        ),
+        (
+            1,
+            LAST_FETCH_EARLIEST_NAME,
+            0,
+            play(
+                "2026-12-02T10:00:00.000Z",
+                "track_fetch_order",
+                {"type": "album", "uri": "spotify:album:copy_fetched_last"},
+            ),
+        ),
+        # One track played at two times, one copy of each: two plays, not one.
+        (1, FIRST_FILE, 8, play("2026-12-04T08:00:00.000Z", "track_played_twice")),
+        (1, FIRST_FILE, 9, play("2026-12-04T09:00:00.000Z", "track_played_twice")),
         # played_at to the millisecond, and an album ID of its own.
         (
             1,
@@ -262,6 +292,9 @@ CRAFTED_KEYS = sorted(
         (2, "track_two_users"),
         (1, "track_copied"),
         (1, "track_same_file"),
+        (1, "track_fetch_order"),
+        (1, "track_played_twice"),
+        (1, "track_played_twice"),
         (1, "track_millisecond"),
         *[(1, f"track_nz_{case}") for case in NZ_DAYS],
         *[(1, f"track_{case}") for case in CONTEXTS],
@@ -423,6 +456,14 @@ def test_the_same_played_at_and_track_for_two_users_is_one_row_each(crafted):
     assert first["played_at"] == second["played_at"]
 
 
+def test_one_track_played_at_two_times_is_two_plays(crafted):
+    times = [r["played_at"] for r in crafted["rows_first"] if r["track_id"] == "track_played_twice"]
+    assert times == [
+        microseconds("2026-12-04T08:00:00.000Z"),
+        microseconds("2026-12-04T09:00:00.000Z"),
+    ]
+
+
 # Criterion 4: which copy of a play is kept.
 
 
@@ -430,6 +471,14 @@ def test_a_play_in_several_responses_keeps_the_fetch_time_of_the_last_one(crafte
     row = only(crafted["rows_first"], "track_copied")
     assert row["fetched_at"] == microseconds("2026-12-20T10:00:00Z")
     assert row["fetched_at"] != microseconds(FETCHED_AT[FIRST_FILE])
+
+
+def test_the_copy_fetched_last_is_kept_even_when_its_file_name_and_position_come_first(crafted):
+    # Fails if the kept copy is picked by file name or position before fetched_at.
+    row = only(crafted["rows_first"], "track_fetch_order")
+    assert row["fetched_at"] == microseconds(FETCHED_AT[LAST_FETCH_EARLIEST_NAME])
+    assert row["source_file"] == LAST_FETCH_EARLIEST_NAME
+    assert row["context_uri"] == "spotify:album:copy_fetched_last"
 
 
 def test_copies_fetched_at_the_same_instant_keep_the_file_with_the_later_name(crafted):
