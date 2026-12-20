@@ -32,3 +32,9 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# dbt: what a run writes into transform/
+transform/target/
+transform/logs/
+transform/dbt_packages/
+transform/.user.yml

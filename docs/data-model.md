@@ -1,6 +1,6 @@
 # Data model
 
-Column-level docs live in the dbt `.yml` files. Run `make docs` to browse them with lineage. This page covers the shape and the grain of each table.
+Column-level docs live in the dbt `.yml` files. `make docs` comes with the first models (step 3 of phase 2): it will browse them with lineage. This page covers the shape and the grain of each table.
 
 ## Layers
 

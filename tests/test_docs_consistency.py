@@ -32,6 +32,7 @@ ADR_0019 = "0019-five-phases-each-ending-in-something-that-works.md"
 ADR_0020 = "0020-duckdb-and-dbt-before-the-export.md"
 ADR_0021 = "0021-staging-removes-the-repeats.md"
 ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
+ADR_0023 = "0023-one-rule-picks-the-warehouse.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -3305,7 +3306,7 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "Dagster as its extras.",
             "built in phase 2 and rebuilt with the export in phase 3, with the `dim_artist` "
             "snapshot added in phase 4",
-            "once phase 2 builds them, run `make all`",
+            "then run `make all` to load and build",
             "uploaded to the bucket in phase 3",
         ),
         ".env.example": (
@@ -4985,3 +4986,60 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
         text = path.read_text(encoding="utf-8")
         for stale in ("read S3 directly", "mirror the bucket", "Decide when `make load` is built"):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+
+def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
+    adr = _read(f"docs/adr/{ADR_0023}")
+    assert adr.startswith("# 0023: One rule picks the warehouse, and dbt asks the loader for it\n")
+    header = _header(ADR_0023)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-20" in header
+
+    # The choice, and the two ways it was not made.
+    decision = _section(adr, "## Decision")
+    for fact in (
+        "`python -m ingestion.warehouse_path`",
+        "`DBT_DUCKDB_PATH`",
+        "**No default.**",
+        "Absolute.",
+        "**One target.**",
+        "`make build`",
+        "committed",
+    ):
+        assert fact in decision, fact
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("Two dbt targets, `fake` and `real`:", "written twice"),
+        ("Run dbt from a Python wrapper:", "a plain `dbt build`"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "About a second of Python start-up",
+        "doesn't show which file",
+        "A bare `dbt build` fails",
+        "MotherDuck",
+    ):
+        assert fact in consequences, fact
+
+    # The repo is public: no link to a private place, no absolute path, no em dash.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert re.search(rf"^- \[0023\]\({re.escape(ADR_0023)}\): ", _read(ADR_INDEX), re.MULTILINE)
+
+    # The README and the architecture link it, and neither claims a model is built.
+    readme = _read("README.md")
+    architecture = _read("docs/architecture.md")
+    assert f"(docs/adr/{ADR_0023})" in readme
+    assert f"(adr/{ADR_0023})" in architecture
+    run_it = _section(readme, "## Run it")
+    assert "make build" in run_it
+    assert "no models yet" in run_it
+    assert "`make docs` comes with the first models" in run_it
+    assert "once phase 2 builds them" not in readme
+    for built in ("stg_plays", "fct_plays", "dim_date"):
+        assert f"`{built}` is built" not in readme, built
+    transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
+    assert len(transform) == 1
+    assert "models come in step 3" in transform[0]
+    assert f"([ADR 0023](adr/{ADR_0023}))" in transform[0]
