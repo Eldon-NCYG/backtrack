@@ -43,6 +43,13 @@ jobs:
         run: make lint
       - name: Unit tests
         run: make test
+      # CI has no .env, so make fake and make all both use the fake raw zone and its own
+      # warehouse. Nothing real is read: this proves the loader and every dbt model and
+      # test run end to end.
+      - name: Fake data
+        run: make fake
+      - name: Load and build
+        run: make all
 
   # Checks infra/ without signing in anywhere: fmt and validate read only the files.
   # plan and apply need AWS, so they run on the laptop with the admin profile.
