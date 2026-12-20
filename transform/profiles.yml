@@ -1,0 +1,19 @@
+# How dbt connects to the warehouse. This file is committed because it holds no secrets:
+# the only thing that changes between machines is the warehouse's path, and that comes
+# from an environment variable.
+#
+# There is no default on purpose. With no value, dbt stops with an error. A default
+# would make a run with a missing setting build into some other database file, and
+# dbt would never tell you.
+backtrack:
+  # The target dbt uses when none is named. There is only one.
+  target: warehouse
+  outputs:
+    warehouse:
+      # The dbt-duckdb adapter: the warehouse is a DuckDB file.
+      type: duckdb
+      # The absolute path of the file `make load` built. dbt names the database after the
+      # file, so listening.duckdb is the database "listening".
+      path: "{{ env_var('DBT_DUCKDB_PATH') }}"
+      # How many models dbt may build at once.
+      threads: 4
