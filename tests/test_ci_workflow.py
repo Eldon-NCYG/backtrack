@@ -95,7 +95,11 @@ def test_has_only_the_python_and_terraform_jobs():
 
 def test_runs_setup_lint_and_tests_and_fails_on_a_stale_lockfile():
     runs = re.findall(r"run:\s*(.+)", _jobs()["test"])
-    assert runs == ["make setup", "make lint", "make test"]
+    assert runs == ["make setup", "make lint", "make test", "make fake", "make all"]
+    # CI has no .env, so the build must not be pointed anywhere: no variable that picks a
+    # raw zone, a warehouse, a bucket or the fake zone is set in the workflow.
+    for name in ("RAW_ROOT", "WAREHOUSE", "RAW_BUCKET", "FAKE"):
+        assert name not in CODE, name
     assert re.search(r'^\s+UV_LOCKED: "1"$', CODE, re.MULTILINE)
     # UV_LOCKED only guards the lockfile if setup is a plain `uv sync`.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
@@ -197,12 +201,12 @@ def test_the_clean_up_changed_only_the_header_comment():
     # The clean-up rewrote the comment above `on:`, which described the sync's workflow,
     # and nothing below it: the triggers, the permissions, the jobs, their steps and the
     # commits the actions are pinned to are byte for byte what they were. The fingerprint
-    # is of the file from `on:` to its end, taken from `main` before the clean-up. A later
-    # change to CI's steps changes it on purpose.
+    # is of the file from `on:` to its end. It moved on purpose when CI gained the two
+    # fake-data steps. A later change to CI's steps changes it again.
     header, found, body = WORKFLOW.partition("\non:\n")
     assert found
     now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
-    assert now == "7fbd8ff92987306ca3e8184f3c577143875bd4e6ec006bd6febb7a01300cb202", (
+    assert now == "ecc7d66a07bd1fec20eb53bcb7ce1578852ba1e1f9fe5a5d8589341f63cff0a7", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
         "change to CI's steps should update it or delete it on purpose. "
         f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."

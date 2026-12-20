@@ -1,0 +1,21 @@
+# The dbt project's settings. dbt reads this file first.
+
+# The project's name. Models, tests and sources are filed under it.
+name: backtrack
+
+# The project's own version number. dbt needs one, and nothing here uses it.
+version: "1.0.0"
+
+# Which entry in profiles.yml says how to connect to the warehouse.
+profile: backtrack
+
+# Where dbt looks for models (none yet) and the sources file in them.
+model-paths: ["models"]
+
+# Where dbt looks for singular tests: a .sql file that returns the rows that break a rule.
+test-paths: ["tests"]
+
+# Global dbt switches.
+flags:
+  # Don't send dbt Labs anonymous usage data. Off for every run, not only on this laptop.
+  send_anonymous_usage_stats: false
