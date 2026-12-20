@@ -1,4 +1,5 @@
-"""The dbt project in transform/: two raw tables declared as sources, with tests on them.
+"""The dbt project in transform/: two raw tables declared as sources, with tests on them,
+and how make runs dbt. The models have their own file, test_staging.py.
 
 dbt runs here against a small fake warehouse built in a temp folder (fake API responses,
 then `make load`'s loader), never against real settings. The project's own folder must
@@ -16,6 +17,7 @@ from dbt_runs import (
     ROOT,
     TRANSFORM,
     duckdb_files_under,
+    not_passed,
     project_copy,
     run_dbt,
     run_make,
@@ -29,11 +31,15 @@ PLAYS_NOT_NULL = {"user_id", "fetched_at", "position", "source_file", "loaded_at
 PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_file", "loaded_at"}
 
 
-def test_clean_build_passes_all_thirteen_tests(built):
+def test_clean_build_passes_all_twenty_two_tests_and_builds_the_one_model(built):
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 13
-    assert set(found.values()) == {"pass"}
+    assert len(found) == 23
+    # dbt reports a test that passes as `pass` and a model it built as `success`.
+    models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
+    assert models == {"model.backtrack.stg_plays": "success"}
+    tests = [status for uid, status in found.items() if uid.startswith("test.")]
+    assert tests == ["pass"] * 22
 
 
 def test_clean_build_prints_no_warning(built):
@@ -65,7 +71,9 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     columns = {"plays_api": set(), "playlists_api": set()}
     for node in manifest["nodes"].values():
         metadata = node.get("test_metadata")
-        if metadata and metadata["name"] == "not_null":
+        # A test on a source names it in `sources`. A test on a model has none there:
+        # test_staging.py checks those.
+        if metadata and metadata["name"] == "not_null" and node["sources"]:
             columns[node["sources"][0][1]].add(metadata["kwargs"]["column_name"])
     assert columns == {"plays_api": PLAYS_NOT_NULL, "playlists_api": PLAYLISTS_NOT_NULL}
 
@@ -174,7 +182,11 @@ def test_git_ignores_what_dbt_writes(path):
         "transform/profiles.yml",
         "transform/dbt_project.yml",
         "transform/models/staging/_sources.yml",
+        "transform/models/staging/_staging.yml",
+        "transform/models/staging/stg_plays.sql",
+        "transform/macros/generate_schema_name.sql",
         "transform/tests/assert_raw_plays_api_key_is_unique.sql",
+        "transform/tests/assert_stg_plays_playlist_id_matches_context.sql",
     ],
 )
 def test_git_does_not_ignore_the_projects_own_files(path):
@@ -195,8 +207,8 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert result.returncode == 0, result.stdout + result.stderr
 
     found = statuses(tmp_path / "transform" / "target")
-    assert found
-    assert set(found.values()) == {"pass"}
+    assert found["model.backtrack.stg_plays"] == "success"
+    assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
 
 
@@ -222,8 +234,8 @@ def test_make_build_with_real_settings_in_env_builds_the_real_warehouse_in_a_fol
 
     assert result.returncode == 0, result.stdout + result.stderr
     found = statuses(folder / "transform" / "target")
-    assert found
-    assert set(found.values()) == {"pass"}
+    assert found["model.backtrack.stg_plays"] == "success"
+    assert not_passed(folder / "transform" / "target") == {}
     # The fake warehouse was never made, so dbt read the one file `make load` filled.
     assert duckdb_files_under(folder) == {real}
 
@@ -236,7 +248,8 @@ def test_make_all_fake_1_leaves_a_real_warehouse_untouched(tmp_path):
         result = run_make(tmp_path, *command)
         assert result.returncode == 0, result.stdout + result.stderr
 
-    assert set(statuses(tmp_path / "transform" / "target").values()) == {"pass"}
+    assert statuses(tmp_path / "transform" / "target")["model.backtrack.stg_plays"] == "success"
+    assert not_passed(tmp_path / "transform" / "target") == {}
     assert real.read_bytes() == real_bytes
 
 

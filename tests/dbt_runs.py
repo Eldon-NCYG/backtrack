@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import duckdb
+
 ROOT = Path(__file__).resolve().parent.parent
 TRANSFORM = ROOT / "transform"
 DBT = Path(sys.executable).parent / "dbt"
@@ -79,6 +81,40 @@ def run_dbt(work, warehouse, name, with_variable=True, time_zone=None):
 def statuses(target):
     results = json.loads((target / "run_results.json").read_text())["results"]
     return {r["unique_id"]: r["status"] for r in results}
+
+
+def not_passed(target):
+    """The results that aren't a pass. dbt reports a test as `pass` and a model as `success`."""
+    return {
+        uid: status
+        for uid, status in statuses(target).items()
+        if status != ("success" if uid.startswith("model.") else "pass")
+    }
+
+
+def manifest(target):
+    """dbt's own description of the project: every model, source and test it found."""
+    return json.loads((target / "manifest.json").read_text())
+
+
+def raw_snapshot(warehouse):
+    """What the raw schema holds: each table or view, with a count and a digest of its rows."""
+    con = duckdb.connect(str(warehouse), read_only=True)
+    # A timestamptz is written out in the session's zone, so pin one.
+    con.execute("set TimeZone = 'UTC'")
+    relations = con.execute(
+        "select table_name, table_type from information_schema.tables "
+        "where table_schema = 'raw' order by table_name"
+    ).fetchall()
+    found = {}
+    for name, kind in relations:
+        count, digest = con.execute(
+            "select count(*), md5(string_agg(row_text, '' order by row_text)) "
+            f"from (select cast(t as varchar) as row_text from raw.{name} as t)"
+        ).fetchone()
+        found[name] = (kind, count, digest)
+    con.close()
+    return found
 
 
 def project_copy(folder):
