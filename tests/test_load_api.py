@@ -35,7 +35,7 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api
+from ingestion import fake_api, load_api, warehouse_path
 from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, playlist_path, raw_path
 from ingestion.sync_recently_played import MAX_BYTES
 
@@ -2146,3 +2146,127 @@ def test_files_only_on_the_laptop_are_never_changed_or_deleted_and_they_load(buc
         )
         assert rows == [(len(response["items"]),)]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:31]))
+
+
+# The path printer: `make build` hands dbt the warehouse the loader's own rule picks.
+
+
+def printed_path(capsys) -> tuple[int, str, str]:
+    """Run the path printer. Returns the exit code, stdout and stderr."""
+    try:
+        warehouse_path.main()
+        code = 0
+    except SystemExit as stop:
+        code = stop.code
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_the_path_printer_prints_the_fake_warehouse_as_an_absolute_path(fake_week, capsys):
+    load_api.main()
+    capsys.readouterr()
+
+    code, out, err = printed_path(capsys)
+
+    assert (code, err) == (0, "")
+    assert out == f"{(fake_week / FAKE_WAREHOUSE).resolve()}\n"
+    assert Path(out.strip()).is_absolute()
+
+
+def test_fake_1_makes_the_path_printer_print_the_fake_warehouse(real_zone, monkeypatch, capsys):
+    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK)
+    monkeypatch.setenv("FAKE", "1")
+    load_api.main()
+    capsys.readouterr()
+
+    code, out, err = printed_path(capsys)
+
+    assert (code, err) == (0, "")
+    assert out == f"{(real_zone / FAKE_WAREHOUSE).resolve()}\n"
+
+
+def test_the_path_printer_prints_the_real_warehouse_as_an_absolute_path(real_zone, capsys):
+    load_api.main()
+    capsys.readouterr()
+
+    code, out, err = printed_path(capsys)
+
+    assert (code, err) == (0, "")
+    assert out == f"{(real_zone / REAL_WAREHOUSE).resolve()}\n"
+    assert Path(out.strip()).is_absolute()
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"WAREHOUSE": "data/fake/secret-name.duckdb"},
+        {"WAREHOUSE": "elsewhere/secret-name.duckdb"},
+        {"WAREHOUSE": ""},
+        {"FAKE": "2"},
+    ],
+    ids=["warehouse-in-fake", "warehouse-outside-data", "warehouse-unset", "fake-is-2"],
+)
+def test_the_path_printer_refuses_what_the_loader_refuses(real_zone, monkeypatch, capsys, setting):
+    for name, value in setting.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(load_api.LoadError) as refusal:
+        load_api.choose_zone()
+
+    code, out, err = printed_path(capsys)
+
+    assert code == 1
+    assert out == ""
+    assert err == f"Build stopped: {refusal.value}\n"
+    assert "secret-name" not in out + err
+
+
+def test_the_path_printer_stops_when_the_fake_warehouse_is_not_there_and_makes_none(
+    fake_week, capsys
+):
+    code, out, err = printed_path(capsys)
+
+    assert (code, out) == (1, "")
+    assert err == f"Build stopped: {warehouse_path.NO_FAKE_WAREHOUSE}\n"
+    assert not FAKE_WAREHOUSE.exists()
+
+
+def test_the_path_printer_stops_when_the_real_warehouse_is_not_there_and_makes_none(
+    real_zone, capsys
+):
+    code, out, err = printed_path(capsys)
+
+    assert (code, out) == (1, "")
+    assert err == f"Build stopped: {warehouse_path.NO_WAREHOUSE}\n"
+    assert not REAL_WAREHOUSE.exists()
+
+
+def test_the_path_printer_never_opens_the_warehouse(fake_week, monkeypatch, capsys):
+    load_api.main()
+    capsys.readouterr()
+    warehouse = fake_week / FAKE_WAREHOUSE
+    before = warehouse.read_bytes()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the path printer opened the warehouse")
+
+    monkeypatch.setattr(duckdb, "connect", refuse)
+
+    code, out, err = printed_path(capsys)
+
+    assert (code, err) == (0, "")
+    assert out == f"{warehouse.resolve()}\n"
+    assert warehouse.read_bytes() == before
+
+
+def test_an_unexpected_error_in_the_path_printer_is_one_line_with_no_traceback(
+    fake_week, monkeypatch, capsys
+):
+    def broken():
+        raise KeyError("secret-name")
+
+    monkeypatch.setattr(load_api, "choose_zone", broken)
+
+    code, out, err = printed_path(capsys)
+
+    assert (code, out) == (1, "")
+    assert err == "Build stopped: unexpected KeyError.\n"

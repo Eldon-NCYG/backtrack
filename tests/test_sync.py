@@ -2013,8 +2013,9 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
             "4fbcd70c42b1d9375dd4245372dfc6f40ad2c23f06fe7d6d1f0c5485eb81e88e"
         ),
     }
-    # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2).
-    added_since = ["load_api.py"]
+    # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2) and
+    # the path printer dbt's build uses (phase 2, step 3).
+    added_since = ["load_api.py", "warehouse_path.py"]
     folder = Path(__file__).resolve().parents[1] / "ingestion"
     assert sorted(path.name for path in folder.glob("*.py")) == sorted(
         [*before_the_clean_up, *added_since]
