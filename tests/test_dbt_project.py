@@ -15,6 +15,8 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from ingestion import fake_api
+
 ROOT = Path(__file__).resolve().parent.parent
 TRANSFORM = ROOT / "transform"
 DBT = Path(sys.executable).parent / "dbt"
@@ -25,6 +27,15 @@ PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_
 
 def duckdb_files_under(folder):
     return {path for path in folder.rglob("*.duckdb")}
+
+
+def transform_listing():
+    """Every path in transform/ with its size and last-change time."""
+    return {
+        path: (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in TRANSFORM.rglob("*")
+        if path.is_file()
+    }
 
 
 def python_module(module, cwd):
@@ -79,6 +90,7 @@ def built(tmp_path_factory):
     python_module("ingestion.load_api", work)
     warehouse = work / "data" / "fake" / "listening.duckdb"
     before = duckdb_files_under(TRANSFORM)
+    listing = transform_listing()
     result, target = run_dbt(work, warehouse, "clean")
     return {
         "work": work,
@@ -86,6 +98,7 @@ def built(tmp_path_factory):
         "result": result,
         "target": target,
         "duckdb_files_before": before,
+        "transform_before": listing,
     }
 
 
@@ -175,9 +188,10 @@ def test_with_no_variable_dbt_stops_and_makes_no_database_file(built, tmp_path):
 
 
 def test_the_runs_leave_transform_clean(built):
+    # Compared with what was there before the runs: someone who has run `make build` here
+    # has a git-ignored transform/target and logs, and that must not fail the test.
     assert duckdb_files_under(TRANSFORM) == built["duckdb_files_before"]
-    for name in ("target", "logs", ".user.yml", "dbt_packages"):
-        assert not (TRANSFORM / name).exists()
+    assert transform_listing() == built["transform_before"]
 
 
 def test_profile_reads_the_path_from_the_variable_and_holds_nothing_else():
@@ -200,8 +214,11 @@ def test_project_names_the_profile_and_turns_usage_stats_off():
 
 
 def test_store_failures_is_not_used_anywhere_in_transform():
+    # Only the project's own files: dbt's target/ and logs/ (git-ignored) name every option.
     for path in TRANSFORM.rglob("*"):
-        if path.is_file():
+        if path.is_file() and not {"target", "logs", "dbt_packages"} & set(
+            path.relative_to(TRANSFORM).parts
+        ):
             assert "store_failures" not in path.read_text(), path
 
 
@@ -212,3 +229,72 @@ def test_store_failures_is_not_used_anywhere_in_transform():
 def test_git_ignores_what_dbt_writes(path):
     result = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
     assert result.returncode == 0
+
+
+# `make build` and `make all` against real make, real loader and real dbt, in a copy of the
+# project under tmp_path. Each dbt run takes a few seconds, so there are only three.
+
+
+def project_copy(folder):
+    """A copy of the Makefile and the dbt project, without anything dbt has written."""
+    shutil.copy(ROOT / "Makefile", folder / "Makefile")
+    skip = shutil.ignore_patterns("target", "logs", "dbt_packages", ".user.yml")
+    shutil.copytree(TRANSFORM, folder / "transform", ignore=skip)
+
+
+def run_make(folder, *arguments):
+    """`make` in `folder` with a bare environment, this venv's Python and dbt, and a temp HOME."""
+    home = folder / "home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run(
+        ["make", "-s", "--no-print-directory", *arguments, f"PY={sys.executable}", f"DBT={DBT}"],
+        cwd=folder,
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "HOME": str(home)},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_warehouse(tmp_path):
+    project_copy(tmp_path)
+
+    for target in ("fake", "all"):
+        result = run_make(tmp_path, target)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    found = statuses(tmp_path / "transform" / "target")
+    assert len(found) == 13
+    assert set(found.values()) == {"pass"}
+    assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
+
+
+def test_make_all_fake_1_leaves_a_real_warehouse_untouched(tmp_path):
+    project_copy(tmp_path)
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\n")
+    fake_api.write_responses(tmp_path / "data" / "raw", fake_api.build_responses(seed=1, days=7))
+    # No RAW_BUCKET in .env, so this real load reads only the raw files above: no AWS.
+    result = run_make(tmp_path, "load")
+    assert result.returncode == 0, result.stdout + result.stderr
+    real = tmp_path / "data" / "listening.duckdb"
+    real_bytes = real.read_bytes()
+
+    for command in (["fake"], ["all", "FAKE=1"]):
+        result = run_make(tmp_path, *command)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    assert set(statuses(tmp_path / "transform" / "target").values()) == {"pass"}
+    assert real.read_bytes() == real_bytes
+
+
+def test_make_build_stops_with_the_loaders_message_when_warehouse_is_in_the_fake_folder(tmp_path):
+    project_copy(tmp_path)
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/fake/listening.duckdb\n")
+
+    result = run_make(tmp_path, "build")
+
+    assert result.returncode != 0
+    assert (
+        "Build stopped: WAREHOUSE points into data/fake. "
+        "Real plays can't go in the fake warehouse." in result.stderr
+    )
+    assert not (tmp_path / "transform" / "target").exists()

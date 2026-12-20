@@ -8,6 +8,8 @@ target added that prints one variable.
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_TARGET = "\nprobe:\n\t@printenv PROBE_VALUE || echo unset\n"
 
@@ -117,14 +119,112 @@ def test_the_lambda_zip_takes_the_syncs_five_files_and_never_the_loader(tmp_path
     ]
 
 
-def test_load_is_a_phony_target_and_build_and_all_wait_for_dbt():
+def test_load_build_and_all_are_phony_targets_with_help_text():
     makefile = (ROOT / "Makefile").read_text().splitlines()
 
     (phony,) = [line for line in makefile if line.startswith(".PHONY:")]
-    assert "load" in phony.split()
-    (target,) = [line for line in makefile if line.startswith("load:")]
-    assert "## " in target
-    # `make build` and `make all` come with the dbt project, a later step of phase 2.
-    for later in ("build", "all"):
-        assert not [line for line in makefile if line.startswith(f"{later}:")], later
-        assert later not in phony.split(), later
+    for name in ("load", "build", "all"):
+        assert name in phony.split(), name
+        (target,) = [line for line in makefile if line.startswith(f"{name}:")]
+        assert "## " in target, name
+
+
+def _stand_ins(folder: Path, printer: str, load_exit: int = 0) -> Path:
+    """Stand-ins for the loader, the path printer and dbt. Each one adds a line to `log`.
+
+    One python stand-in serves both modules `make` runs with it, so it looks at its arguments.
+    `printer` is the shell that stands in for `-m ingestion.warehouse_path`.
+    """
+    (folder / "Makefile").write_text((ROOT / "Makefile").read_text())
+    python = folder / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        f'  ingestion.load_api) echo "load" >> log; exit {load_exit} ;;\n'
+        f'  ingestion.warehouse_path) echo "printer FAKE=${{FAKE:-unset}}" >> log; {printer} ;;\n'
+        "esac\n"
+    )
+    dbt = folder / "dbt"
+    dbt.write_text('#!/bin/sh\necho "dbt $* DBT_DUCKDB_PATH=${DBT_DUCKDB_PATH-unset}" >> log\n')
+    for stand_in in (python, dbt):
+        stand_in.chmod(0o755)
+    return folder / "log"
+
+
+def _make(folder: Path, *arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["make", "-s", "--no-print-directory", *arguments, "PY=./python", "DBT=./dbt"],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+
+DBT_BUILD = "dbt build --project-dir transform --profiles-dir transform"
+
+
+def test_make_build_runs_dbt_on_the_path_the_printer_printed(tmp_path):
+    # A space in the path must survive: it is one value, not two words.
+    log = _stand_ins(tmp_path, 'echo "/some where/listening.duckdb"')
+
+    result = _make(tmp_path, "build")
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == [
+        "printer FAKE=unset",
+        f"{DBT_BUILD} DBT_DUCKDB_PATH=/some where/listening.duckdb",
+    ]
+
+
+def test_fake_1_on_the_command_line_reaches_the_printer_over_env(tmp_path):
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\nFAKE=\n")
+    log = _stand_ins(tmp_path, "echo /w.duckdb")
+
+    result = _make(tmp_path, "build", "FAKE=1")
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines()[0] == "printer FAKE=1"
+
+
+def test_when_the_printer_fails_make_fails_and_dbt_never_runs(tmp_path):
+    log = _stand_ins(tmp_path, "echo 'Build stopped: for a reason.' >&2; exit 1")
+
+    result = _make(tmp_path, "build")
+
+    assert result.returncode != 0
+    assert "Build stopped: for a reason." in result.stderr
+    assert log.read_text().splitlines() == ["printer FAKE=unset"]
+
+
+def test_a_path_set_in_env_does_not_win_over_the_printers(tmp_path):
+    (tmp_path / ".env").write_text("DBT_DUCKDB_PATH=elsewhere\n")
+    log = _stand_ins(tmp_path, "echo /printed.duckdb")
+
+    result = _make(tmp_path, "build")
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines()[-1] == f"{DBT_BUILD} DBT_DUCKDB_PATH=/printed.duckdb"
+
+
+@pytest.mark.parametrize("jobs", [[], ["-j2"]])
+def test_make_all_loads_then_builds(tmp_path, jobs):
+    log = _stand_ins(tmp_path, "echo /w.duckdb")
+
+    result = _make(tmp_path, *jobs, "all")
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == [
+        "load",
+        "printer FAKE=unset",
+        f"{DBT_BUILD} DBT_DUCKDB_PATH=/w.duckdb",
+    ]
+
+
+def test_when_the_load_fails_make_all_never_builds(tmp_path):
+    log = _stand_ins(tmp_path, "echo /w.duckdb", load_exit=1)
+
+    result = _make(tmp_path, "all")
+
+    assert result.returncode != 0
+    assert log.read_text().splitlines() == ["load"]
