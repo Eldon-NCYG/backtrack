@@ -45,9 +45,9 @@ Checked against my own account on 2026-11-28, looking at field names, types and 
 
 ### What the first real load showed
 
-The key of a play waited on real data. `make load` checks it every time it runs: it counts the responses that hold the same `played_at` and track ID twice. The first real load ran on 2026-12-18, across every response the sync had saved. It found none, as in the fake data.
+The key of a play waited on real data. `make load` checks it every time it runs: it counts the responses that hold the same `played_at` and track ID twice. The first real load ran on 2026-12-18, across every response saved so far. It found none, as in the fake data: within a response, no two plays share the pair.
 
-So `played_at` plus the track ID is the key of a play, and the one `stg_plays` removes the repeats on ([ADR 0021](adr/0021-staging-removes-the-repeats.md)).
+So `played_at` plus the track ID is the key of a play, and the one `stg_plays` removes the repeats on ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). The same pair in two responses is one play, seen twice.
 
 ### Access and limits
 
