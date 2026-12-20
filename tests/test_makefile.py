@@ -133,14 +133,15 @@ def _stand_ins(folder: Path, printer: str, load_exit: int = 0) -> Path:
     """Stand-ins for the loader, the path printer and dbt. Each one adds a line to `log`.
 
     One python stand-in serves both modules `make` runs with it, so it looks at its arguments.
-    `printer` is the shell that stands in for `-m ingestion.warehouse_path`.
+    `printer` is the shell that stands in for `-m ingestion.warehouse_path`. The loader
+    stand-in sleeps first, so a `make -j` that started the build too early would log it first.
     """
     (folder / "Makefile").write_text((ROOT / "Makefile").read_text())
     python = folder / "python"
     python.write_text(
         "#!/bin/sh\n"
         'case "$2" in\n'
-        f'  ingestion.load_api) echo "load" >> log; exit {load_exit} ;;\n'
+        f'  ingestion.load_api) sleep 0.3; echo "load" >> log; exit {load_exit} ;;\n'
         f'  ingestion.warehouse_path) echo "printer FAKE=${{FAKE:-unset}}" >> log; {printer} ;;\n'
         "esac\n"
     )
@@ -221,10 +222,11 @@ def test_make_all_loads_then_builds(tmp_path, jobs):
     ]
 
 
-def test_when_the_load_fails_make_all_never_builds(tmp_path):
+@pytest.mark.parametrize("jobs", [[], ["-j2"]])
+def test_when_the_load_fails_make_all_never_builds(tmp_path, jobs):
     log = _stand_ins(tmp_path, "echo /w.duckdb", load_exit=1)
 
-    result = _make(tmp_path, "all")
+    result = _make(tmp_path, *jobs, "all")
 
     assert result.returncode != 0
     assert log.read_text().splitlines() == ["load"]

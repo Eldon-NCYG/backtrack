@@ -35,7 +35,10 @@ sources:
             data_tests:
               - not_null
           - name: played_at
-            description: When the play started (UTC). Empty if the loader can't read it.
+            description: >
+              When the track was played, as the API reports it (UTC). Whether that is the
+              start or the end of the play is still open: see docs/data-sources.md. Empty if
+              the loader can't read it.
           - name: track_id
             description: The track's Spotify ID. Empty if the play has none.
           - name: item
