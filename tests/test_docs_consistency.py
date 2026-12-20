@@ -1588,13 +1588,49 @@ def test_docs_record_what_the_live_response_showed():
     assert '`"cursors": null`' in live
     assert "Two different tracks can carry the same `played_at`" in live
     assert "`context` is null on some plays" in live
+    assert "`played_at` alone can't identify a play. `played_at` plus the track ID can." in live
+    assert "Refreshing the access token doesn't return a new refresh token" in live
+    assert "Checked against my own account on 2026-11-28" in live
     assert "`make fake`" in live
 
-    # The phase spec must not still ask a question the live check answered. The key is
-    # chosen when `make load` is built, in phase 2 since ADR 0020.
+    # The phase spec must not still ask a question the live check answered.
     questions = _section(_read(PHASE_2), "## Open questions")
-    assert "two different tracks with the same `played_at`" in questions
     assert "Check on real data before choosing the key" not in questions
+
+
+def test_the_first_real_load_showed_the_key_of_a_play_holds_and_the_question_is_closed():
+    # The key waited on real data. The first real load, on 2026-12-18, is what answered it.
+    sources = _read("docs/data-sources.md")
+    showed = _section(sources, "### What the first real load showed")
+    # The whole section, word for word: a count written in words, a track's name or a
+    # sentence taking the finding back would each pass a check of phrases alone.
+    assert showed.strip().split("\n\n") == [
+        "The key of a play waited on real data. `make load` checks it every time it runs: "
+        "it counts the responses that hold the same `played_at` and track ID twice. The "
+        "first real load ran on 2026-12-18, across every response saved so far. It found "
+        "none, as in the fake data: within a response, no two plays share the pair.",
+        "So `played_at` plus the track ID is the key of a play, and the one `stg_plays` "
+        f"removes the repeats on ([ADR 0021](adr/{ADR_0021})). The same pair in two "
+        "responses is one play, seen twice.",
+    ]
+    # Nothing about the plays themselves: no count of plays, rows, files or responses. The
+    # only digits are the date and the ADR's number.
+    assert not re.search(r"\d", showed.replace("2026-12-18", "").replace("0021", ""))
+    assert "\u2014" not in showed
+    assert "://" not in showed
+    # It sits after what the first live response showed, which is still there.
+    assert (
+        sources.index("### What a live response showed")
+        < sources.index("### What the first real load showed")
+        < sources.index("### Access and limits")
+    )
+
+    # The phase 2 spec no longer asks. One question is left: the start or end of a play.
+    questions = _section(_read(PHASE_2), "## Open questions")
+    assert "key of a play" not in questions
+    assert "to be confirmed" not in questions
+    (left,) = [line for line in questions.splitlines() if line.startswith("- ")]
+    assert left.startswith("- Does `played_at` mark the start or the end of a play?")
 
 
 def test_env_example_says_the_local_raw_zone_must_be_inside_data():
@@ -3016,13 +3052,10 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     for lead in ("Freshness.", "One writer."):
         assert _bullet(limits, lead), lead
     questions = _section(phase_2, "## Open questions")
-    # ADR 0021 answered where the repeats are removed, and ADR 0022 whether `make load`
-    # reads S3 directly. Their tests check that those questions left.
-    for question in (
-        "What is the key of a play?",
-        "Does `played_at` mark the start or the end of a play?",
-    ):
-        assert question in questions, question
+    # ADR 0021 answered where the repeats are removed, ADR 0022 whether `make load` reads
+    # S3 directly, and the first real load what the key of a play is. Their tests check
+    # that those questions left.
+    assert "Does `played_at` mark the start or the end of a play?" in questions
     for question in ("earliest `ts`", "exact duplicate", "lookups' responses", "quiet hours"):
         assert question not in questions, question
     out_of_scope = _section(phase_2, "## Out of scope").splitlines()
@@ -4697,19 +4730,11 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         re.MULTILINE,
     )
 
-    # The phase 2 spec: the repeats question is answered, and the key holds in fake data
-    # and waits for real data. The S3 question stayed for the next step, which answered
-    # it (ADR 0022, whose test checks that it left).
+    # The phase 2 spec: the repeats question is answered. The S3 question stayed for the
+    # next step, which answered it (ADR 0022), and the key question for the first real
+    # load, which answered that. Their tests check that both left.
     questions = _section(_read(PHASE_2), "## Open questions")
     assert "Where are the repeats removed?" not in questions
-    (key,) = [line for line in questions.splitlines() if line.startswith("- What is the key")]
-    assert key.startswith("- What is the key of a play?")
-    for phrase in (
-        f"([ADR 0021](../adr/{ADR_0021}))",
-        "It holds in the fake data",
-        "still to be confirmed on real data",
-    ):
-        assert phrase in key, phrase
 
     # The architecture: the contract, where the files are, what the warehouse holds, and
     # where the repeats go.
@@ -4873,15 +4898,10 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
     # ADR 0005 is left as written. Like ADR 0021, this one names it in its own header.
     assert "0022" not in _read("docs/adr/0005-cloud-sync-in-phase-1.md")
 
-    # The phase 2 spec: the S3 question is answered, and the key question says what the
-    # first real load now goes through.
+    # The phase 2 spec: the S3 question is answered.
     questions = _section(_read(PHASE_2), "## Open questions")
     for gone in ("read S3 directly", "mirror the bucket"):
         assert gone not in questions, gone
-    (key,) = [line for line in questions.splitlines() if line.startswith("- What is the key")]
-    assert "still to be confirmed on real data, at the first real load" in key
-    assert f"([ADR 0022](../adr/{ADR_0022}))" in key
-    assert len([line for line in questions.splitlines() if line.startswith("- ")]) == 2
 
     # The architecture: the top-up is the second of five steps, and a load can skip it.
     architecture = _read("docs/architecture.md")
