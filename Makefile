@@ -3,6 +3,7 @@
 export
 
 PY := .venv/bin/python
+DBT := .venv/bin/dbt
 
 # What the Lambda function's zip is built for and from (ADR 0016). The function runs
 # Python 3.12 on arm64 Linux, so its packages are fetched for that, not for this machine.
@@ -12,7 +13,7 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
 	ingestion/raw_zone.py ingestion/sync_recently_played.py
 
-.PHONY: setup auth fake sync package load test lint
+.PHONY: setup auth fake sync package load build all test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -56,6 +57,19 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 # that and loads the copy already here.
 load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
 	$(PY) -m ingestion.load_api
+
+# The same fake-or-real rule as `make load`, and `make build FAKE=1` works too. dbt is never
+# run bare: the path printer asks the loader's own rule which warehouse file to use, so dbt
+# can't open a different file than the one `make load` filled. The path is assigned on its
+# own first, so if the printer fails the && stops make and dbt never starts.
+build:  ## run and test the dbt models on the warehouse `make load` fills
+	warehouse="$$($(PY) -m ingestion.warehouse_path)" && \
+		DBT_DUCKDB_PATH="$$warehouse" $(DBT) build --project-dir transform --profiles-dir transform
+
+# Two recipe lines, not prerequisites, so `make -j` can't run the build before the load.
+all:    ## load the raw zone, then build the models
+	$(MAKE) --no-print-directory load
+	$(MAKE) --no-print-directory build
 
 test:   ## run pytest
 	$(PY) -m pytest -q
