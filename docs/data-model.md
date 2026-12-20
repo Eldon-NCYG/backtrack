@@ -1,6 +1,6 @@
 # Data model
 
-Column-level docs live in the dbt `.yml` files. `make docs` comes with the first models (step 3 of phase 2): it will browse them with lineage. This page covers the shape and the grain of each table.
+Column-level docs live in the dbt `.yml` files. `make docs` is its own change after the staging models (step 3 of phase 2): it will browse them with lineage. This page covers the shape and the grain of each table.
 
 ## Layers
 
@@ -35,6 +35,8 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 7 |
 
 `make load` builds the two API raw tables. `raw.plays_api` keeps every copy of a play: the sync keeps no cursor, so a play is in each response until 50 newer plays push it out, and `stg_plays` removes the repeats on `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Each row says where it came from: `source_file` (the file's path in the raw zone), `fetched_at` and `position` (0 is the first item, the newest play). Beside those are `user_id`, `played_at`, `track_id`, the whole play as JSON in `item`, and `loaded_at`. `raw.playlists_api` has one row per answer file: `user_id`, `fetched_at`, `playlist_id`, the answer as JSON in `answer`, `source_file` and `loaded_at`.
+
+`stg_plays` is built: a view in `staging` with one row for each `user_id`, `played_at` and `track_id`. It keeps the copy of each play that was fetched last and drops the rows with no `played_at` or no track ID. It holds the play only: `user_id`, `played_at`, `date_nz`, `track_id`, `album_id`, `context_type`, `context_uri`, `playlist_id`, `source`, and the kept copy's `fetched_at` and `source_file`. Track, album and artist details get their own staging models in step 4 ([ADR 0024](adr/0024-staging-holds-the-play-only.md)).
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 

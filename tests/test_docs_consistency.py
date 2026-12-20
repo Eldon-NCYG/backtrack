@@ -33,6 +33,7 @@ ADR_0020 = "0020-duckdb-and-dbt-before-the-export.md"
 ADR_0021 = "0021-staging-removes-the-repeats.md"
 ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
 ADR_0023 = "0023-one-rule-picks-the-warehouse.md"
+ADR_0024 = "0024-staging-holds-the-play-only.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -5027,19 +5028,174 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert not re.search(r"/Users/|/home/", adr)
     assert re.search(rf"^- \[0023\]\({re.escape(ADR_0023)}\): ", _read(ADR_INDEX), re.MULTILINE)
 
-    # The README and the architecture link it, and neither claims a model is built.
+    # The README and the architecture link it. Since phase 2, step 3, they say the first
+    # model is built (the ADR 0024 test below pins which), and still claim no mart is.
     readme = _read("README.md")
     architecture = _read("docs/architecture.md")
     assert f"(docs/adr/{ADR_0023})" in readme
     assert f"(adr/{ADR_0023})" in architecture
     run_it = _section(readme, "## Run it")
     assert "make build" in run_it
-    assert "no models yet" in run_it
-    assert "`make docs` comes with the first models" in run_it
+    assert "no models yet" not in run_it
+    assert "then builds and tests the models" in run_it
+    assert "`make docs` is its own change after the staging models" in run_it
+    assert "`make docs` comes with the first models" not in run_it
     assert "once phase 2 builds them" not in readme
-    for built in ("stg_plays", "fct_plays", "dim_date"):
+    for built in ("fct_plays", "dim_date"):
         assert f"`{built}` is built" not in readme, built
     transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
     assert len(transform) == 1
-    assert "models come in step 3" in transform[0]
+    assert "models come in step 3" not in transform[0]
+    assert "The first model, `stg_plays`, is built" in transform[0]
     assert f"([ADR 0023](adr/{ADR_0023}))" in transform[0]
+
+
+def _staging_columns(model: str) -> list[str]:
+    """The columns a staging model's .yml entry lists, in order."""
+    text = _read("transform/models/staging/_staging.yml")
+    entry = text.partition(f"  - name: {model}\n")[2].partition("\n  - name: ")[0]
+    assert entry, model
+    return re.findall(r"^      - name: (\w+)$", entry, re.MULTILINE)
+
+
+def _names_in(text: str) -> list[str]:
+    """Every name written in backticks, in order."""
+    return re.findall(r"`(\w+)`", text)
+
+
+def _said_to_be_built(text: str, model: str) -> list[str]:
+    """Where `text` says a model is built now. "Is built from" and "is built in" are plans."""
+    return re.findall(
+        rf"`{re.escape(model)}`,? (?:is|are) (?:now |already )?built(?= ?[:.,;)]| and |$)",
+        text,
+        re.MULTILINE,
+    )
+
+
+def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_model_built():
+    adr = _read(f"docs/adr/{ADR_0024}")
+    assert adr.startswith(
+        "# 0024: `stg_plays` holds the play only, "
+        "and tracks, albums and artists get their own staging models\n"
+    )
+    header = _header(ADR_0024)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-21" in header
+
+    # The choice, with the model's own columns, and the two ways it was not made.
+    columns = _staging_columns("stg_plays")
+    assert columns[:4] == ["user_id", "played_at", "date_nz", "track_id"]
+    assert len(columns) == 11
+    decision = _section(adr, "## Decision")
+    (listed,) = [line for line in decision.splitlines() if line.startswith("`stg_plays` holds")]
+    assert _names_in(listed.partition("these columns:")[2].partition(".")[0]) == columns
+    for fact in (
+        "`stg_plays` holds the play only.",
+        "their own staging models in step 4",
+        "A play is one `user_id`, `played_at` and `track_id`.",
+        "the one fetched last",
+        "tie-break on `source_file`, then `position`",
+        "A row with no `played_at` or no track ID",
+        "`cast(played_at at time zone 'Pacific/Auckland' as date)`",
+        "No model may rely on the session time zone.",
+        "`played_at` stays a `timestamptz`",
+        "when `context_type` is `playlist`, and null otherwise",
+        "`source` is `api`.",
+        "Staging models are views",
+        "`main_staging`",
+        "`generate_schema_name`",
+        "The built-in `unique` test takes one column, and the key is three.",
+        "`epoch_us(played_at)`",
+        "an `accepted_values` test for `playlist`, `album` and `artist`, and a null passes",
+    ):
+        assert fact in decision, fact
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("Carry the `track` JSON along:", "an untyped blob"),
+        ("Everything flat:", "would change the grain"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "IDs with no names",
+        "The repeats are removed more than once",
+        "`stg_playlists` is the next model.",
+        "`make docs` is its own change after the staging models.",
+    ):
+        assert fact in consequences, fact
+
+    # I gave no reason of my own, and the ADR says so and whose reasons it gives instead.
+    why = _section(adr, "## Why")
+    assert 'I picked "the play only" from three options on 2026-12-20.' in why
+    assert "I gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+
+    # The repo is public: no link to a private place, no absolute path, no em dash.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    (index_line,) = re.findall(
+        rf"^- \[0024\]\({re.escape(ADR_0024)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    assert "`stg_plays` holds the play only" in index_line
+    assert "their own staging models in step 4" in index_line
+
+    # The README and the architecture no longer say there are no models, and name
+    # stg_plays as built, with the ADR beside it.
+    readme = _read("README.md")
+    architecture = _read("docs/architecture.md")
+    run_it = _section(readme, "## Run it")
+    (transform,) = [
+        line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
+    ]
+    for place, link in ((run_it, f"docs/adr/{ADR_0024}"), (transform, f"adr/{ADR_0024}")):
+        assert "The first model, `stg_plays`, is built" in place
+        assert _said_to_be_built(place, "stg_plays")
+        assert f"([ADR 0024]({link}))" in place
+        assert "`stg_playlists` is next" in place
+        assert "the marts come in step 4" in place
+    assert "the first one, stg_plays, is built" in run_it
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "no models yet",
+            "There are no models",
+            "No model exists",
+            "models come in step 3",
+            "The first models come in step 3",
+            "comes with the first models",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+    # The data model names it as built too, with the same columns, and says where
+    # `make docs` now stands.
+    data_model = _read("docs/data-model.md")
+    (plays,) = [
+        line for line in data_model.splitlines() if line.startswith("`stg_plays` is built:")
+    ]
+    assert _names_in(plays.partition("It holds the play only:")[2].partition(".")[0]) == columns
+    assert "a view in `staging`" in plays
+    assert f"([ADR 0024](adr/{ADR_0024}))" in plays
+    assert data_model.splitlines()[2].startswith(
+        "Column-level docs live in the dbt `.yml` files. "
+        "`make docs` is its own change after the staging models (step 3 of phase 2):"
+    )
+
+    # Nothing names a model that isn't built as built: every model in the data model's
+    # table other than the two raw tables `make load` builds and stg_plays.
+    models = re.findall(
+        r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
+    )
+    built = {"raw.plays_api", "raw.playlists_api", "stg_plays"}
+    assert built < set(models)
+    not_built = [model for model in models if model not in built]
+    for expected in ("stg_playlists", "int_sessions", "fct_plays", "dim_date", "mart_monthly_top"):
+        assert expected in not_built, expected
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for model in not_built:
+            assert not _said_to_be_built(text, model), f"{path.relative_to(ROOT)}: {model}"
+    # The check itself can tell a claim from a plan.
+    assert _said_to_be_built("`fct_plays` is built: a table.", "fct_plays")
+    assert _said_to_be_built("The first mart, `fct_plays`, is built.", "fct_plays")
+    assert not _said_to_be_built("`dim_playlist` is built from them.", "dim_playlist")

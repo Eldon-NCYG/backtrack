@@ -1,4 +1,5 @@
-"""The dbt project in transform/: two raw tables declared as sources, with tests on them.
+"""The dbt project in transform/: two raw tables declared as sources, with tests on them,
+and how make runs dbt. The models have their own file, test_staging.py.
 
 dbt runs here against a small fake warehouse built in a temp folder (fake API responses,
 then `make load`'s loader), never against real settings. The project's own folder must
@@ -9,104 +10,36 @@ import json
 import re
 import shutil
 import subprocess
-import sys
-from pathlib import Path
 
 import duckdb
 import pytest
+from dbt_runs import (
+    ROOT,
+    TRANSFORM,
+    duckdb_files_under,
+    not_passed,
+    project_copy,
+    run_dbt,
+    run_make,
+    statuses,
+    transform_listing,
+)
 
 from ingestion import fake_api
-
-ROOT = Path(__file__).resolve().parent.parent
-TRANSFORM = ROOT / "transform"
-DBT = Path(sys.executable).parent / "dbt"
 
 PLAYS_NOT_NULL = {"user_id", "fetched_at", "position", "source_file", "loaded_at"}
 PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_file", "loaded_at"}
 
 
-def duckdb_files_under(folder):
-    return {path for path in folder.rglob("*.duckdb")}
-
-
-def transform_listing():
-    """Every path in transform/ with its size and last-change time."""
-    return {
-        path: (path.stat().st_size, path.stat().st_mtime_ns)
-        for path in TRANSFORM.rglob("*")
-        if path.is_file()
-    }
-
-
-def python_module(module, cwd):
-    result = subprocess.run(
-        [sys.executable, "-m", module],
-        cwd=cwd,
-        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def run_dbt(work, warehouse, name, with_variable=True):
-    """One `dbt build` with a bare environment and its target and logs under `work`."""
-    home = work / "home"
-    home.mkdir(exist_ok=True)
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
-    if with_variable:
-        env["DBT_DUCKDB_PATH"] = str(warehouse)
-    target = work / f"target-{name}"
-    result = subprocess.run(
-        [
-            str(DBT),
-            "build",
-            "--project-dir",
-            str(TRANSFORM),
-            "--profiles-dir",
-            str(TRANSFORM),
-            "--target-path",
-            str(target),
-            "--log-path",
-            str(work / f"logs-{name}"),
-        ],
-        cwd=work,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    return result, target
-
-
-def statuses(target):
-    results = json.loads((target / "run_results.json").read_text())["results"]
-    return {r["unique_id"]: r["status"] for r in results}
-
-
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    work = tmp_path_factory.mktemp("dbt")
-    python_module("ingestion.fake_api", work)
-    python_module("ingestion.load_api", work)
-    warehouse = work / "data" / "fake" / "listening.duckdb"
-    before = duckdb_files_under(TRANSFORM)
-    listing = transform_listing()
-    result, target = run_dbt(work, warehouse, "clean")
-    return {
-        "work": work,
-        "warehouse": warehouse,
-        "result": result,
-        "target": target,
-        "duckdb_files_before": before,
-        "transform_before": listing,
-    }
-
-
-def test_clean_build_passes_all_thirteen_tests(built):
+def test_clean_build_passes_all_twenty_two_tests_and_builds_the_one_model(built):
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 13
-    assert set(found.values()) == {"pass"}
+    assert len(found) == 23
+    # dbt reports a test that passes as `pass` and a model it built as `success`.
+    models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
+    assert models == {"model.backtrack.stg_plays": "success"}
+    tests = [status for uid, status in found.items() if uid.startswith("test.")]
+    assert tests == ["pass"] * 22
 
 
 def test_clean_build_prints_no_warning(built):
@@ -138,7 +71,9 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     columns = {"plays_api": set(), "playlists_api": set()}
     for node in manifest["nodes"].values():
         metadata = node.get("test_metadata")
-        if metadata and metadata["name"] == "not_null":
+        # A test on a source names it in `sources`. A test on a model has none there:
+        # test_staging.py checks those.
+        if metadata and metadata["name"] == "not_null" and node["sources"]:
             columns[node["sources"][0][1]].add(metadata["kwargs"]["column_name"])
     assert columns == {"plays_api": PLAYS_NOT_NULL, "playlists_api": PLAYLISTS_NOT_NULL}
 
@@ -247,7 +182,11 @@ def test_git_ignores_what_dbt_writes(path):
         "transform/profiles.yml",
         "transform/dbt_project.yml",
         "transform/models/staging/_sources.yml",
+        "transform/models/staging/_staging.yml",
+        "transform/models/staging/stg_plays.sql",
+        "transform/macros/generate_schema_name.sql",
         "transform/tests/assert_raw_plays_api_key_is_unique.sql",
+        "transform/tests/assert_stg_plays_playlist_id_matches_context.sql",
     ],
 )
 def test_git_does_not_ignore_the_projects_own_files(path):
@@ -260,31 +199,6 @@ def test_git_does_not_ignore_the_projects_own_files(path):
 # project under tmp_path. Each dbt run takes a few seconds, so there are only four.
 
 
-def project_copy(folder):
-    """A copy of the Makefile and the dbt project, without anything dbt has written."""
-    shutil.copy(ROOT / "Makefile", folder / "Makefile")
-    generated = {"target", "logs", "dbt_packages", ".user.yml"}
-
-    def skip(directory, names):
-        # Only at the top of transform/: a model folder called "logs" would still be copied.
-        return generated & set(names) if Path(directory) == TRANSFORM else []
-
-    shutil.copytree(TRANSFORM, folder / "transform", ignore=skip)
-
-
-def run_make(folder, *arguments):
-    """`make` in `folder` with a bare environment, this venv's Python and dbt, and a temp HOME."""
-    home = folder / "home"
-    home.mkdir(exist_ok=True)
-    return subprocess.run(
-        ["make", "-s", "--no-print-directory", *arguments, f"PY={sys.executable}", f"DBT={DBT}"],
-        cwd=folder,
-        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "HOME": str(home)},
-        capture_output=True,
-        text=True,
-    )
-
-
 def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_warehouse(tmp_path):
     project_copy(tmp_path)
 
@@ -293,8 +207,8 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert result.returncode == 0, result.stdout + result.stderr
 
     found = statuses(tmp_path / "transform" / "target")
-    assert found
-    assert set(found.values()) == {"pass"}
+    assert found["model.backtrack.stg_plays"] == "success"
+    assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
 
 
@@ -320,8 +234,8 @@ def test_make_build_with_real_settings_in_env_builds_the_real_warehouse_in_a_fol
 
     assert result.returncode == 0, result.stdout + result.stderr
     found = statuses(folder / "transform" / "target")
-    assert found
-    assert set(found.values()) == {"pass"}
+    assert found["model.backtrack.stg_plays"] == "success"
+    assert not_passed(folder / "transform" / "target") == {}
     # The fake warehouse was never made, so dbt read the one file `make load` filled.
     assert duckdb_files_under(folder) == {real}
 
@@ -334,7 +248,8 @@ def test_make_all_fake_1_leaves_a_real_warehouse_untouched(tmp_path):
         result = run_make(tmp_path, *command)
         assert result.returncode == 0, result.stdout + result.stderr
 
-    assert set(statuses(tmp_path / "transform" / "target").values()) == {"pass"}
+    assert statuses(tmp_path / "transform" / "target")["model.backtrack.stg_plays"] == "success"
+    assert not_passed(tmp_path / "transform" / "target") == {}
     assert real.read_bytes() == real_bytes
 
 

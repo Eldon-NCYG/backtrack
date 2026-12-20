@@ -1,0 +1,80 @@
+# The staging models: what each one is, what each column means, and the tests on them.
+# dbt matches an entry to its model by name, so `stg_plays` here is stg_plays.sql.
+#
+# A generic test is a ready-made test attached in YAML. Under a column it tests that
+# column. Under the model's own data_tests it can test anything about the model.
+#
+# One more test lives in transform/tests/, where dbt finds it by itself:
+# assert_stg_plays_playlist_id_matches_context.
+version: 2
+
+models:
+  - name: stg_plays
+    description: >
+      Grain: one row per music play. A play is one `user_id`, `played_at` and `track_id`:
+      two different tracks can carry the same `played_at`. Read from `raw.plays_api`,
+      which holds a play once for every saved response it was in. The repeats are removed
+      here, and so are the rows with no `played_at` or no track ID. Only the play itself
+      is here, as IDs: track, album and artist details get their own staging models.
+    data_tests:
+      # The key is three columns, and the built-in unique test takes one. So it is given
+      # one expression that joins the three, with a separator no ID contains. epoch_us is
+      # the instant as a whole number of microseconds: casting played_at to text would
+      # write it in the session's time zone.
+      - unique:
+          name: stg_plays_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || cast(epoch_us(played_at) as varchar) || '|' || track_id"
+    columns:
+      - name: user_id
+        description: Whose play this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: played_at
+        description: >
+          When the track was played, as the API reports it: an instant, stored in UTC.
+          Whether that is the start or the end of the play is still open: see
+          docs/data-sources.md.
+        data_tests:
+          - not_null
+      - name: date_nz
+        description: >
+          The Pacific/Auckland calendar day `played_at` falls on. Worked out with the zone
+          named, so it is the same whatever time zone the build or the reader is in.
+        data_tests:
+          - not_null
+      - name: track_id
+        description: The track's Spotify ID.
+        data_tests:
+          - not_null
+      - name: album_id
+        description: The Spotify ID of the album the track is on.
+      - name: context_type
+        description: >
+          What the play was started from: a playlist, an album or an artist. Null when the
+          API gives no context. A type not listed here fails the build on purpose, so a new
+          one is added by name.
+        data_tests:
+          # A null passes: accepted_values only looks at the values that are there.
+          - accepted_values:
+              arguments:
+                values: ["playlist", "album", "artist"]
+      - name: context_uri
+        description: The Spotify URI of what the play was started from. Null with no context.
+      - name: playlist_id
+        description: >
+          The playlist's Spotify ID, taken from the end of `context_uri`, when
+          `context_type` is `playlist`. Null otherwise.
+      - name: source
+        description: Which source the play came from. Always `api` until the export joins in.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["api"]
+      - name: fetched_at
+        description: >
+          When the sync fetched the response this row was kept from (UTC): the last
+          response the play was in.
+      - name: source_file
+        description: The path in the raw zone of the response this row was kept from.

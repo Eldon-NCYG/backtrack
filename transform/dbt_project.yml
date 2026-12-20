@@ -9,11 +9,28 @@ version: "1.0.0"
 # Which entry in profiles.yml says how to connect to the warehouse.
 profile: backtrack
 
-# Where dbt looks for models (none yet) and the sources file in them.
+# Where dbt looks for models and the .yml files that describe them and the sources.
 model-paths: ["models"]
 
 # Where dbt looks for singular tests: a .sql file that returns the rows that break a rule.
 test-paths: ["tests"]
+
+# Where dbt looks for macros: functions written in Jinja that models and dbt itself call.
+macro-paths: ["macros"]
+
+# Settings for groups of models, by folder. A `+` marks a setting, as opposed to a folder
+# name, and a setting on a folder applies to every model under it.
+models:
+  backtrack:
+    # Everything in models/staging.
+    staging:
+      # The DuckDB schema the models are built in. macros/generate_schema_name.sql makes
+      # dbt use this name as written: without it they would land in main_staging.
+      +schema: staging
+      # A view stores the model's query, not its rows, and runs it on every read. So a
+      # staging model always shows what the last `make load` loaded, and nothing is
+      # stored twice.
+      +materialized: view
 
 # Global dbt switches.
 flags:
