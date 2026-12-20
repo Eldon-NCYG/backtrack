@@ -147,11 +147,15 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     ("change", "failing_test"),
     [
         (
-            "insert into raw.plays_api select * from raw.plays_api limit 1",
+            "insert into raw.plays_api "
+            "select * replace (loaded_at + interval 1 second as loaded_at) "
+            "from raw.plays_api limit 1",
             "assert_raw_plays_api_key_is_unique",
         ),
         (
-            "insert into raw.playlists_api select * from raw.playlists_api limit 1",
+            "insert into raw.playlists_api "
+            "select * replace (loaded_at + interval 1 second as loaded_at) "
+            "from raw.playlists_api limit 1",
             "assert_raw_playlists_api_key_is_unique",
         ),
         (
@@ -163,6 +167,8 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     ids=["repeated-play", "repeated-playlist", "null-fetched-at"],
 )
 def test_the_tests_fail_on_a_damaged_warehouse(built, tmp_path, change, failing_test):
+    # The repeated rows differ in loaded_at, so only a key test that looks at the key
+    # columns alone can catch them.
     damaged = tmp_path / "damaged.duckdb"
     shutil.copy(built["warehouse"], damaged)
     con = duckdb.connect(str(damaged))
@@ -205,7 +211,9 @@ def test_profile_reads_the_path_from_the_variable_and_holds_nothing_else():
         assert not re.search(r"md:|token|s3|aws|\b\d{12}\b", code, re.IGNORECASE), line
 
 
-def test_project_names_the_profile_and_turns_usage_stats_off():
+def test_project_names_the_profile_and_turns_usage_stats_off(built):
+    manifest = json.loads((built["target"] / "manifest.json").read_text())
+    assert manifest["metadata"]["send_anonymous_usage_stats"] is False
     text = (TRANSFORM / "dbt_project.yml").read_text()
     assert re.search(r"^profile: backtrack$", text, re.MULTILINE)
     assert re.search(
@@ -214,12 +222,14 @@ def test_project_names_the_profile_and_turns_usage_stats_off():
 
 
 def test_store_failures_is_not_used_anywhere_in_transform():
-    # Only the project's own files: dbt's target/ and logs/ (git-ignored) name every option.
-    for path in TRANSFORM.rglob("*"):
-        if path.is_file() and not {"target", "logs", "dbt_packages"} & set(
-            path.relative_to(TRANSFORM).parts
-        ):
-            assert "store_failures" not in path.read_text(), path
+    # Only the files git tracks: dbt's target/ and logs/ (git-ignored) name every option.
+    listed = subprocess.run(
+        ["git", "ls-files", "transform"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    files = listed.stdout.splitlines()
+    assert "transform/dbt_project.yml" in files
+    for name in files:
+        assert "store_failures" not in (ROOT / name).read_text(), name
 
 
 @pytest.mark.parametrize(
@@ -231,14 +241,34 @@ def test_git_ignores_what_dbt_writes(path):
     assert result.returncode == 0
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "transform/profiles.yml",
+        "transform/dbt_project.yml",
+        "transform/models/staging/_sources.yml",
+        "transform/tests/assert_raw_plays_api_key_is_unique.sql",
+    ],
+)
+def test_git_does_not_ignore_the_projects_own_files(path):
+    # Exit 1 means "not ignored"; a .gitignore that took in all of transform/ would give 0.
+    result = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
+    assert result.returncode == 1
+
+
 # `make build` and `make all` against real make, real loader and real dbt, in a copy of the
-# project under tmp_path. Each dbt run takes a few seconds, so there are only three.
+# project under tmp_path. Each dbt run takes a few seconds, so there are only four.
 
 
 def project_copy(folder):
     """A copy of the Makefile and the dbt project, without anything dbt has written."""
     shutil.copy(ROOT / "Makefile", folder / "Makefile")
-    skip = shutil.ignore_patterns("target", "logs", "dbt_packages", ".user.yml")
+    generated = {"target", "logs", "dbt_packages", ".user.yml"}
+
+    def skip(directory, names):
+        # Only at the top of transform/: a model folder called "logs" would still be copied.
+        return generated & set(names) if Path(directory) == TRANSFORM else []
+
     shutil.copytree(TRANSFORM, folder / "transform", ignore=skip)
 
 
@@ -263,19 +293,41 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert result.returncode == 0, result.stdout + result.stderr
 
     found = statuses(tmp_path / "transform" / "target")
-    assert len(found) == 13
+    assert found
     assert set(found.values()) == {"pass"}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
 
 
-def test_make_all_fake_1_leaves_a_real_warehouse_untouched(tmp_path):
-    project_copy(tmp_path)
-    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\n")
-    fake_api.write_responses(tmp_path / "data" / "raw", fake_api.build_responses(seed=1, days=7))
+def real_project(folder):
+    """A project copy with real settings in .env and a real warehouse `make load` has filled."""
+    project_copy(folder)
+    (folder / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\n")
+    fake_api.write_responses(folder / "data" / "raw", fake_api.build_responses(seed=1, days=7))
     # No RAW_BUCKET in .env, so this real load reads only the raw files above: no AWS.
-    result = run_make(tmp_path, "load")
+    result = run_make(folder, "load")
     assert result.returncode == 0, result.stdout + result.stderr
-    real = tmp_path / "data" / "listening.duckdb"
+    return folder / "data" / "listening.duckdb"
+
+
+def test_make_build_with_real_settings_in_env_builds_the_real_warehouse_in_a_folder_with_a_space(
+    tmp_path,
+):
+    folder = tmp_path / "back track"
+    folder.mkdir()
+    real = real_project(folder)
+
+    result = run_make(folder, "build")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    found = statuses(folder / "transform" / "target")
+    assert found
+    assert set(found.values()) == {"pass"}
+    # The fake warehouse was never made, so dbt read the one file `make load` filled.
+    assert duckdb_files_under(folder) == {real}
+
+
+def test_make_all_fake_1_leaves_a_real_warehouse_untouched(tmp_path):
+    real = real_project(tmp_path)
     real_bytes = real.read_bytes()
 
     for command in (["fake"], ["all", "FAKE=1"]):

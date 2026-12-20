@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ingestion import load_api
 
-NO_FAKE_WAREHOUSE = "No fake warehouse yet. Run `make fake`, then `make load`, first."
+NO_FAKE_WAREHOUSE = "No fake warehouse yet. Run `make fake`, then `make load FAKE=1`, first."
 NO_WAREHOUSE = "No warehouse at WAREHOUSE yet. Run `make load` first."
 
 

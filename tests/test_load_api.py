@@ -2218,6 +2218,7 @@ def test_the_path_printer_refuses_what_the_loader_refuses(real_zone, monkeypatch
     assert out == ""
     assert err == f"Build stopped: {refusal.value}\n"
     assert "secret-name" not in out + err
+    assert not list(real_zone.rglob("*.duckdb"))
 
 
 def test_the_path_printer_stops_when_the_fake_warehouse_is_not_there_and_makes_none(
