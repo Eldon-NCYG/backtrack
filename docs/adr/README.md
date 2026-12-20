@@ -24,3 +24,4 @@ Each real choice in this project is recorded as an ADR (architecture decision re
 - [0020](0020-duckdb-and-dbt-before-the-export.md): DuckDB and dbt come before the export, which hadn't arrived. Phase 2 builds the warehouse and the marts on the API plays, and phase 3 is the export backfill.
 - [0021](0021-staging-removes-the-repeats.md): `raw.plays_api` keeps every copy of a play, one row per play per saved response, and `stg_plays` removes the repeats on `played_at` plus the track ID.
 - [0022](0022-make-load-tops-up-a-local-copy.md): `make load` tops up a local copy of the bucket's API files, then loads it, so re-loads are free and offline. `botocore[crt]` lets boto3 use the `aws login` session.
+- [0023](0023-one-rule-picks-the-warehouse.md): one rule, the loader's, picks the warehouse file, and `make build` asks it for the path and hands it to dbt, so fake data can't be built into real tables and the loader's guards run for dbt too.
