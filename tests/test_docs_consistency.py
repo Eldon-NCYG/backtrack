@@ -1588,6 +1588,9 @@ def test_docs_record_what_the_live_response_showed():
     assert '`"cursors": null`' in live
     assert "Two different tracks can carry the same `played_at`" in live
     assert "`context` is null on some plays" in live
+    assert "`played_at` alone can't identify a play. `played_at` plus the track ID can." in live
+    assert "Refreshing the access token doesn't return a new refresh token" in live
+    assert "Checked against my own account on 2026-11-28" in live
     assert "`make fake`" in live
 
     # The phase spec must not still ask a question the live check answered.
@@ -1599,23 +1602,27 @@ def test_the_first_real_load_showed_the_key_of_a_play_holds_and_the_question_is_
     # The key waited on real data. The first real load, on 2026-12-18, is what answered it.
     sources = _read("docs/data-sources.md")
     showed = _section(sources, "### What the first real load showed")
-    for fact in (
-        "on 2026-12-18",
-        "the same `played_at` and track ID twice",
-        "It found none",
-        "`played_at` plus the track ID is the key",
-        "`stg_plays` removes the repeats",
-        f"([ADR 0021](adr/{ADR_0021}))",
-    ):
-        assert fact in showed, fact
+    # The whole section, word for word: a count written in words, a track's name or a
+    # sentence taking the finding back would each pass a check of phrases alone.
+    assert showed.strip().split("\n\n") == [
+        "The key of a play waited on real data. `make load` checks it every time it runs: "
+        "it counts the responses that hold the same `played_at` and track ID twice. The "
+        "first real load ran on 2026-12-18, across every response saved so far. It found "
+        "none, as in the fake data: within a response, no two plays share the pair.",
+        "So `played_at` plus the track ID is the key of a play, and the one `stg_plays` "
+        f"removes the repeats on ([ADR 0021](adr/{ADR_0021})). The same pair in two "
+        "responses is one play, seen twice.",
+    ]
     # Nothing about the plays themselves: no count of plays, rows, files or responses. The
     # only digits are the date and the ADR's number.
     assert not re.search(r"\d", showed.replace("2026-12-18", "").replace("0021", ""))
     assert "\u2014" not in showed
     assert "://" not in showed
     # It sits after what the first live response showed, which is still there.
-    assert sources.index("### What a live response showed") < sources.index(
-        "### What the first real load showed"
+    assert (
+        sources.index("### What a live response showed")
+        < sources.index("### What the first real load showed")
+        < sources.index("### Access and limits")
     )
 
     # The phase 2 spec no longer asks. One question is left: the start or end of a play.
