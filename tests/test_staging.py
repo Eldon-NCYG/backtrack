@@ -1,4 +1,5 @@
-"""The staging models in transform/models/staging: today `stg_plays`, one row per music play.
+"""The staging model `stg_plays` in transform/models/staging: one row per music play. The
+catalogue's four staging models have their own file, test_staging_catalogue.py.
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
@@ -841,11 +842,15 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_view_and_nothing_else(built):
+def test_the_build_makes_the_five_views_and_nothing_else(built):
     assert relations(built["warehouse"]) == [
         ("raw", "playlists_api", "BASE TABLE"),
         ("raw", "plays_api", "BASE TABLE"),
+        ("staging", "stg_album_artists", "VIEW"),
+        ("staging", "stg_albums", "VIEW"),
         ("staging", "stg_plays", "VIEW"),
+        ("staging", "stg_track_artists", "VIEW"),
+        ("staging", "stg_tracks", "VIEW"),
     ]
 
 
@@ -899,7 +904,13 @@ def models_in(target):
 
 def test_every_model_and_every_model_column_has_a_description(built):
     models = models_in(built["target"])
-    assert [m["name"] for m in models] == ["stg_plays"]
+    assert sorted(m["name"] for m in models) == [
+        "stg_album_artists",
+        "stg_albums",
+        "stg_plays",
+        "stg_track_artists",
+        "stg_tracks",
+    ]
     for model in models:
         assert model["description"].strip(), model["name"]
         assert model["columns"], model["name"]
