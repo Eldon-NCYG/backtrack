@@ -418,8 +418,10 @@ def crafted_rows():
     for case, value in (("no_images_key", MISSING), ("null_images", None), ("empty_images", [])):
         add(FIRST_FILE, track(f"track_on_album_{case}", album(f"album_{case}", images=value)))
 
-    # A track with no album, and one whose album has no ID: a track row, and no album row.
+    # A track with no album (no key, or a null), and one whose album has no ID: a track
+    # row, and no album row.
     add(FIRST_FILE, track("track_no_album_key", album=MISSING))
+    add(FIRST_FILE, track("track_null_album", album=None))
     add(FIRST_FILE, track("track_null_album_id", album("placeholder", id=None)))
     return rows
 
@@ -471,6 +473,7 @@ CRAFTED_TRACKS = sorted(
         "track_on_album_null_images",
         "track_on_album_empty_images",
         "track_no_album_key",
+        "track_null_album",
         "track_null_album_id",
     ]
 )
@@ -724,7 +727,7 @@ def test_a_raw_row_with_no_track_id_adds_no_track_album_or_credit(crafted):
 
 
 def test_a_track_with_no_album_has_a_row_with_no_album_id_and_adds_no_album(crafted):
-    for track_id in ("track_no_album_key", "track_null_album_id"):
+    for track_id in ("track_no_album_key", "track_null_album", "track_null_album_id"):
         assert only(crafted["stg_tracks"], track_id=track_id)["album_id"] is None
     assert None not in [r["album_id"] for r in crafted["stg_albums"]]
     assert None not in [r["album_id"] for r in crafted["stg_album_artists"]]
