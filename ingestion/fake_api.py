@@ -13,8 +13,8 @@ seed always gives the same files. Nothing here reads RAW_ROOT or touches real pl
 
 The path is relative, like every path the Makefile uses: run it from the repo root.
 With the default week, the data is sure to include the awkward cases a real response
-has shown (see build_plays, CONTEXT_CYCLE and build_playlists). A run of a day or two
-may miss some.
+has shown (see build_plays, CONTEXT_CYCLE and build_playlists), and three awkward albums
+(see craft_albums). A run of a day or two may miss some.
 """
 
 import argparse
@@ -43,6 +43,15 @@ ID_ALPHABET = string.ascii_letters + string.digits
 ARTIST_COUNT = 12
 ALBUM_COUNT = 15
 TRACK_COUNT = 40
+ALBUM_IMAGE_SIZES = (640, 300, 64)  # a real cover's three sizes, in pixels, widest first
+
+# The album artist of the fake compilation: on that album's own list and on no track.
+# Written out, not drawn, so it takes nothing from the seeded generator.
+VARIOUS_ARTISTS = {
+    "id": "FakeVariousArtists0001",
+    "name": "Fake Various Artists",
+    "uri": "spotify:artist:FakeVariousArtists0001",
+}
 
 # What each session was played from, in turn. None is a play with no context,
 # which the real API returns too.
@@ -71,29 +80,67 @@ def to_iso(moment: datetime) -> str:
     return f"{moment:%Y-%m-%dT%H:%M:%S}.{moment.microsecond // 1000:03d}Z"
 
 
-def build_catalogue(rng: random.Random) -> list[dict]:
-    """Invent artists, albums and tracks. Returns the tracks as API track objects."""
-    artists = [
-        {"id": fake_id(rng), "name": f"Fake Artist {number:02d}"}
-        for number in range(1, ARTIST_COUNT + 1)
-    ]
-    albums = [
+def album_images(number: int) -> list[dict]:
+    """An album's cover in the three sizes a real one comes in, widest first."""
+    # A reserved domain, not Spotify's image server.
+    return [
         {
-            "id": fake_id(rng),
-            "name": f"Fake Album {number:02d}",
-            "release_date": f"{rng.randint(1990, 2025)}-{rng.randint(1, 12):02d}-01",
-            "artist": rng.choice(artists),
+            "height": size,
+            "url": f"https://images.example/fake-album-{number:02d}-{size}.jpg",
+            "width": size,
         }
-        for number in range(1, ALBUM_COUNT + 1)
+        for size in ALBUM_IMAGE_SIZES
     ]
+
+
+def build_catalogue(rng: random.Random) -> list[dict]:
+    """Invent artists, albums and tracks. Returns the tracks as API track objects.
+
+    Every draw from rng here comes before the playlists and the plays, so one more draw,
+    one fewer, or two swapped would move the whole week (a test pins it). An album's ID,
+    release date and artist are drawn, as they always were. The rest of what a real album
+    carries is worked out from the album's number and its tracks, with no draw at all.
+    """
+    artists = []
+    for number in range(1, ARTIST_COUNT + 1):
+        artist_id = fake_id(rng)
+        artists.append(
+            {
+                "id": artist_id,
+                "name": f"Fake Artist {number:02d}",
+                "uri": f"spotify:artist:{artist_id}",
+            }
+        )
+
+    # Each album as the API sends it inside a track, paired with the artist it belongs to.
+    albums = []
+    for number in range(1, ALBUM_COUNT + 1):
+        # Three kinds of draw, in this order: the ID, the year then the month, the artist.
+        album_id = fake_id(rng)
+        release_date = f"{rng.randint(1990, 2025)}-{rng.randint(1, 12):02d}-01"
+        album_artist = rng.choice(artists)
+        album = {
+            # Every third album is a single. craft_albums makes one a compilation.
+            "album_type": "single" if number % 3 == 0 else "album",
+            "artists": [dict(album_artist)],
+            "id": album_id,
+            "images": album_images(number),
+            "name": f"Fake Album {number:02d}",
+            "release_date": release_date,
+            "release_date_precision": "day",
+            "total_tracks": 0,  # counted as the tracks below are put on it
+            "uri": f"spotify:album:{album_id}",
+        }
+        albums.append((album, album_artist))
 
     tracks = []
     for number in range(1, TRACK_COUNT + 1):
-        album = rng.choice(albums)
-        credited = [album["artist"]]
+        album, album_artist = rng.choice(albums)
+        album["total_tracks"] += 1
+        credited = [album_artist]
         # About one track in five has a second artist, so a track can map to many artists.
         if rng.random() < 0.2:
-            credited.append(rng.choice([a for a in artists if a is not album["artist"]]))
+            credited.append(rng.choice([a for a in artists if a is not album_artist]))
         track_id = fake_id(rng)
         tracks.append(
             {
@@ -105,14 +152,35 @@ def build_catalogue(rng: random.Random) -> list[dict]:
                 # ISRC-shaped, but made up.
                 "external_ids": {"isrc": f"ZZFAK26{number:05d}"},
                 "artists": [dict(artist) for artist in credited],
-                "album": {
-                    "id": album["id"],
-                    "name": album["name"],
-                    "release_date": album["release_date"],
-                },
+                # One object for all of an album's tracks, so every copy of it is the same.
+                "album": album,
             }
         )
     return tracks
+
+
+def craft_albums(plays: list[dict]) -> None:
+    """Make the first three albums played the awkward ones the catalogue models must read.
+
+    - The first becomes a compilation. Its own artist is VARIOUS_ARTISTS, who is on none
+      of its tracks, or any track: an artist the models only meet in an album's list.
+    - The second keeps only the year of its release date, with the precision to match.
+    - The third has no images.
+
+    They are picked by the order of play, not by number, so they are always albums that
+    were played, whatever the seed. A run that plays three albums has all three cases, and
+    a longer run of the same seed picks the same three. Nothing here is drawn from the
+    seeded generator, and no play, track or track artist changes.
+    """
+    # A dict keeps its keys in the order they first went in: the order of first play.
+    played = {play["track"]["album"]["id"]: play["track"]["album"] for play in plays}
+    albums = list(played.values())
+    if len(albums) > 0:
+        albums[0].update(album_type="compilation", artists=[dict(VARIOUS_ARTISTS)])
+    if len(albums) > 1:
+        albums[1].update(release_date=albums[1]["release_date"][:4], release_date_precision="year")
+    if len(albums) > 2:
+        albums[2]["images"] = []
 
 
 def build_playlists(rng: random.Random) -> list[dict]:
@@ -261,6 +329,7 @@ def build_week(seed: int, days: int) -> tuple[list[tuple[datetime, dict]], list[
     catalogue = build_catalogue(rng)
     playlists = build_playlists(rng)
     plays = build_plays(rng, catalogue, playlists, days)
+    craft_albums(plays)
     last_fetch = plays[-1]["played_at"] + FETCH_EVERY
 
     responses = []

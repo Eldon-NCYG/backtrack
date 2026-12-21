@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -30,8 +30,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SEED = 1
 DAYS = 7
 # The fingerprints of build_responses(1, 7) and build_playlist_answers(1, 7).
-# See test_seed_1_still_gives_the_pinned_data.
-PINNED_DIGEST = "a1ddbf0d31f426a424ac7ee8131fdb86ff4fd372fc5a96d6edc65b10dc879ad5"
+# See test_seed_1_still_gives_the_pinned_data. The first changed on 2026-12-21, when the
+# albums gained the fields a real one carries. The playlists' did not, and what else did
+# not is pinned by test_the_plays_and_playlists_are_what_they_were_before_the_album_fields.
+PINNED_DIGEST = "d6a33410a8eb128d670fcbe9b743f6900bf7cc52953495ba8f830c3d3fb38d6a"
 PINNED_PLAYLIST_DIGEST = "3c198ec79f175cd7ae7c7a73ad0fe6206fc5a9571c40810922787bdf3abb6bdb"
 PLAYED_AT_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 
@@ -88,11 +90,14 @@ def test_every_response_has_the_fields_of_a_real_one(responses):
             assert track["id"] and track["name"] and track["duration_ms"] > 0
             assert track["uri"] == f"spotify:track:{track['id']}"
             assert track["external_ids"]["isrc"]
+            # The album has a test of its own: test_every_album_has_the_fields_of_a_real_one.
             assert track["album"]["id"] and track["album"]["name"]
-            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", track["album"]["release_date"])
             assert track["artists"]
             for artist in track["artists"]:
+                # The short artist object a real play carries, in a track's list and an album's.
+                assert set(artist) == {"id", "name", "uri"}
                 assert artist["id"] and artist["name"]
+                assert artist["uri"] == f"spotify:artist:{artist['id']}"
             if item["context"] is not None:
                 kind = item["context"]["type"]
                 assert kind in {"playlist", "album", "artist"}
@@ -316,6 +321,214 @@ def test_some_plays_have_no_context_and_some_do(plays):
 
 def test_some_track_has_more_than_one_artist(plays):
     assert any(len(item["track"]["artists"]) > 1 for item in plays.values())
+
+
+# The albums. A real play carries its album whole, and the track, album and artist models
+# (phase 2, step 4) are built from it, so a fake album has to carry the same fields.
+
+# The album fields a real play had on 2026-12-21 that the models read, plus the ID.
+ALBUM_FIELDS = {
+    "album_type",
+    "artists",
+    "id",
+    "images",
+    "name",
+    "release_date",
+    "release_date_precision",
+    "total_tracks",
+    "uri",
+}
+# What a release date looks like at each precision Spotify's docs allow.
+RELEASE_DATE_FORMS = {"day": r"\d{4}-\d{2}-\d{2}", "month": r"\d{4}-\d{2}", "year": r"\d{4}"}
+
+
+def _every_album_copy(responses) -> list[dict]:
+    """The album on every row of every response: one copy per sighting, repeats and all."""
+    return [item["track"]["album"] for _, response in responses for item in response["items"]]
+
+
+def _albums_played(plays) -> dict[str, dict]:
+    """Each album that some play in the week is from, by its ID."""
+    return {item["track"]["album"]["id"]: item["track"]["album"] for item in plays.values()}
+
+
+def _tracks_played_from(plays, album: dict) -> list[dict]:
+    """The tracks of one album that were played in the week."""
+    return [item["track"] for item in plays.values() if item["track"]["album"]["id"] == album["id"]]
+
+
+def test_every_album_has_the_fields_of_a_real_one(responses):
+    copies = _every_album_copy(responses)
+    assert copies
+    for album in copies:
+        assert set(album) == ALBUM_FIELDS
+        assert re.fullmatch(r"[A-Za-z0-9]{22}", album["id"])
+        assert album["uri"] == f"spotify:album:{album['id']}"
+        assert album["name"]
+        assert album["album_type"] in {"album", "single", "compilation"}
+        assert type(album["total_tracks"]) is int and album["total_tracks"] >= 1
+
+        # The precision says how much of the date is there, and the date agrees with it.
+        precision = album["release_date_precision"]
+        assert precision in RELEASE_DATE_FORMS
+        assert re.fullmatch(RELEASE_DATE_FORMS[precision], album["release_date"])
+        if precision == "day":
+            date.fromisoformat(album["release_date"])  # a real day, not 2026-13-45
+
+        # The album's own artists, which need not be its tracks' artists.
+        assert album["artists"]
+        for artist in album["artists"]:
+            assert set(artist) == {"id", "name", "uri"}
+            assert re.fullmatch(r"[A-Za-z0-9]{22}", artist["id"]) and artist["name"]
+            assert artist["uri"] == f"spotify:artist:{artist['id']}"
+
+        assert isinstance(album["images"], list)
+        for image in album["images"]:
+            assert set(image) == {"height", "url", "width"}
+            assert type(image["width"]) is int and image["width"] > 0
+            assert image["height"] == image["width"]  # covers are square
+            # Invented pictures live on a reserved domain, never on Spotify's image server.
+            assert image["url"].startswith("https://images.example/")
+        widths = [image["width"] for image in album["images"]]
+        # Widest first, with no size twice: the models take images[0] as the cover.
+        assert widths == sorted(set(widths), reverse=True)
+        assert len({image["url"] for image in album["images"]}) == len(album["images"])
+
+
+def test_every_copy_of_an_album_is_identical_across_all_responses(responses):
+    # An album is repeated on every play of every one of its tracks, in every response
+    # that holds the play. The staging models keep one copy, so the copies must agree.
+    copies, tracks = {}, {}
+    for _, response in responses:
+        for item in response["items"]:
+            album = item["track"]["album"]
+            # As text, the way a copy sits in a file, so two copies are compared by what
+            # they say and not by being the one object in memory.
+            copies.setdefault(album["id"], set()).add(json.dumps(album, sort_keys=True))
+            tracks.setdefault(album["id"], set()).add(item["track"]["id"])
+
+    assert len(copies) > 3
+    assert all(len(seen) == 1 for seen in copies.values())
+    # Some album is on several tracks, so "identical" was tested across tracks too.
+    assert max(len(on_album) for on_album in tracks.values()) > 1
+
+
+def test_no_album_has_more_tracks_in_the_week_than_its_total_tracks(responses):
+    tracks = {}
+    for _, response in responses:
+        for item in response["items"]:
+            album = item["track"]["album"]
+            tracks.setdefault((album["id"], album["total_tracks"]), set()).add(item["track"]["id"])
+
+    for (_, total_tracks), on_album in tracks.items():
+        assert len(on_album) <= total_tracks
+
+
+def test_one_album_played_is_a_compilation_whose_artist_is_on_none_of_its_tracks(plays):
+    albums = _albums_played(plays)
+    compilations = [album for album in albums.values() if album["album_type"] == "compilation"]
+    assert len(compilations) == 1
+    album_artists = {artist["id"] for artist in compilations[0]["artists"]}
+    assert album_artists
+
+    its_tracks = _tracks_played_from(plays, compilations[0])
+    assert its_tracks  # it was played: `plays` holds only what a response returned
+    credited = {artist["id"] for track in its_tracks for artist in track["artists"]}
+    assert credited and not album_artists & credited
+    # More than asked: the album artist is on no track at all in the week, so it reaches
+    # the warehouse through the album's own list and nowhere else.
+    on_any_track = {a["id"] for item in plays.values() for a in item["track"]["artists"]}
+    assert not album_artists & on_any_track
+
+    # The compilation is the exception. Every other album's own artist is on its tracks.
+    others = [album for album in albums.values() if album["album_type"] != "compilation"]
+    assert others
+    for album in others:
+        assert len(album["artists"]) == 1
+        for track in _tracks_played_from(plays, album):
+            assert album["artists"][0]["id"] in {artist["id"] for artist in track["artists"]}
+
+
+def test_one_album_played_has_a_release_date_that_is_only_a_year(plays):
+    albums = _albums_played(plays).values()
+    year_only = [album for album in albums if album["release_date_precision"] == "year"]
+    assert len(year_only) == 1
+    assert re.fullmatch(r"\d{4}", year_only[0]["release_date"])
+    assert _tracks_played_from(plays, year_only[0])
+
+    # The rest are the plain case, a full date.
+    others = [album for album in albums if album["release_date_precision"] != "year"]
+    assert others
+    assert {album["release_date_precision"] for album in others} == {"day"}
+    assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", album["release_date"]) for album in others)
+
+
+def test_one_album_played_has_no_images(plays):
+    # A model that takes the first image as the cover gets nothing here, and has to give
+    # a null and not fail. The playlists have the same case (the private one).
+    albums = _albums_played(plays).values()
+    bare = [album for album in albums if album["images"] == []]
+    assert len(bare) == 1
+    assert _tracks_played_from(plays, bare[0])
+
+    # The rest have a cover in the three sizes a real one comes in, written down here.
+    others = [album for album in albums if album["images"]]
+    assert others
+    assert all([image["width"] for image in album["images"]] == [640, 300, 64] for album in others)
+
+
+def test_the_three_awkward_albums_are_three_different_albums(plays):
+    # Each case on its own album, so a model that gets one wrong can't hide behind another.
+    albums = _albums_played(plays).values()
+    awkward = Counter()
+    for album in albums:
+        awkward[album["id"]] += album["album_type"] == "compilation"
+        awkward[album["id"]] += album["release_date_precision"] == "year"
+        awkward[album["id"]] += album["images"] == []
+
+    assert sorted(count for count in awkward.values() if count) == [1, 1, 1]
+    # And the week still has the plain kinds, an album and a single, beside the compilation.
+    assert {album["album_type"] for album in albums} == {"album", "single", "compilation"}
+
+
+def test_a_default_week_plays_every_awkward_album_on_fifty_seeds():
+    # The awkward albums are the first three played, so a week has all three whenever it
+    # plays three albums. That a default week does isn't proven, only tested. Here.
+    for seed in range(50):
+        albums = _albums_played(_distinct_plays(build_responses(seed, DAYS))).values()
+
+        compilation = [album["id"] for album in albums if album["album_type"] == "compilation"]
+        year_only = [a["id"] for a in albums if a["release_date_precision"] == "year"]
+        bare = [album["id"] for album in albums if album["images"] == []]
+        assert [len(compilation), len(year_only), len(bare)] == [1, 1, 1], seed
+        assert len({*compilation, *year_only, *bare}) == 3, seed
+
+
+def test_an_album_is_the_same_in_a_short_run_as_in_the_whole_week():
+    # The awkward albums are picked by the order of play, and a shorter run is the start
+    # of a longer one. So an album can't be a compilation in one and plain in the other.
+    short = _albums_played(_distinct_plays(build_responses(SEED, 2)))
+    whole = _albums_played(_distinct_plays(build_responses(SEED, DAYS)))
+
+    assert len(short) > 3
+    assert all(whole[album_id] == album for album_id, album in short.items())
+    assert {album["album_type"] for album in short.values()} >= {"compilation"}
+
+
+def test_the_awkward_albums_are_the_first_three_played_in_that_order(plays):
+    # Read from the plays and not the generator.
+    first_played = {}
+    for _, item in sorted(plays.items()):  # keyed on (played_at, track id), so oldest first
+        first_played.setdefault(item["track"]["album"]["id"], item["track"]["album"])
+    first, second, third, *rest = first_played.values()
+    assert first["album_type"] == "compilation"
+    assert second["release_date_precision"] == "year"
+    assert third["images"] == []
+    assert rest
+    for album in rest:
+        assert album["album_type"] != "compilation"
+        assert album["release_date_precision"] == "day"
+        assert album["images"]
 
 
 # The playlists, and the details the sync would have saved about them
