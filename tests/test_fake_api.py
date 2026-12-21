@@ -188,6 +188,80 @@ def test_seed_1_still_gives_the_pinned_data(responses, answers):
     assert hashlib.sha256(body.encode()).hexdigest() == PINNED_PLAYLIST_DIGEST
 
 
+# Every value in a week is drawn, in order, from one seeded generator: the catalogue,
+# then the playlists, then the plays. One more draw while the catalogue is built, or one
+# fewer, shifts every ID, play and playlist that comes after it. So what a fake album
+# carries may grow, but nothing below may move. Each fingerprint was taken from the
+# generator on `main` at 1abced6, when a fake album was only an ID, a name and a release
+# date, and is of the projection in _what_album_fields_must_not_move. Keyed by (seed, days).
+WEEKS_BEFORE_THE_ALBUM_FIELDS = {
+    (1, 7): "6b089e17db245239665b9fd716be5f7d2f19fba8b7e86bffe7c34dcb63ba6949",
+    (2, 7): "6dfcd374b6eec18e4540583cd6f41c6312725c1bc189f0113922351c10a247f6",
+    (7, 3): "e5561d6ae6b3b23e8d658bfb6613bf5dbc399bb60d70654dec4083ed901657b6",
+    (1, 1): "18e3eed0396f3b7c2d07332c64172d177aca4b78056e943f14f4ad24133c9ff8",
+}
+
+
+def _what_album_fields_must_not_move(seed: int, days: int) -> dict:
+    """The parts of a week that were there before albums gained their fields, spelled out.
+
+    Left out on purpose, because they are what changed: the album's new fields, the
+    `uri` on an artist, and the month and day of a release date (one album's date is now
+    only a year, so only the year is here).
+    """
+    return {
+        "responses": [
+            {
+                "file": raw_path(Path("root"), fetched_at).as_posix(),
+                "cursors": response["cursors"],
+                "plays": [
+                    {
+                        "played_at": item["played_at"],
+                        "context": item["context"],
+                        "track_id": item["track"]["id"],
+                        "track_name": item["track"]["name"],
+                        "track_uri": item["track"]["uri"],
+                        "duration_ms": item["track"]["duration_ms"],
+                        "explicit": item["track"]["explicit"],
+                        "isrc": item["track"]["external_ids"]["isrc"],
+                        "track_artists": [
+                            [artist["id"], artist["name"]] for artist in item["track"]["artists"]
+                        ],
+                        "album_id": item["track"]["album"]["id"],
+                        "album_name": item["track"]["album"]["name"],
+                        "album_release_year": item["track"]["album"]["release_date"][:4],
+                    }
+                    for item in response["items"]
+                ],
+            }
+            for fetched_at, response in build_responses(seed, days)
+        ],
+        "playlist_answers": [
+            {
+                "file": playlist_path(Path("root"), fetched_at, playlist_id).as_posix(),
+                "details": details,
+            }
+            for fetched_at, playlist_id, details in build_playlist_answers(seed, days)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("seed", "days"),
+    list(WEEKS_BEFORE_THE_ALBUM_FIELDS),
+    ids=[f"seed {seed}, {days} days" for seed, days in WEEKS_BEFORE_THE_ALBUM_FIELDS],
+)
+def test_the_plays_and_playlists_are_what_they_were_before_the_album_fields(seed, days):
+    # The default week, and three others, so a change that happens to leave seed 1 alone
+    # is still caught. If this fails, the generator took a draw it didn't take before:
+    # fix the generator, don't copy a new value in.
+    week = _what_album_fields_must_not_move(seed, days)
+    assert week["responses"] and week["playlist_answers"]
+    body = json.dumps(week, sort_keys=True)
+    now = hashlib.sha256(body.encode()).hexdigest()
+    assert now == WEEKS_BEFORE_THE_ALBUM_FIELDS[(seed, days)]
+
+
 def test_the_same_seed_gives_identical_playlist_answers(answers):
     assert build_playlist_answers(SEED, DAYS) == answers
     assert build_playlist_answers(SEED + 1, DAYS) != answers
