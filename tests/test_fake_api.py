@@ -6,6 +6,7 @@ Nothing here touches data/ in the repo.
 
 import hashlib
 import json
+import random
 import re
 import subprocess
 import sys
@@ -424,6 +425,18 @@ def test_no_album_has_more_tracks_in_the_week_than_its_total_tracks(responses):
         assert len(on_album) <= total_tracks
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_total_tracks_is_the_number_of_tracks_the_catalogue_puts_on_the_album(seed):
+    # A week plays only some of an album's tracks, so the responses can only say the count
+    # is big enough (the test above). The exact count is checked against the catalogue the
+    # week is drawn from.
+    catalogue = fake_api.build_catalogue(random.Random(seed))
+    on_album = Counter(track["album"]["id"] for track in catalogue)
+    assert len(on_album) > 3
+    for track in catalogue:
+        assert track["album"]["total_tracks"] == on_album[track["album"]["id"]]
+
+
 def test_one_album_played_is_a_compilation_whose_artist_is_on_none_of_its_tracks(plays):
     albums = _albums_played(plays)
     compilations = [album for album in albums.values() if album["album_type"] == "compilation"]
@@ -446,7 +459,9 @@ def test_one_album_played_is_a_compilation_whose_artist_is_on_none_of_its_tracks
     for album in others:
         assert len(album["artists"]) == 1
         for track in _tracks_played_from(plays, album):
-            assert album["artists"][0]["id"] in {artist["id"] for artist in track["artists"]}
+            # The whole object, not only the ID: an artist has one name and one URI
+            # wherever it is listed, in an album's list or a track's.
+            assert album["artists"][0] in track["artists"]
 
 
 def test_one_album_played_has_a_release_date_that_is_only_a_year(plays):
