@@ -276,24 +276,45 @@ def crafted_rows():
         position=0,
     )
     # A track in three responses. The copy to keep is one of the two fetched last, the one
-    # in the file with the later name. It has the lowest position of the three.
-    add(FIRST_FILE, track("track_tied_files", name="Name in the first file"), position=6)
+    # in the file with the later name. It has the lowest position of the three. Each copy
+    # credits an artist of its own, so the credits say which copy they came from.
+    add(
+        FIRST_FILE,
+        track(
+            "track_tied_files",
+            name="Name in the first file",
+            artists=[artist("in_first_file")],
+        ),
+        position=6,
+    )
     add(
         TIED_FILE_EARLIER_NAME,
-        track("track_tied_files", name="Name in the earlier-named file"),
+        track(
+            "track_tied_files",
+            name="Name in the earlier-named file",
+            artists=[artist("in_earlier_named_file")],
+        ),
         position=7,
     )
     add(
         TIED_FILE_LATER_NAME,
-        track("track_tied_files", name="Name in the later-named file"),
+        track(
+            "track_tied_files",
+            name="Name in the later-named file",
+            artists=[artist("in_later_named_file")],
+        ),
         position=1,
     )
     # A track three times in one file, which only position can tell apart. The copy to
-    # keep is neither the first nor the last row here.
+    # keep is neither the first nor the last row here. Again each copy has its own artist.
     for position in (3, 4, 2):
         add(
             TIED_FILE_EARLIER_NAME,
-            track("track_same_file", name=f"Name at position {position}"),
+            track(
+                "track_same_file",
+                name=f"Name at position {position}",
+                artists=[artist(f"at_position_{position}")],
+            ),
             position=position,
         )
 
@@ -330,19 +351,41 @@ def crafted_rows():
         ),
         position=1,
     )
+    # Each copy of a tied album has an album artist of its own, as the tied tracks do.
     add(
         FIRST_FILE,
-        track("track_on_tied_a", album("album_tied_files", name="Title in the first file")),
+        track(
+            "track_on_tied_a",
+            album(
+                "album_tied_files",
+                name="Title in the first file",
+                artists=[artist("album_in_first_file")],
+            ),
+        ),
         position=10,
     )
     add(
         TIED_FILE_EARLIER_NAME,
-        track("track_on_tied_b", album("album_tied_files", name="Title in the earlier-named file")),
+        track(
+            "track_on_tied_b",
+            album(
+                "album_tied_files",
+                name="Title in the earlier-named file",
+                artists=[artist("album_in_earlier_named_file")],
+            ),
+        ),
         position=9,
     )
     add(
         TIED_FILE_LATER_NAME,
-        track("track_on_tied_c", album("album_tied_files", name="Title in the later-named file")),
+        track(
+            "track_on_tied_c",
+            album(
+                "album_tied_files",
+                name="Title in the later-named file",
+                artists=[artist("album_in_later_named_file")],
+            ),
+        ),
         position=2,
     )
     for position in (13, 14, 12):
@@ -350,7 +393,11 @@ def crafted_rows():
             TIED_FILE_EARLIER_NAME,
             track(
                 f"track_on_same_file_{position}",
-                album("album_same_file", name=f"Title at position {position}"),
+                album(
+                    "album_same_file",
+                    name=f"Title at position {position}",
+                    artists=[artist(f"album_at_position_{position}")],
+                ),
             ),
             position=position,
         )
@@ -418,6 +465,23 @@ def crafted_rows():
     for case, value in (("no_images_key", MISSING), ("null_images", None), ("empty_images", [])):
         add(FIRST_FILE, track(f"track_on_album_{case}", album(f"album_{case}", images=value)))
 
+    # Two tracks, and their two albums, whose IDs and artist IDs spell the same text when
+    # written one after the other: track_joined + r_credit, and track_joinedr + _credit.
+    # They are two different keys, so a key test on the two halves glued together with
+    # nothing between them would call them one.
+    for end, credit in (("", "r_credit"), ("r", "_credit")):
+        one_artist = [
+            {"id": credit, "name": f"Invented artist {credit}", "uri": f"spotify:artist:{credit}"}
+        ]
+        add(
+            FIRST_FILE,
+            track(
+                f"track_joined{end}",
+                album(f"album_joined{end}", artists=one_artist),
+                artists=one_artist,
+            ),
+        )
+
     # A track with no album (no key, or a null), and one whose album has no ID: a track
     # row, and no album row.
     add(FIRST_FILE, track("track_no_album_key", album=MISSING))
@@ -472,6 +536,8 @@ CRAFTED_TRACKS = sorted(
         "track_on_album_no_images_key",
         "track_on_album_null_images",
         "track_on_album_empty_images",
+        "track_joined",
+        "track_joinedr",
         "track_no_album_key",
         "track_null_album",
         "track_null_album_id",
@@ -498,6 +564,8 @@ CRAFTED_ALBUMS = sorted(
         "album_no_images_key",
         "album_null_images",
         "album_empty_images",
+        "album_joined",
+        "album_joinedr",
     ]
 )
 
@@ -965,6 +1033,37 @@ def test_when_an_albums_newest_copy_has_other_artists_the_old_credits_are_gone(c
     assert "artist_old_a" not in credited and "artist_old_b" not in credited
 
 
+def test_a_tracks_credits_come_from_the_copy_its_row_kept_when_copies_tie(crafted):
+    # Each tied copy credits its own artist, so the credit names the copy it came from.
+    # Fails if stg_track_artists breaks a tie another way than stg_tracks does: its copy
+    # would then have the same fetched_at as the track's row, and other artists.
+    tracks, track_credits = crafted["stg_tracks"], crafted["stg_track_artists"]
+    # Fetched at the same instant in two files: the later file name wins.
+    assert only(tracks, track_id="track_tied_files")["track_name"] == "Name in the later-named file"
+    assert credits(track_credits, track_id="track_tied_files") == [
+        ("artist_in_later_named_file", "Invented artist in_later_named_file", 0)
+    ]
+    # Three times in one file: the highest position wins.
+    assert only(tracks, track_id="track_same_file")["track_name"] == "Name at position 4"
+    assert credits(track_credits, track_id="track_same_file") == [
+        ("artist_at_position_4", "Invented artist at_position_4", 0)
+    ]
+
+
+def test_an_albums_credits_come_from_the_copy_its_row_kept_when_copies_tie(crafted):
+    albums, album_credits = crafted["stg_albums"], crafted["stg_album_artists"]
+    assert (
+        only(albums, album_id="album_tied_files")["album_name"] == "Title in the later-named file"
+    )
+    assert credits(album_credits, album_id="album_tied_files") == [
+        ("artist_album_in_later_named_file", "Invented artist album_in_later_named_file", 0)
+    ]
+    assert only(albums, album_id="album_same_file")["album_name"] == "Title at position 14"
+    assert credits(album_credits, album_id="album_same_file") == [
+        ("artist_album_at_position_14", "Invented artist album_at_position_14", 0)
+    ]
+
+
 def same_copy(warehouse, parent, child, key):
     """(credits checked, credits whose fetch time is not their track's or album's)."""
     kept = {r[key]: r["fetched_at"] for r in staged(warehouse, parent)}
@@ -1164,6 +1263,9 @@ def test_the_key_expression_gives_one_value_for_each_key_and_no_more(crafted, mo
         f"select count(*), count(distinct {expression}), count(distinct ({first}, {second})) "
         f"from staging.{model}",
     )[0]
+    # The crafted rows hold two keys that are one text when their halves are run together
+    # (track_joined + r_credit and track_joinedr + _credit), so an expression with nothing
+    # between the two columns gives fewer values than there are keys.
     assert rows == values == keys > 5
 
 
