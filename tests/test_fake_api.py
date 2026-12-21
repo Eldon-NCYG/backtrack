@@ -531,6 +531,21 @@ def test_the_awkward_albums_are_the_first_three_played_in_that_order(plays):
         assert album["images"]
 
 
+def test_the_data_sources_doc_says_what_a_fake_album_carries_and_which_are_awkward():
+    doc = (ROOT / "docs" / "data-sources.md").read_text(encoding="utf-8")
+    paragraph = next(p for p in doc.split("\n\n") if p.startswith("A fake album carries"))
+
+    # Every field the generator writes beyond the ID and the name, and no other.
+    assert set(re.findall(r"`(\w+)`", paragraph)) == ALBUM_FIELDS - {"id", "name"}
+    # Word for word. test_the_awkward_albums_are_the_first_three_played_in_that_order
+    # checks the generator does what this says.
+    assert (
+        "The first three albums played in a fake week are awkward on purpose: a compilation "
+        "whose album artist is on none of its tracks, an album whose release date is only a "
+        "year, and an album with no images."
+    ) in paragraph
+
+
 # The playlists, and the details the sync would have saved about them
 
 

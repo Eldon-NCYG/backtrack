@@ -43,6 +43,8 @@ Checked against my own account on 2026-11-28, looking at field names, types and 
 
 `make fake` generates responses with these same traits, from invented tracks. See `ingestion/fake_api.py`.
 
+A fake album carries the fields of a real one that the track, album and artist models read: `album_type`, `artists` (the album's own list), `images`, `release_date`, `release_date_precision`, `total_tracks` and `uri`. The first three albums played in a fake week are awkward on purpose: a compilation whose album artist is on none of its tracks, an album whose release date is only a year, and an album with no images.
+
 ### What the first real load showed
 
 The key of a play waited on real data. `make load` checks it every time it runs: it counts the responses that hold the same `played_at` and track ID twice. The first real load ran on 2026-12-18, across every response saved so far. It found none, as in the fake data: within a response, no two plays share the pair.
