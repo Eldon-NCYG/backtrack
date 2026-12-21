@@ -6,8 +6,9 @@
 # by itself: assert_raw_plays_api_key_is_unique and assert_raw_playlists_api_key_is_unique.
 #
 # Only the columns the loader always fills are tested not_null. played_at, track_id and
-# item can be empty: the loader keeps a row it can't read them from, and stg_plays, the
-# staging model built on this table, drops a row with no played_at or no track ID.
+# item can be empty: the loader keeps a row it can't read them from, and the staging models
+# built on this table (stg_plays and the catalogue's four) drop a row with no played_at
+# or no track ID.
 version: 2
 
 sources:
@@ -21,7 +22,8 @@ sources:
         description: >
           One row per play per saved sync response. A play stays in each response until 50
           newer plays push it out, so the same play can appear in several. `stg_plays`
-          removes the repeats.
+          removes the repeats, and `stg_tracks`, `stg_albums`, `stg_track_artists` and
+          `stg_album_artists` read the track, the album and the artists out of each play.
         columns:
           - name: user_id
             description: Whose play this is. 1 until there is more than one user.
