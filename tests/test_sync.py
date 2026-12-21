@@ -2006,7 +2006,6 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     before_the_clean_up = {
         "__init__.py": "d74ff0ee8da3b9806b18c877dbf29bbde50b5bd8e4dad7a3a725000feb82e8f1",
         "auth.py": "f282cc9ddf734f91b0fb42f9325cef3b7aa4bf3aebe07c55178564195066e7e6",
-        "fake_api.py": "5e4c933e5764e4ea4cc44af53cf1db12efffc7d5c58063444ac628c3653102af",
         "lambda_handler.py": "2488a012ae3e5a696d2380dfe1d10f1841f8b67813184a756d8fa115b6970042",
         "raw_zone.py": "f691d932bcbc39d2136ae214bbe6330f767482559fea776de6fb3aeae147814b",
         "sync_recently_played.py": (
@@ -2016,9 +2015,13 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2) and
     # the path printer dbt's build uses (phase 2, step 1).
     added_since = ["load_api.py", "warehouse_path.py"]
+    # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
+    # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
+    # its own tests pin what it writes.
+    changed_since = ["fake_api.py"]
     folder = Path(__file__).resolve().parents[1] / "ingestion"
     assert sorted(path.name for path in folder.glob("*.py")) == sorted(
-        [*before_the_clean_up, *added_since]
+        [*before_the_clean_up, *added_since, *changed_since]
     )
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
