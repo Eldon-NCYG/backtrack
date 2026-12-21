@@ -47,12 +47,13 @@ readable as (
 latest as (
 
     -- One copy of each play. A play is its user, its time and its track: two different
-    -- tracks can carry the same played_at. row_number() numbers the copies of each play,
-    -- newest fetch first, and qualify keeps number 1. qualify is to a window function
-    -- what having is to group by: a filter on its result, with no subquery.
+    -- tracks can carry the same played_at.
     --
-    -- Two copies can share a fetched_at, so the file's name and then the place in the
-    -- file break the tie. Without them the kept copy could change from run to run.
+    -- keep_newest_copy is a macro, in macros/keep_newest_copy.sql: dbt swaps the call
+    -- below for the SQL it returns. That SQL numbers the copies of each play, newest
+    -- fetch first, and keeps number 1, with the file's name and then the place in the
+    -- file to break a tie. The rule is in a macro because the catalogue's staging models
+    -- keep the newest copy of a track or an album in the same way.
     select
         user_id,
         fetched_at,
@@ -61,16 +62,7 @@ latest as (
         item,
         source_file
     from readable
-    qualify row_number() over (
-        partition by
-            user_id,
-            played_at,
-            track_id
-        order by
-            fetched_at desc,
-            source_file desc,
-            position desc
-    ) = 1
+    {{ keep_newest_copy(per=['user_id', 'played_at', 'track_id']) }}
 
 ),
 

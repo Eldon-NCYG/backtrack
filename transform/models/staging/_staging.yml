@@ -78,3 +78,155 @@ models:
           response the play was in.
       - name: source_file
         description: The path in the raw zone of the response this row was kept from.
+
+  # The catalogue: tracks, albums and the artists credited on each. All four are read out
+  # of the plays in raw.plays_api, from the same rows stg_plays reads, and none has a
+  # user_id: a track is the same track whoever plays it (ADR 0025).
+  #
+  # Only the keys are tested not_null. A real track should always have a name and an
+  # album, but nothing here promises it until a build on real data has shown it.
+  - name: stg_tracks
+    description: >
+      Grain: one row per track. A track is one `track_id`. Read from `raw.plays_api`,
+      where every play carries its whole track, so a track is there once for every copy of
+      every play of it. The copy fetched last is kept, picked the way `stg_plays` picks
+      its copy of a play. Only the track itself is here: its album is an ID, and its
+      artists are in `stg_track_artists`.
+    columns:
+      - name: track_id
+        description: The track's Spotify ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: track_uri
+        description: >
+          The track's Spotify URI, `spotify:track:` and then its ID. The export names a
+          track by its URI.
+      - name: track_name
+        description: The track's name.
+      - name: isrc
+        description: >
+          The recording's International Standard Recording Code, which stays the same
+          across releases of one recording.
+      - name: duration_ms
+        description: The track's length in milliseconds. Not how long it was played for.
+      - name: album_id
+        description: The Spotify ID of the album the kept copy says the track is on.
+      - name: fetched_at
+        description: >
+          When the sync fetched the response this row was kept from (UTC): the last
+          response the track was in.
+      - name: source_file
+        description: The path in the raw zone of the response this row was kept from.
+
+  - name: stg_albums
+    description: >
+      Grain: one row per album. An album is one `album_id`: a deluxe and a standard
+      edition are two albums. Read from `raw.plays_api`, where an album sits inside each
+      of its tracks, inside each play. The copy fetched last is kept, whichever track's
+      play it came in. An album with no ID is left out. Its artists are in
+      `stg_album_artists`.
+    columns:
+      - name: album_id
+        description: The album's Spotify ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: album_name
+        description: The album's name.
+      - name: album_type
+        description: >
+          What kind of release it is: an album, a single or a compilation. A type not
+          listed here fails the build on purpose, so a new one is added by name.
+        data_tests:
+          # A null passes: accepted_values only looks at the values that are there.
+          - accepted_values:
+              arguments:
+                values: ["album", "single", "compilation"]
+      - name: release_date
+        description: >
+          When the album came out, as the text Spotify sends. It is a whole date, a month
+          or a year alone (`2020-05-17`, `2003-07`, `1999`), so it is not a date column.
+      - name: release_date_precision
+        description: How much of `release_date` is known. One of `day`, `month` or `year`.
+      - name: release_year
+        description: >
+          The year the album came out: the first four characters of `release_date`, as a
+          number. Null when there is no release date or it doesn't start with a year.
+      - name: total_tracks
+        description: How many tracks the album has. Not how many of them were played.
+      - name: album_image_url
+        description: >
+          The URL of the album's cover: the first image in Spotify's list, which is the
+          widest. Null when the album has no images.
+      - name: fetched_at
+        description: >
+          When the sync fetched the response this row was kept from (UTC): the last
+          response the album was in.
+      - name: source_file
+        description: The path in the raw zone of the response this row was kept from.
+
+  - name: stg_track_artists
+    description: >
+      Grain: one row per artist credit on a track. A credit is one `track_id` and
+      `artist_id`: a track with two artists has two rows, and a track with none has no
+      row. Read from the copy of the track that `stg_tracks` keeps, so a track and its
+      credits never come from two different copies.
+    data_tests:
+      # The key is two columns, and the built-in unique test takes one. So it is given one
+      # expression that joins the two, with a separator no Spotify ID contains.
+      - unique:
+          name: stg_track_artists_key_is_unique
+          arguments:
+            column_name: "track_id || '|' || artist_id"
+    columns:
+      - name: track_id
+        description: The Spotify ID of the track the artist is credited on.
+        data_tests:
+          - not_null
+      - name: artist_id
+        description: The credited artist's Spotify ID.
+        data_tests:
+          - not_null
+      - name: artist_name
+        description: The credited artist's name, as the kept copy of the track gives it.
+      - name: artist_position
+        description: >
+          The artist's place in Spotify's list of the track's artists, counting from 0.
+          Position 0 is the primary artist.
+      - name: fetched_at
+        description: >
+          When the sync fetched the response these credits were kept from (UTC). The same
+          as the track's `fetched_at` in `stg_tracks`.
+
+  - name: stg_album_artists
+    description: >
+      Grain: one row per artist credit on an album. A credit is one `album_id` and
+      `artist_id`. The artists are the album's own list, not its tracks': on a compilation
+      the album's artist is "Various Artists" and is on none of the tracks. Read from the
+      copy of the album that `stg_albums` keeps.
+    data_tests:
+      # One expression for the two-column key, as on stg_track_artists.
+      - unique:
+          name: stg_album_artists_key_is_unique
+          arguments:
+            column_name: "album_id || '|' || artist_id"
+    columns:
+      - name: album_id
+        description: The Spotify ID of the album the artist is credited on.
+        data_tests:
+          - not_null
+      - name: artist_id
+        description: The credited artist's Spotify ID.
+        data_tests:
+          - not_null
+      - name: artist_name
+        description: The credited artist's name, as the kept copy of the album gives it.
+      - name: artist_position
+        description: >
+          The artist's place in Spotify's list of the album's artists, counting from 0.
+          Position 0 is the primary artist.
+      - name: fetched_at
+        description: >
+          When the sync fetched the response these credits were kept from (UTC). The same
+          as the album's `fetched_at` in `stg_albums`.
