@@ -1,0 +1,1424 @@
+"""The catalogue's staging models: `stg_tracks`, `stg_albums`, `stg_track_artists` and
+`stg_album_artists`. A track, an album and an artist credit are read out of the plays in
+raw.plays_api, and each model keeps the newest copy of its own thing.
+
+Two warehouses are read here, both in temp folders and neither with a real play in it:
+
+- the fake week (`built`, from conftest.py). Every copy of a fake track is the same, so it
+  shows what the models read and not which copy they keep. What they should hold is worked
+  out from the generator's own track objects, not from the warehouse.
+- a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied
+  and filled with invented rows, one for each case the fake week doesn't have: a track or
+  an album whose details differ between copies, ties, missing lists, a month-only date.
+
+Timestamps are read as microseconds since 1970, so nothing a test compares depends on the
+time zone of the machine running it.
+"""
+
+import json
+import shutil
+from datetime import UTC, datetime, timedelta
+
+import duckdb
+import pytest
+from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
+
+from ingestion import fake_api
+
+# The four models, each with exactly the columns it should have, in order.
+COLUMNS = {
+    "stg_tracks": [
+        "track_id",
+        "track_uri",
+        "track_name",
+        "isrc",
+        "duration_ms",
+        "album_id",
+        "fetched_at",
+        "source_file",
+    ],
+    "stg_albums": [
+        "album_id",
+        "album_name",
+        "album_type",
+        "release_date",
+        "release_date_precision",
+        "release_year",
+        "total_tracks",
+        "album_image_url",
+        "fetched_at",
+        "source_file",
+    ],
+    "stg_track_artists": ["track_id", "artist_id", "artist_name", "artist_position", "fetched_at"],
+    "stg_album_artists": ["album_id", "artist_id", "artist_name", "artist_position", "fetched_at"],
+}
+KEYS = {
+    "stg_tracks": ["track_id"],
+    "stg_albums": ["album_id"],
+    "stg_track_artists": ["track_id", "artist_id"],
+    "stg_album_artists": ["album_id", "artist_id"],
+}
+# What one row is, as each model's description must say it.
+GRAINS = {
+    "stg_tracks": "Grain: one row per track.",
+    "stg_albums": "Grain: one row per album.",
+    "stg_track_artists": "Grain: one row per artist credit on a track.",
+    "stg_album_artists": "Grain: one row per artist credit on an album.",
+}
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+ZONES = ["UTC", "America/Los_Angeles", "Pacific/Auckland", "Asia/Tokyo"]
+
+
+def model_id(model):
+    return f"model.backtrack.{model}"
+
+
+def microseconds(moment):
+    """An ISO time ending in Z, as microseconds since 1970: what DuckDB's epoch_us gives."""
+    return (datetime.fromisoformat(moment.replace("Z", "+00:00")) - EPOCH) // timedelta(
+        microseconds=1
+    )
+
+
+def query(warehouse, sql):
+    con = duckdb.connect(str(warehouse), read_only=True)
+    rows = con.execute(sql).fetchall()
+    con.close()
+    return rows
+
+
+def staged(warehouse, model, time_zone="UTC"):
+    """Every row of one model as a dict, read under the given session time zone."""
+    con = duckdb.connect(str(warehouse), read_only=True)
+    con.execute(f"set TimeZone = '{time_zone}'")
+    cursor = con.execute(
+        f"select * replace (epoch_us(fetched_at) as fetched_at) from staging.{model} order by all"
+    )
+    names = [column[0] for column in cursor.description]
+    rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+    con.close()
+    return rows
+
+
+def staged_all(warehouse, time_zone="UTC"):
+    return {model: staged(warehouse, model, time_zone) for model in COLUMNS}
+
+
+def only(rows, **key):
+    """The one row with these values. Fails if it is missing or there twice."""
+    (row,) = [r for r in rows if all(r[name] == value for name, value in key.items())]
+    return row
+
+
+def credits(rows, **key):
+    """One track's or album's credits as (artist_id, artist_name, position), in position order."""
+    found = [r for r in rows if all(r[name] == value for name, value in key.items())]
+    found.sort(key=lambda r: r["artist_position"])
+    return [(r["artist_id"], r["artist_name"], r["artist_position"]) for r in found]
+
+
+# The crafted rows. Every ID, name, URI and file name below is invented.
+
+FIRST_FILE = "crafted/dt=2026-12-20/090000.json"
+TIED_FILE_EARLIER_NAME = "crafted/dt=2026-12-20/100000_a.json"
+TIED_FILE_LATER_NAME = "crafted/dt=2026-12-20/100000_b.json"
+# Fetched after every other file, with a name that sorts before all of them. Real file names
+# carry the fetch time, so name order and fetch order agree: here they are pulled apart, so
+# a model that picked the kept copy by file name alone would pick the wrong one.
+LAST_FETCH_EARLIEST_NAME = "crafted/dt=2026-12-20/000000_fetched_last.json"
+FETCHED_AT = {
+    FIRST_FILE: "2026-12-20T09:00:00Z",
+    # Two files fetched at the same instant: only their names can break the tie.
+    TIED_FILE_EARLIER_NAME: "2026-12-20T10:00:00Z",
+    TIED_FILE_LATER_NAME: "2026-12-20T10:00:00Z",
+    LAST_FETCH_EARLIEST_NAME: "2026-12-20T11:00:00Z",
+}
+MISSING = object()  # a key the object doesn't have at all
+
+
+def artist(name):
+    return {
+        "id": f"artist_{name}",
+        "name": f"Invented artist {name}",
+        "uri": f"spotify:artist:artist_{name}",
+    }
+
+
+def images(album_id):
+    """Three sizes, widest first. The first URL is neither the first nor the last by name."""
+    return [
+        {"height": 640, "url": f"https://images.example/{album_id}-m-640.jpg", "width": 640},
+        {"height": 300, "url": f"https://images.example/{album_id}-a-300.jpg", "width": 300},
+        {"height": 64, "url": f"https://images.example/{album_id}-z-64.jpg", "width": 64},
+    ]
+
+
+def changed(body, changes):
+    body.update(changes)
+    return {key: value for key, value in body.items() if value is not MISSING}
+
+
+def album(album_id, **changes):
+    """An album as the API sends it inside a track, with only the fields the models read."""
+    return changed(
+        {
+            "album_type": "album",
+            "artists": [artist("plain_singer")],
+            "id": album_id,
+            "images": images(album_id),
+            "name": f"Invented {album_id}",
+            "release_date": "2020-05-17",
+            "release_date_precision": "day",
+            "total_tracks": 10,
+            "uri": f"spotify:album:{album_id}",
+        },
+        changes,
+    )
+
+
+def track(track_id, on=None, **changes):
+    """A track as the API sends it inside a play. `on` is its album: album_plain if not given."""
+    return changed(
+        {
+            "id": track_id,
+            "name": f"Invented {track_id}",
+            "uri": f"spotify:track:{track_id}",
+            "duration_ms": 200_000,
+            "external_ids": {"isrc": "ZZINV2600001"},
+            "artists": [artist("plain_singer")],
+            "album": album("album_plain") if on is None else on,
+        },
+        changes,
+    )
+
+
+def crafted_rows():
+    """The rows as (user_id, source_file, position, item).
+
+    A position is written out where it decides which copy is kept. Every other row takes
+    the next free place in its file, from 100 up. Each row is a play of its own, a minute
+    after the one before: the catalogue models don't care which play a copy came in.
+    """
+    rows = []
+    free = dict.fromkeys(FETCHED_AT, 100)
+    minutes = iter(range(10_000))
+
+    def played_at():
+        moment = datetime(2026, 12, 1, 8, tzinfo=UTC) + timedelta(minutes=next(minutes))
+        return fake_api.to_iso(moment)
+
+    def add(source_file, body, position=None, user_id=1, time=MISSING):
+        if position is None:
+            position = free[source_file]
+            free[source_file] += 1
+        item = {
+            "track": body,
+            "played_at": played_at() if time is MISSING else time,
+            "context": None,
+        }
+        rows.append((user_id, source_file, position, item))
+
+    # Unreadable: no played_at, and no track ID. Each carries an album and artists that no
+    # other row has, so anything a model took from one of them would show.
+    add(
+        FIRST_FILE,
+        track(
+            "track_no_time",
+            album("album_only_no_time", artists=[artist("only_on_album_no_time")]),
+            artists=[artist("only_on_track_no_time")],
+        ),
+        position=0,
+        time=None,
+    )
+    add(
+        FIRST_FILE,
+        track(
+            None,
+            album("album_only_no_track_id", artists=[artist("only_on_album_no_track_id")]),
+            artists=[artist("only_on_track_no_track_id")],
+        ),
+        position=1,
+    )
+
+    # One plain track, to read every column of. Its album has three images.
+    add(
+        FIRST_FILE, track("track_plain", duration_ms=187_654, external_ids={"isrc": "ZZINV2600042"})
+    )
+    # One track played by two users: still one track.
+    add(FIRST_FILE, track("track_two_users"), user_id=1)
+    add(FIRST_FILE, track("track_two_users"), user_id=2)
+
+    # A track in two responses with different details. The copy fetched last loses on both
+    # tie-breakers: its file name sorts first and its position is lower. Only fetched_at
+    # picks it. It moved albums too, so both albums are in stg_albums.
+    add(
+        TIED_FILE_LATER_NAME,
+        track(
+            "track_renamed",
+            album("album_moved_from"),
+            name="Name fetched earlier",
+            uri="spotify:track:track_renamed_earlier",
+            duration_ms=111_000,
+            external_ids={"isrc": "ZZINV2600001"},
+        ),
+        position=9,
+    )
+    add(
+        LAST_FETCH_EARLIEST_NAME,
+        track(
+            "track_renamed",
+            album("album_moved_to"),
+            name="Name fetched last",
+            uri="spotify:track:track_renamed_last",
+            duration_ms=222_000,
+            external_ids={"isrc": "ZZINV2600002"},
+        ),
+        position=0,
+    )
+    # A track in three responses. The copy to keep is one of the two fetched last, the one
+    # in the file with the later name. It has the lowest position of the three. Each copy
+    # credits an artist of its own, so the credits say which copy they came from.
+    add(
+        FIRST_FILE,
+        track(
+            "track_tied_files",
+            name="Name in the first file",
+            artists=[artist("in_first_file")],
+        ),
+        position=6,
+    )
+    add(
+        TIED_FILE_EARLIER_NAME,
+        track(
+            "track_tied_files",
+            name="Name in the earlier-named file",
+            artists=[artist("in_earlier_named_file")],
+        ),
+        position=7,
+    )
+    add(
+        TIED_FILE_LATER_NAME,
+        track(
+            "track_tied_files",
+            name="Name in the later-named file",
+            artists=[artist("in_later_named_file")],
+        ),
+        position=1,
+    )
+    # A track three times in one file, which only position can tell apart. The copy to
+    # keep is neither the first nor the last row here. Again each copy has its own artist.
+    for position in (3, 4, 2):
+        add(
+            TIED_FILE_EARLIER_NAME,
+            track(
+                "track_same_file",
+                name=f"Name at position {position}",
+                artists=[artist(f"at_position_{position}")],
+            ),
+            position=position,
+        )
+
+    # The same three cases for an album. Each copy of the album sits inside a different
+    # track's play: an album's newest copy is not its tracks' newest copy.
+    add(
+        TIED_FILE_LATER_NAME,
+        track(
+            "track_on_retitled_a",
+            album(
+                "album_retitled",
+                name="Title fetched earlier",
+                album_type="single",
+                total_tracks=1,
+                release_date="2001-02-03",
+                images=[{"height": 640, "url": "https://images.example/earlier.jpg", "width": 640}],
+            ),
+        ),
+        position=8,
+    )
+    add(
+        LAST_FETCH_EARLIEST_NAME,
+        track(
+            "track_on_retitled_b",
+            album(
+                "album_retitled",
+                name="Title fetched last",
+                album_type="album",
+                total_tracks=12,
+                release_date="2002",
+                release_date_precision="year",
+                images=[{"height": 640, "url": "https://images.example/last.jpg", "width": 640}],
+            ),
+        ),
+        position=1,
+    )
+    # Each copy of a tied album has an album artist of its own, as the tied tracks do.
+    add(
+        FIRST_FILE,
+        track(
+            "track_on_tied_a",
+            album(
+                "album_tied_files",
+                name="Title in the first file",
+                artists=[artist("album_in_first_file")],
+            ),
+        ),
+        position=10,
+    )
+    add(
+        TIED_FILE_EARLIER_NAME,
+        track(
+            "track_on_tied_b",
+            album(
+                "album_tied_files",
+                name="Title in the earlier-named file",
+                artists=[artist("album_in_earlier_named_file")],
+            ),
+        ),
+        position=9,
+    )
+    add(
+        TIED_FILE_LATER_NAME,
+        track(
+            "track_on_tied_c",
+            album(
+                "album_tied_files",
+                name="Title in the later-named file",
+                artists=[artist("album_in_later_named_file")],
+            ),
+        ),
+        position=2,
+    )
+    for position in (13, 14, 12):
+        add(
+            TIED_FILE_EARLIER_NAME,
+            track(
+                f"track_on_same_file_{position}",
+                album(
+                    "album_same_file",
+                    name=f"Title at position {position}",
+                    artists=[artist(f"album_at_position_{position}")],
+                ),
+            ),
+            position=position,
+        )
+
+    # Credits. Three artists on a track, in an order that is not the order of their IDs.
+    # The track's album is a compilation: its own artist is on none of its tracks.
+    add(
+        FIRST_FILE,
+        track(
+            "track_three_artists",
+            album("album_compilation", album_type="compilation", artists=[artist("various")]),
+            artists=[artist("zed"), artist("alpha"), artist("mid")],
+        ),
+    )
+    # Two artists on an album, and a third on its track.
+    add(
+        FIRST_FILE,
+        track(
+            "track_on_two_artist_album",
+            album("album_two_artists", artists=[artist("zed"), artist("alpha")]),
+            artists=[artist("mid")],
+        ),
+    )
+    # No artists at all, three ways: no key, a null, and an empty list.
+    for case, value in (("no_artists_key", MISSING), ("null_artists", None), ("empty_artists", [])):
+        add(FIRST_FILE, track(f"track_{case}", artists=value))
+        add(FIRST_FILE, track(f"track_on_album_{case}", album(f"album_{case}", artists=value)))
+
+    # A track whose newest copy has a different artist list: none of the old credits stay.
+    add(
+        FIRST_FILE,
+        track("track_recredited", artists=[artist("old_a"), artist("old_b")]),
+        position=20,
+    )
+    add(LAST_FETCH_EARLIEST_NAME, track("track_recredited", artists=[artist("new_only")]))
+    # And one whose newest copy has one more artist than the old one.
+    add(FIRST_FILE, track("track_gained_artist", artists=[artist("solo")]))
+    add(
+        TIED_FILE_LATER_NAME,
+        track("track_gained_artist", artists=[artist("solo"), artist("guest")]),
+    )
+    # The same for an album, whose two copies sit inside two different tracks.
+    add(
+        FIRST_FILE,
+        track(
+            "track_on_recredited_a",
+            album("album_recredited", artists=[artist("old_a"), artist("old_b")]),
+        ),
+    )
+    add(
+        LAST_FETCH_EARLIEST_NAME,
+        track("track_on_recredited_b", album("album_recredited", artists=[artist("new_only")])),
+    )
+
+    # Release dates: a year, a month and a full date (album_plain), then none and an empty one.
+    for case, release_date, precision in RELEASE_DATES:
+        add(
+            FIRST_FILE,
+            track(
+                f"track_on_{case}",
+                album(f"album_{case}", release_date=release_date, release_date_precision=precision),
+            ),
+        )
+    # No images, three ways.
+    for case, value in (("no_images_key", MISSING), ("null_images", None), ("empty_images", [])):
+        add(FIRST_FILE, track(f"track_on_album_{case}", album(f"album_{case}", images=value)))
+
+    # Two tracks, and their two albums, whose IDs and artist IDs spell the same text when
+    # written one after the other: track_joined + r_credit, and track_joinedr + _credit.
+    # They are two different keys, so a key test on the two halves glued together with
+    # nothing between them would call them one.
+    for end, credit in (("", "r_credit"), ("r", "_credit")):
+        one_artist = [
+            {"id": credit, "name": f"Invented artist {credit}", "uri": f"spotify:artist:{credit}"}
+        ]
+        add(
+            FIRST_FILE,
+            track(
+                f"track_joined{end}",
+                album(f"album_joined{end}", artists=one_artist),
+                artists=one_artist,
+            ),
+        )
+
+    # A track with no album (no key, or a null), and one whose album has no ID: a track
+    # row, and no album row.
+    add(FIRST_FILE, track("track_no_album_key", album=MISSING))
+    add(FIRST_FILE, track("track_null_album", album=None))
+    add(FIRST_FILE, track("track_null_album_id", album("placeholder", id=None)))
+    return rows
+
+
+# (case, release_date as the API gives it, release_date_precision), and below the year each
+# should give. A date that doesn't start with a year gives none.
+RELEASE_DATES = [
+    ("year_only", "1999", "year"),
+    ("month", "2003-07", "month"),
+    ("no_date", MISSING, MISSING),
+    ("empty_date", "", "day"),
+]
+RELEASE_YEARS = {"year_only": 1999, "month": 2003, "no_date": None, "empty_date": None}
+
+# The track IDs and album IDs the models should hold for the crafted rows: every one in a
+# readable row, once. Written out by hand, not worked out from crafted_rows().
+CRAFTED_TRACKS = sorted(
+    [
+        "track_plain",
+        "track_two_users",
+        "track_renamed",
+        "track_tied_files",
+        "track_same_file",
+        "track_on_retitled_a",
+        "track_on_retitled_b",
+        "track_on_tied_a",
+        "track_on_tied_b",
+        "track_on_tied_c",
+        "track_on_same_file_12",
+        "track_on_same_file_13",
+        "track_on_same_file_14",
+        "track_three_artists",
+        "track_on_two_artist_album",
+        "track_no_artists_key",
+        "track_null_artists",
+        "track_empty_artists",
+        "track_on_album_no_artists_key",
+        "track_on_album_null_artists",
+        "track_on_album_empty_artists",
+        "track_recredited",
+        "track_gained_artist",
+        "track_on_recredited_a",
+        "track_on_recredited_b",
+        "track_on_year_only",
+        "track_on_month",
+        "track_on_no_date",
+        "track_on_empty_date",
+        "track_on_album_no_images_key",
+        "track_on_album_null_images",
+        "track_on_album_empty_images",
+        "track_joined",
+        "track_joinedr",
+        "track_no_album_key",
+        "track_null_album",
+        "track_null_album_id",
+    ]
+)
+CRAFTED_ALBUMS = sorted(
+    [
+        "album_plain",
+        "album_moved_from",
+        "album_moved_to",
+        "album_retitled",
+        "album_tied_files",
+        "album_same_file",
+        "album_compilation",
+        "album_two_artists",
+        "album_no_artists_key",
+        "album_null_artists",
+        "album_empty_artists",
+        "album_recredited",
+        "album_year_only",
+        "album_month",
+        "album_no_date",
+        "album_empty_date",
+        "album_no_images_key",
+        "album_null_images",
+        "album_empty_images",
+        "album_joined",
+        "album_joinedr",
+    ]
+)
+
+
+def add_plays(con, rows):
+    """Insert crafted rows into raw.plays_api, built the way the loader builds them."""
+    for user_id, source_file, position, item in rows:
+        text = json.dumps(item)
+        con.execute(
+            # played_at and track_id are read from the item with the loader's own expressions.
+            """
+            insert into raw.plays_api
+            select
+                cast(? as integer) as user_id,
+                cast(? as timestamptz) as fetched_at,
+                cast(? as integer) as position,
+                try_cast(cast(? as json) ->> 'played_at' as timestamptz) as played_at,
+                cast(? as json) -> 'track' ->> 'id' as track_id,
+                cast(? as json) as item,
+                ? as source_file,
+                now() as loaded_at
+            """,
+            [user_id, FETCHED_AT[source_file], position, text, text, text, source_file],
+        )
+
+
+@pytest.fixture(scope="module")
+def crafted(built, tmp_path_factory):
+    """The crafted warehouse, built twice: under UTC, then under Los Angeles time."""
+    work = tmp_path_factory.mktemp("crafted-catalogue")
+    warehouse = work / "crafted.duckdb"
+    shutil.copy(built["warehouse"], warehouse)
+    con = duckdb.connect(str(warehouse))
+    con.execute("delete from raw.plays_api")
+    add_plays(con, crafted_rows())
+    con.close()
+    raw_before = raw_snapshot(warehouse)
+
+    first, first_target = run_dbt(work, warehouse, "utc", time_zone="UTC")
+    rows_first = staged_or_nothing(warehouse, "UTC")
+    second, second_target = run_dbt(work, warehouse, "los-angeles", time_zone="America/Los_Angeles")
+    rows_second = staged_or_nothing(warehouse, "America/Los_Angeles")
+    return {
+        "work": work,
+        "warehouse": warehouse,
+        "raw_before": raw_before,
+        "first": first,
+        "first_target": first_target,
+        "second": second,
+        "second_target": second_target,
+        "rows_second": rows_second,
+        # Each model's rows from the first build, under the model's name.
+        **rows_first,
+    }
+
+
+def staged_or_nothing(warehouse, time_zone):
+    """Every model's rows, or None for each if a view is missing or can't be read.
+
+    A broken build must fail the tests that read it, each for its own reason, not stop
+    the fixture: so the fixture never raises, and
+    test_the_crafted_build_passes_every_test_both_times says whether the builds passed.
+    """
+    try:
+        return staged_all(warehouse, time_zone)
+    except duckdb.Error:
+        return dict.fromkeys(COLUMNS)
+
+
+def damaged_copy(crafted, folder, rows):
+    """A copy of the crafted warehouse with more rows, and one dbt build on it."""
+    warehouse = folder / "damaged.duckdb"
+    shutil.copy(crafted["warehouse"], warehouse)
+    con = duckdb.connect(str(warehouse))
+    add_plays(con, rows)
+    con.close()
+    return run_dbt(folder, warehouse, "damaged")
+
+
+def failed_tests(target):
+    return sorted(uid.split(".")[2] for uid, status in statuses(target).items() if status == "fail")
+
+
+def extra_play(position, body):
+    """One more readable row for a damaged copy, in a place no crafted row has."""
+    item = {"track": body, "played_at": "2026-12-06T09:00:00.000Z", "context": None}
+    return (1, FIRST_FILE, position, item)
+
+
+# What the generator made, for the fake week: the default seed and days, as `make fake` uses.
+
+
+@pytest.fixture(scope="module")
+def fake_week():
+    """Each fake track as the API "sent" it, by ID, and when each track and album was last seen."""
+    tracks = {}
+    last_seen = {}
+    for fetched_at, response in fake_api.build_responses(seed=1, days=7):
+        moment = (fetched_at - EPOCH) // timedelta(microseconds=1)
+        for item in response["items"]:
+            body = item["track"]
+            # Every copy of a fake track is the same, so any one of them will do.
+            assert tracks.setdefault(body["id"], body) == body
+            # The responses come oldest first, so the last one to name a thing wins.
+            last_seen[body["id"]] = moment
+            last_seen[body["album"]["id"]] = moment
+    albums = {body["album"]["id"]: body["album"] for body in tracks.values()}
+    assert len(tracks) > 20 and len(albums) > 10
+    return {"tracks": tracks, "albums": albums, "last_seen": last_seen}
+
+
+def source_files(warehouse):
+    """Each response's file in the raw zone, by when it was fetched."""
+    found = dict(
+        query(warehouse, "select distinct epoch_us(fetched_at), source_file from raw.plays_api")
+    )
+    assert found
+    return found
+
+
+# AC1: one row for each track ID and each album ID in the readable rows, and no key twice.
+
+
+def test_stg_tracks_has_one_row_for_each_track_in_the_fake_weeks_readable_rows(built, fake_week):
+    assert built["result"].returncode == 0, built["result"].stdout
+    readable = query(
+        built["warehouse"],
+        "select distinct track_id from raw.plays_api "
+        "where played_at is not null and track_id is not null",
+    )
+    copies = query(built["warehouse"], "select count(*) from raw.plays_api")[0][0]
+    found = [r["track_id"] for r in staged(built["warehouse"], "stg_tracks")]
+
+    assert found
+    assert len(found) == len(set(found))
+    assert sorted(found) == sorted(row[0] for row in readable) == sorted(fake_week["tracks"])
+    # The fake week really has repeats to remove: far more copies than tracks.
+    assert copies > 10 * len(found)
+
+
+def test_stg_albums_has_one_row_for_each_album_in_the_fake_weeks_readable_rows(built, fake_week):
+    found = [r["album_id"] for r in staged(built["warehouse"], "stg_albums")]
+
+    assert found
+    assert len(found) == len(set(found))
+    assert sorted(found) == sorted(fake_week["albums"])
+    # Fewer albums than tracks: an album is kept once, not once per track on it.
+    assert len(found) < len(fake_week["tracks"])
+
+
+def test_stg_tracks_has_exactly_the_readable_tracks_of_the_crafted_rows(crafted):
+    assert [r["track_id"] for r in crafted["stg_tracks"]] == CRAFTED_TRACKS
+
+
+def test_stg_albums_has_exactly_the_readable_albums_of_the_crafted_rows(crafted):
+    assert [r["album_id"] for r in crafted["stg_albums"]] == CRAFTED_ALBUMS
+
+
+def test_the_crafted_build_passes_every_test_both_times(crafted):
+    for result, target in (
+        (crafted["first"], crafted["first_target"]),
+        (crafted["second"], crafted["second_target"]),
+    ):
+        assert result.returncode == 0, result.stdout
+        for model in COLUMNS:
+            assert statuses(target)[model_id(model)] == "success"
+        assert not_passed(target) == {}
+        assert "WARN=0" in result.stdout
+
+
+def test_a_track_two_users_played_is_one_track(crafted):
+    users = query(
+        crafted["warehouse"],
+        "select distinct user_id from raw.plays_api where track_id = 'track_two_users'",
+    )
+    assert sorted(users) == [(1,), (2,)]
+    assert only(crafted["stg_tracks"], track_id="track_two_users")
+
+
+def everything_named(crafted):
+    """Every ID in any of the four models, so a test can say something is in none of them."""
+    named = set()
+    for model in COLUMNS:
+        for row in crafted[model]:
+            named.update(
+                row[column] for column in ("track_id", "album_id", "artist_id") if column in row
+            )
+    return named
+
+
+# AC1's edge: a raw row with no played_at or no track ID adds no track, album or credit.
+
+
+def test_a_raw_row_with_no_played_at_adds_no_track_album_or_credit(crafted):
+    in_raw = query(
+        crafted["warehouse"],
+        "select count(*) from raw.plays_api where track_id = 'track_no_time' and played_at is null",
+    )
+    assert in_raw == [(1,)]
+    named = everything_named(crafted)
+    assert "track_plain" in named and "album_plain" in named and "artist_plain_singer" in named
+    for unreadable in (
+        "track_no_time",
+        "album_only_no_time",
+        "artist_only_on_track_no_time",
+        "artist_only_on_album_no_time",
+    ):
+        assert unreadable not in named, unreadable
+
+
+def test_a_raw_row_with_no_track_id_adds_no_track_album_or_credit(crafted):
+    in_raw = query(
+        crafted["warehouse"],
+        "select count(*) from raw.plays_api where track_id is null and played_at is not null",
+    )
+    assert in_raw == [(1,)]
+    named = everything_named(crafted)
+    for unreadable in (
+        "album_only_no_track_id",
+        "artist_only_on_track_no_track_id",
+        "artist_only_on_album_no_track_id",
+    ):
+        assert unreadable not in named, unreadable
+    # And no row stands for "the track with no ID".
+    for model in ("stg_tracks", "stg_track_artists"):
+        assert None not in [r["track_id"] for r in crafted[model]], model
+
+
+def test_a_track_with_no_album_has_a_row_with_no_album_id_and_adds_no_album(crafted):
+    for track_id in ("track_no_album_key", "track_null_album", "track_null_album_id"):
+        assert only(crafted["stg_tracks"], track_id=track_id)["album_id"] is None
+    assert None not in [r["album_id"] for r in crafted["stg_albums"]]
+    assert None not in [r["album_id"] for r in crafted["stg_album_artists"]]
+
+
+# AC2: the kept copy of a track or an album is the one fetched last.
+
+
+def test_a_track_seen_with_different_details_holds_the_details_fetched_last(crafted):
+    # Fails if the kept copy is picked by file name or position before fetched_at.
+    assert only(crafted["stg_tracks"], track_id="track_renamed") == {
+        "track_id": "track_renamed",
+        "track_uri": "spotify:track:track_renamed_last",
+        "track_name": "Name fetched last",
+        "isrc": "ZZINV2600002",
+        "duration_ms": 222_000,
+        "album_id": "album_moved_to",
+        "fetched_at": microseconds(FETCHED_AT[LAST_FETCH_EARLIEST_NAME]),
+        "source_file": LAST_FETCH_EARLIEST_NAME,
+    }
+
+
+def test_an_album_seen_with_different_details_holds_the_details_fetched_last(crafted):
+    # The newest copy came inside another track's play than the older one.
+    assert only(crafted["stg_albums"], album_id="album_retitled") == {
+        "album_id": "album_retitled",
+        "album_name": "Title fetched last",
+        "album_type": "album",
+        "release_date": "2002",
+        "release_date_precision": "year",
+        "release_year": 2002,
+        "total_tracks": 12,
+        "album_image_url": "https://images.example/last.jpg",
+        "fetched_at": microseconds(FETCHED_AT[LAST_FETCH_EARLIEST_NAME]),
+        "source_file": LAST_FETCH_EARLIEST_NAME,
+    }
+    # The track that carried the older copy keeps its own fetch time.
+    earlier = only(crafted["stg_tracks"], track_id="track_on_retitled_a")
+    assert earlier["fetched_at"] == microseconds(FETCHED_AT[TIED_FILE_LATER_NAME])
+
+
+def test_track_copies_fetched_at_the_same_instant_keep_the_file_with_the_later_name(crafted):
+    row = only(crafted["stg_tracks"], track_id="track_tied_files")
+    assert row["track_name"] == "Name in the later-named file"
+    assert row["source_file"] == TIED_FILE_LATER_NAME
+
+
+def test_album_copies_fetched_at_the_same_instant_keep_the_file_with_the_later_name(crafted):
+    row = only(crafted["stg_albums"], album_id="album_tied_files")
+    assert row["album_name"] == "Title in the later-named file"
+    assert row["source_file"] == TIED_FILE_LATER_NAME
+
+
+def test_track_copies_in_one_file_keep_the_one_at_the_highest_position(crafted):
+    row = only(crafted["stg_tracks"], track_id="track_same_file")
+    assert row["track_name"] == "Name at position 4"
+    assert row["source_file"] == TIED_FILE_EARLIER_NAME
+
+
+def test_album_copies_in_one_file_keep_the_one_at_the_highest_position(crafted):
+    row = only(crafted["stg_albums"], album_id="album_same_file")
+    assert row["album_name"] == "Title at position 14"
+    assert row["source_file"] == TIED_FILE_EARLIER_NAME
+
+
+def test_every_fake_track_and_album_carries_the_fetch_time_and_file_of_its_last_response(
+    built, fake_week
+):
+    files = source_files(built["warehouse"])
+    for model, key in (("stg_tracks", "track_id"), ("stg_albums", "album_id")):
+        rows = staged(built["warehouse"], model)
+        assert rows
+        for row in rows:
+            last = fake_week["last_seen"][row[key]]
+            assert row["fetched_at"] == last, row[key]
+            assert row["source_file"] == files[last], row[key]
+    # The check has something to tell apart: not every track was last seen in the last response.
+    assert len({r["fetched_at"] for r in staged(built["warehouse"], "stg_tracks")}) > 1
+
+
+def test_every_staging_model_keeps_its_newest_copy_with_the_one_shared_macro(built):
+    # The rule for which copy is kept is written once, in macros/keep_newest_copy.sql, and
+    # every model that removes repeats calls it: stg_plays and the four here.
+    nodes = manifest(built["target"])["nodes"]
+    for model in ("stg_plays", *COLUMNS):
+        assert "macro.backtrack.keep_newest_copy" in nodes[model_id(model)]["depends_on"]["macros"]
+        text = (TRANSFORM / "models" / "staging" / f"{model}.sql").read_text()
+        code = "\n".join(line.split("--")[0] for line in text.splitlines())
+        assert code.count("{{ keep_newest_copy(") == 1, model
+        for own_rule in ("row_number", "qualify", "desc"):
+            assert own_rule not in code, f"{model}: {own_rule}"
+    macro = (TRANSFORM / "macros" / "keep_newest_copy.sql").read_text()
+    order = [macro.index(part) for part in ("fetched_at desc", "source_file desc", "position desc")]
+    assert order == sorted(order)
+
+
+# AC3: one row per credit, in Spotify's order, with position 0 first.
+
+
+def test_a_track_with_three_artists_has_three_credits_in_spotifys_order_from_position_0(crafted):
+    assert credits(crafted["stg_track_artists"], track_id="track_three_artists") == [
+        ("artist_zed", "Invented artist zed", 0),
+        ("artist_alpha", "Invented artist alpha", 1),
+        ("artist_mid", "Invented artist mid", 2),
+    ]
+
+
+def test_an_albums_credits_come_from_its_own_list_in_spotifys_order_from_position_0(crafted):
+    assert credits(crafted["stg_album_artists"], album_id="album_two_artists") == [
+        ("artist_zed", "Invented artist zed", 0),
+        ("artist_alpha", "Invented artist alpha", 1),
+    ]
+    # Its track's one artist is not an album artist, and the album's two are not on the track.
+    assert credits(crafted["stg_track_artists"], track_id="track_on_two_artist_album") == [
+        ("artist_mid", "Invented artist mid", 0)
+    ]
+
+
+def test_a_crafted_compilations_album_artist_is_on_the_album_and_on_no_track(crafted):
+    assert credits(crafted["stg_album_artists"], album_id="album_compilation") == [
+        ("artist_various", "Invented artist various", 0)
+    ]
+    assert "artist_various" not in {r["artist_id"] for r in crafted["stg_track_artists"]}
+
+
+def test_every_fake_tracks_credits_are_its_artists_in_order_from_position_0(built, fake_week):
+    expected = sorted(
+        (track_id, credited["id"], credited["name"], position)
+        for track_id, body in fake_week["tracks"].items()
+        for position, credited in enumerate(body["artists"])
+    )
+    found = sorted(
+        (r["track_id"], r["artist_id"], r["artist_name"], r["artist_position"])
+        for r in staged(built["warehouse"], "stg_track_artists")
+    )
+    assert found == expected
+    # A track with two artists has two rows: the fake week has some.
+    assert [row for row in found if row[3] == 1]
+    assert len(found) > len(fake_week["tracks"])
+
+
+def test_every_fake_albums_credits_are_its_own_artists_in_order_from_position_0(built, fake_week):
+    expected = sorted(
+        (album_id, credited["id"], credited["name"], position)
+        for album_id, body in fake_week["albums"].items()
+        for position, credited in enumerate(body["artists"])
+    )
+    found = sorted(
+        (r["album_id"], r["artist_id"], r["artist_name"], r["artist_position"])
+        for r in staged(built["warehouse"], "stg_album_artists")
+    )
+    assert found == expected
+    assert {row[3] for row in found} == {0}
+
+
+def test_the_fake_compilations_album_artist_is_in_album_credits_and_in_no_track_credit(
+    built, fake_week
+):
+    (compilation,) = [
+        body for body in fake_week["albums"].values() if body["album_type"] == "compilation"
+    ]
+    various = fake_api.VARIOUS_ARTISTS
+    assert compilation["artists"] == [various]
+    assert credits(staged(built["warehouse"], "stg_album_artists"), album_id=compilation["id"]) == [
+        (various["id"], various["name"], 0)
+    ]
+    track_artists = staged(built["warehouse"], "stg_track_artists")
+    assert track_artists
+    assert various["id"] not in {r["artist_id"] for r in track_artists}
+    # The compilation's tracks are credited to someone, just not to the album's artist.
+    on_it = [
+        r["track_id"]
+        for r in staged(built["warehouse"], "stg_tracks")
+        if r["album_id"] == compilation["id"]
+    ]
+    assert on_it
+    for track_id in on_it:
+        assert credits(track_artists, track_id=track_id)
+
+
+# AC3's edge: no artists gives no credit rows and no error.
+
+
+@pytest.mark.parametrize("case", ["no_artists_key", "null_artists", "empty_artists"])
+def test_a_track_with_no_artists_has_a_track_row_and_no_credit_rows(crafted, case):
+    assert crafted["first"].returncode == 0, crafted["first"].stdout
+    assert only(crafted["stg_tracks"], track_id=f"track_{case}")
+    assert credits(crafted["stg_track_artists"], track_id=f"track_{case}") == []
+    # Its album still has its own credit.
+    assert credits(crafted["stg_album_artists"], album_id="album_plain") == [
+        ("artist_plain_singer", "Invented artist plain_singer", 0)
+    ]
+
+
+@pytest.mark.parametrize("case", ["no_artists_key", "null_artists", "empty_artists"])
+def test_an_album_with_no_artists_has_an_album_row_and_no_credit_rows(crafted, case):
+    assert crafted["first"].returncode == 0, crafted["first"].stdout
+    assert only(crafted["stg_albums"], album_id=f"album_{case}")
+    assert credits(crafted["stg_album_artists"], album_id=f"album_{case}") == []
+    # Its track still has its own credit.
+    assert credits(crafted["stg_track_artists"], track_id=f"track_on_album_{case}") == [
+        ("artist_plain_singer", "Invented artist plain_singer", 0)
+    ]
+
+
+# AC4: a track and its credits come from the same copy, and so do an album and its credits.
+
+
+def test_when_a_tracks_newest_copy_has_other_artists_the_old_credits_are_gone(crafted):
+    assert credits(crafted["stg_track_artists"], track_id="track_recredited") == [
+        ("artist_new_only", "Invented artist new_only", 0)
+    ]
+    credited = {r["artist_id"] for r in crafted["stg_track_artists"]}
+    assert "artist_old_a" not in credited and "artist_old_b" not in credited
+
+
+def test_when_a_tracks_newest_copy_gains_an_artist_both_credits_are_from_that_copy(crafted):
+    assert credits(crafted["stg_track_artists"], track_id="track_gained_artist") == [
+        ("artist_solo", "Invented artist solo", 0),
+        ("artist_guest", "Invented artist guest", 1),
+    ]
+    times = {
+        r["fetched_at"]
+        for r in crafted["stg_track_artists"]
+        if r["track_id"] == "track_gained_artist"
+    }
+    assert times == {microseconds(FETCHED_AT[TIED_FILE_LATER_NAME])}
+
+
+def test_when_an_albums_newest_copy_has_other_artists_the_old_credits_are_gone(crafted):
+    assert credits(crafted["stg_album_artists"], album_id="album_recredited") == [
+        ("artist_new_only", "Invented artist new_only", 0)
+    ]
+    credited = {r["artist_id"] for r in crafted["stg_album_artists"]}
+    assert "artist_old_a" not in credited and "artist_old_b" not in credited
+
+
+def test_a_tracks_credits_come_from_the_copy_its_row_kept_when_copies_tie(crafted):
+    # Each tied copy credits its own artist, so the credit names the copy it came from.
+    # Fails if stg_track_artists breaks a tie another way than stg_tracks does: its copy
+    # would then have the same fetched_at as the track's row, and other artists.
+    tracks, track_credits = crafted["stg_tracks"], crafted["stg_track_artists"]
+    # Fetched at the same instant in two files: the later file name wins.
+    assert only(tracks, track_id="track_tied_files")["track_name"] == "Name in the later-named file"
+    assert credits(track_credits, track_id="track_tied_files") == [
+        ("artist_in_later_named_file", "Invented artist in_later_named_file", 0)
+    ]
+    # Three times in one file: the highest position wins.
+    assert only(tracks, track_id="track_same_file")["track_name"] == "Name at position 4"
+    assert credits(track_credits, track_id="track_same_file") == [
+        ("artist_at_position_4", "Invented artist at_position_4", 0)
+    ]
+
+
+def test_an_albums_credits_come_from_the_copy_its_row_kept_when_copies_tie(crafted):
+    albums, album_credits = crafted["stg_albums"], crafted["stg_album_artists"]
+    assert (
+        only(albums, album_id="album_tied_files")["album_name"] == "Title in the later-named file"
+    )
+    assert credits(album_credits, album_id="album_tied_files") == [
+        ("artist_album_in_later_named_file", "Invented artist album_in_later_named_file", 0)
+    ]
+    assert only(albums, album_id="album_same_file")["album_name"] == "Title at position 14"
+    assert credits(album_credits, album_id="album_same_file") == [
+        ("artist_album_at_position_14", "Invented artist album_at_position_14", 0)
+    ]
+
+
+def same_copy(warehouse, parent, child, key):
+    """(credits checked, credits whose fetch time is not their track's or album's)."""
+    kept = {r[key]: r["fetched_at"] for r in staged(warehouse, parent)}
+    rows = staged(warehouse, child)
+    return len(rows), [r for r in rows if kept.get(r[key]) != r["fetched_at"]]
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "key"),
+    [
+        ("stg_tracks", "stg_track_artists", "track_id"),
+        ("stg_albums", "stg_album_artists", "album_id"),
+    ],
+)
+def test_every_credit_carries_the_fetch_time_of_its_tracks_or_albums_kept_copy(
+    built, crafted, parent, child, key
+):
+    for warehouse in (crafted["warehouse"], built["warehouse"]):
+        checked, wrong = same_copy(warehouse, parent, child, key)
+        assert checked
+        assert wrong == []
+
+
+# AC5: release_year, release_date as given, and the first image.
+
+
+def test_release_year_is_right_for_a_year_a_month_and_a_full_date(crafted):
+    found = {
+        r["album_id"]: (r["release_date"], r["release_date_precision"], r["release_year"])
+        for r in crafted["stg_albums"]
+    }
+    assert found["album_year_only"] == ("1999", "year", 1999)
+    assert found["album_month"] == ("2003-07", "month", 2003)
+    assert found["album_plain"] == ("2020-05-17", "day", 2020)
+
+
+def test_an_album_with_no_release_date_or_an_empty_one_has_no_release_year(crafted):
+    assert crafted["first"].returncode == 0, crafted["first"].stdout
+    found = {
+        r["album_id"]: (r["release_date"], r["release_date_precision"], r["release_year"])
+        for r in crafted["stg_albums"]
+    }
+    assert found["album_no_date"] == (None, None, None)
+    assert found["album_empty_date"] == ("", "day", None)
+    assert RELEASE_YEARS == {case: found[f"album_{case}"][2] for case, _, _ in RELEASE_DATES}
+
+
+def test_release_date_is_text_as_given_and_release_year_is_an_integer(built):
+    types = dict(
+        query(
+            built["warehouse"],
+            "select column_name, data_type from information_schema.columns "
+            "where table_schema = 'staging' and table_name = 'stg_albums'",
+        )
+    )
+    assert types["release_date"] == "VARCHAR"
+    assert types["release_year"] == "INTEGER"
+
+
+def test_album_image_url_is_the_first_image(crafted):
+    row = only(crafted["stg_albums"], album_id="album_plain")
+    assert row["album_image_url"] == "https://images.example/album_plain-m-640.jpg"
+    assert row["album_image_url"] == images("album_plain")[0]["url"]
+
+
+@pytest.mark.parametrize("case", ["no_images_key", "null_images", "empty_images"])
+def test_an_album_with_no_images_has_a_null_album_image_url(crafted, case):
+    assert crafted["first"].returncode == 0, crafted["first"].stdout
+    assert only(crafted["stg_albums"], album_id=f"album_{case}")["album_image_url"] is None
+
+
+def test_every_fake_album_holds_what_the_generator_gave_it(built, fake_week):
+    expected = {
+        album_id: {
+            "album_id": album_id,
+            "album_name": body["name"],
+            "album_type": body["album_type"],
+            "release_date": body["release_date"],
+            "release_date_precision": body["release_date_precision"],
+            "release_year": int(body["release_date"][:4]),
+            "total_tracks": body["total_tracks"],
+            "album_image_url": body["images"][0]["url"] if body["images"] else None,
+        }
+        for album_id, body in fake_week["albums"].items()
+    }
+    found = {
+        r["album_id"]: {name: r[name] for name in COLUMNS["stg_albums"][:8]}
+        for r in staged(built["warehouse"], "stg_albums")
+    }
+    assert found == expected
+    # The fake week has the three awkward albums, and each reads as it should.
+    (year_only,) = [a for a in found.values() if a["release_date_precision"] == "year"]
+    assert year_only["release_date"] == str(year_only["release_year"])
+    assert 1990 <= year_only["release_year"] <= 2025
+    (no_images,) = [a for a in found.values() if a["album_image_url"] is None]
+    assert fake_week["albums"][no_images["album_id"]]["images"] == []
+    assert [a for a in found.values() if a["album_type"] == "compilation"]
+    with_images = [a for a in found.values() if a["album_image_url"]]
+    assert all(a["album_image_url"].endswith("-640.jpg") for a in with_images)
+
+
+def test_every_fake_track_holds_what_the_generator_gave_it(built, fake_week):
+    expected = {
+        track_id: {
+            "track_id": track_id,
+            "track_uri": body["uri"],
+            "track_name": body["name"],
+            "isrc": body["external_ids"]["isrc"],
+            "duration_ms": body["duration_ms"],
+            "album_id": body["album"]["id"],
+        }
+        for track_id, body in fake_week["tracks"].items()
+    }
+    found = {
+        r["track_id"]: {name: r[name] for name in COLUMNS["stg_tracks"][:6]}
+        for r in staged(built["warehouse"], "stg_tracks")
+    }
+    assert found == expected
+
+
+def test_the_plain_crafted_track_reads_every_column(crafted):
+    assert only(crafted["stg_tracks"], track_id="track_plain") == {
+        "track_id": "track_plain",
+        "track_uri": "spotify:track:track_plain",
+        "track_name": "Invented track_plain",
+        "isrc": "ZZINV2600042",
+        "duration_ms": 187_654,
+        "album_id": "album_plain",
+        "fetched_at": microseconds(FETCHED_AT[FIRST_FILE]),
+        "source_file": FIRST_FILE,
+    }
+
+
+def test_every_tracks_album_is_in_stg_albums(built, crafted):
+    for warehouse in (built["warehouse"], crafted["warehouse"]):
+        albums = {r["album_id"] for r in staged(warehouse, "stg_albums")}
+        on = {r["album_id"] for r in staged(warehouse, "stg_tracks")} - {None}
+        assert on and on <= albums
+
+
+def test_the_catalogue_is_read_from_the_same_rows_as_the_plays(built, crafted):
+    # Every track in stg_tracks is one a play points at, and every play's track is there.
+    for warehouse in (built["warehouse"], crafted["warehouse"]):
+        played = {row[0] for row in query(warehouse, "select track_id from staging.stg_plays")}
+        assert played == {r["track_id"] for r in staged(warehouse, "stg_tracks")}
+
+
+# AC6: the tests on the models, as the manifest shows them, and that they bite.
+
+
+def generic_tests(target, model, name):
+    """The built-in generic tests of one kind that are attached to one model."""
+    return [
+        node
+        for node in manifest(target)["nodes"].values()
+        if node.get("test_metadata", {}).get("name") == name
+        and node["test_metadata"].get("namespace") is None
+        and node["depends_on"]["nodes"] == [model_id(model)]
+    ]
+
+
+@pytest.mark.parametrize(("model", "key"), [("stg_tracks", "track_id"), ("stg_albums", "album_id")])
+def test_a_one_column_key_has_unique_and_not_null(built, model, key):
+    (unique,) = generic_tests(built["target"], model, "unique")
+    (not_null,) = generic_tests(built["target"], model, "not_null")
+    for test in (unique, not_null):
+        assert test["column_name"] == key
+        assert test["test_metadata"]["kwargs"]["column_name"] == key
+        assert statuses(built["target"])[test["unique_id"]] == "pass"
+
+
+@pytest.mark.parametrize("model", ["stg_track_artists", "stg_album_artists"])
+def test_a_two_column_key_has_the_unique_test_on_one_expression_and_not_null_on_each(built, model):
+    (unique,) = generic_tests(built["target"], model, "unique")
+    expression = unique["test_metadata"]["kwargs"]["column_name"]
+    for column in KEYS[model]:
+        assert column in expression, column
+    assert unique["name"] == f"{model}_key_is_unique"
+    # Attached to the model, not to one column.
+    assert unique["column_name"] is None
+    assert statuses(built["target"])[unique["unique_id"]] == "pass"
+
+    not_null = generic_tests(built["target"], model, "not_null")
+    assert {t["test_metadata"]["kwargs"]["column_name"] for t in not_null} == set(KEYS[model])
+    assert {t["column_name"] for t in not_null} == set(KEYS[model])
+    for test in not_null:
+        assert statuses(built["target"])[test["unique_id"]] == "pass"
+
+
+@pytest.mark.parametrize("model", ["stg_track_artists", "stg_album_artists"])
+def test_the_key_expression_gives_one_value_for_each_key_and_no_more(crafted, model):
+    (unique,) = generic_tests(crafted["first_target"], model, "unique")
+    expression = unique["test_metadata"]["kwargs"]["column_name"]
+    first, second = KEYS[model]
+    rows, values, keys = query(
+        crafted["warehouse"],
+        f"select count(*), count(distinct {expression}), count(distinct ({first}, {second})) "
+        f"from staging.{model}",
+    )[0]
+    # The crafted rows hold two keys that are one text when their halves are run together
+    # (track_joined + r_credit and track_joinedr + _credit), so an expression with nothing
+    # between the two columns gives fewer values than there are keys.
+    assert rows == values == keys > 5
+
+
+def test_album_type_has_an_accepted_values_test_for_the_three_known_types(built):
+    (accepted,) = generic_tests(built["target"], "stg_albums", "accepted_values")
+    assert accepted["column_name"] == "album_type"
+    assert accepted["test_metadata"]["kwargs"]["values"] == ["album", "single", "compilation"]
+    assert statuses(built["target"])[accepted["unique_id"]] == "pass"
+    # All three are in the fake week, so the test passed on each of them.
+    assert {r["album_type"] for r in staged(built["warehouse"], "stg_albums")} == {
+        "album",
+        "single",
+        "compilation",
+    }
+
+
+def test_the_catalogue_models_have_these_tests_and_no_others(built):
+    # not_null is on the keys only: nothing else is promised until the real data proves it.
+    attached = {
+        model: sorted(
+            (node["test_metadata"]["name"], node["test_metadata"]["kwargs"].get("column_name"))
+            for node in manifest(built["target"])["nodes"].values()
+            if node["resource_type"] == "test" and node["depends_on"]["nodes"] == [model_id(model)]
+        )
+        for model in COLUMNS
+    }
+    assert {model: len(tests) for model, tests in attached.items()} == {
+        "stg_tracks": 2,
+        "stg_albums": 3,
+        "stg_track_artists": 3,
+        "stg_album_artists": 3,
+    }
+    assert attached["stg_tracks"] == [("not_null", "track_id"), ("unique", "track_id")]
+    assert attached["stg_albums"] == [
+        ("accepted_values", "album_type"),
+        ("not_null", "album_id"),
+        ("unique", "album_id"),
+    ]
+
+
+def test_a_raw_row_with_an_unknown_album_type_makes_dbt_build_exit_non_zero(crafted, tmp_path):
+    unknown = extra_play(900, track("track_on_an_ep", album("album_ep", album_type="ep")))
+
+    result, target = damaged_copy(crafted, tmp_path, [unknown])
+
+    assert result.returncode != 0
+    (failed,) = failed_tests(target)
+    assert failed.startswith("accepted_values_stg_albums_album_type")
+
+
+def test_an_artist_credited_twice_on_a_track_or_an_album_fails_that_models_key_test(
+    crafted, tmp_path
+):
+    twice = extra_play(
+        901,
+        track(
+            "track_credited_twice",
+            album("album_credited_twice", artists=[artist("echo"), artist("echo")]),
+            artists=[artist("repeat"), artist("other"), artist("repeat")],
+        ),
+    )
+
+    result, target = damaged_copy(crafted, tmp_path, [twice])
+
+    assert result.returncode != 0
+    assert failed_tests(target) == [
+        "stg_album_artists_key_is_unique",
+        "stg_track_artists_key_is_unique",
+    ]
+
+
+# AC7: four views in `staging`, with exactly these columns and no user_id.
+
+
+def test_the_four_models_are_views_in_the_staging_schema(built):
+    found = query(
+        built["warehouse"],
+        "select table_schema, table_name, table_type from information_schema.tables",
+    )
+    ours = [relation for relation in found if relation[1] in COLUMNS]
+    assert sorted(ours) == [("staging", model, "VIEW") for model in sorted(COLUMNS)]
+    nodes = manifest(built["target"])["nodes"]
+    for model in COLUMNS:
+        assert nodes[model_id(model)]["config"]["materialized"] == "view"
+        assert nodes[model_id(model)]["schema"] == "staging"
+
+
+@pytest.mark.parametrize("model", list(COLUMNS))
+def test_each_model_has_exactly_its_columns_and_no_user_id(built, model):
+    actual = [row[0] for row in query(built["warehouse"], f"describe staging.{model}")]
+    assert actual == COLUMNS[model]
+    assert "user_id" not in actual
+
+
+def test_the_columns_have_the_types_the_marts_will_read(built):
+    types = {
+        (table, column): data_type
+        for table, column, data_type in query(
+            built["warehouse"],
+            "select table_name, column_name, data_type from information_schema.columns "
+            "where table_schema = 'staging'",
+        )
+    }
+    for model in COLUMNS:
+        assert types[(model, "fetched_at")] == "TIMESTAMP WITH TIME ZONE"
+    assert types[("stg_tracks", "duration_ms")] == "INTEGER"
+    assert types[("stg_albums", "total_tracks")] == "INTEGER"
+    assert types[("stg_track_artists", "artist_position")] == "INTEGER"
+    assert types[("stg_album_artists", "artist_position")] == "INTEGER"
+    text = {key for key, data_type in types.items() if data_type == "VARCHAR" and key[0] in COLUMNS}
+    assert ("stg_tracks", "track_id") in text and ("stg_album_artists", "artist_id") in text
+
+
+def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api"}
+    assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
+
+
+# AC8: the rows are the same whatever the session time zone.
+
+
+def test_the_rows_are_the_same_built_under_utc_and_under_los_angeles(crafted):
+    for model in COLUMNS:
+        assert crafted[model]
+        assert crafted["rows_second"][model] == crafted[model], model
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_the_rows_are_the_same_read_under_any_session_time_zone(built, crafted, zone):
+    # A view runs its query when it is read, so the reader's time zone counts too.
+    assert staged_all(crafted["warehouse"], zone) == {model: crafted[model] for model in COLUMNS}
+    assert staged_all(built["warehouse"], zone) == staged_all(built["warehouse"], "UTC")
+
+
+# AC9: every model and column is described, and each model's description states its grain.
+
+
+def test_every_catalogue_model_and_column_has_a_description(built):
+    nodes = manifest(built["target"])["nodes"]
+    for model, columns in COLUMNS.items():
+        node = nodes[model_id(model)]
+        assert node["description"].strip(), model
+        # Every column the view has is documented, in the view's own order, and no other.
+        assert list(node["columns"]) == columns, model
+        for name, column in node["columns"].items():
+            assert column["description"].strip(), f"{model}.{name}"
+
+
+@pytest.mark.parametrize("model", list(COLUMNS))
+def test_each_catalogue_models_description_states_its_grain_and_names_its_key(built, model):
+    description = " ".join(
+        manifest(built["target"])["nodes"][model_id(model)]["description"].split()
+    )
+    assert description.startswith(GRAINS[model]), description
+    for column in KEYS[model]:
+        assert f"`{column}`" in description, column
