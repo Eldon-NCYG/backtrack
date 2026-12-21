@@ -34,6 +34,7 @@ ADR_0021 = "0021-staging-removes-the-repeats.md"
 ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
 ADR_0023 = "0023-one-rule-picks-the-warehouse.md"
 ADR_0024 = "0024-staging-holds-the-play-only.md"
+ADR_0025 = "0025-listening-tables-carry-user-id.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -5050,6 +5051,36 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert f"([ADR 0023](adr/{ADR_0023}))" in transform[0]
 
 
+# The catalogue's staging models, with what one row of each is, as the data model says it.
+CATALOGUE_STAGING = {
+    "stg_tracks": "`track_id`.",
+    "stg_albums": "`album_id`.",
+    "stg_track_artists": "artist credit on a track, a `track_id` and an `artist_id`.",
+    "stg_album_artists": (
+        "artist credit on an album, an `album_id` and an `artist_id`, from the album's own list."
+    ),
+}
+# Which tables carry `user_id` and which don't (ADR 0025), in the order the ADR lists them.
+LISTENING_TABLES = [
+    "stg_plays",
+    "stg_playlists",
+    "int_sessions",
+    "fct_plays",
+    "fct_sessions",
+    "mart_monthly_top",
+]
+TABLES_WITHOUT_USER_ID = [
+    *CATALOGUE_STAGING,
+    "dim_track",
+    "dim_album",
+    "dim_artist",
+    "bridge_track_artist",
+    "bridge_album_artist",
+    "dim_date",
+    "dim_playlist",
+]
+
+
 def _staging_columns(model: str) -> list[str]:
     """The columns a staging model's .yml entry lists, in order."""
     text = _read("transform/models/staging/_staging.yml")
@@ -5072,7 +5103,7 @@ def _said_to_be_built(text: str, model: str) -> list[str]:
     )
 
 
-def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_model_built():
+def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_first_model_built():
     adr = _read(f"docs/adr/{ADR_0024}")
     assert adr.startswith(
         "# 0024: `stg_plays` holds the play only, "
@@ -5152,9 +5183,17 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_
         assert "The first model, `stg_plays`, is built" in place
         assert _said_to_be_built(place, "stg_plays")
         assert f"([ADR 0024]({link}))" in place
-        assert "`stg_playlists` is next" in place
-        assert "the marts come in step 4" in place
-    assert "the first one, stg_plays, is built" in run_it
+    # Since the catalogue's staging models (the ADR 0025 test below), stg_plays is no longer
+    # the only model, and `stg_playlists` is no longer the next thing built.
+    assert (
+        "`stg_playlists` and the marts are still to come: "
+        "the marts are the rest of step 4 of phase 2." in run_it
+    )
+    assert (
+        "`stg_playlists`, the intermediate model and the marts are still to come: "
+        "the last two are the rest of step 4." in transform
+    )
+    assert "five staging models so far: stg_plays and the catalogue's four" in run_it
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for stale in (
@@ -5164,6 +5203,9 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_
             "models come in step 3",
             "The first models come in step 3",
             "comes with the first models",
+            "`stg_playlists` is next",
+            "the marts come in step 4",
+            "the first one, stg_plays, is built",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
@@ -5182,14 +5224,25 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_
     )
 
     # Nothing names a model that isn't built as built: every model in the data model's
-    # table other than the two raw tables `make load` builds and stg_plays.
+    # table other than the two raw tables `make load` builds, stg_plays and the
+    # catalogue's four staging models.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
-    built = {"raw.plays_api", "raw.playlists_api", "stg_plays"}
+    built = {"raw.plays_api", "raw.playlists_api", "stg_plays", *CATALOGUE_STAGING}
     assert built < set(models)
     not_built = [model for model in models if model not in built]
-    for expected in ("stg_playlists", "int_sessions", "fct_plays", "dim_date", "mart_monthly_top"):
+    for expected in (
+        "stg_playlists",
+        "int_sessions",
+        "fct_plays",
+        "dim_track",
+        "dim_album",
+        "dim_artist",
+        "bridge_track_artist",
+        "dim_date",
+        "mart_monthly_top",
+    ):
         assert expected in not_built, expected
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
@@ -5199,3 +5252,149 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_one_
     assert _said_to_be_built("`fct_plays` is built: a table.", "fct_plays")
     assert _said_to_be_built("The first mart, `fct_plays`, is built.", "fct_plays")
     assert not _said_to_be_built("`dim_playlist` is built from them.", "dim_playlist")
+
+
+def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0025}")
+    assert adr.startswith(
+        "# 0025: Tables about my listening carry `user_id`, "
+        "and the catalogue and the calendar don't\n"
+    )
+    header = _header(ADR_0025)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-21" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:** ")]
+    assert 'the convention "`user_id` on every table" in `CLAUDE.md`' in changes
+    assert f"[ADR 0024]({ADR_0024})" in changes
+
+    # The choice: each table by name, on one side or the other.
+    decision = _section(adr, "## Decision")
+    assert "Tables about my listening carry `user_id`." in decision
+    assert "Tables about the catalogue and the calendar don't." in decision
+    assert "dimensions describe the catalogue, and facts describe a user's listening" in decision
+    carries = _bullet(decision, "With `user_id`:")
+    assert _names_in(carries.partition(":**")[2].partition(".")[0]) == LISTENING_TABLES
+    assert "the default is still `1`" in carries
+    without = _bullet(decision, "Without:")
+    assert _names_in(without) == TABLES_WITHOUT_USER_ID
+    assert not set(LISTENING_TABLES) & set(TABLES_WITHOUT_USER_ID)
+    assert "keep the `user_id` they have" in _bullet(decision, "The raw tables are not changed.")
+    assert "A test fails if one of them gains a `user_id` column." in decision
+
+    # The option turned down, and the third reading, which is wrong.
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("Every table, as the rule said:", "their own copy of the catalogue"),
+        (
+            "`user_id` as a plain column on a dimension keyed by its ID alone:",
+            "would name one user while another plays the same track",
+        ),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+    assert "this one is wrong" in _bullet(
+        alternatives, "`user_id` as a plain column on a dimension keyed by its ID alone:"
+    )
+
+    # I gave no reason of my own, and the ADR says so and whose reasons it gives instead.
+    why = _section(adr, "## Why")
+    assert "I picked this from two options on 2026-12-21." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    assert "A track is the same track whoever plays it" in why
+
+    # The repo is public: no link to a private place, no absolute path, no em dash.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+
+    # The index lists it, with every table that carries `user_id`, and ADR 0024, whose
+    # "every table carries `user_id`" it changes, points to it.
+    (index_line,) = re.findall(
+        rf"^- \[0025\]\({re.escape(ADR_0025)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    assert _names_in(index_line.partition(".")[0]) == ["user_id", *LISTENING_TABLES]
+    assert "`dim_date` and `dim_playlist` don't" in index_line
+    pointer = f"- **Changed by:** [ADR 0025]({ADR_0025}). Not every table carries `user_id`"
+    assert [line for line in _header(ADR_0024) if line.startswith(pointer)]
+    assert "`Changed by` pointer" in _section(adr, "## Consequences")
+
+    # The rule as reworded, in CLAUDE.md and in the data model, each with the ADR beside it.
+    data_model = _read("docs/data-model.md")
+    for text, lead, link in (
+        (_read("CLAUDE.md"), "- **`user_id` on the tables about my listening**", "docs/adr/"),
+        (data_model, "- `user_id` on the tables about my listening", "adr/"),
+    ):
+        (rule,) = [
+            line for line in _section(text, "## Conventions").splitlines() if "`user_id`" in line
+        ]
+        assert rule.startswith(lead), rule
+        assert _names_in(rule.partition(": ")[2].partition(".")[0]) == LISTENING_TABLES
+        assert (
+            "The catalogue (the track, album and artist models and both bridges), "
+            "`dim_date` and `dim_playlist` have none" in rule
+        )
+        assert f"([ADR 0025]({link}{ADR_0025}))" in rule
+
+    # No doc that describes the plan still says every table carries it.
+    every_table = re.compile(
+        r"user_id`?\*{0,2},? on every table|every table (?:carries|has|gets) (?:a )?`?user_id",
+        re.IGNORECASE,
+    )
+    assert every_table.search("- **`user_id` on every table**, even though")
+    assert every_table.search("- `user_id` on every table, even with one user.")
+    assert every_table.search("and every table carries `user_id`.")
+    for path in _non_adr_docs():
+        found = every_table.search(path.read_text(encoding="utf-8"))
+        assert not found, f"{path.relative_to(ROOT)}: {found.group(0)}"
+
+    # The star schema agrees: `user_id` is drawn on the two facts and on nothing else.
+    entities = dict(
+        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
+    )
+    drawn_with = {name for name, columns in entities.items() if re.search(r"\buser_id\b", columns)}
+    assert drawn_with == {"fct_plays", "fct_sessions"}
+    assert drawn_with <= set(LISTENING_TABLES)
+    assert set(entities) - drawn_with == set(TABLES_WITHOUT_USER_ID) - set(CATALOGUE_STAGING)
+
+    # The four staging models are built, and the data model says so: in the table, in the
+    # sentence that names them, and one by one with the grain and the columns the .yml lists.
+    models = _section(data_model, "## Phase 2 and 3 models")
+    for model, grain in (
+        ("stg_tracks", "One track"),
+        ("stg_albums", "One album"),
+        ("stg_track_artists", "One artist credit on a track"),
+        ("stg_album_artists", "One artist credit on an album"),
+    ):
+        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
+    named = "`stg_tracks`, `stg_albums`, `stg_track_artists` and `stg_album_artists`"
+    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
+    assert "four views in `staging`" in built
+    assert "the same rows of `raw.plays_api` as `stg_plays`" in built
+    assert "the copy of its own thing that was fetched last" in built
+    assert f"None has a `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
+    for model, row in CATALOGUE_STAGING.items():
+        columns = _staging_columns(model)
+        assert "user_id" not in columns, model
+        (line,) = [
+            line
+            for line in models.splitlines()
+            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
+        ]
+        assert _names_in(line.partition("Its columns: ")[2].partition(".")[0]) == columns
+    # stg_plays, a listening table, still lists it.
+    assert _staging_columns("stg_plays")[0] == "user_id"
+
+    # The README and the architecture name the four as built too, with the ADR beside them.
+    run_it = _section(_read("README.md"), "## Run it")
+    (transform,) = [
+        line
+        for line in _read("docs/architecture.md").splitlines()
+        if line.startswith("5. **Transform.**")
+    ]
+    for place, link in ((run_it, "docs/adr/"), (transform, "adr/")):
+        assert f"{named}" in place
+        assert f"no `user_id` ([ADR 0025]({link}{ADR_0025}))" in place or (
+            f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
+        )
+    assert "The catalogue's four staging models are built too" in run_it
+    assert "`make build` runs the raw tables' tests, then builds and tests the five." in transform

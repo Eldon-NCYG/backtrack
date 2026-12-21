@@ -20,6 +20,10 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `raw.playlists_api` | One row per playlist answer saved by the sync | Phase 2, step 2 |
 | `stg_plays` | One music play | Phase 2, step 3 |
 | `stg_playlists` | One playlist, from its latest answer | Phase 2, step 3 |
+| `stg_tracks` | One track | Phase 2, step 4 |
+| `stg_albums` | One album | Phase 2, step 4 |
+| `stg_track_artists` | One artist credit on a track | Phase 2, step 4 |
+| `stg_album_artists` | One artist credit on an album | Phase 2, step 4 |
 | `int_sessions` | One play, with a session number (new session after a 30 min gap) | Phase 2, step 4 |
 | `fct_plays` | One play | Phase 2, step 4 |
 | `dim_track` | One track | Phase 2, step 4 |
@@ -36,7 +40,14 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 
 `make load` builds the two API raw tables. `raw.plays_api` keeps every copy of a play: the sync keeps no cursor, so a play is in each response until 50 newer plays push it out, and `stg_plays` removes the repeats on `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Each row says where it came from: `source_file` (the file's path in the raw zone), `fetched_at` and `position` (0 is the first item, the newest play). Beside those are `user_id`, `played_at`, `track_id`, the whole play as JSON in `item`, and `loaded_at`. `raw.playlists_api` has one row per answer file: `user_id`, `fetched_at`, `playlist_id`, the answer as JSON in `answer`, `source_file` and `loaded_at`.
 
-`stg_plays` is built: a view in `staging` with one row for each `user_id`, `played_at` and `track_id`. It keeps the copy of each play that was fetched last and drops the rows with no `played_at` or no track ID. It holds the play only: `user_id`, `played_at`, `date_nz`, `track_id`, `album_id`, `context_type`, `context_uri`, `playlist_id`, `source`, and the kept copy's `fetched_at` and `source_file`. Track, album and artist details get their own staging models in step 4 ([ADR 0024](adr/0024-staging-holds-the-play-only.md)).
+`stg_plays` is built: a view in `staging` with one row for each `user_id`, `played_at` and `track_id`. It keeps the copy of each play that was fetched last and drops the rows with no `played_at` or no track ID. It holds the play only: `user_id`, `played_at`, `date_nz`, `track_id`, `album_id`, `context_type`, `context_uri`, `playlist_id`, `source`, and the kept copy's `fetched_at` and `source_file`. Track, album and artist details are in their own staging models ([ADR 0024](adr/0024-staging-holds-the-play-only.md)).
+
+`stg_tracks`, `stg_albums`, `stg_track_artists` and `stg_album_artists` are built: four views in `staging` that read the catalogue out of the plays. Each reads the same rows of `raw.plays_api` as `stg_plays` and keeps the copy of its own thing that was fetched last, by the same rule, so a track and its credits come from one copy. None has a `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
+- `stg_tracks` has one row for each `track_id`. Its columns: `track_id`, `track_uri`, `track_name`, `isrc`, `duration_ms`, `album_id`, `fetched_at`, `source_file`.
+- `stg_albums` has one row for each `album_id`. Its columns: `album_id`, `album_name`, `album_type`, `release_date`, `release_date_precision`, `release_year`, `total_tracks`, `album_image_url`, `fetched_at`, `source_file`. `release_date` is the text Spotify sends, which is a date, a month or a year alone, and `release_year` is its first four characters. `album_image_url` is the first image, and null when there are none.
+- `stg_track_artists` has one row for each artist credit on a track, a `track_id` and an `artist_id`. Its columns: `track_id`, `artist_id`, `artist_name`, `artist_position`, `fetched_at`. `artist_position` counts from 0, the primary artist.
+- `stg_album_artists` has one row for each artist credit on an album, an `album_id` and an `artist_id`, from the album's own list. Its columns: `album_id`, `artist_id`, `artist_name`, `artist_position`, `fetched_at`.
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
@@ -144,6 +155,6 @@ The playlist is its own dimension too, one row per playlist played from ([ADR 00
 
 ## Conventions
 
-- `user_id` on every table, even with one user.
+- `user_id` on the tables about my listening, even with one user: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions` and `mart_monthly_top`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none: a track is the same track whoever plays it ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
 - Timestamps in UTC, with no local-time timestamp columns. `date_nz`, the Pacific/Auckland day, is worked out once in staging and joins to `dim_date`. Other time zones wait until there's more than one user.
 - Provider IDs (Spotify URI, ISRC) are columns, never table names.
