@@ -4,7 +4,7 @@
 |---|---|---|
 | 1. Scheduled sync | API sync every 30 minutes (EventBridge Scheduler + Lambda → S3), with an alarm and a heartbeat | The sync has run for a week untouched, and the clean-up has removed the fallback workflow and its secrets |
 | 2. DuckDB and dbt | `make load` (API) → DuckDB → dbt staging and marts, on the API plays alone | `make all` on a fresh clone builds every model from fake data, and the real marts hold every play since the first sync |
-| 3. Export backfill | The lifetime export, with `ip_addr` dropped, uploaded to the S3 raw zone after a dry run, then loaded and unioned with the API plays, with track lookups for the tracks only the export has | Every file of the export is in the raw zone with no `ip_addr`, and the real marts reach back to my first play |
+| 3. Export backfill | The lifetime export, with `ip_addr` dropped, uploaded to the S3 raw zone after a dry run, then loaded and unioned with the API plays, with track lookups for the tracks only the export has | Every audio file of the export is in the raw zone with no `ip_addr`, and the real marts reach back to my first play |
 | 4. Dashboard | Evidence pages on the whole history, then genres, weather, MotherDuck, Dagster and a public dashboard | Yesterday's plays appear on the public dashboard with no manual steps, and it shows June 2022 |
 | 5. Photos and Google Timeline | Photo metadata, then places and trips, joined to plays | The day view shows where I was, what I played and my photos, with a map |
 

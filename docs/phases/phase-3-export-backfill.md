@@ -12,7 +12,7 @@ The export ([runbook](../runbooks/request-spotify-export.md)). It must be reques
 
 | Step | Deliverable | Acceptance criteria |
 |---|---|---|
-| 1 | A fake export | The fake data generator (`make fake`) also writes files in the export's format, inside the fake-data raw zone, so the uploader and the loader are built and tested without real plays. Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it. |
+| 1 | A fake export | The fake data generator (`make fake`) also writes a fake download in the export's format, to `data/fake/export/`, beside the fake-data raw zone and not inside it, so the uploader and the loader are built and tested without real plays. Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it. A raw zone, fake or real, never holds `ip_addr`: the cleaned copy lands there in step 3. |
 | 2 | An upload permission | Terraform lets my laptop upload to one export prefix only, with no delete and no overwrite: write-once, as in [ADR 0012](../adr/0012-uploads-are-as-delivered-and-write-once.md). The [AWS runbook](../runbooks/aws-setup.md)'s checks gain one: the laptop can upload to the export prefix and nowhere else. |
 | 3 | The uploader | It reads the downloaded export from a folder under `data/` (`EXPORT_GLOB`) and drops `ip_addr` from every record before anything leaves the laptop. Each file otherwise goes up as delivered, as the sync's responses do. It runs dry by default, printing the file count, total size and estimated monthly cost, and uploads only with a confirm flag ([ADR 0005](../adr/0005-cloud-sync-in-phase-1.md)'s rule for bulk uploads). A name already taken fails. On my laptop it prints the row count and date range, and nothing about plays goes anywhere public. Tested on the fake export. |
 | 4 | Upload | The real export, uploaded once after a dry run. The runbook's check then confirms that the object count matches the file count and that no object holds `ip_addr`. |
@@ -23,7 +23,7 @@ The export ([runbook](../runbooks/request-spotify-export.md)). It must be reques
 
 ## Done when
 
-Every file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both. From a fresh clone, `make setup && make fake && make all` builds every model from fake API data and a fake export. The real marts reach back to the export's first play.
+Every audio file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both. From a fresh clone, `make setup && make fake && make all` builds every model from fake API data and a fake export. The real marts reach back to the export's first play.
 
 ## How the track lookups work
 
@@ -62,7 +62,7 @@ Phase 4's genre and weather lookups are more `make enrich` steps, under the same
 
 ## Open questions
 
-- What prefix and file layout does the export get in the bucket? Objects are write-once, so a second export later needs a prefix of its own.
+- What prefix and file layout does the export get in the bucket? **Answered:** one folder per delivery, `raw/spotify_export/streaming_history/delivered=<YYYY-MM-DD>/<file name as Spotify sent it>`. Objects are write-once, so a second export later gets a folder of its own, and the loader reads the newest delivery only ([ADR 0027](../adr/0027-one-folder-per-export-delivery.md)).
 - Is any other field dropped too, such as the user agent or `conn_country`?
 - What happens to the downloaded original, which still holds `ip_addr`, after the upload?
 - Does the upload use the laptop's read role with one more permission, or a separate upload role?
