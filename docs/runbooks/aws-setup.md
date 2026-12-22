@@ -122,7 +122,7 @@ After PR 6, confirm the alert email's subscription, run the fire drill, then wat
 
 CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 
-Ask before any `terraform apply` or `terraform destroy` after the first. The bucket is marked `prevent_destroy`: it's the only copy of plays the API has since forgotten.
+Ask before any `terraform destroy`. The bucket is marked `prevent_destroy`: it's the only copy of plays the API has since forgotten. `terraform apply` can run without asking, inside the bounds in `CLAUDE.md` ("How to work with me"). Outside them, ask first.
 
 ## Part 3: GitHub
 

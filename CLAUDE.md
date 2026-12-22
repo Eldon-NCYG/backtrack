@@ -4,7 +4,7 @@ Guidance for Claude (and other coding agents) working in this repository.
 
 ## This is a learning project
 
-I'm building this to learn data engineering properly and to have a portfolio project I can explain in interviews. Shipping fast matters less than understanding every piece.
+I'm building this to learn data engineering properly, and to have a dashboard of my own listening history that I'll keep using. I want it finished soon, and I still want to understand every piece. So explain the concepts as you go, and don't slow the work down to teach them.
 
 **About me:** I have software experience (Python, SQL, git, APIs, CRMs and GTM data pipelines). I'm newer to the data engineering stack used here: DuckDB, dbt, dimensional modelling, orchestration (Dagster), Terraform and cloud storage. Pitch explanations at that level. Don't explain what a function or a for loop is. Do explain what a dbt incremental model is the first time it comes up.
 
@@ -23,14 +23,23 @@ I'm building this to learn data engineering properly and to have a portfolio pro
 
 **One pull request per change.** Every change, feature or fix gets its own short-lived branch cut from `main` and its own pull request back into `main`. Don't stack several steps on one long-lived branch, and don't save work up for one big merge at the end of a phase.
 
-**I decide, you write the code.** I don't write code by hand. I learn by making the decisions and explaining the result back. A pipeline step is a part of the pipeline, such as a loader, a dbt model, the infra or the dashboard.
+**You write the code, and I make the calls that matter.** I don't write code by hand. A pipeline step is a part of the pipeline, such as a loader, a dbt model, the infra or the dashboard.
 
-- **Before building** a pipeline step, lay out its real choices as in **Flag decisions** below. Wait for my pick and my reason before writing the code. If there's no real choice, say so.
-- **Once the PR is open** for a new or changed pipeline step, quiz me with three to five short questions about it and correct what I get wrong. A small fix gets one question or none. If the step is worth a `Learning Log` entry, write it after the quiz, from my corrected answers, in my words where you can, and end the quiz with its `Noted in Notion:` line.
+- **Before building** a pipeline step, lay out its real choices as in **Flag decisions** below. For a small choice, take the option you recommend and list it in the summary. Wait for my pick only when the choice can't be undone, costs money, or changes what lands in the raw zone or a table's grain or key. If there's no real choice, say so.
+- **Once the PR is open,** explain it to me before it merges: the summary above, with the concepts at whiteboard level (what the thing is, why it is there, and the one rule that shapes it). Then wait. It merges on my word. There are no quizzes.
 
-**Flag decisions.** When there's a real choice between approaches, lay out the options with trade-offs and a recommendation. If it's a decision worth defending in an interview, suggest an ADR in `docs/adr/` and offer to draft it.
+**Flag decisions.** When there's a real choice between approaches, lay out the options with trade-offs and a recommendation. If the decision changes how the pipeline works, or changes an earlier ADR, write an ADR in `docs/adr/` in the same pull request.
 
-**Ask before:** adding a dependency, changing the project structure, touching CI, or doing anything that costs money or touches cloud resources.
+**Ask before:** adding a dependency, changing the project structure, touching CI, or doing anything that costs money or touches cloud resources. The one exception is `terraform apply`.
+
+**`terraform apply` can run without asking,** when all of these hold. If one doesn't, stop and ask.
+
+- It runs from an up-to-date `main`, straight after the pull request that changed `infra/` has merged, with `make package` run first.
+- The plan was saved to a file and read line by line. It shows what that pull request said it would and nothing else, and that saved plan is the one applied. It was made with no `-target` and no `-replace`.
+- The plan destroys nothing, replaces nothing, adds nothing that costs money, and changes nothing about the raw zone's bucket.
+- It uses the `backtrack-admin` profile on my own `aws login`, still valid. Never sign in for me, and never use any other credentials.
+
+Afterwards, back up the state file as the [AWS runbook](docs/runbooks/aws-setup.md) says, and tell me what was applied.
 
 ## Notes in Notion
 
@@ -38,35 +47,22 @@ My private notes for this project live in Notion under `Personal Projects / Back
 
 There are two kinds of page, and they are kept apart:
 
-- **`Learning Log`:** every dated note goes here, whichever phase it belongs to. Append only.
-- **Phase pages** (one per phase, from `Phase 1: Scheduled sync` to `Phase 4: Dashboard`; phase 5 gets one when it starts): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
+- **`Learning Log`:** the dated notes from the first phases. It is closed. Don't add an entry, and never rewrite or delete what's already there.
+- **Phase pages** (one per phase, from `Phase 1: Scheduled sync` to `Phase 4: Dashboard`): a short explanation of each stage and tool in that phase. No dated notes. Edited in place.
 
 Keep every page short. Link to an explanation that already exists rather than repeat it, and add no change-history callouts: Notion keeps page history.
 
 The privacy rules below apply in Notion too: no rows of real listening data and no credentials.
 
-If the Notion tools aren't connected in a session, put the note or the page change in the summary and say it wasn't saved. Don't write notes or phase page content into the repo instead.
-
-### The learning log
-
-**When:** at the end of a step (a commit-sized piece of work, or a question that took real explaining), if it taught something worth keeping. Most small changes don't. Skip those rather than pad the page.
-
-**What is worth a note:**
-
-- **Concept:** an idea I met for the first time, written in terms of how this project uses it (not a textbook definition).
-- **Gotcha:** something that broke or surprised us, and what fixed it.
-- **Decision:** the choice and the why in one line, linking to the ADR rather than restating it.
-- **Story seed:** a hard problem worth a STAR interview story later. Label it `Story seed`.
-
-**How:** append a dated entry (`### YYYY-MM-DD: topic`, then one or two bullets of one line each, each labelled as one of the kinds above) to the `Learning Log` page. Append only: never rewrite or delete what's already there. Link to repo docs rather than copying them. Then add a `Noted in Notion:` line to the change summary saying what you added, so I can reword it in my own words.
-
 ### The phase pages
 
-Each phase page explains that phase for me to study from and to explain in an interview: the pipeline end to end, then every stage and tool in turn, each in a short section.
+Each phase page explains that phase for me to come back to: the pipeline end to end, then every stage and tool in turn, each in a short section.
 
-**For each stage or tool, in about 5 to 8 lines:** what it does, why this tool over the alternative, how it is set up in this project, where it lives in the repo, and whether it is built yet. Explain a concept in one line at most, or link to the Learning Log entry that covers it. Also keep the page's short lists of known limits and open questions, and point to the list of ADRs in `docs/adr/README.md` for decisions.
+**For each stage or tool, in about 5 to 8 lines:** what it does, why this tool over the alternative, how it is set up in this project, where it lives in the repo, and whether it is built yet. Explain a concept in one line at most. Also keep the page's short lists of known limits and open questions, and point to the list of ADRs in `docs/adr/README.md` for decisions.
 
-**When:** update the page in the same step that changes what it describes: a tool is added or swapped, a stage is built, a decision changes how a stage works, an open question is answered. A step that changes nothing the page describes leaves it alone. It is a living page, so edit it in place and keep its status lines current. Say what you changed on a `Noted in Notion:` line.
+**When:** once, when the phase finishes. Don't update the page on each pull request. Edit it in place, and say what you changed on a `Noted in Notion:` line.
+
+If the Notion tools aren't connected in that session, put the page change in the summary and say it wasn't saved. Don't write phase page content into the repo instead.
 
 The repo spec in `docs/phases/` stays the source of truth for scope and acceptance criteria. The phase page explains it and must not contradict it.
 
@@ -75,7 +71,7 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 2 (DuckDB and dbt).** Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). Don't build phase 3+ features unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 2 (DuckDB and dbt).** Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). Phase 3's export steps (the fake export, the upload and the export's raw table) may be built alongside it. **The project ends at the dashboard on my whole listening history.** Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and phase 5 are parked: don't build or plan them unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.
@@ -102,7 +98,7 @@ Read these before making changes:
 - Never print, log or commit Spotify credentials (client secret, access token, refresh token). They live in `.env` and in AWS Parameter Store. Nowhere else.
 - Never create or store a long-lived AWS access key, and never print or commit AWS credentials, Terraform state, account IDs or ARNs. Sign-in is short-lived by design ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - The sync function's logs are private and CI's are public. Nothing about plays goes in either: no track names, counts or timestamps.
-- The raw zone (the S3 bucket for real plays) is the only copy of plays the API has since forgotten. Never delete from it, and never run `terraform apply`, `terraform destroy` or `make clean`, without asking.
+- The raw zone (the S3 bucket for real plays) is the only copy of plays the API has since forgotten. Never delete from it, and never run `terraform destroy` or `make clean`, without asking. `terraform apply` runs without asking only as **How to work with me** says.
 - The export's `ip_addr` field must be dropped before upload and never stored.
 
 ## Commands
