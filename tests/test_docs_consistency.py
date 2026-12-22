@@ -6900,11 +6900,16 @@ def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refus
     for phrase in (
         "The Terraform is written, and nothing in AWS has changed.",
         "The `terraform apply` waits until the uploader is merged",
+        "end with 2 to add, 4 to change and 0 to destroy",
         "add two resources, the role and its policy",
-        "change two in place: the budget action and the Budgets role's policy",
+        "change four in place: the budget action, the Budgets role's policy and the "
+        "Budgets role's description, which each gain the upload role, and the sync function",
+        "gets new code because `make package` zips `ingestion/raw_zone.py`",
+        "The Budgets role's policy shows as known after apply, and the document it is "
+        "built from as read during apply",
         "one new output, `upload_role_arn`",
-        "new code for the sync function",
         "Nothing is destroyed or replaced",
+        "Anything else in the plan means stop and do not apply",
     ):
         assert phrase in later, phrase
 
@@ -6941,12 +6946,19 @@ def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refus
         assert '--bucket "$bucket"' in command, command
         assert "--body" not in command, command
         (key,) = re.findall(r"--key (\S+)", command)
+        # Both keys are under raw/, the widest prefix a wrong policy is likely to
+        # allow, so the first one would get through a policy widened to raw/*.
+        assert key.startswith("raw/"), key
         assert not key.startswith("raw/spotify_api/"), key
         keys.append((key.startswith(inside), "--if-none-match '*'" in command))
     assert keys == [(False, True), (True, False)]
     assert 'bucket="$(terraform -chdir=infra output -raw raw_bucket_name)"' in section
     for phrase in (
-        "Each must end in `AccessDenied`",
+        "Each must be refused with `AccessDenied` when calling the `PutObject` operation",
+        "`AccessDenied` when calling `AssumeRole` proves nothing",
+        "An error that says `explicit deny` means the budget action's block is on the role",
+        "A role with no policy at all would pass this check too",
+        "AWS's error text names the account, so never paste it anywhere",
         "The first is outside the export prefix, and the second has no `If-None-Match` header",
         "shows neither key",
         "If either upload is not refused, stop",
@@ -6964,8 +6976,8 @@ def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refus
         "`backtrack-read` profile)"
     )
     assert cannot == (
-        "Access denied to each, one outside the export prefix and one without the header, "
-        "and neither key exists afterwards"
+        "`AccessDenied` when calling `PutObject` for each, one outside the export prefix "
+        "and one without the header, and neither key exists afterwards"
     )
     assert "The last two are for the export's upload (phase 3)" in checks
 

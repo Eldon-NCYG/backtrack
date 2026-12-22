@@ -1011,14 +1011,14 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
         re.MULTILINE,
     )
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
-    # Its description names the sync's two roles. Unlike a managed policy's, a role's
-    # description can be edited in place. It is left as it was when the upload role
-    # joined the list (ADR 0028), so that change touches the action and the Budgets
-    # role's policy and nothing else. What the role may touch is its policy, not this
-    # line: test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_roles.
+    # Its description names the three roles the action blocks: the upload role joined
+    # the sync's two (ADR 0028). Unlike a managed policy's, a role's description is
+    # edited in place, so it says what is true. What the role may touch is its policy:
+    # test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_roles.
     assert (
         'description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop '
-        'on backtrack-sync-function and backtrack-sync-schedule. Nothing else."'
+        'on backtrack-sync-function, backtrack-sync-schedule and backtrack-upload. '
+        'Nothing else."'
     ) in role
 
 
