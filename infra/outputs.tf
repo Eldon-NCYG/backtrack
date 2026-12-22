@@ -18,3 +18,11 @@ output "read_role_arn" {
   # An ARN holds the account ID too.
   sensitive = true
 }
+
+output "upload_role_arn" {
+  description = "The upload role's ARN, for the backtrack-upload profile on the laptop."
+  value       = module.raw_zone.upload_role.arn
+
+  # The module hands the role out unmarked, so the mark is put on here.
+  sensitive = true
+}
