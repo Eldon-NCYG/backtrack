@@ -23,7 +23,7 @@ The export ([runbook](../runbooks/request-spotify-export.md)). It must be reques
 
 ## Done when
 
-Every file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both. From a fresh clone, `make setup && make fake && make all` builds every model from fake API data and a fake export. The real marts reach back to the export's first play.
+Every audio file of the real export is in the raw zone with no `ip_addr`, uploaded once after a dry run, and the runbook's check confirms both. From a fresh clone, `make setup && make fake && make all` builds every model from fake API data and a fake export. The real marts reach back to the export's first play.
 
 ## How the track lookups work
 

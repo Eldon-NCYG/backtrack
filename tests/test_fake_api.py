@@ -275,15 +275,17 @@ def test_the_same_seed_gives_identical_playlist_answers(answers):
 
 def test_separate_processes_write_identical_files(tmp_path):
     # Python shuffles the order of sets and dict hashes per process unless told not to.
-    # Two runs with different hash seeds prove the output doesn't depend on that.
+    # Two runs with different hash seeds prove the output doesn't depend on that. Each
+    # also runs in a time zone of its own, 12 or 13 hours apart: my laptop is on Auckland
+    # time and CI on UTC, and the same seed must write the same bytes on both.
     outputs = []
-    for hash_seed in ("1", "2"):
+    for hash_seed, time_zone in (("1", "UTC"), ("2", "Pacific/Auckland")):
         folder = tmp_path / hash_seed
         folder.mkdir()
         subprocess.run(
             [sys.executable, "-m", "ingestion.fake_api", "--days", "2"],
             cwd=folder,
-            env={"PYTHONPATH": str(ROOT), "PYTHONHASHSEED": hash_seed},
+            env={"PYTHONPATH": str(ROOT), "PYTHONHASHSEED": hash_seed, "TZ": time_zone},
             check=True,
             capture_output=True,
         )

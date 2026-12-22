@@ -120,7 +120,7 @@ Every record has the same 23 fields, in this order. There is no user agent field
 | `offline_timestamp` | integer or null |
 | `incognito_mode` | true, false or null |
 
-A play of a track fills the four track fields and leaves the episode and audiobook fields null. A podcast episode fills the three episode fields, and an audiobook the four audiobook fields, each with the track fields null.
+A play of a track should fill the four track fields and leave the episode and audiobook fields null. A podcast episode should fill the three episode fields, and an audiobook the four audiobook fields, each with the track fields null. That is what the field names suggest, not something read off the values: the profile in phase 3, step 5 checks it.
 
 An invented record, with the fields a track leaves null taken out:
 

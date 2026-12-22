@@ -14,7 +14,7 @@ What was already fixed:
 - The bucket is write-once ([ADR 0012](0012-uploads-are-as-delivered-and-write-once.md)). A name that is taken can't be written again, and nothing in daily use can delete an object.
 - An export is a complete lifetime snapshot ([ADR 0003](0003-full-refresh-export-loader.md)). A newer one holds everything an older one does, plus more.
 
-What the download looks like. I checked file names, field names and types only, never values:
+What the download looks like. Only file names, sizes, field names and types were read, never values:
 
 - The audio files are named `Streaming_History_Audio_<year>.json` or `Streaming_History_Audio_<year>_<n>.json`. Each is a JSON array of records.
 - The same folder also holds video files, `Streaming_History_Video_*.json`, and a PDF.

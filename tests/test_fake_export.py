@@ -284,6 +284,101 @@ def test_a_file_is_named_for_the_year_of_its_records(files):
         assert {record["ts"][:4] for record in file_records} == {year}
 
 
+def _same_year_records(count: int) -> list[dict]:
+    """Records a second apart in one invented year, each told apart by its number."""
+    start = datetime(2031, 1, 1, tzinfo=UTC)
+    return [
+        {"ts": (start + timedelta(seconds=n)).strftime("%Y-%m-%dT%H:%M:%SZ"), "n": n}
+        for n in range(count)
+    ]
+
+
+def test_a_year_that_just_fits_is_one_file_and_one_record_more_is_two_numbered_from_0():
+    limit = fake_export.FILE_RECORDS
+    assert limit == 100
+
+    fits = fake_export.split_into_files(_same_year_records(limit))
+    over = fake_export.split_into_files(_same_year_records(limit + 1))
+
+    assert [(name, len(records)) for name, records in fits] == [
+        ("Streaming_History_Audio_2031.json", limit)
+    ]
+    assert [(name, len(records)) for name, records in over] == [
+        ("Streaming_History_Audio_2031_0.json", limit),
+        ("Streaming_History_Audio_2031_1.json", 1),
+    ]
+    # Cut in order, with none lost and none repeated.
+    assert [record["n"] for _, records in over for record in records] == list(range(limit + 1))
+
+
+def _api_item(played_at: str, name: str, duration_ms: int) -> dict:
+    """A play as the fake API returns one, with only what the export reads."""
+    return {
+        "played_at": played_at,
+        "track": {
+            "id": name,
+            "name": f"Fake {name}",
+            "uri": f"spotify:track:{name}",
+            "duration_ms": duration_ms,
+            "artists": [{"name": "Fake Artist"}],
+            "album": {"name": "Fake Album"},
+        },
+    }
+
+
+def test_an_overlapping_play_ran_for_the_gap_since_the_one_before_or_the_whole_track():
+    # Four hand-made plays, with the listen time of each worked out by hand:
+    # - the first of all has no play before it: a new sitting, the whole track
+    # - the second ended 61.234 seconds after the first, less than its 200 seconds: it
+    #   was skipped, and ran for the gap, to the millisecond
+    # - the third carries the second's played_at, so there is no gap to read: the whole
+    #   track, in the same sitting
+    # - the fourth ended an hour later, longer than its track: something else came
+    #   between, so a new sitting and the whole track
+    plays = [
+        _api_item("2031-02-03T04:00:00.000Z", "A", 180_000),
+        _api_item("2031-02-03T04:01:01.234Z", "B", 200_000),
+        _api_item("2031-02-03T04:01:01.234Z", "C", 150_500),
+        _api_item("2031-02-03T05:01:01.234Z", "D", 240_250),
+    ]
+
+    sittings = fake_export.overlap_sittings(plays)
+
+    assert [[play["track"]["uri"][-1] for play in sitting] for sitting in sittings] == [
+        ["A", "B", "C"],
+        ["D"],
+    ]
+    assert [play["ms_played"] for sitting in sittings for play in sitting] == [
+        180_000,
+        61_234,
+        150_500,
+        240_250,
+    ]
+    assert [play["ts"] for sitting in sittings for play in sitting] == [
+        "2031-02-03T04:00:00Z",
+        "2031-02-03T04:01:01Z",
+        "2031-02-03T04:01:01Z",
+        "2031-02-03T05:01:01Z",
+    ]
+
+
+def test_a_gap_as_long_as_the_track_is_still_the_same_sitting():
+    # The edge between the two rules: a play that ended exactly one track length after
+    # the play before it ran whole, straight after it.
+    plays = [
+        _api_item("2031-02-03T04:00:00.000Z", "A", 180_000),
+        _api_item("2031-02-03T04:03:20.000Z", "B", 200_000),
+        _api_item("2031-02-03T04:06:40.001Z", "C", 200_000),
+    ]
+
+    sittings = fake_export.overlap_sittings(plays)
+
+    assert [[play["ms_played"] for play in sitting] for sitting in sittings] == [
+        [180_000, 200_000],
+        [200_000],
+    ]
+
+
 def test_write_export_writes_each_file_as_a_json_array_of_its_records(tmp_path, files):
     fake_export.write_export(tmp_path, files)
 
@@ -327,6 +422,10 @@ def test_some_plays_are_from_long_before_the_fake_api_week(run):
 
     assert len(old) >= 20
     assert any(_is_music(record) for record in old)
+    # Every play from before the API's week is that old: none sits just ahead of it,
+    # where it would read as part of the same weeks.
+    before_the_week = [r for r in records if r["ts"] < _whole_seconds(first_api_play)]
+    assert before_the_week == old
 
 
 def test_the_export_holds_every_play_the_fake_api_returned_exactly_once(run):
@@ -433,9 +532,13 @@ def test_an_offline_play_carries_an_offline_timestamp_and_no_other_play_does(run
     assert all(type(r["offline_timestamp"]) is int for r in offline)
     assert all(r["offline_timestamp"] is None for r in records if not r["offline"])
     for record in offline:
-        # Seconds since 1970, and no later than the moment the play ended.
-        ended = datetime.fromisoformat(record["ts"]).timestamp()
-        assert 0 < record["offline_timestamp"] <= ended
+        # The second, since 1970, the play started: its `ts`, read as UTC whatever zone
+        # this machine is in, less how long it played. The exact value, so a number made
+        # from the end, from local time or from nothing fails.
+        ended = datetime.strptime(record["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        started = ended - timedelta(milliseconds=record["ms_played"])
+        assert record["ms_played"] >= 1_000
+        assert record["offline_timestamp"] == int(started.timestamp())
 
 
 def test_some_music_was_skipped_and_some_played_under_30_seconds(run):
@@ -622,11 +725,21 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
         assert saved == file_records
         assert all(list(record) == FIELDS for record in saved)
     # The summary says what was written: how many files and records, and the date range.
+    # Each line whole, so a count that is right but labelled wrong is caught.
     records = _records(files)
-    printed = capsys.readouterr().out
-    assert f"Wrote {len(files)} fake export files to data/fake/export" in printed
-    assert f"Export records: {len(records)}" in printed
-    assert f"Export date range: {records[0]['ts']} to {records[-1]['ts']}" in printed
+    in_the_api_too = len(_api_plays())
+    assert 0 < in_the_api_too < len(records)
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-3:] == [
+        f"Wrote {len(files)} fake export files to data/fake/export",
+        f"Export records: {len(records)}, of which {in_the_api_too} are the API's plays too",
+        f"Export date range: {records[0]['ts']} to {records[-1]['ts']}",
+    ]
+    # Seed 1's default week, written down.
+    assert printed[-3:-1] == [
+        "Wrote 6 fake export files to data/fake/export",
+        "Export records: 393, of which 248 are the API's plays too",
+    ]
 
 
 def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypatch, capsys):
@@ -703,7 +816,9 @@ def test_main_has_no_option_to_put_the_export_somewhere_else(tmp_path, monkeypat
 
 
 def test_the_fake_delivery_date_is_a_fixed_date_after_the_fake_week():
+    # Written down: the uploader lands the fake export under this date, so it can't drift.
     assert type(fake_export.FAKE_DELIVERED) is date
+    assert fake_export.FAKE_DELIVERED == date(2026, 11, 20)
     last = max(r["ts"] for r in _records(_export()))
 
     # An export can't hold a play from after the day it was delivered.
