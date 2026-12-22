@@ -141,7 +141,7 @@ def _unwrapped(text: str) -> str:
 # ADR 0019 gave its job to phase 4's Dagster.
 GITHUB_ACTIONS_PARTS = {
     "CI": ("GitHub Actions (CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
-    "the sync's first version": ("It first ran on", "ran it first"),
+    "the sync's first version": ("ran it first",),
 }
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
 # schedule or cron, or a schedule or cron within a few words of "GitHub" on either side.
@@ -1167,11 +1167,9 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
 def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_ci_only():
     readme = _read("README.md")
 
-    # What collects plays now, and the decision behind it.
-    assert (
-        "EventBridge Scheduler starts a Lambda function that runs it every 30 minutes "
-        f"([ADR 0016](docs/adr/{ADR_0016}))"
-    ) in readme
+    # The status block used to say what collects plays too, with its ADR. It gives the
+    # current status only now (test_readme_status_block_gives_the_current_status_only). The
+    # diagram, the stack line and the Run it section below still say it.
     # Both diagram boxes that say what runs the sync.
     assert (
         'SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]' in readme
@@ -1182,16 +1180,12 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_c
     assert "GitHub Actions (CI)" in stack
     assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
 
-    # The clean-up deleted the workflow, so the README says it is gone and what GitHub
-    # Actions still does.
-    assert "The workflow is gone: GitHub Actions runs CI only." in readme
+    # The clean-up deleted the workflow. The stack line above says what GitHub Actions still
+    # does, and the status block no longer tells the workflow's history.
     assert "The workflow has no schedule now" not in readme
-    # The status line: phase 1 is built, and its last step is done, not still due.
+    # The status line: phase 1 is built, with nothing of it still due.
     status = next(line for line in readme.splitlines() if line.startswith("> Status:"))
-    assert (
-        "Phase 1, the scheduled sync, is built, and its last step, the clean-up, came "
-        f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016}))."
-    ) in status
+    assert "Phase 1, the scheduled sync, is built." in status
     assert "is due" not in status
     # Nothing says GitHub Actions is what runs or schedules the sync today.
     for stale in (
@@ -1205,11 +1199,12 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_c
     ):
         assert stale not in readme, stale
     # A list of old wordings can't catch a new one. So every sentence that names GitHub
-    # Actions has to say which part it means: where the sync first ran, or CI, which is
-    # all it runs now. In that order, one sentence each.
+    # Actions has to say which part it means. The README names it once now, in the stack
+    # line, as CI: the two sentences on where the sync first ran went with the status
+    # block's history.
     mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
-    assert len(mentions) == 3
-    markers = ("It first ran on", "GitHub Actions runs CI only", "(CI)")
+    assert len(mentions) == 1
+    markers = ("(CI)",)
     for sentence, marker in zip(mentions, markers, strict=True):
         assert marker in sentence, sentence
 
@@ -1439,14 +1434,18 @@ def test_env_example_puts_spotify_in_phase_1_the_warehouse_in_phase_2_and_the_ex
     )
 
 
-def test_claude_md_sends_every_dated_note_to_the_learning_log():
+def test_claude_md_closes_the_learning_log():
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
-    log = _section(notes, "### The learning log")
-    assert "to the `Learning Log` page" in log
-    assert "Append only" in log
-    # The old instruction appended dated notes to the phase page.
-    assert "phase page" not in log
-    assert "every dated note goes here" in notes
+    # The page stays and gets no new entry. The section that said when and how to write one
+    # is gone, so nothing in the file can still ask for one.
+    assert "### The learning log" not in notes
+    log = _bullet(notes, "`Learning Log`:")
+    assert "It is closed." in log
+    assert "Don't add an entry" in log
+    # Closing the page doesn't license rewriting what it holds.
+    assert "never rewrite or delete what's already there" in log
+    for old in ("every dated note goes here", "append a dated entry", "worth a note"):
+        assert old not in notes, old
     assert "No dated notes" in notes
     # And nothing in the phase page instructions may ask for dated or appended notes.
     phase = _section(notes, "### The phase pages").lower()
@@ -1454,21 +1453,12 @@ def test_claude_md_sends_every_dated_note_to_the_learning_log():
     assert "append" not in phase
 
 
-def test_claude_md_caps_each_learning_log_entry_at_one_or_two_one_line_bullets():
+def test_claude_md_still_keeps_real_data_and_notion_addresses_out():
+    # The rules the change to the notes left alone.
     notes = _section(_read("CLAUDE.md"), "## Notes in Notion")
-    log = _section(notes, "### The learning log")
-    cap = "then one or two bullets of one line each, each labelled as one of the kinds above"
-    assert cap in log
-    # No kind of note asks for more than its one line.
-    assert "a line or two" not in log
-    # The earlier cap, which still wrote too much.
-    for looser in ("3 to 5", "three to five", "one or two sentences"):
-        assert looser not in log, looser
-    assert "Then add a `Noted in Notion:` line" in log
-    # The cap shortens new entries; it doesn't license rewriting old ones.
-    assert "never rewrite or delete what's already there" in log
-    # The old wording set no limit.
-    assert "a few bullets" not in log
+    assert "no rows of real listening data and no credentials" in notes
+    assert "Don't put Notion URLs in this repo" in notes
+    assert "Don't write phase page content into the repo instead" in notes
 
 
 def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
@@ -1485,15 +1475,17 @@ def test_claude_md_asks_for_short_phase_page_sections_on_every_stage_and_tool():
         "whether it is built yet",
         "known limits and open questions",
         "the list of ADRs in `docs/adr/README.md`",
-        "same step that changes what it describes",
-        # Decisions live in ADRs; the page changes only when one changes a stage.
-        "a decision changes how a stage works",
+        # The page is written up once, at the end of its phase.
+        "**When:** once, when the phase finishes.",
+        "Don't update the page on each pull request",
         "source of truth",
-        "edit it in place",
-        "keep its status lines current",
+        "Edit it in place",
         "must not contradict",
     ):
         assert phrase in phase, phrase
+    # The old rule updated the page in every step that changed what it describes.
+    for old in ("same step that changes what it describes", "keep its status lines current"):
+        assert old not in phase, old
     # The old wording asked for the whole phase in full, concepts included.
     assert "in full" not in phase
     assert "the concepts it relies on" not in phase
@@ -1508,8 +1500,9 @@ def test_claude_md_says_link_instead_of_repeating_and_no_change_history():
     assert "no change-history callouts" in shared
 
 
-def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
-    work = _section(_read("CLAUDE.md"), "## How to work with me")
+def test_claude_md_takes_small_choices_and_explains_each_pull_request_before_it_merges():
+    instructions = _read("CLAUDE.md")
+    work = _section(instructions, "## How to work with me")
     assert "I don't write code by hand" in work
     # Both bullets turn on this term, so it stays defined.
     assert "A pipeline step is a part of the pipeline" in work
@@ -1524,25 +1517,124 @@ def test_claude_md_has_me_decide_and_explain_back_instead_of_writing_code():
     for phrase in (
         "a pipeline step",
         "lay out its real choices",
-        # The choices come before any code.
-        "Wait for my pick and my reason before writing the code",
+        # A small choice doesn't stop the work.
+        "For a small choice, take the option you recommend and list it in the summary.",
+        # The three kinds of choice that do.
+        "Wait for my pick only when the choice can't be undone, costs money, or changes what "
+        "lands in the raw zone or a table's grain or key.",
         "If there's no real choice, say so.",
     ):
         assert phrase in before, phrase
-    after = bullet("Once the PR is open")
+    # The old rule waited on every choice, and for a reason as well as a pick.
+    assert "my reason" not in work
+    after = bullet("Once the PR is open,")
     for phrase in (
-        "new or changed pipeline step",
-        "three to five short questions",
-        "correct what I get wrong",
-        "A small fix gets one question or none",
-        # The entry keeps the Learning Log's own worth-keeping test, and records the
-        # corrected understanding, not a wrong answer.
-        "If the step is worth a `Learning Log` entry",
-        "after the quiz, from my corrected answers",
-        # The change summary is already given by then, so the quiz carries this line.
-        "end the quiz with its `Noted in Notion:` line",
+        "explain it to me before it merges",
+        "whiteboard level",
+        "Then wait. It merges on my word.",
+        "There are no quizzes.",
     ):
         assert phrase in after, phrase
+    # That sentence is the only place the word is left, in the whole file.
+    assert instructions.lower().count("quiz") == 1
+
+
+def test_claude_md_lets_terraform_apply_run_inside_its_bounds_and_nothing_else():
+    instructions = _read("CLAUDE.md")
+    work = _section(instructions, "## How to work with me")
+    lines = work.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("**`terraform apply` can"))
+    assert "when all of these hold. If one doesn't, stop and ask." in lines[start]
+    # Every bound is its own bullet, straight under that line.
+    bounds = [line for line in lines[start + 1 : start + 7] if line.startswith("- ")]
+    assert len(bounds) == 4
+    for bound, phrases in zip(
+        bounds,
+        (
+            ("from `main`", "after the pull request that changed `infra/` has merged"),
+            ("read line by line", "what that pull request said it would and nothing else"),
+            ("destroys nothing and replaces nothing", "nothing about the raw zone's bucket"),
+            ("My own `aws login` is still valid", "Never sign in for me"),
+        ),
+        strict=True,
+    ):
+        for phrase in phrases:
+            assert phrase in bound, phrase
+    assert "tell me what was applied" in work
+
+    # It is the one exception. Everything else that touches the cloud still needs asking.
+    ask = next(line for line in lines if line.startswith("**Ask before:**"))
+    for phrase in (
+        "adding a dependency",
+        "touching CI",
+        "costs money or touches cloud resources",
+        "The one exception is `terraform apply`.",
+    ):
+        assert phrase in ask, phrase
+    rules = _section(instructions, "## Privacy rules")
+    assert (
+        "Never delete from it, and never run `terraform destroy` or `make clean`, without asking."
+    ) in rules
+    assert "`terraform apply` runs without asking only as **How to work with me** says." in rules
+    uploads = _bullet(_section(instructions, "## Conventions"), "Bulk uploads:")
+    assert "upload only with an explicit confirm flag" in uploads
+
+    # The runbook is where an apply is run from, so it says the same.
+    runbook = _section(_read(AWS_RUNBOOK), "## Part 2: the resources (Terraform)")
+    assert "Ask before any `terraform destroy`." in runbook
+    assert "Ask before any `terraform apply`" not in runbook
+    assert "`terraform apply` can run without asking, inside the bounds in `CLAUDE.md`" in runbook
+
+
+def test_claude_md_says_where_the_project_ends_and_what_is_parked():
+    instructions = _read("CLAUDE.md")
+    context = _section(instructions, "## Project context")
+    for phrase in (
+        "**The project ends at the dashboard on my whole listening history.**",
+        "Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and "
+        "phase 5 are parked: don't build or plan them unless I ask.",
+        # The export no longer waits for phase 2 to finish.
+        "Phase 3's export steps (the fake export, the upload and the export's raw table) may "
+        "be built alongside it.",
+    ):
+        assert phrase in context, phrase
+    # The old line kept every later phase out, the export's steps included.
+    assert "Don't build phase 3+ features unless I ask" not in instructions
+    # No phase 5 page is promised any more.
+    assert "phase 5 gets one when it starts" not in instructions
+
+
+def test_readme_status_block_gives_the_current_status_only():
+    readme = _read("README.md")
+    top = readme.split("\n## ")[0]
+    status = [line for line in top.splitlines() if line.startswith(">")]
+    assert status[0].startswith("> Status: **Phase 2 (DuckDB and dbt)** in progress.")
+    block = "\n".join(status)
+    # It points at the phases and at the decisions, and tells neither's history.
+    assert "[docs/phases/](docs/phases/README.md)" in block
+    assert "[docs/adr/](docs/adr/README.md)" in block
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", block)
+    assert "re-planned" not in block
+    assert "docs/adr/00" not in block
+    assert len([line for line in status if line.strip(">").strip()]) == 2
+
+    # The ADR links in the body are where they were.
+    for section, link in (
+        ("## Architecture", "[ADR 0001](docs/adr/0001-no-app-database.md)"),
+        ("## Data model", "[ADR 0009](docs/adr/0009-artists-only-through-bridges.md)"),
+        ("## Data model", "[ADR 0010](docs/adr/0010-playlist-as-its-own-dimension.md)"),
+        ("## Run it", "[ADR 0023](docs/adr/0023-one-rule-picks-the-warehouse.md)"),
+    ):
+        assert link in _section(readme, section), link
+
+
+def test_neither_the_readme_nor_claude_md_says_why_the_priorities_changed():
+    # What the project is for is in both files. Why its pace changed is not the repo's
+    # business, and the old reasons for the slower pace are gone with it.
+    for path in ("README.md", "CLAUDE.md"):
+        text = _read(path).lower()
+        for word in ("interview", "portfolio", "job hunt", "new job", "career"):
+            assert word not in text, f"{path}: {word}"
 
 
 def test_no_tracked_file_still_offers_to_let_me_write_the_code():
@@ -2699,8 +2791,10 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert "- The export's `ip_addr` field must be dropped before upload and never stored." in rules
     others = "\n".join(line for line in rules if "ip_addr" not in line)
     assert len(rules) == 7
+    # The hash moved once since: the raw zone's rule no longer lists `terraform apply`
+    # among the things to ask before, and points at the bounds it now runs inside.
     assert hashlib.sha256(others.encode("utf-8")).hexdigest() == (
-        "0b5f1727607b3d43a3507d8c8295d31f12aa54fb277d8037507f51a9c7e5f6ef"
+        "7811b85af809e74741f1a0bd4660dc774a1c07abbf379ec1fec1d21ea2f0a01c"
     )
     assert "dashboard/     Evidence site (phase 4)" in _section(instructions, "## Folder map")
     # The Notion phase pages follow the phases: one per phase, not the old "API MVP" page.
@@ -3303,7 +3397,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         ),
         "README.md": (
             "> Status: **Phase 2 (DuckDB and dbt)** in progress.",
-            f"([ADR 0020](docs/adr/{ADR_0020}))",
             "DuckDB, Parquet and dbt in phase 2; Evidence in phase 4, then MotherDuck and "
             "Dagster as its extras.",
             "built in phase 2 and rebuilt with the export in phase 3, with the `dim_artist` "
@@ -3620,11 +3713,8 @@ def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_8_am(
     ) in _read(PHASES_INDEX).splitlines()
 
     # The README and the architecture doc, where each says what starts the sync and when.
+    # The README says it once, under Run it: its status block gives the status only.
     readme = _read("README.md")
-    assert (
-        f"that runs it every 30 minutes ([ADR 0016](docs/adr/{ADR_0016})), except from "
-        f"{QUIET_HOURS} Auckland time, when I'm asleep ([ADR 0018](docs/adr/{ADR_0018}))."
-    ) in readme
     assert (
         f"EventBridge Scheduler starts the sync every 30 minutes, except from {QUIET_HOURS} "
         "Auckland time."
@@ -4083,7 +4173,7 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
     assert (
         "**Current phase: 2 (DuckDB and dbt).** Phase 1's last step, the clean-up, came "
         f"early, on 16 December ([ADR 0016](docs/adr/{ADR_0016})). "
-        "Don't build phase 3+ features unless I ask."
+        "Phase 3's export steps"
     ) in instructions
     assert instructions.count("clean-up") == 1
     assert "is due from" not in instructions
