@@ -80,13 +80,11 @@ data "aws_iam_policy_document" "budget_action_trust" {
   }
 }
 
-# The description names the sync's two roles and not the upload role, which the role
-# may touch too since ADR 0028. It is left as it was so that adding the upload role
-# changed two resources and no more: the action, and this role's policy below. What
-# the role may touch is that policy, not this line.
+# The description names the three roles, so the console says what the role may touch.
+# A role's description is edited in place, unlike the managed policy's above.
 resource "aws_iam_role" "budget_action" {
   name               = "backtrack-budget-action"
-  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync-function and backtrack-sync-schedule. Nothing else."
+  description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop on backtrack-sync-function, backtrack-sync-schedule and backtrack-upload. Nothing else."
   assume_role_policy = data.aws_iam_policy_document.budget_action_trust.json
 
   max_session_duration = 3600
