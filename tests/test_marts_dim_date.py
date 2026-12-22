@@ -511,7 +511,9 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
     # It can't happen in real data: a play is fetched after it is played. Counting from a
     # later day down to an earlier one gives nothing, and the model itself has no error. The
     # play's day is then in no calendar, so the two foreign key tests from the facts to
-    # dim_date fail, on purpose, and nothing else does: no other test fails or is skipped.
+    # dim_date fail, on purpose, and no other test fails. dbt doesn't build a model when a
+    # test on the models it reads has failed, so mart_monthly_top, which reads fct_plays and
+    # dim_date, is skipped, and its eight tests with it. Nothing else is skipped.
     warehouse = tmp_path / "backwards.duckdb"
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
@@ -529,6 +531,15 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
     assert {uid.split(".")[2]: status for uid, status in not_passed(target).items()} == {
         "relationships_fct_plays_date_nz__date_day__ref_dim_date_": "fail",
         "relationships_fct_sessions_date_nz__date_day__ref_dim_date_": "fail",
+        "mart_monthly_top": "skipped",
+        "mart_monthly_top_key_is_unique": "skipped",
+        "not_null_mart_monthly_top_plays": "skipped",
+        "not_null_mart_monthly_top_rank": "skipped",
+        "not_null_mart_monthly_top_track_id": "skipped",
+        "not_null_mart_monthly_top_user_id": "skipped",
+        "not_null_mart_monthly_top_year_month": "skipped",
+        "relationships_mart_monthly_top_track_id__track_id__ref_dim_track_": "skipped",
+        "assert_mart_monthly_top_plays_add_up_to_fct_plays": "skipped",
     }
 
 

@@ -79,6 +79,66 @@ models:
       - name: source_file
         description: The path in the raw zone of the response this row was kept from.
 
+  # Only the key and last_fetched_at are tested not_null: the loader fills them from the
+  # answer file's name, always. Everything else is what Spotify sent, and a playlist can
+  # have no description, no cover, and a null where it says whether it is public.
+  - name: stg_playlists
+    description: >
+      Grain: one row per playlist per user. A row is one `user_id` and `playlist_id`. Read
+      from `raw.playlists_api`, which holds every answer the sync saved about a playlist:
+      one for each run in which the playlist was among the last 50 plays. The answer
+      fetched last is kept, so a renamed playlist shows its new name. Two answers fetched
+      at the same instant are told apart by their file names, so the kept one never
+      depends on the order the rows are read in. A playlist that never got an answer,
+      such as one made by Spotify, has no row here: `dim_playlist` adds it, from the
+      plays.
+    data_tests:
+      # One expression for the two-column key, as on stg_plays. user_id is a number, so it
+      # is cast to text before it is joined to the ID.
+      - unique:
+          name: stg_playlists_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || playlist_id"
+    columns:
+      - name: user_id
+        description: Whose playlist this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: playlist_id
+        description: >
+          The playlist's Spotify ID. The `playlist_id` of a play in `stg_plays` is one of
+          these, when the playlist could be read.
+        data_tests:
+          - not_null
+      - name: playlist_name
+        description: The playlist's name, as the answer fetched last gives it.
+      - name: description
+        description: >
+          The playlist's description, as delivered: an empty string stays empty and a null
+          stays null. Most playlists have an empty one.
+      - name: owner_name
+        description: The display name of the user who owns the playlist.
+      - name: is_public
+        description: >
+          Whether the playlist is public. Null when Spotify doesn't say, which its docs
+          allow.
+      - name: is_collaborative
+        description: Whether other users can change the playlist.
+      - name: image_url
+        description: >
+          The URL of the playlist's cover: the first image in Spotify's list. Null when
+          the playlist has no images.
+      - name: snapshot_id
+        description: >
+          Spotify's version stamp for the playlist, which changes when the playlist is
+          edited. From the answer fetched last.
+      - name: last_fetched_at
+        description: >
+          When the sync fetched the answer this row was kept from (UTC): the last answer
+          saved for the playlist. It says how fresh the details are.
+        data_tests:
+          - not_null
+
   # The catalogue: tracks, albums and the artists credited on each. All four are read out
   # of the plays in raw.plays_api, from the same rows stg_plays reads, and none has a
   # user_id: a track is the same track whoever plays it (ADR 0025).
