@@ -5081,12 +5081,63 @@ TABLES_WITHOUT_USER_ID = [
 ]
 
 
-def _staging_columns(model: str) -> list[str]:
-    """The columns a staging model's .yml entry lists, in order."""
-    text = _read("transform/models/staging/_staging.yml")
+# The catalogue's marts: the grain the data model's table gives each, what one row of each is
+# as its bullet says it, and its columns as built, in order.
+CATALOGUE_MARTS = {
+    "dim_track": (
+        "One track",
+        "`track_id`.",
+        ["track_id", "track_uri", "isrc", "track_name", "album_id", "duration_ms"],
+    ),
+    "dim_album": (
+        "One album release",
+        "`album_id`.",
+        ["album_id", "album_name", "album_type", "release_year", "total_tracks", "album_image_url"],
+    ),
+    "dim_artist": ("One artist", "`artist_id`.", ["artist_id", "artist_name"]),
+    "bridge_track_artist": (
+        "One track–artist pair",
+        "track–artist pair, a `track_id` and an `artist_id`.",
+        ["track_id", "artist_id", "artist_position"],
+    ),
+    "bridge_album_artist": (
+        "One album–artist pair",
+        "album–artist pair, an `album_id` and an `artist_id`.",
+        ["album_id", "artist_id", "artist_position"],
+    ),
+}
+# The models phase 2 has not built yet, as each doc lists them after "Still to come".
+STILL_TO_COME = [
+    "stg_playlists",
+    "dim_date",
+    "int_sessions",
+    "fct_sessions",
+    "fct_plays",
+    "dim_playlist",
+    "mart_monthly_top",
+]
+STILL_TO_COME_LIST = (
+    "`stg_playlists`, `dim_date`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` "
+    "and `mart_monthly_top`."
+)
+
+
+def _model_columns(path: str, model: str) -> list[str]:
+    """The columns a model's entry in a .yml file lists, in order."""
+    text = _read(path)
     entry = text.partition(f"  - name: {model}\n")[2].partition("\n  - name: ")[0]
     assert entry, model
     return re.findall(r"^      - name: (\w+)$", entry, re.MULTILINE)
+
+
+def _staging_columns(model: str) -> list[str]:
+    """The columns a staging model's .yml entry lists, in order."""
+    return _model_columns("transform/models/staging/_staging.yml", model)
+
+
+def _marts_columns(model: str) -> list[str]:
+    """The columns a mart's .yml entry lists, in order."""
+    return _model_columns("transform/models/marts/_marts.yml", model)
 
 
 def _names_in(text: str) -> list[str]:
@@ -5184,16 +5235,19 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         assert _said_to_be_built(place, "stg_plays")
         assert f"([ADR 0024]({link}))" in place
     # Since the catalogue's staging models (the ADR 0025 test below), stg_plays is no longer
-    # the only model, and `stg_playlists` is no longer the next thing built.
+    # the only model, and `stg_playlists` is no longer the next thing built. Since the
+    # catalogue's marts (the test after that), "the marts" are no longer all still to come:
+    # each doc names the models that are, one by one.
     assert (
-        "`stg_playlists` and the marts are still to come: "
-        "the marts are the rest of step 4 of phase 2." in run_it
+        f"Still to come: {STILL_TO_COME_LIST} "
+        "All but `stg_playlists` are the rest of step 4 of phase 2." in run_it
     )
     assert (
-        "`stg_playlists`, the intermediate model and the marts are still to come: "
-        "the last two are the rest of step 4." in transform
+        f"Still to come: {STILL_TO_COME_LIST} "
+        "All but `stg_playlists` are the rest of step 4." in transform
     )
-    assert "five staging models so far: stg_plays and the catalogue's four" in run_it
+    assert _names_in(STILL_TO_COME_LIST) == STILL_TO_COME
+    assert "ten models so far: five staging views and the catalogue's five marts" in run_it
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for stale in (
@@ -5206,6 +5260,9 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
             "`stg_playlists` is next",
             "the marts come in step 4",
             "the first one, stg_plays, is built",
+            "and the marts are still to come",
+            "five staging models so far",
+            "builds and tests the five.",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
@@ -5224,26 +5281,22 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     )
 
     # Nothing names a model that isn't built as built: every model in the data model's
-    # table other than the two raw tables `make load` builds, stg_plays and the
-    # catalogue's four staging models.
+    # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
+    # four staging models and its five marts. What is left is phase 2's models still to
+    # come and phase 3's two raw tables.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
-    built = {"raw.plays_api", "raw.playlists_api", "stg_plays", *CATALOGUE_STAGING}
+    built = {
+        "raw.plays_api",
+        "raw.playlists_api",
+        "stg_plays",
+        *CATALOGUE_STAGING,
+        *CATALOGUE_MARTS,
+    }
     assert built < set(models)
     not_built = [model for model in models if model not in built]
-    for expected in (
-        "stg_playlists",
-        "int_sessions",
-        "fct_plays",
-        "dim_track",
-        "dim_album",
-        "dim_artist",
-        "bridge_track_artist",
-        "dim_date",
-        "mart_monthly_top",
-    ):
-        assert expected in not_built, expected
+    assert sorted(not_built) == sorted([*STILL_TO_COME, "raw.plays_export", "raw.tracks"])
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for model in not_built:
@@ -5397,4 +5450,117 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
             f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
         )
     assert "The catalogue's four staging models are built too" in run_it
-    assert "`make build` runs the raw tables' tests, then builds and tests the five." in transform
+    # Five staging views, and since the catalogue's marts (the next test) five tables too.
+    assert "`make build` runs the raw tables' tests, then builds and tests the ten." in transform
+
+
+def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_built():
+    data_model = _read("docs/data-model.md")
+    models = _section(data_model, "## Phase 2 and 3 models")
+    named = (
+        "`dim_track`, `dim_album`, `dim_artist`, `bridge_track_artist` and `bridge_album_artist`"
+    )
+    assert _names_in(named) == list(CATALOGUE_MARTS)
+
+    # The data model: each is in the table, the five are named as built, and each has a
+    # bullet with what one row is and the columns the .yml lists, which are the ones built.
+    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
+    assert "five tables in `marts`" in built
+    assert "made again, whole, on every build" in built
+    assert f"None has a `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
+    for model, (grain, row, columns) in CATALOGUE_MARTS.items():
+        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
+        assert _marts_columns(model) == columns, model
+        assert "user_id" not in columns, model
+        (line,) = [
+            line
+            for line in models.splitlines()
+            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
+        ]
+        assert _names_in(line.partition("Its columns: ")[2].partition(".")[0]) == columns
+
+    # dim_artist is the one with a rule of its own, and the data model says it.
+    (artists,) = [line for line in models.splitlines() if line.startswith("- `dim_artist` has")]
+    for said in (
+        "every artist in either credits model, once",
+        "a compilation's album artist, who is on no track, is there",
+        "The name is the one on the credit fetched last.",
+        "a tie goes to a track's credit before an album's, then to the highest track or album "
+        "ID, then to the highest name",
+        "The row never depends on the order the credits are read in.",
+    ):
+        assert said in artists, said
+
+    # The tests that stand in for constraints, and the models phase 2 still has to build.
+    for said in (
+        "Each table's key is tested.",
+        "A `relationships` test checks both bridges against `dim_artist`, each bridge against "
+        "its track or album, and `dim_track.album_id` against `dim_album`.",
+        "Two more tests fail any track, and any album, that doesn't have exactly one "
+        "position-0 row in its bridge, so a track with no artists stops the build.",
+        f"Still to come in phase 2: {STILL_TO_COME_LIST}",
+    ):
+        assert said in models, said
+    for name in (
+        "assert_dim_track_has_exactly_one_position_0_artist",
+        "assert_dim_album_has_exactly_one_position_0_artist",
+    ):
+        assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
+
+    # The star schema draws four of the five with exactly the columns built. dim_artist is
+    # drawn as phase 4's snapshot will leave it, and the doc says which columns wait.
+    entities = dict(
+        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
+    )
+    drawn = {
+        name: re.findall(r"^ {8}\w+ (\w+)", columns, re.MULTILINE)
+        for name, columns in entities.items()
+    }
+    snapshot_columns = ["popularity", "valid_from", "valid_to"]
+    for model, (_, _, columns) in CATALOGUE_MARTS.items():
+        waiting = snapshot_columns if model == "dim_artist" else []
+        assert drawn[model] == [*columns, *waiting], model
+    assert (
+        "today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and "
+        "`valid_to` come with phase 4's snapshot. "
+        "The other four catalogue tables are built with the columns drawn."
+    ) in data_model
+    joins = _er_joins(data_model)
+    for join in (
+        "dim_track ||--o{ bridge_track_artist : track_id",
+        "dim_artist ||--o{ bridge_track_artist : artist_id",
+        "dim_album ||--o{ bridge_album_artist : album_id",
+        "dim_artist ||--o{ bridge_album_artist : artist_id",
+    ):
+        assert joins.count(join) == 1, join
+
+    # The README and the architecture name the five as built too, with ADR 0009 beside them.
+    run_it = _section(_read("README.md"), "## Run it")
+    (transform,) = [
+        line
+        for line in _read("docs/architecture.md").splitlines()
+        if line.startswith("5. **Transform.**")
+    ]
+    link = "0009-artists-only-through-bridges.md"
+    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+        assert f"The first marts are built from those four: {named}" in place
+        assert "a `relationships` test" in place
+        assert "exactly one position-0 artist" in place
+        assert f"([ADR 0009]({folder}{link}))" in place
+        # After the staging models it reads, and before what is still to come.
+        assert (
+            place.index("`stg_album_artists`")
+            < place.index("The first marts are built")
+            < place.index("Still to come: ")
+        )
+    assert "tables in the `marts` schema" in run_it
+    assert "five tables in `marts`" in transform
+
+    # No doc that describes the plan says a model still to come is built, and the check
+    # can tell the five that are from the seven that aren't.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for model in STILL_TO_COME:
+            assert not _said_to_be_built(text, model), f"{path.relative_to(ROOT)}: {model}"
+    assert _said_to_be_built(built, "bridge_album_artist")
+    assert not _said_to_be_built(models, "mart_monthly_top")

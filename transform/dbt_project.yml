@@ -31,6 +31,14 @@ models:
       # staging model always shows what the last `make load` loaded, and nothing is
       # stored twice.
       +materialized: view
+    # Everything in models/marts: the facts, dimensions and bridges the dashboard reads.
+    marts:
+      # Built in the schema `marts`, by the same macro: without it, main_marts.
+      +schema: marts
+      # A table stores the model's rows. dbt drops it and makes it again on every build,
+      # so it holds what the staging views showed at that build, and a read of it does no
+      # work. The dashboard reads these, which is why they are stored and staging is not.
+      +materialized: table
 
 # Global dbt switches.
 flags:
