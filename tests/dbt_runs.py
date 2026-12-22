@@ -1,6 +1,7 @@
 """How the tests run dbt and make: shared by test_dbt_project.py and the test files of the
 models (test_staging.py, test_staging_playlists.py, test_staging_catalogue.py,
-test_marts_catalogue.py, test_marts_dim_date.py and test_marts_sessions.py).
+test_marts_catalogue.py, test_marts_dim_date.py, test_marts_sessions.py and
+test_marts_playlists.py).
 
 dbt always runs against a small warehouse in a temp folder, never against real settings,
 with a bare environment. Its target and logs go under the temp folder too, so the project's

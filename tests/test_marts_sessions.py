@@ -1398,6 +1398,7 @@ def test_the_three_models_have_these_tests_and_no_others(built):
             ("not_null", "user_id"),
             ("relationships", "album_id"),
             ("relationships", "date_nz"),
+            ("relationships", "playlist_id"),
             ("relationships", "session_id"),
             ("relationships", "track_id"),
             ("unique", KEY_EXPRESSION),
@@ -1410,7 +1411,7 @@ def test_the_three_models_have_these_tests_and_no_others(built):
         for node in manifest(built["target"])["nodes"].values()
         if node.get("attached_node") in {model_id(model) for model in TYPES}
     ]
-    assert len(ours) == 24
+    assert len(ours) == 25
     for node in ours:
         assert node["test_metadata"].get("namespace") is None
         assert node["config"]["severity"].lower() == "error"
@@ -1437,6 +1438,7 @@ def test_the_two_singular_tests_are_the_only_other_tests_that_read_the_facts(bui
         (PLAYS, "album_id", "dim_album", "album_id"),
         (PLAYS, "date_nz", "dim_date", "date_day"),
         (PLAYS, "session_id", "fct_sessions", "session_id"),
+        (PLAYS, "playlist_id", "dim_playlist", "playlist_id"),
         (SESSIONS, "date_nz", "dim_date", "date_day"),
     ],
 )
@@ -1455,12 +1457,12 @@ def test_a_relationships_test_stands_in_for_each_foreign_key(
         assert statuses(target)[test["unique_id"]] == "pass"
 
 
-def test_fct_plays_playlist_id_has_no_relationships_test_yet(built):
-    # dim_playlist is not built: its foreign key test comes with it.
+def test_fct_plays_playlist_id_has_its_relationships_test_now_dim_playlist_is_built(built):
+    # The foreign key test came with dim_playlist. test_marts_playlists.py shows it failing.
     nodes = manifest(built["target"])["nodes"]
-    assert "model.backtrack.dim_playlist" not in nodes
+    assert "model.backtrack.dim_playlist" in nodes
     on_playlist = [
-        node["unique_id"]
+        node
         for node in nodes.values()
         if node["resource_type"] == "test"
         and node.get("attached_node") == model_id(PLAYS)
@@ -1469,9 +1471,12 @@ def test_fct_plays_playlist_id_has_no_relationships_test_yet(built):
             or "playlist" in str(node.get("test_metadata", {}).get("kwargs", {}))
         )
     ]
-    assert on_playlist == []
-    for node in generic_tests(built["target"], PLAYS, "relationships"):
-        assert node["column_name"] != "playlist_id"
+    # One test on the column, and it is the relationships test: no not_null, since most
+    # plays weren't started from a playlist.
+    (test,) = on_playlist
+    assert test["test_metadata"]["name"] == "relationships"
+    assert test["column_name"] == "playlist_id"
+    assert test in generic_tests(built["target"], PLAYS, "relationships")
 
 
 @pytest.mark.parametrize("model", [INT, PLAYS])
@@ -1819,11 +1824,11 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert {model: rows_of(warehouse, model) for model in TYPES} == first
-    # Seven views and eight tables, each where it belongs, in the one fake warehouse.
+    # Seven views and nine tables, each where it belongs, in the one fake warehouse.
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
         "where table_schema <> 'raw' group by all order by all",
     )
-    assert made == [("intermediate", "VIEW", 1), ("marts", "BASE TABLE", 8), ("staging", "VIEW", 6)]
+    assert made == [("intermediate", "VIEW", 1), ("marts", "BASE TABLE", 9), ("staging", "VIEW", 6)]
     assert duckdb_files_under(tmp_path) == {warehouse}
