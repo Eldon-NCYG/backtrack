@@ -35,6 +35,7 @@ ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
 ADR_0023 = "0023-one-rule-picks-the-warehouse.md"
 ADR_0024 = "0024-staging-holds-the-play-only.md"
 ADR_0025 = "0025-listening-tables-carry-user-id.md"
+ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
@@ -5185,11 +5186,10 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert "`make docs` is its own change after the staging models" in run_it
     assert "`make docs` comes with the first models" not in run_it
     assert "once phase 2 builds them" not in readme
-    # `dim_date` was in this list until it was built: its own test, further down, now pins
-    # that the README says so.
-    for built in ("fct_plays", "fct_sessions"):
-        assert f"`{built}` is built" not in readme, built
+    # `dim_date` and the two facts were once held here as not built. Each has its own test
+    # further down now, which pins that the README says it is.
     assert "`dim_date` is built too" in readme
+    assert "`int_sessions`, `fct_sessions` and `fct_plays` are built too" in readme
     transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
     assert len(transform) == 1
     assert "models come in step 3" not in transform[0]
@@ -5273,19 +5273,70 @@ DIM_DATE_DRAWN = [
     "string day_name",
     "bool is_weekend",
 ]
+# The sessions and the two facts: the grain the data model's table gives each, what one row
+# of each is as its bullet says it, and its columns as built, in order.
+SESSION_MODELS = {
+    "int_sessions": (
+        "One play, with the session it is in (new session after more than 30 min without a play)",
+        "play, a `user_id`, `played_at` and `track_id`, with the session the play is in.",
+        ["user_id", "played_at", "track_id", "session_id", "session_started_at"],
+    ),
+    "fct_sessions": (
+        "One listening session",
+        "listening session, a `session_id`.",
+        ["session_id", "user_id", "started_at", "ended_at", "date_nz", "tracks_played"],
+    ),
+    "fct_plays": (
+        "One play",
+        "play, a `user_id`, `played_at` and `track_id`.",
+        [
+            "user_id",
+            "played_at",
+            "date_nz",
+            "track_id",
+            "album_id",
+            "session_id",
+            "context_type",
+            "context_uri",
+            "playlist_id",
+            "source",
+        ],
+    ),
+}
+# How the star schema draws the two facts. The columns marked here as phase 3's are drawn
+# ahead of what is built: the API doesn't return them, and the export does.
+FCT_PLAYS_DRAWN = [
+    "int user_id",
+    "timestamptz played_at",
+    "string track_id FK",
+    "string album_id FK",
+    "date date_nz FK",
+    "string session_id FK",
+    "int ms_played",
+    "bool is_stream",
+    "bool skipped",
+    "string source",
+    "string context_type",
+    "string context_uri",
+    "string playlist_id FK",
+]
+FCT_SESSIONS_DRAWN = [
+    "string session_id PK",
+    "int user_id",
+    "timestamptz started_at",
+    "timestamptz ended_at",
+    "date date_nz FK",
+    "int tracks_played",
+    "int skips",
+]
+DRAWN_AHEAD = {"fct_plays": ["ms_played", "is_stream", "skipped"], "fct_sessions": ["skips"]}
 # The models phase 2 has not built yet, as each doc lists them after "Still to come".
 STILL_TO_COME = [
     "stg_playlists",
-    "int_sessions",
-    "fct_sessions",
-    "fct_plays",
     "dim_playlist",
     "mart_monthly_top",
 ]
-STILL_TO_COME_LIST = (
-    "`stg_playlists`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` "
-    "and `mart_monthly_top`."
-)
+STILL_TO_COME_LIST = "`stg_playlists`, `dim_playlist` and `mart_monthly_top`."
 
 
 def _model_columns(path: str, model: str) -> list[str]:
@@ -5404,7 +5455,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # the only model, and `stg_playlists` is no longer the next thing built. Since the
     # catalogue's marts (the test after that), "the marts" are no longer all still to come:
     # each doc names the models that are, one by one. Since `dim_date` (its own test,
-    # further down) it is not one of them, and the build makes eleven models.
+    # further down) it is not one of them. Since the sessions and the two facts (their own
+    # test, further down) three are left, and the build makes fourteen models.
     assert (
         f"Still to come: {STILL_TO_COME_LIST} "
         "All but `stg_playlists` are the rest of step 4 of phase 2." in run_it
@@ -5415,8 +5467,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     )
     assert _names_in(STILL_TO_COME_LIST) == STILL_TO_COME
     assert (
-        "eleven models so far: five staging views, the catalogue's five marts and `dim_date`"
-        in run_it
+        "fourteen models so far: five staging views, `int_sessions`, the catalogue's five "
+        "marts, `dim_date` and the two facts" in run_it
     )
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
@@ -5435,6 +5487,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
             "builds and tests the five.",
             "ten models so far",
             "builds and tests the ten.",
+            "eleven models so far",
+            "builds and tests the eleven.",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
@@ -5454,8 +5508,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
 
     # Nothing names a model that isn't built as built: every model in the data model's
     # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
-    # four staging models and its five marts, and dim_date. What is left is phase 2's
-    # models still to come and phase 3's two raw tables.
+    # four staging models and its five marts, dim_date, and the sessions and the two facts.
+    # What is left is phase 2's models still to come and phase 3's two raw tables.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
@@ -5466,6 +5520,7 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         *CATALOGUE_STAGING,
         *CATALOGUE_MARTS,
         "dim_date",
+        *SESSION_MODELS,
     }
     assert built < set(models)
     not_built = [model for model in models if model not in built]
@@ -5623,10 +5678,11 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
             f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
         )
     assert "The catalogue's four staging models are built too" in run_it
-    # Five staging views, since the catalogue's marts (the next test) five tables too, and
-    # since dim_date (the test after that) a sixth.
+    # Five staging views, since the catalogue's marts (the next test) five tables too,
+    # since dim_date (the test after that) a sixth, and since the sessions and the two facts
+    # (the test after that one) a sixth view and two more tables.
     assert (
-        "`make build` runs the raw tables' tests, then builds and tests the eleven." in transform
+        "`make build` runs the raw tables' tests, then builds and tests the fourteen." in transform
     )
 
 
@@ -5733,7 +5789,7 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
     assert "five tables in `marts`" in transform
 
     # No doc that describes the plan says a model still to come is built, and the check
-    # can tell the five that are from the six that aren't.
+    # can tell the five that are from the three that aren't.
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for model in STILL_TO_COME:
@@ -5790,7 +5846,7 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         < models.index("Still to come in phase 2: ")
     )
     assert "dim_date" not in STILL_TO_COME
-    assert len(STILL_TO_COME) == 6
+    assert len(STILL_TO_COME) == 3
     assert f"Still to come in phase 2: {STILL_TO_COME_LIST}" in models
 
     # The star schema draws it with exactly the eight columns built, in the order built,
@@ -5807,7 +5863,7 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
     )
 
     # The README and the architecture name it as built too, in the same words: where it
-    # starts, where it ends, and why. Each still lists the six models to come.
+    # starts, where it ends, and why. Each still lists the three models to come.
     run_it = _section(_read("README.md"), "## Run it")
     (transform,) = [
         line
@@ -5832,10 +5888,10 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         to_come = place.partition("Still to come: ")[2].partition(".")[0]
         assert _names_in(to_come) == STILL_TO_COME
     assert (
-        "eleven models so far: five staging views, the catalogue's five marts and `dim_date`"
-        in run_it
+        "fourteen models so far: five staging views, `int_sessions`, the catalogue's five "
+        "marts, `dim_date` and the two facts" in run_it
     )
-    assert "then builds and tests the eleven." in transform
+    assert "then builds and tests the fourteen." in transform
 
     # The ADR the docs point at is there, and says what a gap is.
     adr_0006 = _read("docs/adr/0006-sync-keeps-no-cursor.md")
@@ -5863,3 +5919,309 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
             if "Still to come" in line:
                 listed = line.partition("Still to come")[2].partition(".")[0]
                 assert "dim_date" not in listed, path.relative_to(ROOT)
+
+
+def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_the_columns_built():
+    data_model = _read("docs/data-model.md")
+    models = _section(data_model, "## Phase 2 and 3 models")
+    named = "`int_sessions`, `fct_sessions` and `fct_plays`"
+    assert _names_in(named) == list(SESSION_MODELS)
+
+    # The Layers table has the new schema, between staging and the marts it feeds.
+    layers = _section(data_model, "## Layers")
+    assert re.findall(r"^\| `(\w+)` \|", layers, re.MULTILINE) == [
+        "raw",
+        "staging",
+        "intermediate",
+        "marts",
+    ]
+    layer = _table_row(layers, "`intermediate`")
+    assert layer[1] == "dbt"
+    assert "more than one mart" in layer[2] and "the session rule" in layer[2]
+
+    # The data model: each is in the table, the three are named as built, and each has a
+    # bullet with what one row is and the columns its .yml lists, which are the ones built.
+    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
+    assert _said_to_be_built(built, "fct_plays")
+    assert "a view in `intermediate` and two tables in `marts`" in built
+    assert f"All three carry `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
+    bullets = {}
+    for model, (grain, row, columns) in SESSION_MODELS.items():
+        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
+        folder = "intermediate/_intermediate.yml" if model == "int_sessions" else "marts/_marts.yml"
+        assert _model_columns(f"transform/models/{folder}", model) == columns, model
+        assert "user_id" in columns and model in LISTENING_TABLES, model
+        (bullets[model],) = [
+            line
+            for line in models.splitlines()
+            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
+        ]
+        listed = bullets[model].partition("Its columns: ")[2].partition(".")[0]
+        assert _names_in(listed) == columns
+    assert "session number" not in data_model
+
+    # The session rule, with its edge and the order of the plays.
+    for said in (
+        "A play starts a new session when it is the user's first, or when its `played_at` is "
+        "more than 30 minutes after the play before.",
+        "Exactly 30 minutes is the same session.",
+        "Plays are put in order by `played_at`, then `track_id`, within one user",
+        "two users never share one",
+        "It is an intermediate model: the rule is written once, and both facts read it.",
+    ):
+        assert said in bullets["int_sessions"], said
+    for said in (
+        "`started_at` and `ended_at` are the session's first and last `played_at`",
+        "`date_nz` is its first play's day",
+        "It has no length in minutes",
+    ):
+        assert said in bullets["fct_sessions"], said
+    for said in ("It has exactly the plays of `stg_plays`", "It has no `play_id`"):
+        assert said in bullets["fct_plays"], said
+
+    # The ID: what it is made of, why not the text, how long it lasts, and the known limit.
+    (hashed,) = [line for line in models.splitlines() if line.startswith("`session_id` is a hash:")]
+    for said in (
+        "the `md5` of `user_id`, a `|` and `epoch_us` of the session's first `played_at`, "
+        f"so it is text ([ADR 0026](adr/{ADR_0026})).",
+        "`epoch_us` is the instant as a whole number of microseconds.",
+        "The timestamp as text would follow the session's time zone",
+        "A session's ID changes only when its first play changes.",
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "changes no ID, and phase 3 adds years of those.",
+        "A new play 30 minutes or less before a session's first play becomes its first play, "
+        "so that ID changes.",
+        "A new play between two sessions, 30 minutes or less from both, joins them into one "
+        "instead, which keeps the earlier ID and drops the later one.",
+        "One track longer than 30 minutes splits a session in two",
+    ):
+        assert said in hashed, said
+    # It doesn't say that loading older plays changes no ID: a play can move a session's start
+    # or join two sessions, and the export covers the days that are already here too.
+    assert "changes no ID that is already here" not in models
+    assert "loading older plays" not in models
+
+    # The tests that stand in for constraints, each of the two singular ones with its file.
+    for said in (
+        "Each key is tested: `session_id` on `fct_sessions`, and the three columns of "
+        "`int_sessions` and of `fct_plays` as one expression, as on `stg_plays`.",
+        "A `relationships` test checks `fct_plays` against `dim_track`, `dim_album`, `dim_date` "
+        "and `fct_sessions`, and `fct_sessions.date_nz` against `dim_date`.",
+        "The one from `playlist_id` comes with `dim_playlist`.",
+        "one when `fct_plays` doesn't have exactly the plays of `stg_plays`",
+        "one when a play's `album_id` differs from its track's in `dim_track` "
+        "([ADR 0007](adr/0007-album-as-its-own-dimension.md)).",
+    ):
+        assert said in models, said
+    for name in (
+        "assert_fct_plays_has_the_rows_of_stg_plays",
+        "assert_fct_plays_album_matches_dim_track",
+    ):
+        assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
+    # After the calendar, and before what is still to come, which the three have left.
+    assert (
+        models.index("`dim_date` is built:")
+        < models.index(f"{named} are built:")
+        < models.index("Still to come in phase 2: ")
+    )
+    assert not set(SESSION_MODELS) & set(STILL_TO_COME)
+    assert f"Still to come in phase 2: {STILL_TO_COME_LIST}" in models
+
+    # The star schema draws session_id as text on both facts, fct_sessions with its day, and
+    # the session's day joined to the calendar. Each fact is drawn with the columns built
+    # and the ones phase 3's export fills, and the doc says which those are.
+    diagram = _er_diagram(data_model)
+    entities = dict(re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", diagram, re.DOTALL | re.M))
+    for model, drawn in (("fct_plays", FCT_PLAYS_DRAWN), ("fct_sessions", FCT_SESSIONS_DRAWN)):
+        assert [line.strip() for line in entities[model].splitlines()] == drawn, model
+        columns = [line.split()[1] for line in drawn]
+        assert sorted(columns) == sorted([*SESSION_MODELS[model][2], *DRAWN_AHEAD[model]]), model
+    assert "string session_id FK" in FCT_PLAYS_DRAWN
+    assert "string session_id PK" in FCT_SESSIONS_DRAWN
+    assert "date date_nz FK" in FCT_SESSIONS_DRAWN
+    assert "int session_id" not in diagram
+    assert "int_sessions" not in entities  # the dashboard never reads it, so it isn't drawn
+    joins = _er_joins(data_model)
+    for join in (
+        "fct_sessions }o--|| dim_date : date_nz",
+        "fct_plays }o--|| dim_date : date_nz",
+        # One or more plays to exactly one session: each play is in one, and none is empty.
+        "fct_plays }|--|| fct_sessions : session_id",
+        "fct_plays }o--|| dim_track : track_id",
+        "fct_plays }o--|| dim_album : album_id",
+    ):
+        assert joins.count(join) == 1, join
+    assert joins == _er_joins(_section(_read("README.md"), "## Data model"))
+    assert (
+        "So is `dim_date`. The two facts are drawn ahead too: `ms_played`, `is_stream` and "
+        "`skipped` on `fct_plays`, and `skips` on `fct_sessions`, come with phase 3's export. "
+        "Their other columns are built as drawn."
+    ) in data_model
+
+    # The README and the architecture name the three as built too, with the ADR beside them,
+    # and each still lists the three models to come.
+    architecture = _read("docs/architecture.md")
+    run_it = _section(_read("README.md"), "## Run it")
+    (transform,) = [
+        line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
+    ]
+    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+        assert f"{named} are built too." in place
+        assert "more than 30 minutes without a play" in place
+        assert f"([ADR 0026]({folder}{ADR_0026}))" in place
+        assert f"([ADR 0007]({folder}0007-album-as-its-own-dimension.md))" in place
+        assert (
+            place.index("`dim_date` is built too")
+            < place.index(f"{named} are built too.")
+            < place.index("Still to come: ")
+        )
+        to_come = place.partition("Still to come: ")[2].partition(".")[0]
+        assert _names_in(to_come) == STILL_TO_COME
+    assert STILL_TO_COME == ["stg_playlists", "dim_playlist", "mart_monthly_top"]
+    assert "`int_sessions` is a view in the `intermediate` schema" in run_it
+    assert "a view in `intermediate`" in transform
+    # The warehouse has a fourth schema, and no doc still counts three.
+    (warehouse,) = [
+        line for line in architecture.splitlines() if line.startswith("4. **Warehouse.**")
+    ]
+    assert (
+        "with four schemas: `raw` (written by loaders), and `staging`, `intermediate` and "
+        "`marts` (written by dbt)." in warehouse
+    )
+    project = _read("transform/dbt_project.yml")
+    assert "    intermediate:\n" in project
+    assert "      +schema: intermediate\n" in project
+
+    # No doc that describes the plan still counts three schemas or lists one of the three
+    # as to come, and the .yml files don't either.
+    described = [
+        *_non_adr_docs(),
+        ROOT / "transform" / "models" / "marts" / "_marts.yml",
+        ROOT / "transform" / "models" / "intermediate" / "_intermediate.yml",
+    ]
+    for path in described:
+        text = path.read_text(encoding="utf-8")
+        assert "three schemas" not in text, path.relative_to(ROOT)
+        for line in text.splitlines():
+            if "Still to come" in line:
+                listed = line.partition("Still to come")[2].partition(".")[0]
+                for model in SESSION_MODELS:
+                    assert f"`{model}`" not in listed, f"{path.relative_to(ROOT)}: {model}"
+
+
+def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_it():
+    adr = _read(f"docs/adr/{ADR_0026}")
+    assert adr.startswith(
+        "# 0026: A new session starts after more than 30 minutes without a play, "
+        "and its ID is a hash of the user and its first play\n"
+    )
+    header = _header(ADR_0026)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-22" in header
+
+    # The format of ADR 0025: the same sections, in the same order, each with something in it.
+    def sections(text: str) -> list[str]:
+        return re.findall(r"^## (.+)$", text, re.MULTILINE)
+
+    assert sections(adr) == sections(_read(f"docs/adr/{ADR_0025}"))
+    assert sections(adr) == [
+        "Context",
+        "Decision",
+        "Why",
+        "Alternatives considered",
+        "Consequences",
+    ]
+    for name in sections(adr):
+        assert _section(adr, f"## {name}").strip(), name
+    # A short page.
+    assert len(adr.split()) < 750
+
+    # The rule, with its edge and the order of the plays, and what the ID is made of.
+    decision = _section(adr, "## Decision")
+    for fact in (
+        "A play starts a new session when it is the user's first play, or when its `played_at` "
+        "is more than 30 minutes after the play before.",
+        "Exactly 30 minutes is not a new session.",
+        "Plays are put in order by `played_at`, then `track_id`, within one user",
+        "`int_sessions`, a view in the `intermediate` schema, holds the rule",
+        "`session_id` is the `md5` of `user_id`, a `|` and `epoch_us` of the session's first "
+        "`played_at`.",
+        "It is a `varchar`, on `int_sessions`, `fct_sessions` and `fct_plays`.",
+        "The timestamp as text is never hashed",
+        "The separator keeps the two numbers apart.",
+    ):
+        assert fact in decision, fact
+
+    # I gave no reason of my own, and the ADR says so and whose reasons it gives instead.
+    why = _section(adr, "## Why")
+    assert "I picked the ID from three options on 2026-12-21." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    assert "The rule itself was not a choice" in why
+    # How long an ID lasts, without the claim that phase 3 changes none of the IDs here.
+    assert "A session's ID changes only when its first play changes." in why
+    assert (
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "changes no ID, and phase 3 adds years of those." in why
+    )
+    # Phase 3's export also covers the days already here, so no sentence says it leaves
+    # every ID as it is.
+    assert "leave the IDs as they are" not in adr
+    assert "changes none of the IDs already here" not in adr
+
+    # The two options turned down, each with what it would cost.
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("A running number:", "renumbers all the later ones, and phase 3 does exactly that"),
+        ("No ID at all:", "the foreign key is two columns"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+
+    # What follows: when an ID changes on purpose, and the limit that is left as it is.
+    consequences = _section(adr, "## Consequences")
+    for fact in (
+        "A new play 30 minutes or less before a session's first play becomes that session's "
+        "first play, so the session's start changes and its ID with it. That is by design",
+        "A new play between two sessions, 30 minutes or less from both, joins them into one "
+        "instead. The joined session keeps the earlier ID and the later ID is gone.",
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "leaves every ID as it was.",
+        "Known limit: a single track longer than 30 minutes",
+        "Phase 3 can revisit it once the export's `ms_played` settles whether `played_at` is the "
+        "start or the end of a play.",
+        "`fct_sessions` has no duration column",
+    ):
+        assert fact in consequences, fact
+
+    # The repo is public: no link to a private place, no absolute path, no em dash.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+
+    # It changes no older ADR: it has no `Changes` line, and no other ADR points at it.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    others = [
+        path for path in sorted((ROOT / "docs" / "adr").glob("0*.md")) if path.name != ADR_0026
+    ]
+    # The template and ADRs 0001 to 0025 at least: a later ADR adds to the list.
+    assert len(others) >= 26
+    for path in others:
+        text = path.read_text(encoding="utf-8")
+        assert "ADR 0026" not in text and ADR_0026 not in text, path.name
+
+    # The index lists it, last, with the rule and what the ID is.
+    index = _read(ADR_INDEX)
+    (index_line,) = re.findall(rf"^- \[0026\]\({re.escape(ADR_0026)}\): (.*)$", index, re.MULTILINE)
+    assert "after more than 30 minutes without a play" in index_line
+    assert "exactly 30 minutes is not a new one" in index_line
+    assert "`session_id` is the `md5` of `user_id`" in index_line
+    assert "not a running number" in index_line
+    assert index_line.endswith("so an ID changes only when its session's first play does.")
+    assert index.rstrip().splitlines()[-1].startswith(f"- [0026]({ADR_0026}): ")
+
+    # The data model, the README and the architecture each point at it.
+    assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/data-model.md")
+    assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/architecture.md")
+    assert f"([ADR 0026](docs/adr/{ADR_0026}))" in _read("README.md")
+    # And the model that holds the rule names it.
+    assert "ADR 0026" in _read("transform/models/intermediate/int_sessions.sql")

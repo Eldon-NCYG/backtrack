@@ -31,6 +31,16 @@ models:
       # staging model always shows what the last `make load` loaded, and nothing is
       # stored twice.
       +materialized: view
+    # Everything in models/intermediate: logic that more than one mart reads, written
+    # once. The dashboard doesn't read these.
+    intermediate:
+      # Built in the schema `intermediate`, by the same macro: without it,
+      # main_intermediate.
+      +schema: intermediate
+      # A view, as in staging: nothing is stored, and the model can still be queried by
+      # name when a result looks wrong. Each mart that reads it runs its query again,
+      # which costs little at this size.
+      +materialized: view
     # Everything in models/marts: the facts, dimensions and bridges the dashboard reads.
     marts:
       # Built in the schema `marts`, by the same macro: without it, main_marts.

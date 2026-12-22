@@ -1,0 +1,54 @@
+# The intermediate models: what each one is, what each column means, and the tests on them.
+# dbt matches an entry to its model by name, so `int_sessions` here is int_sessions.sql.
+#
+# An intermediate model sits between staging and the marts. It holds one piece of logic
+# that more than one mart needs, so the logic is written once. So far there is one:
+# int_sessions, the session rule, which both facts read.
+version: 2
+
+models:
+  - name: int_sessions
+    description: >
+      Grain: one row per play. A play is one `user_id`, `played_at` and `track_id`, as in
+      `stg_plays`, and this view has the same plays. Each row says which listening session
+      the play is in. A play starts a new session when it is the user's first, or when
+      more than 30 minutes separate its `played_at` from the play before: exactly 30
+      minutes is the same session. Plays are put in order by `played_at` and then
+      `track_id`, within one user, so two tracks with the same `played_at` are in one
+      session and two users never share one. `fct_plays` and `fct_sessions` both read the
+      rule from here.
+    data_tests:
+      # The key is three columns, and the built-in unique test takes one. So it is given
+      # one expression that joins the three, as on stg_plays: epoch_us is the instant as a
+      # whole number, where a cast to text would follow the session's time zone.
+      - unique:
+          name: int_sessions_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || cast(epoch_us(played_at) as varchar) || '|' || track_id"
+    columns:
+      - name: user_id
+        description: Whose play this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: played_at
+        description: When the track was played, as the API reports it. An instant, stored in UTC.
+        data_tests:
+          - not_null
+      - name: track_id
+        description: The track's Spotify ID.
+        data_tests:
+          - not_null
+      - name: session_id
+        description: >
+          Which session the play is in: the `session_id` of a row in `fct_sessions`. It is
+          the md5 hash of `user_id`, a `|` and `session_started_at` as a whole number of
+          microseconds (`epoch_us`), so it is text, and it is the same whatever time zone
+          the build runs in. It changes only when the session's first play changes.
+        data_tests:
+          - not_null
+      - name: session_started_at
+        description: >
+          The `played_at` of the first play of the play's session (UTC). The first play of
+          a session carries its own `played_at` here.
+        data_tests:
+          - not_null
