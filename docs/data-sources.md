@@ -86,11 +86,11 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 - Files: `Streaming_History_Audio_*.json`, each a JSON array with one object per play.
 - The download also holds video files, `Streaming_History_Video_*.json`, and a PDF. Both are left out: only the audio files are uploaded ([ADR 0026](adr/0026-one-folder-per-export-delivery.md)).
 - `ts` is when the stream ended, in UTC.
-- Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields (null track fields), and `offline_timestamp`.
+- Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields, and `offline_timestamp`.
 
 ### The fields of a record
 
-Checked on 2026-12-22, looking at file names, field names and types only. No values were read.
+Checked on 2026-12-22, looking at file names, sizes, field names and types only. No values were read.
 
 Every record has the same 23 fields, in this order. There is no user agent field.
 
