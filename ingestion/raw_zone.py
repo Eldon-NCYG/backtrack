@@ -33,6 +33,6 @@ def export_path(root: Path, delivered: date, name: str) -> Path:
     """Where one file of an export lives: a folder per delivery, the file named as Spotify sent it.
 
     A second export gets a folder of its own, so it never meets the first one's file names
-    in a zone that is write-once (ADR 0026).
+    in a zone that is write-once (ADR 0027).
     """
     return root / EXPORT_DIR / f"delivered={delivered:%Y-%m-%d}" / name

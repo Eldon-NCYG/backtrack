@@ -62,7 +62,7 @@ Phase 4's genre and weather lookups are more `make enrich` steps, under the same
 
 ## Open questions
 
-- What prefix and file layout does the export get in the bucket? **Answered:** one folder per delivery, `raw/spotify_export/streaming_history/delivered=<YYYY-MM-DD>/<file name as Spotify sent it>`. Objects are write-once, so a second export later gets a folder of its own, and the loader reads the newest delivery only ([ADR 0026](../adr/0026-one-folder-per-export-delivery.md)).
+- What prefix and file layout does the export get in the bucket? **Answered:** one folder per delivery, `raw/spotify_export/streaming_history/delivered=<YYYY-MM-DD>/<file name as Spotify sent it>`. Objects are write-once, so a second export later gets a folder of its own, and the loader reads the newest delivery only ([ADR 0027](../adr/0027-one-folder-per-export-delivery.md)).
 - Is any other field dropped too, such as the user agent or `conn_country`?
 - What happens to the downloaded original, which still holds `ip_addr`, after the upload?
 - Does the upload use the laptop's read role with one more permission, or a separate upload role?

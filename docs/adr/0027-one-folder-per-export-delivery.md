@@ -1,4 +1,4 @@
-# 0026: The export lands in one folder per delivery, and only its audio files go up
+# 0027: The export lands in one folder per delivery, and only its audio files go up
 
 - **Status:** accepted
 - **Date:** 2026-12-22
