@@ -1,0 +1,171 @@
+# The marts: what each table is, what each column means, and the tests on them.
+# dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
+#
+# So far these are the catalogue's five: the track, album and artist dimensions and the
+# two bridges between them. None has a user_id: a track is the same track whoever plays
+# it (ADR 0025).
+#
+# DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
+# fails for any value in the column that isn't in the other table's column. It skips
+# nulls, so a track with no album passes.
+#
+# Only the keys are tested not_null. A real track should always have a name, but nothing
+# here promises it until a build on real data has shown it.
+#
+# Two more tests live in transform/tests/, where dbt finds them by itself:
+# assert_dim_track_has_exactly_one_position_0_artist and
+# assert_dim_album_has_exactly_one_position_0_artist.
+version: 2
+
+models:
+  - name: dim_track
+    description: >
+      Grain: one row per track. A track is one `track_id`. It has the rows of
+      `stg_tracks`, which keeps the copy of each track that was fetched last, and the
+      columns the dashboard reads. The track's artists are in `bridge_track_artist`, and
+      its album's details in `dim_album`.
+    columns:
+      - name: track_id
+        description: The track's Spotify ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: track_uri
+        description: >
+          The track's Spotify URI, `spotify:track:` and then its ID. The export names a
+          track by its URI.
+      - name: isrc
+        description: >
+          The recording's International Standard Recording Code, which stays the same
+          across releases of one recording.
+      - name: track_name
+        description: The track's name.
+      - name: album_id
+        description: >
+          The Spotify ID of the album the track is on. Null when the track has no album.
+          It is here to list an album's tracks: a play carries its own album ID.
+        data_tests:
+          # Every album a track names is in dim_album. A null is skipped.
+          - relationships:
+              arguments:
+                to: ref('dim_album')
+                field: album_id
+      - name: duration_ms
+        description: The track's length in milliseconds. Not how long it was played for.
+
+  - name: dim_album
+    description: >
+      Grain: one row per album release. An album is one `album_id`: a deluxe and a
+      standard edition are two rows. It has the rows of `stg_albums`, which keeps the copy
+      of each album that was fetched last. The album's own artists are in
+      `bridge_album_artist`.
+    columns:
+      - name: album_id
+        description: The album's Spotify ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: album_name
+        description: The album's name.
+      - name: album_type
+        description: "What kind of release it is: `album`, `single` or `compilation`."
+      - name: release_year
+        description: >
+          The year the album came out, as a number. Null when Spotify gave no release
+          date.
+      - name: total_tracks
+        description: How many tracks the album has. Not how many of them were played.
+      - name: album_image_url
+        description: >
+          The URL of the album's cover, at its widest size. Null when the album has no
+          images.
+
+  - name: dim_artist
+    description: >
+      Grain: one row per artist. An artist is one `artist_id`: everyone credited on a
+      track (`stg_track_artists`) or on an album (`stg_album_artists`), once. An artist
+      who is only an album's artist, such as a compilation's "Various Artists", is here
+      too. The name is the one on the credit fetched last. Credits often tie on that,
+      because one play credits an artist on the track and on its album at the same
+      instant, so ties are broken in a fixed order: a track's credit before an album's,
+      then the credit on the highest track or album ID, then the highest name. The row
+      never depends on the order the credits are read in. Only an ID and a name for now:
+      phase 4's snapshot adds the columns that change over time.
+    columns:
+      - name: artist_id
+        description: The artist's Spotify ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: artist_name
+        description: The artist's name, as the credit fetched last gives it.
+
+  - name: bridge_track_artist
+    description: >
+      Grain: one row per track–artist pair. A pair is one `track_id` and `artist_id`: a
+      track with two artists has two rows. It has the rows of `stg_track_artists`, so they
+      come from the copy of the track that `dim_track` holds. Joining plays to artists
+      through this table repeats a play once per credit, so a total that should add up
+      counts `artist_position` 0 only.
+    data_tests:
+      # The key is two columns, and the built-in unique test takes one. So it is given one
+      # expression that joins the two, with a separator no Spotify ID contains.
+      - unique:
+          name: bridge_track_artist_key_is_unique
+          arguments:
+            column_name: "track_id || '|' || artist_id"
+    columns:
+      - name: track_id
+        description: The Spotify ID of the track the artist is credited on.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_track')
+                field: track_id
+      - name: artist_id
+        description: The credited artist's Spotify ID.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_artist')
+                field: artist_id
+      - name: artist_position
+        description: >
+          The artist's place in Spotify's list of the track's artists, counting from 0.
+          Position 0 is the primary artist, and every track has exactly one.
+
+  - name: bridge_album_artist
+    description: >
+      Grain: one row per album–artist pair. A pair is one `album_id` and `artist_id`. The
+      artists are the album's own list, not its tracks'. It has the rows of
+      `stg_album_artists`, so they come from the copy of the album that `dim_album`
+      holds.
+    data_tests:
+      # One expression for the two-column key, as on bridge_track_artist.
+      - unique:
+          name: bridge_album_artist_key_is_unique
+          arguments:
+            column_name: "album_id || '|' || artist_id"
+    columns:
+      - name: album_id
+        description: The Spotify ID of the album the artist is credited on.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_album')
+                field: album_id
+      - name: artist_id
+        description: The credited artist's Spotify ID.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_artist')
+                field: artist_id
+      - name: artist_position
+        description: >
+          The artist's place in Spotify's list of the album's artists, counting from 0.
+          Position 0 is the primary artist, and every album has exactly one.

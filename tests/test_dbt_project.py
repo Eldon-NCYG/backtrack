@@ -1,6 +1,7 @@
 """The dbt project in transform/: two raw tables declared as sources, with tests on them,
-and how make runs dbt. The models have their own files, test_staging.py (stg_plays) and
-test_staging_catalogue.py (tracks, albums and their artist credits).
+and how make runs dbt. The models have their own files: test_staging.py (stg_plays),
+test_staging_catalogue.py (tracks, albums and their artist credits) and
+test_marts_catalogue.py (the track, album and artist dimensions and the two bridges).
 
 dbt runs here against a small fake warehouse built in a temp folder (fake API responses,
 then `make load`'s loader), never against real settings. The project's own folder must
@@ -32,22 +33,25 @@ PLAYS_NOT_NULL = {"user_id", "fetched_at", "position", "source_file", "loaded_at
 PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_file", "loaded_at"}
 
 
-# The models `dbt build` makes: stg_plays, then the catalogue's four.
-MODELS = ["stg_album_artists", "stg_albums", "stg_plays", "stg_track_artists", "stg_tracks"]
+# The models `dbt build` makes. The staging views: stg_plays, then the catalogue's four.
+VIEWS = ["stg_album_artists", "stg_albums", "stg_plays", "stg_track_artists", "stg_tracks"]
+# The marts' tables: the catalogue's three dimensions and two bridges.
+TABLES = ["bridge_album_artist", "bridge_track_artist", "dim_album", "dim_artist", "dim_track"]
+MODELS = [*TABLES, *VIEWS]
 
 
-def test_clean_build_passes_all_thirty_three_tests_and_builds_the_five_models(built):
+def test_clean_build_passes_all_fifty_two_tests_and_builds_the_ten_models(built):
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 38
+    assert len(found) == 62
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 33
-    # What dbt prints last says the same: 33 tests and 5 models, and nothing else.
-    assert "Finished running 33 data tests, 5 view models" in built["result"].stdout
-    assert "PASS=38 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert tests == ["pass"] * 52
+    # What dbt prints last says the same: 52 tests and 10 models, and nothing else.
+    assert "Finished running 5 table models, 52 data tests, 5 view models" in built["result"].stdout
+    assert "PASS=62 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_clean_build_prints_no_warning(built):
@@ -196,10 +200,18 @@ def test_git_ignores_what_dbt_writes(path):
         "transform/models/staging/stg_albums.sql",
         "transform/models/staging/stg_track_artists.sql",
         "transform/models/staging/stg_album_artists.sql",
+        "transform/models/marts/_marts.yml",
+        "transform/models/marts/dim_track.sql",
+        "transform/models/marts/dim_album.sql",
+        "transform/models/marts/dim_artist.sql",
+        "transform/models/marts/bridge_track_artist.sql",
+        "transform/models/marts/bridge_album_artist.sql",
         "transform/macros/generate_schema_name.sql",
         "transform/macros/keep_newest_copy.sql",
         "transform/tests/assert_raw_plays_api_key_is_unique.sql",
         "transform/tests/assert_stg_plays_playlist_id_matches_context.sql",
+        "transform/tests/assert_dim_track_has_exactly_one_position_0_artist.sql",
+        "transform/tests/assert_dim_album_has_exactly_one_position_0_artist.sql",
     ],
 )
 def test_git_does_not_ignore_the_projects_own_files(path):
@@ -224,15 +236,23 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert found[f"model.backtrack.{name}"] == "success", name
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
-    # The five staging views are in the fake warehouse, and each has rows to read.
+    # The five staging views and the five marts tables are in the fake warehouse, and each
+    # has rows to read.
     con = duckdb.connect(str(tmp_path / "data" / "fake" / "listening.duckdb"), read_only=True)
-    views = con.execute(
-        "select table_name from information_schema.tables "
-        "where table_schema = 'staging' and table_type = 'VIEW' order by table_name"
+    for schema, kind, names in (("staging", "VIEW", VIEWS), ("marts", "BASE TABLE", TABLES)):
+        made = con.execute(
+            "select table_name from information_schema.tables "
+            "where table_schema = ? and table_type = ? order by table_name",
+            [schema, kind],
+        ).fetchall()
+        assert [row[0] for row in made] == names
+        for name in names:
+            assert con.execute(f"select count(*) from {schema}.{name}").fetchone()[0] > 0, name
+    # Nothing else was built: no third schema, and no main_marts.
+    schemas = con.execute(
+        "select distinct table_schema from information_schema.tables order by all"
     ).fetchall()
-    assert [row[0] for row in views] == MODELS
-    for name in MODELS:
-        assert con.execute(f"select count(*) from staging.{name}").fetchone()[0] > 0, name
+    assert [row[0] for row in schemas] == ["marts", "raw", "staging"]
     con.close()
 
 

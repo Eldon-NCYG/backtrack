@@ -173,13 +173,19 @@ CONTEXTS = {
 }
 
 
+# Who every crafted track and album is credited to. stg_plays reads no artist, but the
+# marts built after it fail a track or an album with no position-0 artist (ADR 0009).
+ARTISTS = [{"id": "artist_invented_1", "name": "Invented artist"}]
+
+
 def play(played_at, track_id, context=None, album_id="album_invented_1"):
     """One item of a recently-played response, with only the fields the models read."""
     item = {
         "track": {
             "id": track_id,
             "name": "Invented track",
-            "album": {"id": album_id, "name": "Invented album"},
+            "artists": ARTISTS,
+            "album": {"id": album_id, "name": "Invented album", "artists": ARTISTS},
         },
         "played_at": played_at,
         "context": context,
@@ -842,8 +848,13 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_five_views_and_nothing_else(built):
+def test_the_build_makes_the_five_views_the_five_tables_and_nothing_else(built):
     assert relations(built["warehouse"]) == [
+        ("marts", "bridge_album_artist", "BASE TABLE"),
+        ("marts", "bridge_track_artist", "BASE TABLE"),
+        ("marts", "dim_album", "BASE TABLE"),
+        ("marts", "dim_artist", "BASE TABLE"),
+        ("marts", "dim_track", "BASE TABLE"),
         ("raw", "playlists_api", "BASE TABLE"),
         ("raw", "plays_api", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
@@ -875,7 +886,11 @@ def test_make_all_twice_passes_and_the_view_reads_the_second_load(tmp_path):
     fetched_at = fake_api.FIRST_FETCH + timedelta(days=30)
     new_play = {
         "played_at": fetched_at - timedelta(minutes=5),
-        "track": {"id": "track_second_load", "album": {"id": "album_invented_1"}},
+        "track": {
+            "id": "track_second_load",
+            "artists": ARTISTS,
+            "album": {"id": "album_invented_1", "artists": ARTISTS},
+        },
         "context": None,
     }
     fake_api.write_responses(
@@ -905,6 +920,11 @@ def models_in(target):
 def test_every_model_and_every_model_column_has_a_description(built):
     models = models_in(built["target"])
     assert sorted(m["name"] for m in models) == [
+        "bridge_album_artist",
+        "bridge_track_artist",
+        "dim_album",
+        "dim_artist",
+        "dim_track",
         "stg_album_artists",
         "stg_albums",
         "stg_plays",
