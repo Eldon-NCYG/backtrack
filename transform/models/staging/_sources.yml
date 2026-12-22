@@ -55,7 +55,10 @@ sources:
             data_tests:
               - not_null
       - name: playlists_api
-        description: One row per saved playlist answer.
+        description: >
+          One row per saved playlist answer. The sync asks about a playlist on every run
+          in which it is among the last 50 plays, so the same playlist has many answers.
+          `stg_playlists` keeps the one fetched last.
         columns:
           - name: user_id
             description: Whose playlist this is. 1 until there is more than one user.
