@@ -8,6 +8,7 @@ Column-level docs live in the dbt `.yml` files. `make docs` is its own change af
 |---|---|---|
 | `raw` | Python loaders | Source data as delivered. Never edited by dbt. |
 | `staging` | dbt | One model per source concept. Rename, cast, filter. No joins. |
+| `intermediate` | dbt | Logic that more than one mart reads, written once. So far the session rule. |
 | `marts` | dbt | Facts and dimensions the dashboard reads. |
 
 ## Phase 2 and 3 models
@@ -24,7 +25,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `stg_albums` | One album | Phase 2, step 4 |
 | `stg_track_artists` | One artist credit on a track | Phase 2, step 4 |
 | `stg_album_artists` | One artist credit on an album | Phase 2, step 4 |
-| `int_sessions` | One play, with a session number (new session after a 30 min gap) | Phase 2, step 4 |
+| `int_sessions` | One play, with the session it is in (new session after more than 30 min without a play) | Phase 2, step 4 |
 | `fct_plays` | One play | Phase 2, step 4 |
 | `dim_track` | One track | Phase 2, step 4 |
 | `dim_album` | One album release | Phase 2, step 4 |
@@ -61,7 +62,17 @@ DuckDB is not asked to enforce a key or a foreign key, so dbt tests do it. Each 
 
 `dim_date` is built: a table in `marts` with one row for each New Zealand calendar day, a `date_day`. Its columns: `date_day`, `week_start`, `year_month`, `year`, `month`, `day_of_week`, `day_name`, `is_weekend`. The days are counted, not read off the plays (a date spine). It starts on the day of the first play and ends on the day of the last sync that was loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day. So a day with no plays has a row and shows as zero, and the quiet days after the last play are there too. That zero is true as long as the sync kept up: a response holds the last 50 plays, so more than 50 plays between two syncs loses some, and `make load` prints the possible gaps ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). `week_start` is the Monday, `day_of_week` runs from 1 for Monday to 7 for Sunday, `year_month` is text like `2026-11`, and `is_weekend` is true on Saturday and Sunday. Nothing in it reads the clock or the session's time zone, so the same plays give the same table wherever and whenever it is built. Its key is tested, and it has no `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)). Phase 3 has to revisit where it ends, because export plays have no fetch time.
 
-Still to come in phase 2: `stg_playlists`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` and `mart_monthly_top`.
+`int_sessions`, `fct_sessions` and `fct_plays` are built: a view in `intermediate` and two tables in `marts`, the sessions and the two facts of the star schema below. All three carry `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
+- `int_sessions` has one row for each play, a `user_id`, `played_at` and `track_id`, with the session the play is in. Its columns: `user_id`, `played_at`, `track_id`, `session_id`, `session_started_at`. A play starts a new session when it is the user's first, or when its `played_at` is more than 30 minutes after the play before. Exactly 30 minutes is the same session. Plays are put in order by `played_at`, then `track_id`, within one user, so two tracks with the same `played_at` are in one session and two users never share one. It is an intermediate model: the rule is written once, and both facts read it.
+- `fct_sessions` has one row for each listening session, a `session_id`. Its columns: `session_id`, `user_id`, `started_at`, `ended_at`, `date_nz`, `tracks_played`. `started_at` and `ended_at` are the session's first and last `played_at`, `tracks_played` is how many plays it has, and `date_nz` is its first play's day, so a session that runs past midnight keeps the day it began on. It has no length in minutes: whether `played_at` is the start or the end of a play is still open ([data-sources.md](data-sources.md)).
+- `fct_plays` has one row for each play, a `user_id`, `played_at` and `track_id`. Its columns: `user_id`, `played_at`, `date_nz`, `track_id`, `album_id`, `session_id`, `context_type`, `context_uri`, `playlist_id`, `source`. It has exactly the plays of `stg_plays`, each with its session. It has no `play_id`: the key is the play's own three columns.
+
+`session_id` is a hash: the `md5` of `user_id`, a `|` and `epoch_us` of the session's first `played_at`, so it is text ([ADR 0026](adr/0026-a-new-session-after-30-minutes.md)). `epoch_us` is the instant as a whole number of microseconds. The timestamp as text would follow the session's time zone, and the same session would get one ID on my laptop and another in CI. A session's ID changes only when its first play changes. A session added earlier, which ends more than 30 minutes before the next one starts, changes no ID, and phase 3 adds years of those. A new play 30 minutes or less before a session's first play becomes its first play, so that ID changes. A new play between two sessions, 30 minutes or less from both, joins them into one instead, which keeps the earlier ID and drops the later one. One track longer than 30 minutes splits a session in two: a known limit, which phase 3 can revisit.
+
+Each key is tested: `session_id` on `fct_sessions`, and the three columns of `int_sessions` and of `fct_plays` as one expression, as on `stg_plays`. A `relationships` test checks `fct_plays` against `dim_track`, `dim_album`, `dim_date` and `fct_sessions`, and `fct_sessions.date_nz` against `dim_date`. The one from `playlist_id` comes with `dim_playlist`. Two more tests fail the build: one when `fct_plays` doesn't have exactly the plays of `stg_plays`, which is what a join that repeats a play would break, and one when a play's `album_id` differs from its track's in `dim_track` ([ADR 0007](adr/0007-album-as-its-own-dimension.md)).
+
+Still to come in phase 2: `stg_playlists`, `dim_playlist` and `mart_monthly_top`.
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
@@ -79,7 +90,7 @@ erDiagram
         string track_id FK
         string album_id FK
         date date_nz FK
-        int session_id FK
+        string session_id FK
         int ms_played
         bool is_stream
         bool skipped
@@ -89,10 +100,11 @@ erDiagram
         string playlist_id FK
     }
     fct_sessions {
-        int session_id PK
+        string session_id PK
         int user_id
         timestamptz started_at
         timestamptz ended_at
+        date date_nz FK
         int tracks_played
         int skips
     }
@@ -154,7 +166,8 @@ erDiagram
     fct_plays }o--|| dim_track : track_id
     fct_plays }o--|| dim_album : album_id
     fct_plays }o--|| dim_date : date_nz
-    fct_plays }o--o| fct_sessions : session_id
+    fct_plays }|--|| fct_sessions : session_id
+    fct_sessions }o--|| dim_date : date_nz
     dim_track ||--o{ bridge_track_artist : track_id
     dim_artist ||--o{ bridge_track_artist : artist_id
     dim_album ||--o{ bridge_album_artist : album_id
@@ -169,7 +182,7 @@ The playlist is its own dimension too, one row per playlist played from ([ADR 00
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw.
 
-The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`.
+The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`. The two facts are drawn ahead too: `ms_played`, `is_stream` and `skipped` on `fct_plays`, and `skips` on `fct_sessions`, come with phase 3's export. Their other columns are built as drawn. `dim_playlist` is still to come.
 
 `dim_artist.popularity` needs a rethink before phase 4's `dim_artist` snapshot: Spotify's development mode stopped returning it in 2026. See [data-sources.md](data-sources.md).
 

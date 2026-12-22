@@ -659,11 +659,18 @@ POSITION_0_TESTS = [
     "assert_dim_album_has_exactly_one_position_0_artist",
     "assert_dim_track_has_exactly_one_position_0_artist",
 ]
+# The crafted rows also hold a track that moved albums: track_renamed was played once while
+# it was on album_moved_from, and its newest copy is on album_moved_to. The play keeps the
+# album it was played on and dim_track keeps the newest copy's, so the test that holds the
+# two to one album (ADR 0007) fails too, on purpose. test_marts_sessions.py shows that test
+# on rows of its own.
+ALBUM_TEST = "assert_fct_plays_album_matches_dim_track"
+EXPECTED_FAILURES = [*POSITION_0_TESTS, ALBUM_TEST]
 
 
-def only_the_position_0_tests_failed(target):
-    """Whether everything in a build passed but the two tests the crafted rows must fail."""
-    return not_passed(target) == {f"test.backtrack.{name}": "fail" for name in POSITION_0_TESTS}
+def only_the_expected_tests_failed(target):
+    """Whether everything in a build passed but the three tests the crafted rows must fail."""
+    return not_passed(target) == {f"test.backtrack.{name}": "fail" for name in EXPECTED_FAILURES}
 
 
 def extra_play(position, body):
@@ -741,18 +748,29 @@ def test_stg_albums_has_exactly_the_readable_albums_of_the_crafted_rows(crafted)
     assert [r["album_id"] for r in crafted["stg_albums"]] == CRAFTED_ALBUMS
 
 
-def test_the_crafted_build_fails_only_the_two_position_0_tests_both_times(crafted):
+def test_the_crafted_build_fails_only_the_two_position_0_tests_and_the_album_test_both_times(
+    crafted,
+):
     for result, target in (
         (crafted["first"], crafted["first_target"]),
         (crafted["second"], crafted["second_target"]),
     ):
         # Every model is built and every other test passes, the marts' included. Nothing is
-        # skipped or errors: the only results that aren't a pass are these two failures.
+        # skipped or errors: the only results that aren't a pass are these three failures.
         assert result.returncode != 0
         for model in COLUMNS:
             assert statuses(target)[model_id(model)] == "success"
-        assert only_the_position_0_tests_failed(target), not_passed(target)
+        assert only_the_expected_tests_failed(target), not_passed(target)
         assert "WARN=0" in result.stdout
+    # What the album test found: the one play of the track that moved albums, and no other.
+    moved = query(
+        crafted["warehouse"],
+        "select plays.track_id, plays.album_id, tracks.album_id "
+        "from marts.fct_plays as plays "
+        "inner join marts.dim_track as tracks on plays.track_id = tracks.track_id "
+        "where plays.album_id is distinct from tracks.album_id",
+    )
+    assert moved == [("track_renamed", "album_moved_from", "album_moved_to")]
     # What the two tests found: the tracks and albums with no artists, three ways each, and
     # no other.
     for key, table, bridge, without in (
@@ -1017,7 +1035,7 @@ def test_the_fake_compilations_album_artist_is_in_album_credits_and_in_no_track_
 @pytest.mark.parametrize("case", ["no_artists_key", "null_artists", "empty_artists"])
 def test_a_track_with_no_artists_has_a_track_row_and_no_credit_rows(crafted, case):
     # Nothing in staging fails. The build as a whole does, at the marts' position-0 tests.
-    assert only_the_position_0_tests_failed(crafted["first_target"]), crafted["first"].stdout
+    assert only_the_expected_tests_failed(crafted["first_target"]), crafted["first"].stdout
     assert only(crafted["stg_tracks"], track_id=f"track_{case}")
     assert credits(crafted["stg_track_artists"], track_id=f"track_{case}") == []
     # Its album still has its own credit.
@@ -1028,7 +1046,7 @@ def test_a_track_with_no_artists_has_a_track_row_and_no_credit_rows(crafted, cas
 
 @pytest.mark.parametrize("case", ["no_artists_key", "null_artists", "empty_artists"])
 def test_an_album_with_no_artists_has_an_album_row_and_no_credit_rows(crafted, case):
-    assert only_the_position_0_tests_failed(crafted["first_target"]), crafted["first"].stdout
+    assert only_the_expected_tests_failed(crafted["first_target"]), crafted["first"].stdout
     assert only(crafted["stg_albums"], album_id=f"album_{case}")
     assert credits(crafted["stg_album_artists"], album_id=f"album_{case}") == []
     # Its track still has its own credit.
@@ -1137,7 +1155,7 @@ def test_release_year_is_right_for_a_year_a_month_and_a_full_date(crafted):
 
 
 def test_an_album_with_no_release_date_or_an_empty_one_has_no_release_year(crafted):
-    assert only_the_position_0_tests_failed(crafted["first_target"]), crafted["first"].stdout
+    assert only_the_expected_tests_failed(crafted["first_target"]), crafted["first"].stdout
     found = {
         r["album_id"]: (r["release_date"], r["release_date_precision"], r["release_year"])
         for r in crafted["stg_albums"]
@@ -1167,7 +1185,7 @@ def test_album_image_url_is_the_first_image(crafted):
 
 @pytest.mark.parametrize("case", ["no_images_key", "null_images", "empty_images"])
 def test_an_album_with_no_images_has_a_null_album_image_url(crafted, case):
-    assert only_the_position_0_tests_failed(crafted["first_target"]), crafted["first"].stdout
+    assert only_the_expected_tests_failed(crafted["first_target"]), crafted["first"].stdout
     assert only(crafted["stg_albums"], album_id=f"album_{case}")["album_image_url"] is None
 
 
@@ -1348,9 +1366,9 @@ def test_a_raw_row_with_an_unknown_album_type_makes_dbt_build_exit_non_zero(craf
     result, target = damaged_copy(crafted, tmp_path, [unknown])
 
     assert result.returncode != 0
-    # Beside whichever position-0 tests the crafted rows fail anyway: dbt skips the album's
+    # Beside whichever tests the crafted rows fail anyway: dbt skips the album's position-0
     # one here, because dim_album is not built once a test on stg_albums has failed.
-    (failed,) = [name for name in failed_tests(target) if name not in POSITION_0_TESTS]
+    (failed,) = [name for name in failed_tests(target) if name not in EXPECTED_FAILURES]
     assert failed.startswith("accepted_values_stg_albums_album_type")
 
 
@@ -1369,7 +1387,10 @@ def test_an_artist_credited_twice_on_a_track_or_an_album_fails_that_models_key_t
     result, target = damaged_copy(crafted, tmp_path, [twice])
 
     assert result.returncode != 0
+    # The two key tests, beside the album test the crafted rows fail anyway: fct_plays and
+    # dim_track read neither credits model, so both are still built and that test still runs.
     assert failed_tests(target) == [
+        ALBUM_TEST,
         "stg_album_artists_key_is_unique",
         "stg_track_artists_key_is_unique",
     ]
