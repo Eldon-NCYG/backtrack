@@ -3269,9 +3269,14 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         "It runs dry by default",
         "the file count, total size and estimated monthly cost",
         "uploads only with a confirm flag",
-        "A name already taken fails.",
+        # It said "A name already taken fails." until the uploader was built. That file's
+        # upload does fail, and the run goes on: the uploader's own test holds the rest.
+        "A name already taken is never overwritten: S3 refuses that file's upload, and the "
+        "uploader counts it as already there and goes on, so a run that stopped part-way is "
+        "finished by running it again.",
     ):
         assert phrase in uploader, phrase
+    assert "A name already taken fails" not in phase_3
     upload = _table_row(scope, "4")[2]
     assert "uploaded once after a dry run" in upload
     assert "no object holds `ip_addr`" in upload
@@ -3410,9 +3415,13 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "**When to ask:** during phase 2, after the sync has started, so it arrives before "
             "phase 3 starts.",
             "Spotify says up to 30 days; it's usually a few days.",
-            "Run the uploader dry first (phase 3, step 3).",
-            "then upload with the confirm flag (phase 3, step 4).",
-            "It drops `ip_addr` before anything leaves the laptop.",
+            # The runbook's last step was one sentence, "Run the uploader dry first (phase
+            # 3, step 3) ... then upload with the confirm flag (phase 3, step 4)", until
+            # the uploader was built. It is numbered steps now, which name the same two
+            # steps of the phase. Their own test is further down.
+            "The uploader is `make upload` (phase 3, step 3).",
+            "The real upload is done once (phase 3, step 4).",
+            "It drops `ip_addr` before anything leaves the laptop",
         ),
         "docs/runbooks/aws-setup.md": (
             "Needed once, in phase 1, step 2,",
@@ -3477,7 +3486,8 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         ),
         ".env.example": (
             "# The DuckDB file the loader writes and dbt builds in (phase 2).",
-            "# Phase 3: the export upload (not needed yet).",
+            # "(not needed yet)" until the uploader was built: `make upload` reads the block.
+            "# Phase 3: the export upload, `make upload`.",
             "# Phase 4: the cloud warehouse (not needed yet).",
         ),
     }
@@ -6439,19 +6449,25 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     assert [line for line in questions if "**Answered:**" in line] == [layout]
 
     # The architecture gives the export's layout beside the API's, and says what of
-    # phase 3 is built: the fake export, and nothing after it.
+    # phase 3 is built. That was the fake export and nothing after it, in one sentence
+    # that ended "The upload permission, the uploader and `raw.plays_export` are still to
+    # come." The uploader is built now, so the sentence is pinned in two parts: what
+    # `make fake` writes, here, and what is built and what is still to come, word for
+    # word, in the test of the uploader's docs below.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
     assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
     assert f"([ADR 0027](adr/{ADR_0027}))" in raw_zone_step
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     built = (
-        "Of phase 3, the fake export is built: `make fake` writes a fake download to "
-        "`data/fake/export/`, beside the fake raw zone, with a made-up `ip_addr` in every "
-        "record. The upload permission, the uploader and `raw.plays_export` are still to "
-        "come."
+        "`make fake` writes a fake download to `data/fake/export/`, beside the fake raw "
+        "zone, with a made-up `ip_addr` in every record"
     )
     assert built in load_step
+    assert (
+        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "to come."
+    ) in load_step
 
     # The README says what `make fake` writes, and that nothing loads the export yet.
     readme = _read("README.md")
@@ -6462,17 +6478,21 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     ) in run_it.splitlines()
     assert (
         "`make fake` also writes a fake export to `data/fake/export/`, beside the fake raw "
-        "zone: a fake download, with a made-up `ip_addr` in every record. Nothing loads it "
-        "yet. The upload permission, the uploader and `raw.plays_export` are still to come "
-        "(phase 3)."
+        "zone: a fake download, with a made-up `ip_addr` in every record."
+    ) in run_it
+    assert (
+        "Nothing loads the export yet. Applying the upload permission, the real upload and "
+        "`raw.plays_export` are still to come (phase 3)."
     ) in run_it
 
     # No doc that describes the plan says the fake export sits in the fake raw zone, or
-    # that a later piece of phase 3 is built.
+    # that a later piece of phase 3 is built. The uploader was one of these pieces until
+    # it was built. The ones still to come are held here: the upload permission, as
+    # before, and the export's table and its loader.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
-        for piece in ("uploader", "upload permission"):
+        for piece in ("upload permission", r"`raw\.plays_export`", "export loader"):
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
@@ -6480,6 +6500,230 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     for path in ("README.md", "docs/architecture.md"):
         done = r"export (?:is|was|has been) (?:now |already )?(?:uploaded|loaded)\b"
         assert not re.search(done, " ".join(_read(path).split())), path
+
+
+def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come():
+    from ingestion import upload_export
+
+    # The architecture and the README: built, how it runs, and the three things left.
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    for phrase in (
+        "Of phase 3, the fake export and the uploader are built.",
+        "and lands its cleaned copy in the fake raw zone.",
+        "proves the cleaning on every file before anything is sent",
+        "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
+        "and `make upload CHECK=1` reads the delivery's folder back and compares it.",
+        "With `FAKE=1` it works on the fake export and never reaches AWS.",
+        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "to come.",
+    ):
+        assert phrase in load_step, phrase
+    run_it = _section(_read("README.md"), "## Run it")
+    for phrase in (
+        "It then lands the cleaned copy in the fake raw zone, with `ip_addr` dropped.",
+        "The export's uploader is built (phase 3): `make upload` is a dry run, "
+        "`make upload CONFIRM=1` uploads and `make upload CHECK=1` reads the upload back "
+        "and compares it.",
+        "Add `FAKE=1` and each works on the fake export and the fake raw zone, and never "
+        "reaches AWS.",
+        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "to come (phase 3).",
+    ):
+        assert phrase in run_it, phrase
+    assert (
+        "make upload FAKE=1  # dry run of the export's uploader on the fake export (not "
+        "needed to try the project)"
+    ) in run_it.splitlines()
+    # What the docs said before the uploader was built is gone from every doc.
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "the uploader and `raw.plays_export` are still to come" not in text, path.name
+
+    # The phase's spec: step 3 says it is built and how it is run, and step 4 what proves
+    # the upload. Step 4 itself is not marked built: the real upload is still to do.
+    scope = _section(_read(PHASE_3), "## Scope")
+    uploader = _table_row(scope, "3")[2]
+    for phrase in (
+        "Its records and their fields keep their order.",
+        "**Built:** `make upload` (`ingestion/upload_export.py`), with `CONFIRM=1` to "
+        "upload, `CHECK=1` to read the upload back and `FAKE=1` to work on the fake export.",
+        "The delivery date is typed (`EXPORT_DELIVERED`)",
+        "every run proves the cleaning on every file before anything is sent",
+        "`make fake` lands the cleaned fake export in the fake raw zone.",
+    ):
+        assert phrase in uploader, phrase
+    upload = _table_row(scope, "4")[2]
+    assert "(`make upload CHECK=1`)" in upload
+    assert "each object is the cleaned file byte for byte" in upload
+    assert "What proves the upload is this check, not the uploader's exit code." in upload
+    assert "**Built:**" not in upload
+    assert (ROOT / "ingestion" / "upload_export.py").is_file()
+    assert upload_export.DROPPED == "ip_addr"
+
+    # The data sources doc: the fake raw zone's copy is the cleaned one.
+    assert (
+        "The fake raw zone gets the cleaned copy: `make fake` then lands each file there "
+        "with `ip_addr` dropped, using the uploader's own cleaning and its proof of it "
+        "(`ingestion/upload_export.py`)."
+    ) in _read("docs/data-sources.md").splitlines()
+
+
+def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back():
+    from ingestion import upload_export
+
+    runbook = _read("docs/runbooks/request-spotify-export.md")
+    assert runbook.startswith("# Runbook: request the Spotify export, and upload it\n")
+    headings = [line for line in runbook.splitlines() if line.startswith("## ")]
+    assert headings == ["## Request it", "## Upload it", "## If the upload was wrong"]
+
+    # Asking for it: five steps, as before, ending with the unzip.
+    request = _section(runbook, "## Request it")
+    assert re.findall(r"^(\d)\. ", request, re.MULTILINE) == ["1", "2", "3", "4", "5"]
+    assert "Note the day that email comes: it is the export's delivery date." in request
+    assert "Never commit these files. `data/` is gitignored." in request
+
+    # The upload: copy, date, sign in, dry run, what to read in it, confirm, check.
+    upload = _section(runbook, "## Upload it")
+    steps = re.findall(r"^(\d)\. \*\*(.+?)\*\*", upload, re.MULTILINE)
+    assert steps == [
+        ("1", "Copy the audio files."),
+        ("2", "Set the delivery date."),
+        ("3", "Sign in."),
+        ("4", "Dry run."),
+        ("5", "Read what it printed."),
+        ("6", "Confirm."),
+        ("7", "Check."),
+    ]
+
+    def step(number: str) -> str:
+        (line,) = [line for line in upload.splitlines() if line.startswith(f"{number}. **")]
+        return line
+
+    assert "`Streaming_History_Audio_*.json`" in step("1") and "`data/export/`" in step("1")
+    assert upload_export.DEFAULT_GLOB == "data/export/Streaming_History_Audio_*.json"
+    assert "`EXPORT_DELIVERED`" in step("2") and "`YYYY-MM-DD`" in step("2")
+    assert "There is no default, and the uploader stops without it." in step("2")
+    assert "`aws login --profile backtrack-admin`" in step("3")
+    assert "Never run `aws login` with any other profile." in step("3")
+    assert "`make upload`." in step("4")
+    assert "sends nothing. It makes no call to AWS." in step("4")
+    # What to read in the dry run: each thing it prints, by the label the uploader
+    # prints it under.
+    bullets = "\n".join(re.findall(r"^   - .*$", upload, re.MULTILINE))
+    labels = re.findall(r"\*\*(.+?)\*\*", bullets)
+    assert labels == [
+        "Files to upload:",
+        "Files left out:",
+        "Total size after cleaning",
+        "Estimated cost:",
+        "Destination:",
+        "Rows",
+        "Date range:",
+    ]
+    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    for label in labels:
+        assert label.rstrip(":") in source, label
+    assert "`raw/spotify_export/streaming_history/delivered=<the date you set>/`" in bullets
+    assert "`make upload CONFIRM=1`." in step("6")
+    assert "counts that file as already there and goes on" in step("6")
+    assert "finished by running the same command again" in step("6")
+    assert "`make upload CHECK=1`." in step("7")
+    for phrase in (
+        "with the read-only profile",
+        "the object names must match the file names",
+        "each object must be byte for byte the file as cleaned here",
+        "no object holds `ip_addr`",
+        "It must end with `Check passed`.",
+        "This check, not the upload's exit code, is what says the upload is right.",
+    ):
+        assert phrase in step("7"), phrase
+    assert upload_export.CHECK_PASSED.startswith("Check passed")
+    assert "`UPLOAD_PROFILE`" in upload
+    assert "Objects in the bucket can't be changed or removed afterwards" in upload
+    assert "It still holds `ip_addr`, so it is deleted after that, by hand." in upload
+    for command in ("`make upload FAKE=1`", "`make upload FAKE=1 CONFIRM=1`"):
+        assert command in upload, command
+
+    # A wrong upload: I remove every version by hand and upload again under the same
+    # date. No agent ever does.
+    wrong = _section(runbook, "## If the upload was wrong")
+    assert re.findall(r"^(\d)\. ", wrong, re.MULTILINE) == ["1", "2"]
+    for phrase in (
+        "I remove the delivery's folder from the bucket myself, by hand, in the console, "
+        "with the admin sign-in.",
+        "deleting every version of each object in the folder, not only the object",
+        "Then the upload again, under the same date: dry run, confirm, check.",
+        'This is the one exception to "never delete from the raw zone".',
+        "No coding agent ever does it, and no role the pipeline uses can.",
+        "A wrong delivery then means a new export from Spotify, which lands under its own "
+        "date, in a folder of its own.",
+    ):
+        assert phrase in wrong, phrase
+
+    # The repo is public, and the runbook is about my real export: nothing counted or
+    # dated from it. Every number in its prose is one of these, as for ADR 0027, so a
+    # count can't come in under any wording. No month, no year, no account, no bucket.
+    assert _numbers_in_prose(runbook) == sorted(
+        [
+            *("1", "2", "3", "4", "5"),  # the five steps of asking for it
+            *("1", "2", "3", "4", "5", "6", "7"),  # the seven steps of the upload
+            *("1", "2"),  # the two steps of putting a wrong upload right
+            *("3", "3", "3"),  # "phase 3's input: phase 3 uploads it to the S3 raw zone"
+            *("2", "3"),  # "during phase 2 ... before phase 3 starts"
+            "30",  # "Spotify says up to 30 days"
+            *("3", "3"),  # "(phase 3, step 3)", the uploader
+            *("3", "2"),  # "(phase 3, step 2)", the upload permission
+            *("3", "4"),  # "(phase 3, step 4)", the real upload
+            "3",  # "S3 refuses a name that is already taken"
+            *("3", "5"),  # "(phase 3, step 5)", the load the download is kept for
+        ]
+    )
+    assert not re.findall(MONTH_NAME, _prose(runbook))
+    assert not re.findall(r"\b(?:19|20)\d{2}\b", runbook)
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", runbook)
+    assert not re.search(r"\d{12}", runbook)
+    assert "arn:aws" not in runbook
+    assert "\u2014" not in runbook
+
+
+def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settings():
+    from ingestion import upload_export
+
+    # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
+    # and the file names the command nowhere else.
+    block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    commands = [line.split()[1] for line in block.splitlines()]
+    assert commands == [
+        "setup",
+        "auth",
+        "fake",
+        "sync",
+        "package",
+        "upload",
+        "load",
+        "build",
+        "test",
+        "lint",
+        "all",
+    ]
+    assert (
+        "make upload    # dry run of the export's upload, with `ip_addr` dropped; "
+        "`CONFIRM=1` uploads, `CHECK=1` checks, `FAKE=1` uses the fake export"
+    ) in block.splitlines()
+    assert _read("CLAUDE.md").count("make upload") == 1
+
+    # .env.example: the glob is the uploader's own default, left as a comment, and the
+    # delivery date is a line to fill in, with no value: there is no default.
+    template = _read(".env.example")
+    phase_3 = template.partition("# Phase 3: the export upload")[2].partition("# Phase 4")[0]
+    assert f"# EXPORT_GLOB={upload_export.DEFAULT_GLOB}\n" in phase_3
+    assert "\nEXPORT_DELIVERED=\n" in phase_3
+    assert "written YYYY-MM-DD" in phase_3
+    assert "No default: `make upload` stops until it is filled in." in phase_3
+    assert "docs/runbooks/request-spotify-export.md" in phase_3
+    # No date of a real delivery in the template.
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", template)
 
 
 # What docs/data-sources.md calls each type a field of the export was seen to hold.

@@ -147,6 +147,8 @@ An invented record, with the fields a track leaves null taken out:
 
 `make fake` writes a fake export with these same 23 fields to `data/fake/export/`, beside the fake raw zone, never in it: a fake download, as Spotify would deliver it, so each record carries a made-up `ip_addr`, from the address ranges reserved for documentation (192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24). See `ingestion/fake_export.py`.
 
+The fake raw zone gets the cleaned copy: `make fake` then lands each file there with `ip_addr` dropped, using the uploader's own cleaning and its proof of it (`ingestion/upload_export.py`).
+
 It holds what the uploader, the loader and the union must cope with:
 
 - Plays from long before the fake API's week, some of tracks the fake API never returned, with names that aren't ASCII.
