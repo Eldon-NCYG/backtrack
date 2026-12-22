@@ -1,11 +1,12 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# So far these are nine: the catalogue's five, which are the track, album and artist
-# dimensions and the two bridges between them, dim_date, the calendar, dim_playlist, the
-# playlists played from, and the two facts, fct_sessions and fct_plays. A dimension has no
-# user_id: a track is the same track, and a day the same day, whoever plays it. A fact is
-# something one user did, so it has one (ADR 0025).
+# There are ten: the catalogue's five, which are the track, album and artist dimensions
+# and the two bridges between them, dim_date, the calendar, dim_playlist, the playlists
+# played from, the two facts, fct_sessions and fct_plays, and mart_monthly_top, a summary
+# counted from the fact. A dimension has no user_id: a track is the same track, and a day
+# the same day, whoever plays it. A fact is something one user did, so it has one, and so
+# has the summary of one user's plays (ADR 0025).
 #
 # DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
 # fails for any value in the column that isn't in the other table's column. It skips
@@ -14,13 +15,15 @@
 #
 # On the dimensions only the keys are tested not_null. A real track should always have a
 # name, but nothing here promises it until a build on real data has shown it. On the
-# facts, not_null also covers what the session rule and staging always fill.
+# facts, not_null also covers what the session rule and staging always fill. On the
+# summary every column is tested: each is a key or a count.
 #
-# Four more tests live in transform/tests/, where dbt finds them by itself:
+# Five more tests live in transform/tests/, where dbt finds them by itself:
 # assert_dim_track_has_exactly_one_position_0_artist,
 # assert_dim_album_has_exactly_one_position_0_artist,
-# assert_fct_plays_has_the_rows_of_stg_plays and
-# assert_fct_plays_album_matches_dim_track.
+# assert_fct_plays_has_the_rows_of_stg_plays,
+# assert_fct_plays_album_matches_dim_track and
+# assert_mart_monthly_top_plays_add_up_to_fct_plays.
 version: 2
 
 models:
@@ -395,3 +398,52 @@ models:
                 field: playlist_id
       - name: source
         description: Which source the play came from. Always `api` until the export joins in.
+
+  - name: mart_monthly_top
+    description: >
+      Grain: one row per track per user per New Zealand month. A row is one `user_id`,
+      `year_month` and `track_id`: every track the user played in the month, not only the
+      top few. It is a summary of the star, counted ahead of time for the dashboard's
+      monthly page: `plays` is counted from `fct_plays`, and the month is `dim_date`'s
+      `year_month`, reached through the play's `date_nz`. So it is the New Zealand month
+      the daily charts use, whatever time zone the build runs in. A month with no plays
+      has no rows.
+    data_tests:
+      # One expression for the three-column key, as on fct_plays. user_id is a number, so
+      # it is cast to text. year_month is text already.
+      - unique:
+          name: mart_monthly_top_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || year_month || '|' || track_id"
+    columns:
+      - name: user_id
+        description: Whose plays these are. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: year_month
+        description: >
+          The New Zealand month as text, such as `2026-11`. A `year_month` in `dim_date`.
+        data_tests:
+          - not_null
+      - name: track_id
+        description: The track's Spotify ID. A `track_id` in `dim_track`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_track')
+                field: track_id
+      - name: plays
+        description: >
+          How many times the user played the track in the month: its rows in `fct_plays`.
+          Across a user's months and tracks these add up to the user's rows in
+          `fct_plays`, and a test fails if they don't.
+        data_tests:
+          - not_null
+      - name: rank
+        description: >
+          The track's place in the user's month by `plays`, 1 for the most played. Tied
+          tracks share a rank and the next rank is skipped: plays of 3, 2, 2 and 1 rank 1,
+          2, 2 and 4.
+        data_tests:
+          - not_null
