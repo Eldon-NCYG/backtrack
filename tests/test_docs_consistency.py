@@ -6549,6 +6549,7 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "**Built:** `make upload` (`ingestion/upload_export.py`), with `CONFIRM=1` to "
         "upload, `CHECK=1` to read the upload back and `FAKE=1` to work on the fake export.",
         "The delivery date is typed (`EXPORT_DELIVERED`)",
+        "a date earlier than the newest play in the files stops the run",
         "every run proves the cleaning on every file before anything is sent",
         "`make fake` lands the cleaned fake export in the fake raw zone.",
     ):
@@ -6556,6 +6557,7 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
     upload = _table_row(scope, "4")[2]
     assert "(`make upload CHECK=1`)" in upload
     assert "each object is the cleaned file byte for byte" in upload
+    assert "It reads every object in the delivery's folder for that" in upload
     assert "What proves the upload is this check, not the uploader's exit code." in upload
     assert "**Built:**" not in upload
     assert (ROOT / "ingestion" / "upload_export.py").is_file()
@@ -6604,6 +6606,9 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
     assert upload_export.DEFAULT_GLOB == "data/export/Streaming_History_Audio_*.json"
     assert "`EXPORT_DELIVERED`" in step("2") and "`YYYY-MM-DD`" in step("2")
     assert "There is no default, and the uploader stops without it." in step("2")
+    # A date before the plays stops it too, in the words of the uploader's own line.
+    assert "It also stops if the date is earlier than the newest play in the files" in step("2")
+    assert "is earlier than the newest play in the files" in upload_export.TOO_EARLY
     assert "`aws login --profile backtrack-admin`" in step("3")
     assert "Never run `aws login` with any other profile." in step("3")
     assert "`make upload`." in step("4")
@@ -6625,6 +6630,9 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
     for label in labels:
         assert label.rstrip(":") in source, label
     assert "`raw/spotify_export/streaming_history/delivered=<the date you set>/`" in bullets
+    assert "A hidden file, such as the `.DS_Store` a Mac leaves in a folder, is not counted" in (
+        bullets
+    )
     assert "`make upload CONFIRM=1`." in step("6")
     assert "counts that file as already there and goes on" in step("6")
     assert "finished by running the same command again" in step("6")
@@ -6634,6 +6642,8 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
         "the object names must match the file names",
         "each object must be byte for byte the file as cleaned here",
         "no object holds `ip_addr`",
+        "It downloads every object in the folder to look, one with no file here too, and "
+        "says so if one was too big to read.",
         "It must end with `Check passed`.",
         "This check, not the upload's exit code, is what says the upload is right.",
     ):

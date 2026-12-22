@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import boto3
@@ -448,6 +448,63 @@ def test_today_is_this_machines_date():
     assert REAL_TODAY() == date.today()
 
 
+# The day of the newest play in the download, in UTC.
+NEWEST_DAY = date.fromisoformat(max(record["ts"] for record in RECORDS)[:10])
+# It names the setting and holds no date: not the one typed, and not a play's.
+TOO_EARLY_LINE = (
+    "Upload failed: EXPORT_DELIVERED is earlier than the newest play in the files, and an "
+    "export can't hold a play from after it arrived. Check the date, and its year. Nothing "
+    "was uploaded.\n"
+)
+
+
+@pytest.mark.parametrize("flag", [None, "CONFIRM", "CHECK"], ids=["dry run", "confirm", "check"])
+@pytest.mark.parametrize("days_before", [2, 366], ids=["two days", "a year"])
+def test_a_delivery_date_before_the_newest_play_stops_the_run_before_any_aws_call(
+    download, monkeypatch, capsys, no_real_aws, flag, days_before
+):
+    # The delivery's folder is write-once, so a mistyped year would stay there for good.
+    with_the_buckets_settings(monkeypatch)
+    if flag:
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("EXPORT_DELIVERED", (NEWEST_DAY - timedelta(days=days_before)).isoformat())
+
+    assert stopped_before_reading(*run(capsys)) == TOO_EARLY_LINE
+    assert no_real_aws == []
+
+
+@pytest.mark.parametrize("flag", [None, "CONFIRM"], ids=["dry run", "confirm"])
+@pytest.mark.parametrize("days_before", [0, 1], ids=["the newest play's day", "the day before it"])
+def test_a_delivery_date_on_the_newest_plays_day_or_the_day_before_is_allowed(
+    s3, monkeypatch, capsys, flag, days_before
+):
+    # One day of slack: a `ts` is UTC, and the delivery date is the day it was here.
+    typed = (NEWEST_DAY - timedelta(days=days_before)).isoformat()
+    monkeypatch.setenv("EXPORT_DELIVERED", typed)
+    if flag:
+        monkeypatch.setenv(flag, "1")
+        s3.saves(len(FILES))
+
+    code, out, err = run(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == f"The real export, delivered {typed}"
+    assert len(s3.puts()) == (len(FILES) if flag else 0)
+
+
+def test_a_newest_ts_that_is_not_a_day_does_not_stop_the_run(download, capsys):
+    # The raw zone takes a `ts` as it was delivered. One that can't be read as a day says
+    # nothing about the delivery date, and the dry run prints the range to be read.
+    (EXPORT / NAMES[0]).write_text(json.dumps([{"ts": "soon", "ip_addr": "192.0.2.1"}]))
+    for name in NAMES[1:]:
+        (EXPORT / name).write_text("[]")
+
+    code, out, err = run(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[7] == "Date range (UTC): soon to soon"
+
+
 NO_AUDIO_LINE = (
     "Upload failed: EXPORT_GLOB matches no audio file (Streaming_History_Audio_*.json). Copy "
     "the export's audio files into data/export/ first.\n"
@@ -510,6 +567,9 @@ def test_a_file_in_data_that_is_a_link_out_of_it_is_refused(download, capsys):
         (b"\xff\xfe\xfd", "is not a JSON array of objects."),
         (b'[{"ms_played": NaN}]', "is not a JSON array of objects."),
         (b'[{"ms_played": Infinity}]', "is not a JSON array of objects."),
+        # Python reads these as infinity, which can't be written back as a number.
+        (b'[{"ms_played": 1e400}]', "holds a number too big to copy."),
+        (b'[{"ms_played": [-1E999]}]', "holds a number too big to copy."),
         # Python would keep the last of the two and drop the first without a word.
         (b'[{"ts": "a", "ts": "b"}]', "holds a record with the same field twice."),
         # Half of a pair of \u escapes: no character, and it can't be written as UTF-8.
@@ -525,6 +585,8 @@ def test_a_file_in_data_that_is_a_link_out_of_it_is_refused(download, capsys):
         "not UTF-8",
         "NaN",
         "Infinity",
+        "a number too big",
+        "a number too big, below zero, in a list",
         "a field twice",
         "half an escaped pair",
     ],
@@ -613,6 +675,21 @@ def test_a_pattern_wide_enough_to_match_them_still_leaves_them_out(s3, monkeypat
 
     assert (code, err) == (0, "")
     assert "Files left out: 4 (2 video, 2 other)" in out.splitlines()
+    assert sorted(put["Key"] for put in s3.puts()) == sorted(in_the_bucket())
+
+
+def test_hidden_files_are_not_uploaded_and_not_counted(s3, monkeypatch, capsys):
+    monkeypatch.setenv("CONFIRM", "1")
+    # What a Mac leaves in a folder it has shown, and beside a file it has copied.
+    (EXPORT / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    (EXPORT / f"._{NAMES[0]}").write_bytes(b"\x00\x05\x16\x07")
+    s3.saves(len(FILES))
+
+    code, out, err = run(capsys)
+
+    assert (code, err) == (0, "")
+    # The same count as without them: the two video files and the PDF.
+    assert out.splitlines()[: len(REAL_REPORT)] == REAL_REPORT
     assert sorted(put["Key"] for put in s3.puts()) == sorted(in_the_bucket())
 
 
@@ -711,9 +788,22 @@ def test_the_proof_passes_the_original_minus_ip_addr():
         ),
         (GOOD.replace(b',"shuffle":true', b""), "is not the original minus ip_addr"),
         (GOOD.replace(b"}]", b',"extra":null}]'), "is not the original minus ip_addr"),
+        # Python would read this copy as the good one: it keeps the last of the two.
+        (
+            GOOD.replace(b'"ms_played":1', b'"ms_played":1,"ms_played":1'),
+            "is not the original minus ip_addr",
+        ),
         (b"[", "is not the original minus ip_addr"),
         (ORIGINAL, "still holds the text ip_addr"),
         (GOOD.replace(b"2030-01-01T00:00:00Z", b"ip_addr"), "still holds the text ip_addr"),
+        (
+            GOOD.replace(b"}]", b',"IP_ADDR":"192.0.2.1"}]'),
+            "still holds the text ip_addr in another letter case",
+        ),
+        (
+            GOOD.replace(b"2030-01-01T00:00:00Z", b"Ip_Addr"),
+            "still holds the text ip_addr in another letter case",
+        ),
     ],
     ids=[
         "a value changed",
@@ -725,9 +815,12 @@ def test_the_proof_passes_the_original_minus_ip_addr():
         "records in another order",
         "a field dropped",
         "a field added",
+        "a field written twice",
         "not JSON",
         "ip_addr left in",
         "the text ip_addr in a value",
+        "a field named IP_ADDR",
+        "the text Ip_Addr in a value",
     ],
 )
 def test_the_proof_refuses_a_copy_that_is_anything_else(body, said):
@@ -814,6 +907,61 @@ def test_the_proof_shares_no_code_with_the_cleaner_so_a_wrong_helper_is_caught_t
         ": the cleaned copy is not the original minus ip_addr. Nothing was uploaded.\n"
     )
     assert no_real_aws == []
+
+
+@pytest.mark.parametrize("flag", [None, "CONFIRM", "CHECK"], ids=["dry run", "confirm", "check"])
+@pytest.mark.parametrize("field", ["IP_ADDR", "Ip_Addr"])
+def test_ip_addr_in_another_case_stops_the_run_before_any_aws_call(
+    download, monkeypatch, capsys, no_real_aws, flag, field
+):
+    with_the_buckets_settings(monkeypatch)
+    if flag:
+        monkeypatch.setenv(flag, "1")
+    record = {"ts": "2030-01-01T00:00:00Z", "ip_addr": "192.0.2.1", field: "192.0.2.2"}
+    (EXPORT / BAD_FILE).write_text(json.dumps([record]))
+    # The cleaner drops the one exact field, so the other is still in the cleaned copy.
+    assert json.loads(upload_export.clean((EXPORT / BAD_FILE).read_bytes())) == [
+        {"ts": "2030-01-01T00:00:00Z", field: "192.0.2.2"}
+    ]
+
+    assert stopped_before_reading(*run(capsys)) == (
+        f"Upload failed: {BAD_FILE}: the cleaned copy still holds the text ip_addr in another "
+        "letter case. Nothing was uploaded.\n"
+    )
+    assert no_real_aws == []
+
+
+TWICE = b'[{"ts": "2030-01-01T00:00:00Z", "ms_played": 1, "ms_played": 2}]'
+
+
+@pytest.mark.parametrize("flag", [None, "CONFIRM", "CHECK"], ids=["dry run", "confirm", "check"])
+def test_the_proof_refuses_a_field_named_twice_by_itself_with_the_cleaners_check_off(
+    download, monkeypatch, capsys, no_real_aws, flag
+):
+    with_the_buckets_settings(monkeypatch)
+    if flag:
+        monkeypatch.setenv(flag, "1")
+    # The cleaner's own refusal is gone, so it keeps the last of the two, as Python does.
+    monkeypatch.setattr(upload_export, "no_repeats", dict)
+    (EXPORT / BAD_FILE).write_bytes(TWICE)
+    assert upload_export.clean(TWICE) == b'[{"ts":"2030-01-01T00:00:00Z","ms_played":2}]'
+
+    assert stopped_before_reading(*run(capsys)) == (
+        f"Upload failed: {BAD_FILE}: the original holds a record with the same field twice. "
+        "Nothing was uploaded.\n"
+    )
+    assert no_real_aws == []
+
+
+def test_the_proof_refuses_a_field_named_twice_inside_a_value_too():
+    original = b'[{"ts": "2030-01-01T00:00:00Z", "more": {"a": 1, "a": 2}}]'
+
+    with pytest.raises(upload_export.UploadError) as failure:
+        upload_export.prove("a.json", original, b'[{"ts":"2030-01-01T00:00:00Z","more":{"a":2}}]')
+
+    assert str(failure.value) == (
+        "a.json: the original holds a record with the same field twice. Nothing was uploaded."
+    )
 
 
 def test_a_wrong_cleaner_stops_a_fake_run_with_nothing_landed(fake_download, monkeypatch, capsys):
@@ -1352,6 +1500,42 @@ def test_files_over_the_total_cap_stop_the_run_before_any_aws_call(s3, monkeypat
     assert s3.made == [] and s3.calls == []
 
 
+def test_files_exactly_at_the_total_cap_go_up(s3, monkeypatch, capsys):
+    monkeypatch.setenv("CONFIRM", "1")
+    on_disk = sum((EXPORT / name).stat().st_size for name in NAMES)
+    monkeypatch.setattr(upload_export, "MAX_TOTAL_BYTES", on_disk)
+    s3.saves(len(FILES))
+
+    assert run(capsys)[0] == 0
+    assert len(s3.puts()) == len(FILES)
+
+
+def test_a_file_that_is_over_the_size_cap_only_once_cleaned_stops_the_run_too(
+    s3, monkeypatch, capsys
+):
+    monkeypatch.setenv("CONFIRM", "1")
+    # A number written 1E15 is four bytes in the download and eighteen written back, so
+    # this file is bigger cleaned than it was on disk. It has no ip_addr to lose.
+    grows = b"[" + b",".join([b'{"n":1E15}'] * biggest_on_disk()) + b"]"
+    (EXPORT / BAD_FILE).write_bytes(grows)
+    assert len(upload_export.clean(grows)) > len(grows) == biggest_on_disk()
+    # On disk every file is inside the cap, this one exactly at it.
+    monkeypatch.setattr(upload_export, "MAX_FILE_BYTES", len(grows))
+    proved = []
+    real_prove = upload_export.prove
+    monkeypatch.setattr(
+        upload_export, "prove", lambda name, *rest: proved.append(name) or real_prove(name, *rest)
+    )
+
+    assert stopped_before_reading(*run(capsys)) == (
+        f"Upload failed: A file is over {len(grows) // 2**20} MB. EXPORT_GLOB is probably "
+        "wrong. Nothing was uploaded.\n"
+    )
+    # The sizes on disk passed, so every file was cleaned and proved. Then it stopped.
+    assert proved == sorted(NAMES)
+    assert s3.made == [] and s3.calls == []
+
+
 def test_the_guards_hold_in_a_dry_run_too(download, monkeypatch, capsys):
     monkeypatch.setattr(upload_export, "MAX_FILES", 1)
 
@@ -1360,17 +1544,17 @@ def test_the_guards_hold_in_a_dry_run_too(download, monkeypatch, capsys):
 
 # AC7: the check.
 
-CHECK_HEAD = [
-    f"Checked {PREFIX}",
-]
 
-
-def check_lines(listed: int, missing=0, extra=0, different=0, holding=0) -> list[str]:
-    return [
+def check_lines(listed: int, missing=0, extra=0, different=0, holding=0, unread=0) -> list[str]:
+    lines = [
         f"Checked {PREFIX}",
         f"Files here: {len(FILES)}, in the raw zone: {listed}",
         f"Missing: {missing}, extra: {extra}, different: {different}, holding ip_addr: {holding}",
     ]
+    # Said only when there is one, so a check that passes prints what it always did.
+    if unread:
+        lines.append(f"Not read: {unread} (over 50 MB, so not looked in for ip_addr)")
+    return lines
 
 
 CHECK_PASSED = (
@@ -1422,12 +1606,31 @@ def test_check_fails_when_an_object_is_missing(s3, monkeypatch, capsys):
 def test_check_fails_when_the_folder_holds_an_extra_object(s3, monkeypatch, capsys, key):
     monkeypatch.setenv("CHECK", "1")
     objects = {**in_the_bucket(), key: b"[]"}
-    s3.holds(objects, fetched=sorted(in_the_bucket()))
+    # The extra one is downloaded too, to be read for ip_addr.
+    s3.holds(objects, fetched=sorted(objects))
 
     code, out, err = run(capsys)
 
     assert stopped(code, out, err) == CHECK_FAILED
     assert out.splitlines() == [*REAL_REPORT, *check_lines(len(FILES) + 1, extra=1)]
+    assert s3.operations() == ["ListObjectsV2"] + ["GetObject"] * (len(FILES) + 1)
+
+
+@pytest.mark.parametrize("field", ["ip_addr", "IP_ADDR"])
+def test_check_reads_an_extra_object_and_counts_it_when_it_holds_ip_addr(
+    s3, monkeypatch, capsys, field
+):
+    monkeypatch.setenv("CHECK", "1")
+    extra = PREFIX + "Streaming_History_Audio_1999.json"
+    held = json.dumps([{"ts": "1999-01-01T00:00:00Z", field: "192.0.2.1"}]).encode()
+    objects = {**in_the_bucket(), extra: held}
+    s3.holds(objects, fetched=sorted(objects))
+
+    code, out, err = run(capsys)
+
+    assert stopped(code, out, err) == CHECK_FAILED
+    assert out.splitlines() == [*REAL_REPORT, *check_lines(len(FILES) + 1, extra=1, holding=1)]
+    assert extra in [params["Key"] for op, params in s3.calls if op == "GetObject"]
 
 
 @pytest.mark.parametrize(
@@ -1466,6 +1669,20 @@ def test_check_fails_when_an_object_holds_ip_addr(s3, monkeypatch, capsys):
     assert out.splitlines() == [*REAL_REPORT, *check_lines(len(FILES), different=1, holding=1)]
 
 
+def test_check_counts_an_object_holding_ip_addr_in_another_case(s3, monkeypatch, capsys):
+    monkeypatch.setenv("CHECK", "1")
+    objects = in_the_bucket()
+    key = PREFIX + NAMES[0]
+    objects[key] = objects[key].replace(b'{"ts"', b'{"IP_ADDR":"192.0.2.1","ts"', 1)
+    assert b"IP_ADDR" in objects[key] and b"ip_addr" not in objects[key]
+    s3.holds(objects)
+
+    code, out, err = run(capsys)
+
+    assert stopped(code, out, err) == CHECK_FAILED
+    assert out.splitlines() == [*REAL_REPORT, *check_lines(len(FILES), different=1, holding=1)]
+
+
 def test_check_counts_each_thing_wrong(s3, monkeypatch, capsys):
     monkeypatch.setenv("CHECK", "1")
     objects = in_the_bucket()
@@ -1474,7 +1691,8 @@ def test_check_counts_each_thing_wrong(s3, monkeypatch, capsys):
     objects[PREFIX + NAMES[2]] = (EXPORT / NAMES[2]).read_bytes()
     objects[PREFIX + NAMES[3]] += b" "
     objects[PREFIX + "other.json"] = b"[]"
-    s3.holds(objects, fetched=[PREFIX + name for name in sorted(NAMES[2:])])
+    # Every object that is there is downloaded, the extra one too.
+    s3.holds(objects, fetched=sorted(objects))
 
     code, out, err = run(capsys)
 
@@ -1525,7 +1743,51 @@ def test_check_does_not_download_an_object_over_the_size_cap(s3, monkeypatch, ca
     code, out, err = run(capsys)
 
     assert stopped(code, out, err) == CHECK_FAILED
-    assert out.splitlines()[len(REAL_REPORT) :] == check_lines(len(FILES), different=1)
+    # Not the cleaned file, which is inside the cap. And the check says it was not read.
+    assert out.splitlines()[len(REAL_REPORT) :] == check_lines(len(FILES), different=1, unread=1)
+    assert big not in [params["Key"] for op, params in s3.calls if op == "GetObject"]
+
+
+def test_check_does_not_download_an_extra_object_over_the_size_cap_and_says_so(
+    s3, monkeypatch, capsys
+):
+    monkeypatch.setenv("CHECK", "1")
+    objects = in_the_bucket()
+    big = PREFIX + "Streaming_History_Audio_1999.json"
+    s3.lists(
+        [
+            (big, upload_export.MAX_FILE_BYTES + 1),
+            *[(key, len(body)) for key, body in objects.items()],
+        ]
+    )
+    for key in sorted(objects):
+        s3.gives(key, objects[key])
+
+    code, out, err = run(capsys)
+
+    assert stopped(code, out, err) == CHECK_FAILED
+    assert out.splitlines()[len(REAL_REPORT) :] == check_lines(len(FILES) + 1, extra=1, unread=1)
+    assert s3.operations() == ["ListObjectsV2"] + ["GetObject"] * len(FILES)
+
+
+def test_check_downloads_an_object_exactly_at_the_size_cap(s3, monkeypatch, capsys):
+    monkeypatch.setenv("CHECK", "1")
+    objects = in_the_bucket()
+    at_the_cap = PREFIX + sorted(NAMES)[0]
+    # The listing gives the cap itself as one object's size. It is downloaded all the same.
+    s3.lists(
+        [
+            (key, upload_export.MAX_FILE_BYTES if key == at_the_cap else len(body))
+            for key, body in objects.items()
+        ]
+    )
+    for key in sorted(objects):
+        s3.gives(key, objects[key])
+
+    code, out, err = run(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[len(REAL_REPORT) :] == [*check_lines(len(FILES)), CHECK_PASSED]
 
 
 @pytest.mark.parametrize("missing", ["RAW_BUCKET", "AWS_REGION", "AWS_PROFILE"])
@@ -1703,6 +1965,57 @@ def test_fake_1_check_passes_on_what_a_fake_upload_landed_and_fails_once_it_is_c
     assert stopped(code, out, err) == CHECK_FAILED
     assert out.splitlines()[-1] == "Missing: 1, extra: 1, different: 1, holding ip_addr: 1"
     assert no_real_aws == []
+
+
+def test_fake_1_check_with_every_real_setting_there_reads_the_fake_raw_zone_and_never_reaches_aws(
+    fake_download, download, monkeypatch, capsys, no_real_aws
+):
+    with_real_settings_too(monkeypatch)
+    monkeypatch.setenv("FAKE", "1")
+    monkeypatch.setenv("CONFIRM", "1")
+    assert run(capsys)[0] == 0
+    monkeypatch.delenv("CONFIRM")
+    monkeypatch.setenv("CHECK", "1")
+
+    code, out, err = run(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        *FAKE_REPORT,
+        f"Checked {FAKE_FOLDER.as_posix()}/",
+        f"Files here: {len(FILES)}, in the raw zone: {len(FILES)}",
+        "Missing: 0, extra: 0, different: 0, holding ip_addr: 0",
+        CHECK_PASSED,
+    ]
+    # The bucket, its region and both profiles were there to use, and no client was made.
+    assert no_real_aws == []
+
+
+def test_a_file_the_fake_raw_zone_cannot_save_is_one_line_with_no_path(
+    fake_download, monkeypatch, capsys
+):
+    monkeypatch.setenv("FAKE", "1")
+    monkeypatch.setenv("CONFIRM", "1")
+    write_bytes = Path.write_bytes
+
+    def full_disk(path, data):
+        if path.name.endswith(".partial"):
+            # As the system words it, with the file's full path in the error's text.
+            raise OSError(28, "No space left on device", str(path.resolve()))
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+
+    code, out, err = run(capsys)
+
+    assert stopped(code, out, err) == (
+        "Upload failed: Could not save a file (OSError). 0 new, 0 already there before it "
+        "stopped. Run it again to finish.\n"
+    )
+    assert out.splitlines() == FAKE_REPORT
+    assert str(fake_download.resolve()) not in out + err
+    # Nothing landed, and no half-written file was left behind.
+    assert [path for path in FAKE_RAW.rglob("*") if path.is_file()] == []
 
 
 def test_fake_1_check_before_any_fake_upload_says_every_file_is_missing(

@@ -21,17 +21,17 @@ The uploader is `make upload` (phase 3, step 3). It drops `ip_addr` before anyth
 It needs the upload permission to be applied first (phase 3, step 2), and its profile's name in `.env` as `UPLOAD_PROFILE`. The real upload is done once (phase 3, step 4). Objects in the bucket can't be changed or removed afterwards, so read the dry run before confirming.
 
 1. **Copy the audio files.** Copy the `Streaming_History_Audio_*.json` files from the unzipped folder into `data/export/`. The video files and the PDF stay behind: only the audio files go up ([ADR 0027](../adr/0027-one-folder-per-export-delivery.md)).
-2. **Set the delivery date.** In `.env`, set `EXPORT_DELIVERED` to the day of the second email, written `YYYY-MM-DD`. It names the delivery's folder in the bucket. There is no default, and the uploader stops without it.
+2. **Set the delivery date.** In `.env`, set `EXPORT_DELIVERED` to the day of the second email, written `YYYY-MM-DD`. It names the delivery's folder in the bucket. There is no default, and the uploader stops without it. It also stops if the date is earlier than the newest play in the files: the folder can't be renamed once it is written, so check the year.
 3. **Sign in.** `aws login --profile backtrack-admin`, if the last sign-in has expired. Never run `aws login` with any other profile.
 4. **Dry run.** `make upload`. It reads, cleans and proves every file, prints what would go up, and sends nothing. It makes no call to AWS.
 5. **Read what it printed.** Stop if a line is not what you expect:
    - **Files to upload:** the number of audio files in the download.
-   - **Files left out:** none, or only files you copied by mistake, such as a video file.
+   - **Files left out:** none, or only files you copied by mistake, such as a video file. A hidden file, such as the `.DS_Store` a Mac leaves in a folder, is not counted and never goes up.
    - **Total size after cleaning** and **Estimated cost:** a little under the size of the files on disk, and cents a month.
    - **Destination:** `raw/spotify_export/streaming_history/delivered=<the date you set>/`.
    - **Rows** and **Date range:** the range starts when you first used Spotify and ends after the first sync.
 6. **Confirm.** `make upload CONFIRM=1`. It proves every file again, then sends one upload per file. S3 refuses a name that is already taken, and the uploader counts that file as already there and goes on. So a run that stopped part-way is finished by running the same command again.
-7. **Check.** `make upload CHECK=1`. It reads the delivery's folder back with the read-only profile: the object names must match the file names, each object must be byte for byte the file as cleaned here, and no object holds `ip_addr`. It must end with `Check passed`. This check, not the upload's exit code, is what says the upload is right.
+7. **Check.** `make upload CHECK=1`. It reads the delivery's folder back with the read-only profile: the object names must match the file names, each object must be byte for byte the file as cleaned here, and no object holds `ip_addr`. It downloads every object in the folder to look, one with no file here too, and says so if one was too big to read. It must end with `Check passed`. This check, not the upload's exit code, is what says the upload is right.
 
 Keep the download until the export has been loaded and its row count and date range match the dry run's (phase 3, step 5). It still holds `ip_addr`, so it is deleted after that, by hand.
 
