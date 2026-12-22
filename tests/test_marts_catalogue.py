@@ -510,8 +510,10 @@ def test_the_columns_keep_the_types_staging_gave_them(built):
         (table, column): data_type
         for table, column, data_type in query(
             built["warehouse"],
+            # The catalogue's five only: the marts schema holds other tables too, each with
+            # a test file of its own.
             "select table_name, column_name, data_type from information_schema.columns "
-            "where table_schema = 'marts'",
+            f"where table_schema = 'marts' and table_name in ({', '.join(map(repr, COLUMNS))})",
         )
     }
     assert set(types) == {

@@ -59,7 +59,9 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 
 DuckDB is not asked to enforce a key or a foreign key, so dbt tests do it. Each table's key is tested. A `relationships` test checks both bridges against `dim_artist`, each bridge against its track or album, and `dim_track.album_id` against `dim_album`. Two more tests fail any track, and any album, that doesn't have exactly one position-0 row in its bridge, so a track with no artists stops the build.
 
-Still to come in phase 2: `stg_playlists`, `dim_date`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` and `mart_monthly_top`.
+`dim_date` is built: a table in `marts` with one row for each New Zealand calendar day, a `date_day`. Its columns: `date_day`, `week_start`, `year_month`, `year`, `month`, `day_of_week`, `day_name`, `is_weekend`. The days are counted, not read off the plays (a date spine). It starts on the day of the first play and ends on the day of the last sync that was loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day. So a day with no plays has a row and shows as zero, and the quiet days after the last play are there too. That zero is true as long as the sync kept up: a response holds the last 50 plays, so more than 50 plays between two syncs loses some, and `make load` prints the possible gaps ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)). `week_start` is the Monday, `day_of_week` runs from 1 for Monday to 7 for Sunday, `year_month` is text like `2026-11`, and `is_weekend` is true on Saturday and Sunday. Nothing in it reads the clock or the session's time zone, so the same plays give the same table wherever and whenever it is built. Its key is tested, and it has no `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)). Phase 3 has to revisit where it ends, because export plays have no fetch time.
+
+Still to come in phase 2: `stg_playlists`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` and `mart_monthly_top`.
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
@@ -131,6 +133,10 @@ erDiagram
         date date_day PK
         date week_start
         string year_month
+        int year
+        int month
+        int day_of_week
+        string day_name
         bool is_weekend
     }
     dim_playlist {
@@ -163,7 +169,7 @@ The playlist is its own dimension too, one row per playlist played from ([ADR 00
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw.
 
-The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn.
+The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`.
 
 `dim_artist.popularity` needs a rethink before phase 4's `dim_artist` snapshot: Spotify's development mode stopped returning it in 2026. See [data-sources.md](data-sources.md).
 
