@@ -34,10 +34,10 @@ I'm building this to learn data engineering properly, and to have a dashboard of
 
 **`terraform apply` can run without asking,** when all of these hold. If one doesn't, stop and ask.
 
-- It runs from `main`, after the pull request that changed `infra/` has merged, with `make package` run first.
-- The plan was read line by line, and it shows what that pull request said it would and nothing else.
-- The plan destroys nothing and replaces nothing, and it changes nothing about the raw zone's bucket.
-- My own `aws login` is still valid. Never sign in for me.
+- It runs from an up-to-date `main`, straight after the pull request that changed `infra/` has merged, with `make package` run first.
+- The plan was saved to a file and read line by line. It shows what that pull request said it would and nothing else, and that saved plan is the one applied. It was made with no `-target` and no `-replace`.
+- The plan destroys nothing, replaces nothing, adds nothing that costs money, and changes nothing about the raw zone's bucket.
+- It uses the `backtrack-admin` profile on my own `aws login`, still valid. Never sign in for me, and never use any other credentials.
 
 Afterwards, back up the state file as the [AWS runbook](docs/runbooks/aws-setup.md) says, and tell me what was applied.
 
