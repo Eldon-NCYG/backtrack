@@ -1,20 +1,25 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# So far these are six: the catalogue's five, which are the track, album and artist
-# dimensions and the two bridges between them, and dim_date, the calendar. None has a
-# user_id: a track is the same track, and a day the same day, whoever plays it (ADR 0025).
+# So far these are eight: the catalogue's five, which are the track, album and artist
+# dimensions and the two bridges between them, dim_date, the calendar, and the two facts,
+# fct_sessions and fct_plays. A dimension has no user_id: a track is the same track, and
+# a day the same day, whoever plays it. A fact is something one user did, so it has one
+# (ADR 0025).
 #
 # DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
 # fails for any value in the column that isn't in the other table's column. It skips
 # nulls, so a track with no album passes.
 #
-# Only the keys are tested not_null. A real track should always have a name, but nothing
-# here promises it until a build on real data has shown it.
+# On the dimensions only the keys are tested not_null. A real track should always have a
+# name, but nothing here promises it until a build on real data has shown it. On the
+# facts, not_null also covers what the session rule and staging always fill.
 #
-# Two more tests live in transform/tests/, where dbt finds them by itself:
-# assert_dim_track_has_exactly_one_position_0_artist and
-# assert_dim_album_has_exactly_one_position_0_artist.
+# Four more tests live in transform/tests/, where dbt finds them by itself:
+# assert_dim_track_has_exactly_one_position_0_artist,
+# assert_dim_album_has_exactly_one_position_0_artist,
+# assert_fct_plays_has_the_rows_of_stg_plays and
+# assert_fct_plays_album_matches_dim_track.
 version: 2
 
 models:
@@ -205,3 +210,134 @@ models:
         description: The weekday's name in English, from `Monday` to `Sunday`.
       - name: is_weekend
         description: True on a Saturday and a Sunday, and false on every other day.
+
+  - name: fct_sessions
+    description: >
+      Grain: one row per listening session. A session is one `session_id`: a run of one
+      user's plays in which no play is more than 30 minutes after the one before. A gap of
+      exactly 30 minutes doesn't end it. The plays are grouped in `int_sessions`, and this
+      table has one row for each group. It has no length in minutes: whether `played_at`
+      is the start or the end of a play is still open, so the table says when the first
+      and the last play were. One track longer than 30 minutes splits a session in two.
+    columns:
+      - name: session_id
+        description: >
+          The session's ID: the md5 hash of `user_id`, a `|` and `started_at` as a whole
+          number of microseconds (`epoch_us`). Text, and the same whatever time zone the
+          build runs in. It stays the same for as long as the session's first play does,
+          so loading older plays changes no later session's ID.
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: Whose session this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: started_at
+        description: The `played_at` of the session's first play (UTC).
+        data_tests:
+          - not_null
+      - name: ended_at
+        description: >
+          The `played_at` of the session's last play (UTC). The same as `started_at` when
+          the session is one play.
+        data_tests:
+          - not_null
+      - name: date_nz
+        description: >
+          The Pacific/Auckland calendar day the session started on: the `date_nz` of its
+          first play, as `stg_plays` worked it out. A session that runs past midnight
+          keeps the day it began on.
+        data_tests:
+          - not_null
+          # Every session's day is in the calendar.
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: tracks_played
+        description: >
+          How many plays the session has. A track played twice counts twice. Across all
+          sessions these add up to the rows of `fct_plays`.
+        data_tests:
+          - not_null
+
+  - name: fct_plays
+    description: >
+      Grain: one row per play. A play is one `user_id`, `played_at` and `track_id`: two
+      different tracks can carry the same `played_at`. It has exactly the plays of
+      `stg_plays`, each with the session `int_sessions` puts it in. The row holds IDs, and
+      the names are in the tables they point at: `dim_track`, `dim_album`, `dim_date` and
+      `fct_sessions`. The dashboard counts plays from this table. It has no listen time:
+      the API doesn't report one.
+    data_tests:
+      # The key is three columns, and the built-in unique test takes one. So it is given
+      # one expression that joins the three, as on stg_plays: epoch_us is the instant as a
+      # whole number, where a cast to text would follow the session's time zone.
+      - unique:
+          name: fct_plays_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || cast(epoch_us(played_at) as varchar) || '|' || track_id"
+    columns:
+      - name: user_id
+        description: Whose play this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: played_at
+        description: >
+          When the track was played, as the API reports it: an instant, stored in UTC.
+          Whether that is the start or the end of the play is still open: see
+          docs/data-sources.md.
+        data_tests:
+          - not_null
+      - name: date_nz
+        description: >
+          The Pacific/Auckland calendar day `played_at` falls on, as `stg_plays` worked it
+          out. A `date_day` in `dim_date`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: track_id
+        description: The track's Spotify ID. A `track_id` in `dim_track`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_track')
+                field: track_id
+      - name: album_id
+        description: >
+          The Spotify ID of the album the play was on, as the play itself says. An
+          `album_id` in `dim_album`, joined straight from here and not through
+          `dim_track`. Null when the track has no album.
+        data_tests:
+          # A null is skipped, so a play with no album passes.
+          - relationships:
+              arguments:
+                to: ref('dim_album')
+                field: album_id
+      - name: session_id
+        description: >
+          The listening session the play is in. A `session_id` in `fct_sessions`. Every
+          play is in exactly one.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_sessions')
+                field: session_id
+      - name: context_type
+        description: >
+          What the play was started from: `playlist`, `album` or `artist`. Null when the
+          API gives no context. The test that allows only these three is on `stg_plays`.
+      - name: context_uri
+        description: The Spotify URI of what the play was started from. Null with no context.
+      - name: playlist_id
+        description: >
+          The playlist's Spotify ID when the play was started from a playlist, and null
+          otherwise.
+      - name: source
+        description: Which source the play came from. Always `api` until the export joins in.

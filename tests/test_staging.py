@@ -848,14 +848,17 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_five_views_the_six_tables_and_nothing_else(built):
+def test_the_build_makes_the_six_views_the_eight_tables_and_nothing_else(built):
     assert relations(built["warehouse"]) == [
+        ("intermediate", "int_sessions", "VIEW"),
         ("marts", "bridge_album_artist", "BASE TABLE"),
         ("marts", "bridge_track_artist", "BASE TABLE"),
         ("marts", "dim_album", "BASE TABLE"),
         ("marts", "dim_artist", "BASE TABLE"),
         ("marts", "dim_date", "BASE TABLE"),
         ("marts", "dim_track", "BASE TABLE"),
+        ("marts", "fct_plays", "BASE TABLE"),
+        ("marts", "fct_sessions", "BASE TABLE"),
         ("raw", "playlists_api", "BASE TABLE"),
         ("raw", "plays_api", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
@@ -927,6 +930,9 @@ def test_every_model_and_every_model_column_has_a_description(built):
         "dim_artist",
         "dim_date",
         "dim_track",
+        "fct_plays",
+        "fct_sessions",
+        "int_sessions",
         "stg_album_artists",
         "stg_albums",
         "stg_plays",
