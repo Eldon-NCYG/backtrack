@@ -3151,8 +3151,8 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         ),
         PHASE_3: (
             "# Phase 3: export backfill",
-            "Every file of the real export is in the raw zone with no `ip_addr`, uploaded once "
-            "after a dry run, and the runbook's check confirms both. From a fresh clone, "
+            "Every audio file of the real export is in the raw zone with no `ip_addr`, uploaded "
+            "once after a dry run, and the runbook's check confirms both. From a fresh clone, "
             "`make setup && make fake && make all` builds every model from fake API data and "
             "a fake export. The real marts reach back to the export's first play.",
         ),
@@ -5920,6 +5920,16 @@ def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     audio = _bullet(decision, "Audio only.")
     assert "`Streaming_History_Audio_*.json`" in audio
     assert "The video files and the PDF are left out" in audio
+    # So phase 3 is done when every audio file is in the raw zone, not every file: the
+    # phase's own line and its row in the roadmap both say so.
+    assert "Every audio file of the real export is in the raw zone" in _read(PHASE_3)
+    assert "Every audio file of the export is in the raw zone" in _read(PHASES_INDEX)
+    for path in (PHASE_3, PHASES_INDEX):
+        assert "Every file of the" not in _read(path), path
+    # What the ADR says about the download was read off names, sizes and types, by nobody
+    # in particular, and what fills which fields is still to be checked on the values.
+    assert "Only file names, sizes, field names and types were read, never values" in adr
+    assert "the profile in phase 3, step 5 checks it" in _read("docs/data-sources.md")
     # What it changes in ADR 0003: the table is rebuilt, the raw zone folder is not.
     rebuilt = _bullet(decision, "The loader rebuilds the table, not the raw zone.")
     for phrase in ("`raw.plays_export`", "write-once", "tops up its local copy"):
@@ -5964,6 +5974,14 @@ def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # else in it moved: its body still says what was decided then.
     older = _header(ADR_0003)
     assert [line for line in older if line.startswith(ADR_0026_POINTER)] == [older[-1]]
+    # And no other ADR points here. The tests of ADRs 0019 and 0020 read every older
+    # header with this pointer left out, so one added anywhere else would pass them unseen.
+    pointed_here = [
+        path.name
+        for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
+        if any(ADR_0026 in line for line in _header(path.name) if "Changed by" in line)
+    ]
+    assert pointed_here == [ADR_0003]
     said = older[-1].removeprefix(ADR_0026_POINTER)
     for phrase in (
         "The raw zone is write-once",
@@ -6093,11 +6111,30 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
     assert "Both are left out" in left_out
     assert f"([ADR 0026](adr/{ADR_0026}))" in left_out
 
-    # Nothing counted or dated from the real export: no number of records, plays, files
-    # or bytes, and no year but the one the invented example and the check date share.
-    assert not re.search(r"\b\d[\d,.]*\s*(?:records|plays|files|tracks|MB|GB|KB)\b", export)
+    # Nothing counted or dated from the real export. No number of anything a download
+    # holds, whatever it is called, or of bytes: the section's own numbers are of fields,
+    # days to wait, seconds and address ranges.
+    counted = (
+        r"streams?|entries|entry|objects?|rows?|records?|plays?|tracks?|files?|songs?|"
+        r"episodes?|artists?|albums?|items?|lines?|bytes|[KMG]B"
+    )
+    assert not re.findall(rf"\b\d[\d,.]*\s*(?:{counted})\b", export, re.IGNORECASE)
+    # No year but the one the invented example and the check date share, and no full
+    # date but those two: the day the download was looked at, and the example's own.
     assert set(re.findall(r"\b(?:19|20)\d{2}\b", export)) == {"2026"}
     assert "Checked on 2026-12-22, looking at file names, field names and types only." in export
+    assert sorted(set(re.findall(r"\d{4}-\d{2}-\d{2}", export))) == ["2026-11-24", "2026-12-22"]
+    assert export.count("2026-12-22") == 1
+    assert export.count("2026-11-24") == 1
+    # And no date written out in words or with slashes, with or without its year.
+    month = (
+        r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+        r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    )
+    ordinal = r"(?:st|nd|rd|th)?"
+    in_words = rf"\b\d{{1,2}}{ordinal}\s+{month}\b|\b{month}\s+\d{{1,4}}{ordinal}\b"
+    assert not re.findall(in_words, export)
+    assert not re.findall(r"\b\d{1,4}/\d{1,2}/\d{1,4}\b", export)
 
     # The invented example is still there, and every field it shows is one of the 23.
     example = json.loads(re.search(r"```json\n(.*?)\n```", export, re.DOTALL).group(1))
@@ -6118,4 +6155,6 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
         assert phrase in fake, phrase
     (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
     assert "an assumption" in overlap
-    assert fake_export.overlap_ts.__name__ == "overlap_ts"
+    # The rule the doc gives is the one the function follows: the end, cut, not rounded.
+    assert "read as the play's end and cut to whole seconds" in overlap
+    assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"

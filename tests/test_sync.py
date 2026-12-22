@@ -2013,7 +2013,11 @@ def _raw_zone_without_the_export(source: str) -> str:
         if isinstance(node, ast.FunctionDef) and node.name == "export_path":
             taken_out.append("export_path")
             continue
-        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "EXPORT_DIR":
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and ast.unparse(node.targets[0]) == "EXPORT_DIR"
+        ):
             taken_out.append("EXPORT_DIR")
             continue
         if isinstance(node, ast.ImportFrom) and node.module == "datetime":
