@@ -8,8 +8,15 @@ it is one file for each playlist those plays were started from (ADR 0008):
     data/fake/raw/spotify_api/recently_played/dt=YYYY-MM-DD/<fetched_at>.json
     data/fake/raw/spotify_api/playlists/dt=YYYY-MM-DD/<fetched_at>_<playlist id>.json
 
+It also writes a fake export, the download as Spotify would deliver it, beside the fake
+raw zone and never in it (see fake_export.py). Its records carry a made-up `ip_addr`,
+and a raw zone never holds one:
+
+    data/fake/export/Streaming_History_Audio_<year>.json
+
 Everything comes from a seeded random generator and a fixed start date, so the same
-seed always gives the same files. Nothing here reads RAW_ROOT or touches real plays.
+seed always gives the same files. The export draws from a generator of its own, so it
+can't move the API's files. Nothing here reads RAW_ROOT or touches real plays.
 
 The path is relative, like every path the Makefile uses: run it from the repo root.
 With the default week, the data is sure to include the awkward cases a real response
@@ -28,6 +35,8 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+from ingestion import fake_export
+from ingestion.fake_export import FAKE_EXPORT_DIR
 from ingestion.raw_zone import PLAYLIST_DIR, SOURCE_DIR, playlist_path, raw_path
 
 # Fake data always lands here. There is no flag to point it anywhere else.
@@ -426,22 +435,28 @@ def main() -> None:
 
     responses = build_responses(args.seed, args.days)
     answers = build_playlist_answers(args.seed, args.days)
+    # Built from the finished responses, so the export holds the same plays the API returned.
+    export = fake_export.build_export(args.seed, responses)
 
-    # The clean-up below deletes two folders. If any folder on the way to them were a
-    # symlink, the delete would follow it out of the fake raw zone, possibly into real plays.
+    # The clean-up below deletes three folders. If any folder on the way to them were a
+    # symlink, the delete would follow it out of the fake data, possibly into real plays
+    # or the real download.
     target = FAKE_RAW_ROOT / SOURCE_DIR
     playlist_target = FAKE_RAW_ROOT / PLAYLIST_DIR
     on_the_way = (FAKE_RAW_ROOT.parent, FAKE_RAW_ROOT, target.parent, playlist_target.parent)
-    for folder in (*on_the_way, target, playlist_target):
+    # The export's folder sits in data/fake too, which on_the_way already covers.
+    for folder in (*on_the_way, target, playlist_target, FAKE_EXPORT_DIR):
         if folder.is_symlink():
             sys.exit(f"Refusing to run: {folder} is a symlink. Fake data needs a real folder.")
 
     # Start clean, so files from an earlier run with other settings don't linger.
-    for folder in (target, playlist_target):
+    for folder in (target, playlist_target, FAKE_EXPORT_DIR):
         if folder.exists():
             shutil.rmtree(folder)
     write_responses(FAKE_RAW_ROOT, responses)
     write_playlist_answers(FAKE_RAW_ROOT, answers)
+    # The fake download goes beside the fake raw zone, never in it: it holds `ip_addr`.
+    fake_export.write_export(FAKE_EXPORT_DIR, export)
 
     items = [item for _, response in responses for item in response["items"]]
     distinct = {(item["played_at"], item["track"]["id"]) for item in items}
@@ -461,6 +476,13 @@ def main() -> None:
         f"{len(played_from - answered)} never readable, "
         f"{len(names) - len(answered)} renamed part-way"
     )
+
+    records = [record for _, file_records in export for record in file_records]
+    in_the_week = {fake_export.overlap_ts(played_at) for played_at, _ in distinct}
+    also_in_api = sum(1 for record in records if record["ts"] in in_the_week)
+    print(f"Wrote {len(export)} fake export files to {FAKE_EXPORT_DIR}")
+    print(f"Export records: {len(records)}, of which {also_in_api} are the API's plays too")
+    print(f"Export date range: {records[0]['ts']} to {records[-1]['ts']}")
 
 
 if __name__ == "__main__":

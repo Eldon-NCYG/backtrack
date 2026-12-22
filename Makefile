@@ -21,7 +21,7 @@ setup:  ## create the virtualenv and install the locked dependencies
 auth:   ## one-off: authorise the Spotify app and save a refresh token to .env
 	$(PY) -m ingestion.auth
 
-fake:   ## generate fake API responses under data/fake/ (never touches real plays)
+fake:   ## generate fake API responses and a fake export under data/fake/ (never touches real plays)
 	$(PY) -m ingestion.fake_api
 
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)

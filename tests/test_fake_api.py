@@ -275,22 +275,27 @@ def test_the_same_seed_gives_identical_playlist_answers(answers):
 
 def test_separate_processes_write_identical_files(tmp_path):
     # Python shuffles the order of sets and dict hashes per process unless told not to.
-    # Two runs with different hash seeds prove the output doesn't depend on that.
+    # Two runs with different hash seeds prove the output doesn't depend on that. Each
+    # also runs in a time zone of its own, 12 or 13 hours apart: my laptop is on Auckland
+    # time and CI on UTC, and the same seed must write the same bytes on both.
     outputs = []
-    for hash_seed in ("1", "2"):
+    for hash_seed, time_zone in (("1", "UTC"), ("2", "Pacific/Auckland")):
         folder = tmp_path / hash_seed
         folder.mkdir()
         subprocess.run(
             [sys.executable, "-m", "ingestion.fake_api", "--days", "2"],
             cwd=folder,
-            env={"PYTHONPATH": str(ROOT), "PYTHONHASHSEED": hash_seed},
+            env={"PYTHONPATH": str(ROOT), "PYTHONHASHSEED": hash_seed, "TZ": time_zone},
             check=True,
             capture_output=True,
         )
-        files = sorted((folder / "data" / "fake" / "raw").rglob("*.json"))
+        # Everything `make fake` writes: the fake raw zone, and the fake export beside it.
+        files = sorted((folder / "data" / "fake").rglob("*.json"))
         outputs.append([(path.relative_to(folder), path.read_bytes()) for path in files])
 
     assert outputs[0]
+    for written_to in ("raw", "export"):
+        assert [path for path, _ in outputs[0] if path.parts[:3] == ("data", "fake", written_to)]
     assert outputs[0] == outputs[1]
 
 
@@ -822,7 +827,10 @@ def test_main_writes_the_playlist_answers_beside_the_plays(tmp_path, monkeypatch
         for fetched_at, playlist_id, _ in build_playlist_answers(SEED, DAYS)
     }
     assert playlists
-    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*.json")} == plays | playlists
+    # The fake raw zone holds these and nothing else. The fake export is written beside
+    # it, not in it (tests/test_fake_export.py holds what it is and that nothing else is).
+    in_the_raw_zone = (tmp_path / fake_root).rglob("*.json")
+    assert {path.relative_to(tmp_path) for path in in_the_raw_zone} == plays | playlists
     for path in playlists:
         assert path.parts[:5] == ("data", "fake", "raw", "spotify_api", "playlists")
     # The same set, worked out from the plays files on disk and not from the generator.
@@ -843,8 +851,10 @@ def test_main_writes_under_the_fake_root_whatever_raw_root_says(tmp_path, monkey
 
     written = list(tmp_path.rglob("*.json"))
     assert written
-    fake_root = tmp_path / "data" / "fake" / "raw"
-    assert all(path.is_relative_to(fake_root) for path in written)
+    # Under data/fake: the fake raw zone, and the fake export beside it.
+    fake_folder = tmp_path / "data" / "fake"
+    assert all(path.is_relative_to(fake_folder) for path in written)
+    assert [path for path in written if path.is_relative_to(fake_folder / "raw")]
     assert not real_raw_zone.exists()
     assert "fake responses" in capsys.readouterr().out
 
@@ -923,7 +933,9 @@ def test_running_again_leaves_no_file_from_the_earlier_run(tmp_path, monkeypatch
         playlist_path(fake_root, fetched_at, playlist_id)
         for fetched_at, playlist_id, _ in build_playlist_answers(1, 1)
     }
-    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*.json")} == expected
+    # The fake raw zone's files. The export's are checked in tests/test_fake_export.py.
+    in_the_raw_zone = (tmp_path / fake_root).rglob("*.json")
+    assert {path.relative_to(tmp_path) for path in in_the_raw_zone} == expected
     # Checked a second way, from the files themselves: nine playlist files, each beside
     # a plays file that holds that playlist.
     on_disk = {path.relative_to(tmp_path) for path in (tmp_path / fake_root).rglob("*_*.json")}

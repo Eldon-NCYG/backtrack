@@ -84,8 +84,45 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 
 - Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**, a separate package from the account data. Covers the lifetime of the account, and Spotify says it can take up to 30 days to arrive. See [the runbook](runbooks/request-spotify-export.md).
 - Files: `Streaming_History_Audio_*.json`, each a JSON array with one object per play.
+- The download also holds video files, `Streaming_History_Video_*.json`, and a PDF. Both are left out: only the audio files are uploaded ([ADR 0027](adr/0027-one-folder-per-export-delivery.md)).
 - `ts` is when the stream ended, in UTC.
-- Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields (null track fields), and `offline_timestamp`.
+- Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields, and `offline_timestamp`.
+
+### The fields of a record
+
+Checked on 2026-12-22, looking at file names, sizes, field names and types only. No values were read.
+
+Every record has the same 23 fields, in this order. There is no user agent field.
+
+| Field | Type |
+|---|---|
+| `ts` | text |
+| `platform` | text |
+| `ms_played` | integer |
+| `conn_country` | text |
+| `ip_addr` | text (dropped before the upload, never stored) |
+| `master_metadata_track_name` | text or null |
+| `master_metadata_album_artist_name` | text or null |
+| `master_metadata_album_album_name` | text or null |
+| `spotify_track_uri` | text or null |
+| `episode_name` | text or null |
+| `episode_show_name` | text or null |
+| `spotify_episode_uri` | text or null |
+| `audiobook_title` | text or null |
+| `audiobook_uri` | text or null |
+| `audiobook_chapter_uri` | text or null |
+| `audiobook_chapter_title` | text or null |
+| `reason_start` | text |
+| `reason_end` | text |
+| `shuffle` | true or false |
+| `skipped` | true or false |
+| `offline` | true or false |
+| `offline_timestamp` | integer or null |
+| `incognito_mode` | true, false or null |
+
+A play of a track should fill the four track fields and leave the episode and audiobook fields null. A podcast episode should fill the three episode fields, and an audiobook the four audiobook fields, each with the track fields null. That is what the field names suggest, not something read off the values: the profile in phase 3, step 5 checks it.
+
+An invented record, with the fields a track leaves null taken out:
 
 ```json
 {
@@ -105,6 +142,20 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
   "incognito_mode": false
 }
 ```
+
+### The fake export
+
+`make fake` writes a fake export with these same 23 fields to `data/fake/export/`, beside the fake raw zone, never in it: a fake download, as Spotify would deliver it, so each record carries a made-up `ip_addr`, from the address ranges reserved for documentation (192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24). See `ingestion/fake_export.py`.
+
+It holds what the uploader, the loader and the union must cope with:
+
+- Plays from long before the fake API's week, some of tracks the fake API never returned, with names that aren't ASCII.
+- The fake API week's own plays, with the same track URIs, so the union can later prove the export wins where the two overlap.
+- A podcast episode and an audiobook chapter.
+- An offline play with an `offline_timestamp`, a skipped play, a play under 30 seconds and a play in incognito mode.
+- One pair of exact duplicates: a record written twice.
+
+The `ts` of a play the fake API also returned comes from one function, `overlap_ts`: the API's `played_at`, read as the play's end and cut to whole seconds. That is an assumption, and the union has to revisit it ([open questions](#open-questions)).
 
 ## What each source gives
 

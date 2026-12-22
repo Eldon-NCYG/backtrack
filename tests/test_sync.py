@@ -1998,6 +1998,37 @@ def _what_the_code_does(source: str) -> str:
     return hashlib.sha256(ast.unparse(tree).encode("utf-8")).hexdigest()
 
 
+def _raw_zone_without_the_export(source: str) -> str:
+    """raw_zone.py's code with what the export's layout added taken out again.
+
+    ADR 0027 added three things, which the sync never uses: the `EXPORT_DIR` constant, the
+    `export_path` function, and `date` beside `datetime` in an import. Each must be there
+    to be taken out, so this fails if one is renamed or goes missing. Anything else that
+    changed stays in, and the fingerprint then shows it.
+    """
+    tree = ast.parse(source)
+    taken_out = []
+    kept = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "export_path":
+            taken_out.append("export_path")
+            continue
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and ast.unparse(node.targets[0]) == "EXPORT_DIR"
+        ):
+            taken_out.append("EXPORT_DIR")
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module == "datetime":
+            taken_out += [alias.name for alias in node.names if alias.name == "date"]
+            node.names = [alias for alias in node.names if alias.name != "date"]
+        kept.append(node)
+    assert sorted(taken_out) == ["EXPORT_DIR", "date", "export_path"]
+    tree.body = kept
+    return ast.unparse(tree)
+
+
 def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # The clean-up removed the sync's workflow (ADR 0016) and reworded the comments here
     # that described it. It changed nothing the sync does, and the function was not
@@ -2012,9 +2043,10 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
             "4fbcd70c42b1d9375dd4245372dfc6f40ad2c23f06fe7d6d1f0c5485eb81e88e"
         ),
     }
-    # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2) and
-    # the path printer dbt's build uses (phase 2, step 1).
-    added_since = ["load_api.py", "warehouse_path.py"]
+    # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2),
+    # the path printer dbt's build uses (phase 2, step 1) and the fake export (phase 3,
+    # step 1).
+    added_since = ["load_api.py", "warehouse_path.py", "fake_export.py"]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
     # its own tests pin what it writes.
@@ -2025,6 +2057,10 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     )
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
+        if name == "raw_zone.py":
+            # It gained the export's place in a raw zone (ADR 0027), on purpose. With that
+            # taken out again, it is still the file the sync was deployed with.
+            source = _raw_zone_without_the_export(source)
         now = _what_the_code_does(source)
         assert now == fingerprint, (
             f"{name}: the clean-up set this pin to show it changed only comments: the next "
