@@ -93,8 +93,9 @@ select
     -- The session's ID: a hash of whose session it is and when it started (ADR 0026). A
     -- session's own key is two columns, and a hash folds them into one, so the built-in
     -- unique and relationships tests work on it and a join names one column. md5 gives
-    -- 32 characters of text. The ID depends only on the session's first play, so loading
-    -- older plays later, as phase 3 will, changes no session that is already here.
+    -- 32 characters of text. The ID depends only on the session's first play, so it
+    -- changes only when that play does: a whole session added earlier, as phase 3 will
+    -- add, leaves it as it is.
     --
     -- epoch_us is the instant as a whole number of microseconds since 1970. Casting the
     -- timestamp to text instead would write it in the session's time zone, and the same
