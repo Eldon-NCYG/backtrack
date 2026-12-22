@@ -1819,11 +1819,11 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert {model: rows_of(warehouse, model) for model in TYPES} == first
-    # Six views and eight tables, each where it belongs, in the one fake warehouse.
+    # Seven views and eight tables, each where it belongs, in the one fake warehouse.
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
         "where table_schema <> 'raw' group by all order by all",
     )
-    assert made == [("intermediate", "VIEW", 1), ("marts", "BASE TABLE", 8), ("staging", "VIEW", 5)]
+    assert made == [("intermediate", "VIEW", 1), ("marts", "BASE TABLE", 8), ("staging", "VIEW", 6)]
     assert duckdb_files_under(tmp_path) == {warehouse}
