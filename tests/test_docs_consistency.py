@@ -1543,61 +1543,83 @@ def test_claude_md_lets_terraform_apply_run_inside_its_bounds_and_nothing_else()
     instructions = _read("CLAUDE.md")
     work = _section(instructions, "## How to work with me")
     lines = work.splitlines()
-    start = next(n for n, line in enumerate(lines) if line.startswith("**`terraform apply` can"))
-    assert "when all of these hold. If one doesn't, stop and ask." in lines[start]
-    # Every bound is its own bullet, straight under that line.
-    bounds = [line for line in lines[start + 1 : start + 7] if line.startswith("- ")]
-    assert len(bounds) == 4
-    for bound, phrases in zip(
-        bounds,
-        (
-            ("from `main`", "after the pull request that changed `infra/` has merged"),
-            ("read line by line", "what that pull request said it would and nothing else"),
-            ("destroys nothing and replaces nothing", "nothing about the raw zone's bucket"),
-            ("My own `aws login` is still valid", "Never sign in for me"),
-        ),
-        strict=True,
-    ):
-        for phrase in phrases:
-            assert phrase in bound, phrase
-    assert "tell me what was applied" in work
+    # The rule is held word for word, the line that opens it to the line that closes it. A
+    # sentence added inside it could take a bound back, and a check for phrases wouldn't see
+    # that.
+    rule = [
+        "**`terraform apply` can run without asking,** when all of these hold. If one "
+        "doesn't, stop and ask.",
+        "",
+        "- It runs from an up-to-date `main`, straight after the pull request that changed "
+        "`infra/` has merged, with `make package` run first.",
+        "- The plan was saved to a file and read line by line. It shows what that pull request "
+        "said it would and nothing else, and that saved plan is the one applied. It was made "
+        "with no `-target` and no `-replace`.",
+        "- The plan destroys nothing, replaces nothing, adds nothing that costs money, and "
+        "changes nothing about the raw zone's bucket.",
+        "- It uses the `backtrack-admin` profile on my own `aws login`, still valid. Never sign "
+        "in for me, and never use any other credentials.",
+        "",
+        "Afterwards, back up the state file as the [AWS runbook](docs/runbooks/aws-setup.md) "
+        "says, and tell me what was applied.",
+    ]
+    start = lines.index(rule[0])
+    assert lines[start : start + len(rule)] == rule
+    # It is the last thing in the section, so nothing after it can loosen it either.
+    assert [line for line in lines[start + len(rule) :] if line] == []
 
     # It is the one exception. Everything else that touches the cloud still needs asking.
-    ask = next(line for line in lines if line.startswith("**Ask before:**"))
-    for phrase in (
-        "adding a dependency",
-        "touching CI",
-        "costs money or touches cloud resources",
-        "The one exception is `terraform apply`.",
-    ):
-        assert phrase in ask, phrase
-    rules = _section(instructions, "## Privacy rules")
     assert (
-        "Never delete from it, and never run `terraform destroy` or `make clean`, without asking."
+        "**Ask before:** adding a dependency, changing the project structure, touching CI, or "
+        "doing anything that costs money or touches cloud resources. The one exception is "
+        "`terraform apply`."
+    ) in lines
+    rules = _section(instructions, "## Privacy rules").splitlines()
+    assert (
+        "- The raw zone (the S3 bucket for real plays) is the only copy of plays the API has "
+        "since forgotten. Never delete from it, and never run `terraform destroy` or "
+        "`make clean`, without asking. `terraform apply` runs without asking only as "
+        "**How to work with me** says."
     ) in rules
-    assert "`terraform apply` runs without asking only as **How to work with me** says." in rules
-    uploads = _bullet(_section(instructions, "## Conventions"), "Bulk uploads:")
-    assert "upload only with an explicit confirm flag" in uploads
+    # A bulk upload is still a dry run first, and uploads only when told to.
+    assert (
+        "- **Bulk uploads:** anything bigger than the scheduled sync is a dry run first. Print "
+        "the file count, total size and estimated monthly cost, and upload only with an "
+        "explicit confirm flag ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md))."
+    ) in _section(instructions, "## Conventions").splitlines()
+    # Nowhere else does the file give leave to apply, or to destroy.
+    assert instructions.count("terraform apply") == 3
+    assert instructions.count("terraform destroy") == 1
 
-    # The runbook is where an apply is run from, so it says the same.
-    runbook = _section(_read(AWS_RUNBOOK), "## Part 2: the resources (Terraform)")
-    assert "Ask before any `terraform destroy`." in runbook
-    assert "Ask before any `terraform apply`" not in runbook
-    assert "`terraform apply` can run without asking, inside the bounds in `CLAUDE.md`" in runbook
+    # The runbook is where an apply is run from, so it says the same, and points at the
+    # bounds without restating them: two copies of a rule drift apart.
+    runbook = _read(AWS_RUNBOOK)
+    assert (
+        "Ask before any `terraform destroy`. The bucket is marked `prevent_destroy`: it's the "
+        "only copy of plays the API has since forgotten. `terraform apply` can run without "
+        'asking, inside the bounds in `CLAUDE.md` ("How to work with me"). Outside them, ask '
+        "first."
+    ) in _section(runbook, "## Part 2: the resources (Terraform)").splitlines()
+    # With or without the backticks, anywhere in the runbook.
+    assert "ask before any terraform apply" not in runbook.replace("`", "").lower()
 
 
 def test_claude_md_says_where_the_project_ends_and_what_is_parked():
     instructions = _read("CLAUDE.md")
     context = _section(instructions, "## Project context")
-    for phrase in (
-        "**The project ends at the dashboard on my whole listening history.**",
-        "Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and "
-        "phase 5 are parked: don't build or plan them unless I ask.",
+    # The whole bullet, word for word: a sentence added to it could open a parked phase
+    # again, and a check for phrases wouldn't see that.
+    assert (
+        "- `docs/phases/`: the spec for each phase. **Current phase: 2 (DuckDB and dbt).** "
+        "Phase 1's last step, the clean-up, came early, on 16 December "
+        f"([ADR 0016](docs/adr/{ADR_0016})). "
         # The export no longer waits for phase 2 to finish.
         "Phase 3's export steps (the fake export, the upload and the export's raw table) may "
-        "be built alongside it.",
-    ):
-        assert phrase in context, phrase
+        "be built alongside it. "
+        "**The project ends at the dashboard on my whole listening history.** "
+        "Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and "
+        "phase 5 are parked: don't build or plan them unless I ask."
+    ) in context.splitlines()
     # The old line kept every later phase out, the export's steps included.
     assert "Don't build phase 3+ features unless I ask" not in instructions
     # No phase 5 page is promised any more.
@@ -1608,15 +1630,17 @@ def test_readme_status_block_gives_the_current_status_only():
     readme = _read("README.md")
     top = readme.split("\n## ")[0]
     status = [line for line in top.splitlines() if line.startswith(">")]
-    assert status[0].startswith("> Status: **Phase 2 (DuckDB and dbt)** in progress.")
-    block = "\n".join(status)
-    # It points at the phases and at the decisions, and tells neither's history.
-    assert "[docs/phases/](docs/phases/README.md)" in block
-    assert "[docs/adr/](docs/adr/README.md)" in block
-    assert not re.search(r"\d{4}-\d{2}-\d{2}", block)
-    assert "re-planned" not in block
-    assert "docs/adr/00" not in block
-    assert len([line for line in status if line.strip(">").strip()]) == 2
+    # The whole block, word for word. It points at the phases and at the decisions, and
+    # tells neither's history. A list of banned wordings can't hold that: a re-plan can be
+    # dated a dozen ways, and an ADR named with or without its link.
+    assert status == [
+        "> Status: **Phase 2 (DuckDB and dbt)** in progress. Phase 1, the scheduled sync, is "
+        "built. The phases are in [docs/phases/](docs/phases/README.md), and the decisions "
+        "behind them are in [docs/adr/](docs/adr/README.md).",
+        ">",
+        "> The pipeline is being built one step at a time, each in its own pull request. Until "
+        "that's done, the commands below describe the target, not what runs today.",
+    ]
 
     # The ADR links in the body are where they were.
     for section, link in (
@@ -1630,10 +1654,39 @@ def test_readme_status_block_gives_the_current_status_only():
 
 def test_neither_the_readme_nor_claude_md_says_why_the_priorities_changed():
     # What the project is for is in both files. Why its pace changed is not the repo's
-    # business, and the old reasons for the slower pace are gone with it.
-    for path in ("README.md", "CLAUDE.md"):
+    # business, and the old reasons for the slower pace are gone with it. The two places
+    # that say what the project is for are held word for word, because a reason can be
+    # worded any number of ways and a list of banned words can't know them all.
+    purpose = _section(_read("CLAUDE.md"), "## This is a learning project").strip().split("\n\n")
+    assert purpose[0] == (
+        "I'm building this to learn data engineering properly, and to have a dashboard of my "
+        "own listening history that I'll keep using. I want it finished soon, and I still want "
+        "to understand every piece. So explain the concepts as you go, and don't slow the work "
+        "down to teach them."
+    )
+    assert len(purpose) == 2 and purpose[1].startswith("**About me:**")
+    assert (
+        "**Why:** I wanted to see exactly what I was playing in any month, years back. "
+        "Spotify's API only remembers my last 50 plays, and no existing tool gave me that view "
+        "over data I control. So I'm building it, and using it to learn data engineering "
+        "properly."
+    ) in _read("README.md").splitlines()
+    # And the list, for the rest of the three files this change touched.
+    words = (
+        "interview",
+        "portfolio",
+        "job hunt",
+        "job search",
+        "new job",
+        "new role",
+        "new company",
+        "employer",
+        "career",
+        "less time",
+    )
+    for path in ("README.md", "CLAUDE.md", AWS_RUNBOOK):
         text = _read(path).lower()
-        for word in ("interview", "portfolio", "job hunt", "new job", "career"):
+        for word in words:
             assert word not in text, f"{path}: {word}"
 
 
