@@ -34,9 +34,11 @@ latest as (
     --
     -- This is that macro's rule written out, not a call to keep_newest_copy. The macro
     -- also sorts by `position`, a play's place in its response, and this table has no
-    -- such column: an answer is a whole file. source_file never repeats here
-    -- (assert_raw_playlists_api_key_is_unique tests that), so the two columns below
-    -- already put the answers in one fixed order.
+    -- such column: an answer is a whole file. source_file never repeats here:
+    -- assert_raw_playlists_api_key_is_unique, a test on the raw table that lives in
+    -- transform/tests/, checks source_file across the whole table, not only within one
+    -- user and playlist. So the two columns below already put the answers in one fixed
+    -- order.
     select
         user_id,
         fetched_at,

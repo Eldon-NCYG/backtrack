@@ -78,6 +78,7 @@ NEVER_ANSWERED = "playlist_never_answered"
 NOT_PLAYED = "playlist_not_played"
 TWO_USERS = "playlist_two_users"
 TWO_USERS_TIED = "playlist_two_users_tied"
+TWO_USERS_TIED_OTHER_WAY = "playlist_two_users_tied_the_other_way"
 ANOTHER_USERS = "playlist_answered_for_another_user"
 
 # Each play as (user_id, played_at, track_id, the playlist it was started from or None).
@@ -99,6 +100,8 @@ CRAFTED_PLAYS = [
     (2, "2027-03-01T00:35:00.000Z", "track_h", TWO_USERS_TIED),
     # User 1 plays it, and the only answer was saved for user 2.
     (1, "2027-03-01T00:40:00.000Z", "track_a", ANOTHER_USERS),
+    # Only user 1 plays this one. Both users have an answer for it.
+    (1, "2027-03-01T00:45:00.000Z", "track_b", TWO_USERS_TIED_OTHER_WAY),
 ]
 ALBUM_PLAY = (1, "2027-03-01T00:25:00.000Z", "track_f")
 # One response file per user, fetched after all of that user's plays.
@@ -160,7 +163,8 @@ CRAFTED_ANSWERS = [
     ),
     # Two users' answers fetched at the same instant: the lower user_id is kept. User 2's is
     # written first and its file sorts last, so a model that took the higher user_id, the
-    # first row or the later file shows user 2's.
+    # first row or the later file shows user 2's. A model that took the last row or the
+    # earlier file shows user 1's here, by luck: the next tied playlist catches those.
     (
         2,
         "2027-03-03T09:00:00Z",
@@ -174,6 +178,24 @@ CRAFTED_ANSWERS = [
         "crafted/dt=2027-03-03/aaa_tied_user_1.json",
         TWO_USERS_TIED,
         answer(TWO_USERS_TIED, "Tied, as user 1 saw it"),
+    ),
+    # The same tie written the other way round: user 1's answer is written first and its
+    # file sorts last. The lower user_id is still kept, so a model that took the last row or
+    # the earlier file shows user 2's. Between the two tied playlists, no rule but "the
+    # lower user_id" gets both right (see SHORTCUTS).
+    (
+        1,
+        "2027-03-05T09:00:00Z",
+        "crafted/dt=2027-03-05/zzz_tied_other_way_user_1.json",
+        TWO_USERS_TIED_OTHER_WAY,
+        answer(TWO_USERS_TIED_OTHER_WAY, "Tied the other way, as user 1 saw it"),
+    ),
+    (
+        2,
+        "2027-03-05T09:00:00Z",
+        "crafted/dt=2027-03-05/aaa_tied_other_way_user_2.json",
+        TWO_USERS_TIED_OTHER_WAY,
+        answer(TWO_USERS_TIED_OTHER_WAY, "Tied the other way, as user 2 saw it"),
     ),
     (
         2,
@@ -222,6 +244,9 @@ EXPECTED = {
         owner_name="Another invented owner",
     ),
     TWO_USERS_TIED: row(TWO_USERS_TIED, "Tied, as user 1 saw it", "2027-03-03T09:00:00Z"),
+    TWO_USERS_TIED_OTHER_WAY: row(
+        TWO_USERS_TIED_OTHER_WAY, "Tied the other way, as user 1 saw it", "2027-03-05T09:00:00Z"
+    ),
     ANOTHER_USERS: row(
         ANOTHER_USERS, "Played by user 1, answered for user 2", "2027-03-04T09:00:00Z"
     ),
@@ -384,9 +409,9 @@ def test_every_answered_fake_playlist_has_the_details_stg_playlists_holds(built,
 def test_each_crafted_playlist_has_the_row_written_out_by_hand(crafted):
     assert crafted["rows"] == EXPECTED
     assert sorted(crafted["rows"]) == played_from(crafted["warehouse"])
-    # Five playlists in ten plays, two of which had no playlist.
-    assert len(CRAFTED_PLAYS) == 10
-    assert len(crafted["rows"]) == 5
+    # Six playlists in eleven plays, two of which had no playlist.
+    assert len(CRAFTED_PLAYS) == 11
+    assert len(crafted["rows"]) == 6
 
 
 def test_a_playlist_played_three_times_has_one_row(crafted):
@@ -434,17 +459,61 @@ def test_two_users_answers_for_one_playlist_give_one_row_from_the_answer_fetched
     assert count == [(1,)]
 
 
+# Other rules a model could break a tie by, each as a function of a tied playlist's two
+# answers in the order they were written. Each gives the user whose answer it would keep.
+SHORTCUTS = {
+    "the first row written": lambda written: written[0][0],
+    "the last row written": lambda written: written[-1][0],
+    "the later source_file": lambda written: max(written, key=lambda a: a[2])[0],
+    "the earlier source_file": lambda written: min(written, key=lambda a: a[2])[0],
+    "the higher user_id": lambda written: max(a[0] for a in written),
+}
+TIED_NAMES = {
+    TWO_USERS_TIED: "Tied, as user 1 saw it",
+    TWO_USERS_TIED_OTHER_WAY: "Tied the other way, as user 1 saw it",
+}
+
+
+def test_the_two_tied_playlists_are_written_so_that_no_other_rule_gets_both_right():
+    written = {
+        playlist_id: [a for a in CRAFTED_ANSWERS if a[3] == playlist_id]
+        for playlist_id in TIED_NAMES
+    }
+    for playlist_id, answers in written.items():
+        # One answer per user, fetched at the same instant, each with a name of its own.
+        assert sorted(a[0] for a in answers) == [1, 2], playlist_id
+        assert len({a[1] for a in answers}) == 1, playlist_id
+        assert len({a[4]["name"] for a in answers}) == 2, playlist_id
+    # One is written with user 2 first and the other with user 1 first.
+    assert [a[0] for a in written[TWO_USERS_TIED]] == [2, 1]
+    assert [a[0] for a in written[TWO_USERS_TIED_OTHER_WAY]] == [1, 2]
+
+    # The rule is the lower user_id, which is user 1 for both. Every other rule keeps user
+    # 2's answer for at least one of them, so it can't pass by luck.
+    for rule, pick in SHORTCUTS.items():
+        picked = [pick(answers) for answers in written.values()]
+        assert 2 in picked, rule
+
+
 def test_two_users_answers_fetched_at_the_same_instant_give_the_lower_user_ids(crafted):
     answers = staged(crafted["warehouse"])
-    assert (
-        answers[(1, TWO_USERS_TIED)]["last_fetched_at"]
-        == answers[(2, TWO_USERS_TIED)]["last_fetched_at"]
-    )
 
-    found = crafted["rows"][TWO_USERS_TIED]
+    for playlist_id, name in TIED_NAMES.items():
+        assert (
+            answers[(1, playlist_id)]["last_fetched_at"]
+            == answers[(2, playlist_id)]["last_fetched_at"]
+        )
+        # The two answers differ, so the row says whose it is.
+        assert answers[(1, playlist_id)]["playlist_name"] == name
+        assert answers[(2, playlist_id)]["playlist_name"] == name.replace("user 1", "user 2")
 
-    assert found["playlist_name"] == "Tied, as user 1 saw it"
-    assert found == {name: answers[(1, TWO_USERS_TIED)][name] for name in TYPES}
+        # In every build, not only the first: with nothing to break the tie, the answer
+        # DuckDB keeps can change from one build to the next.
+        for zone, build in crafted["builds"].items():
+            found = build["rows"][playlist_id]
+
+            assert found["playlist_name"] == name, (playlist_id, zone)
+            assert found == {column: answers[(1, playlist_id)][column] for column in TYPES}
 
 
 def test_a_playlist_one_user_plays_shows_the_answer_saved_for_another(crafted):

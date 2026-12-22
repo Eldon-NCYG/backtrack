@@ -33,6 +33,9 @@ from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, sta
 # The check that a model never asks the time or the zone is test_marts_dim_date.py's.
 from test_marts_dim_date import CLOCKS, split_sql
 
+# How the sessions' tests run one dbt test on a relation that was changed by hand.
+from test_marts_sessions import failed_tests, run_dbt_test
+
 from ingestion import fake_api
 
 MODEL = "stg_playlists"
@@ -53,6 +56,7 @@ TYPES = {
 }
 # The one expression the two-column key is tested with.
 KEY_EXPRESSION = "cast(user_id as varchar) || '|' || playlist_id"
+KEY_TEST = "stg_playlists_key_is_unique"
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # The session time zones the crafted warehouse is built under, in this order. dbt gets each
 # one in the TZ variable, which DuckDB takes as the session's zone (test_staging.py shows it).
@@ -727,7 +731,7 @@ def test_the_key_has_the_built_in_unique_test_on_one_expression_of_its_two_colum
     assert expression == KEY_EXPRESSION
     for column in ("user_id", "playlist_id"):
         assert column in expression, column
-    assert unique["name"] == "stg_playlists_key_is_unique"
+    assert unique["name"] == KEY_TEST
     # Attached to the model, not to one column.
     assert unique["column_name"] is None
     assert unique["depends_on"]["nodes"] == [MODEL_ID]
@@ -759,6 +763,43 @@ def test_the_key_expression_gives_one_value_for_each_key_and_no_more(built, craf
     values = query(crafted["warehouse"], f"select {KEY_EXPRESSION} from staging.stg_playlists")
     assert len({value for (value,) in values}) == len(EXPECTED)
     assert (f"1|{SHARED}",) in values and (f"11|{SHARED}",) in values
+
+
+def test_a_playlist_repeated_for_one_user_fails_the_key_test(crafted, tmp_path):
+    # The view itself can't be given a repeat, so a stand-in is: in a copy of the warehouse,
+    # staging.stg_playlists becomes a table with the view's own rows. `dbt test` reads
+    # whatever has that name and builds nothing.
+    warehouse = tmp_path / "repeated.duckdb"
+    shutil.copy(crafted["warehouse"], warehouse)
+    con = duckdb.connect(str(warehouse))
+    con.execute("create table main.stand_in as select * from staging.stg_playlists")
+    con.execute("drop view staging.stg_playlists")
+    con.execute("create table staging.stg_playlists as select * from main.stand_in")
+    con.close()
+
+    # With the view's rows as they are, the stand-in passes: two users with one playlist
+    # are two keys.
+    result, target = run_dbt_test(tmp_path, warehouse, "stand-in", KEY_TEST)
+    assert result.returncode == 0, result.stdout
+    assert failed_tests(target) == []
+
+    # One user's row for one playlist a second time is the same key twice.
+    con = duckdb.connect(str(warehouse))
+    con.execute(
+        "insert into staging.stg_playlists select * from main.stand_in "
+        f"where user_id = 1 and playlist_id = '{SHARED}'"
+    )
+    repeats = con.execute(
+        "select user_id, playlist_id, count(*) from staging.stg_playlists "
+        "group by all having count(*) > 1"
+    ).fetchall()
+    con.close()
+    assert repeats == [(1, SHARED, 2)]
+
+    result, target = run_dbt_test(tmp_path, warehouse, "repeated", KEY_TEST)
+
+    assert result.returncode != 0
+    assert failed_tests(target) == [KEY_TEST]
 
 
 # AC10: a view in `staging`, read from the raw table alone.

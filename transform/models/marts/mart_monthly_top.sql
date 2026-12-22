@@ -44,9 +44,13 @@ counted as (
     -- The join gives each play its month. It is an inner join, which keeps a play only
     -- when its day is in the calendar. dim_date has every day from the first play to the
     -- last sync, so every play finds its day, and a foreign key test on fct_plays says
-    -- so. A play that found no day would drop out of the count here, and no test on this
-    -- table's own columns would notice. So a test of its own,
-    -- assert_mart_monthly_top_plays_add_up_to_fct_plays, adds the counts back up.
+    -- so. When that test fails, dbt skips this model, so a whole build never counts a
+    -- play that has no day.
+    --
+    -- A test of its own, assert_mart_monthly_top_plays_add_up_to_fct_plays, adds the
+    -- counts back up. It guards this query. If a change here lost or repeated a play,
+    -- with a different join or a filter, no test on this table's own columns would
+    -- notice, and that one would.
     select
         fact_plays.user_id,
         calendar.year_month,

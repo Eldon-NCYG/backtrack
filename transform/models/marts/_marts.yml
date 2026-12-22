@@ -437,7 +437,10 @@ models:
         description: >
           How many times the user played the track in the month: its rows in `fct_plays`.
           Across a user's months and tracks these add up to the user's rows in
-          `fct_plays`, and a test fails if they don't.
+          `fct_plays`. A test checks that, so on a build that passes the totals hold. It
+          guards this table's own query. A play whose day is missing from `dim_date`, or
+          a day that is there twice, fails a test on `fct_plays` or `dim_date` first, and
+          dbt then skips this table and its tests.
         data_tests:
           - not_null
       - name: rank
