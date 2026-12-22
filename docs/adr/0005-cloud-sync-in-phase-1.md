@@ -7,6 +7,7 @@
 - **Changed by:** [ADR 0016](0016-scheduler-and-lambda-run-the-sync.md). EventBridge Scheduler starts the sync and a Lambda function runs it, not a GitHub Actions workflow. The bucket, the budget and everything on my laptop stand.
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). Phase 1 is the sync alone: the warehouse and dbt move to phase 3, the dashboard and the rest of the cloud work to phase 4, and photos to phase 5.
 - **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The warehouse and dbt come in phase 2, before the export in phase 3.
+- **Changed by:** [ADR 0028](0028-a-separate-role-uploads-the-export.md). My laptop gains an upload role beside the read-only one, for the export alone, and the budget action blocks it too.
 
 ## Context
 
