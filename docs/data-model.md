@@ -20,7 +20,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `raw.plays_api` | One row per play per saved response | Phase 2, step 2 |
 | `raw.playlists_api` | One row per playlist answer saved by the sync | Phase 2, step 2 |
 | `stg_plays` | One music play | Phase 2, step 3 |
-| `stg_playlists` | One playlist, from its latest answer | Phase 2, step 3 |
+| `stg_playlists` | One playlist per user, from its latest answer | Phase 2, step 3 |
 | `stg_tracks` | One track | Phase 2, step 4 |
 | `stg_albums` | One album | Phase 2, step 4 |
 | `stg_track_artists` | One artist credit on a track | Phase 2, step 4 |
@@ -35,7 +35,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `dim_playlist` | One playlist played from | Phase 2, step 4 |
 | `fct_sessions` | One listening session | Phase 2, step 4 |
 | `dim_date` | One NZ calendar day | Phase 2, step 4 |
-| `mart_monthly_top` | One track per NZ month, ranked | Phase 2, step 4 |
+| `mart_monthly_top` | One track per user per NZ month, ranked | Phase 2, step 4 |
 | `raw.plays_export` | One row per play in the export | Phase 3, step 5 |
 | `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 7 |
 
@@ -70,13 +70,19 @@ DuckDB is not asked to enforce a key or a foreign key, so dbt tests do it. Each 
 
 `session_id` is a hash: the `md5` of `user_id`, a `|` and `epoch_us` of the session's first `played_at`, so it is text ([ADR 0026](adr/0026-a-new-session-after-30-minutes.md)). `epoch_us` is the instant as a whole number of microseconds. The timestamp as text would follow the session's time zone, and the same session would get one ID on my laptop and another in CI. A session's ID changes only when its first play changes. A session added earlier, which ends more than 30 minutes before the next one starts, changes no ID, and phase 3 adds years of those. A new play 30 minutes or less before a session's first play becomes its first play, so that ID changes. A new play between two sessions, 30 minutes or less from both, joins them into one instead, which keeps the earlier ID and drops the later one. One track longer than 30 minutes splits a session in two: a known limit, which phase 3 can revisit.
 
-Each key is tested: `session_id` on `fct_sessions`, and the three columns of `int_sessions` and of `fct_plays` as one expression, as on `stg_plays`. A `relationships` test checks `fct_plays` against `dim_track`, `dim_album`, `dim_date` and `fct_sessions`, and `fct_sessions.date_nz` against `dim_date`. The one from `playlist_id` comes with `dim_playlist`. Two more tests fail the build: one when `fct_plays` doesn't have exactly the plays of `stg_plays`, which is what a join that repeats a play would break, and one when a play's `album_id` differs from its track's in `dim_track` ([ADR 0007](adr/0007-album-as-its-own-dimension.md)).
+Each key is tested: `session_id` on `fct_sessions`, and the three columns of `int_sessions` and of `fct_plays` as one expression, as on `stg_plays`. A `relationships` test checks `fct_plays` against `dim_track`, `dim_album`, `dim_date` and `fct_sessions`, and `fct_sessions.date_nz` against `dim_date`. The one from `playlist_id` to `dim_playlist` is tested too: it skips a null, so a play that wasn't started from a playlist passes. Two more tests fail the build: one when `fct_plays` doesn't have exactly the plays of `stg_plays`, which is what a join that repeats a play would break, and one when a play's `album_id` differs from its track's in `dim_track` ([ADR 0007](adr/0007-album-as-its-own-dimension.md)).
 
-Still to come in phase 2: `stg_playlists`, `dim_playlist` and `mart_monthly_top`.
+`stg_playlists` is built: a view in `staging` with one row for each playlist per user, a `user_id` and a `playlist_id`. Its columns: `user_id`, `playlist_id`, `playlist_name`, `description`, `owner_name`, `is_public`, `is_collaborative`, `image_url`, `snapshot_id`, `last_fetched_at`. `raw.playlists_api` holds every answer the sync saved, and the view keeps the one fetched last, so a renamed playlist shows its new name. Two answers fetched at the same instant are told apart by `source_file`, so the kept one never depends on the order the rows are read in. `last_fetched_at` is the kept answer's `fetched_at`. `description` stays as delivered: an empty string stays empty and a null stays null. `image_url` is the first image, and null when there are none. A playlist that never got an answer has no row here. Its key is tested as one expression over the two columns, with `not_null` on each and on `last_fetched_at`. It carries `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
+`dim_playlist` is built: a table in `marts` with one row for each playlist played from, a `playlist_id`. Its columns: `playlist_id`, `playlist_name`, `description`, `owner_name`, `is_public`, `is_collaborative`, `image_url`, `last_fetched_at`. The rows come from the plays and the details from the answers: every playlist ID in `stg_plays`, once, left joined to `stg_playlists` ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)). A playlist that never got an answer has a row with a null name and a null `last_fetched_at`, and a playlist with an answer and no play has no row. The latest answer overwrites the details (type 1), and no history is kept. It has no `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)): when two users each have an answer for one playlist, the one fetched last is used, and the lower `user_id`'s when both were fetched at the same instant. `playlist_id` is tested `unique` and `not_null`, and a `relationships` test checks `fct_plays.playlist_id` against it.
+
+`mart_monthly_top` is built: a table in `marts` with one row for each track per user per New Zealand month, a `user_id`, `year_month` and `track_id`. Its columns: `user_id`, `year_month`, `track_id`, `plays`, `rank`. It holds every track played in the month, not only the top few. `plays` is the track's rows in `fct_plays` for that user and month. `rank` is the track's place in the user's month by `plays`, 1 for the most played: tied tracks share a rank and the next rank is skipped. The month is `dim_date`'s `year_month`, reached through the play's `date_nz`, so it is the New Zealand month and is never worked out from `played_at`. It is a summary counted from the star schema below, which is why the diagram doesn't draw it. Its key is tested as one expression over the three columns, every column is tested `not_null`, a `relationships` test checks `track_id` against `dim_track`, and one more test fails the build when a user's `plays` don't add up to that user's rows in `fct_plays`. It carries `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
+That is every model of phase 2.
 
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
-The sync also saves the details of each playlist a play was started from, as raw files ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). `dim_playlist` is built from them ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).
+The sync also saves the details of each playlist a play was started from, as raw files ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). `stg_playlists` reads them, and `dim_playlist` takes its details from it ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).
 
 Tracks that only the export has carry a URI and names only. The track lookups in phase 3, step 7, give them their ISRC, album and artists before the marts are rebuilt in step 8, so their plays have an `album_id` and bridge rows.
 
@@ -182,7 +188,7 @@ The playlist is its own dimension too, one row per playlist played from ([ADR 00
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw.
 
-The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`. The two facts are drawn ahead too: `ms_played`, `is_stream` and `skipped` on `fct_plays`, and `skips` on `fct_sessions`, come with phase 3's export. Their other columns are built as drawn. `dim_playlist` is still to come.
+The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`. The two facts are drawn ahead too: `ms_played`, `is_stream` and `skipped` on `fct_plays`, and `skips` on `fct_sessions`, come with phase 3's export. Their other columns are built as drawn. `dim_playlist` is built as drawn. `mart_monthly_top` is a summary counted from the star, so it is not drawn.
 
 `dim_artist.popularity` needs a rethink before phase 4's `dim_artist` snapshot: Spotify's development mode stopped returning it in 2026. See [data-sources.md](data-sources.md).
 
