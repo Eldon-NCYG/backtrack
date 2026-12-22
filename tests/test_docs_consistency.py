@@ -37,11 +37,15 @@ ADR_0024 = "0024-staging-holds-the-play-only.md"
 ADR_0025 = "0025-listening-tables-carry-user-id.md"
 ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 ADR_0027 = "0027-one-folder-per-export-delivery.md"
+ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
+ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 # The same for ADR 0027, which points ADR 0003 at the write-once raw zone.
 ADR_0027_POINTER = f"- **Changed by:** [ADR 0027]({ADR_0027}). "
+# And for ADR 0028, which points ADRs 0005 and 0017 at the laptop's upload role.
+ADR_0028_POINTER = f"- **Changed by:** [ADR 0028]({ADR_0028}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
 # the roadmap, in order, and its spec.
 ROADMAP = (
@@ -861,8 +865,9 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
     budget_action = rest.partition("\nAbout the read-only role (PR 4):")[0]
     assert budget_action != rest, "the budget action section should end at the read-only role's"
     for phrase in (
-        "attaches the policy `backtrack-sync-stop` to the sync function's role and the "
-        "schedule's role",
+        # Three roles since the laptop's upload role joined the sync's two (ADR 0028).
+        "attaches the policy `backtrack-sync-stop` to three roles: the sync function's, "
+        "the schedule's and the laptop's upload role",
         "through the role `backtrack-budget-action`",
         "billing data that can be up to a day old",
         "the budget counts every charge in the account",
@@ -932,12 +937,18 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     # The function has its own pull request, after the others, and the count in words is
     # the number of rows. Row 5 stays as the record of what that pull request added: the
     # schedule came in the next one.
+    # Row 7 is phase 3's: the laptop's upload role for the export (ADR 0028).
     rows = re.findall(r"^\| (\d[ab]?) \|", runbook, re.MULTILINE)
-    assert rows == ["1", "2", "3a", "3b", "4", "5", "6"]
+    assert rows == ["1", "2", "3a", "3b", "4", "5", "6", "7"]
     assert "| 5 | the sync's Lambda function, `backtrack-sync`, started by hand only" in runbook
-    assert "It is built in seven pull requests" in runbook
-    assert "six pull requests" not in runbook
-    assert "five pull requests" not in runbook
+    assert "| 7 | one upload-only IAM role for the laptop, `backtrack-upload`" in runbook
+    assert (
+        "It is built in eight pull requests, cost guardrails first, so the alerts exist "
+        "before anything that can spend does. The first seven are phase 1's, and the eighth "
+        "is phase 3's:"
+    ) in runbook
+    for stale in ("seven pull requests", "six pull requests", "five pull requests"):
+        assert stale not in runbook, stale
 
     # The function's code is a zip that `apply` uploads, so it is built before the plan,
     # and again on `main` before the apply.
@@ -1081,19 +1092,27 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "backtrack-raw-" not in function
     assert not re.search(r"\d{12}", function)
 
-    # The budget action stops the function's role and the schedule's: two roles, since
-    # the clean-up removed the workflow's.
+    # The budget action stops the function's role and the schedule's, the two left since
+    # the clean-up removed the workflow's, and the laptop's upload role, which makes three
+    # again (ADR 0028).
     budget_action = runbook.partition("About the budget action (PR 3b):")[2].partition(
         "\nAbout the read-only role (PR 4):"
     )[0]
     for phrase in (
-        "to the sync function's role and the schedule's role",
-        "all it can do is attach or detach this one policy on those two roles",
-        "That means both roles: the function's and the schedule's.",
+        "to three roles: the sync function's, the schedule's and the laptop's upload role",
+        "all it can do is attach or detach this one policy on those three roles",
+        "That means all three roles: the function's, the schedule's and the upload role.",
     ):
         assert phrase in budget_action, phrase
-    for stale in ("three roles", "the workflow's role", "from PR 5 to"):
+    for stale in ("the workflow's role", "from PR 5 to", "those two roles", "both roles"):
         assert stale not in runbook, stale
+    # "Three roles" used to count the workflow's. Wherever the runbook says it now, the
+    # sentence is about the three there are, and the third is the upload role.
+    counted = [sentence for sentence in _sentences(runbook) if "three roles" in sentence]
+    assert counted
+    for sentence in counted:
+        assert "workflow" not in sentence, sentence.strip()
+    assert "upload role" in " ".join(counted)
 
 
 def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
@@ -1233,12 +1252,14 @@ def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_r
         f"at :17 and :47 past the hour {RUN_CLOCK}, with its own role"
     ) in runbook
 
-    # Its own section, between the function's and the tfvars step.
+    # Its own section, between the function's and the upload role's, which came later and
+    # sits before the tfvars step.
     heading = "About the schedule and alarm (PR 6):"
     assert runbook.index("About the sync function (PR 5):") < runbook.index(heading)
     rest = runbook.partition(heading)[2]
-    section = rest.partition("\nOnce, before the first plan")[0]
-    assert section != rest, "the schedule and alarm section should end before the tfvars step"
+    section = rest.partition("\nAbout the upload role (PR 7):")[0]
+    assert section != rest, "the schedule and alarm section should end at the upload role's"
+    assert "\nOnce, before the first plan" in rest.partition("\nAbout the upload role (PR 7):")[2]
 
     def bullet(lead: str) -> str:
         return _bullet(section, lead)
@@ -2248,7 +2269,8 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
 def test_adr_0017_groups_the_terraform_into_three_modules_with_a_moved_block_per_resource():
     adr = _read(f"docs/adr/{ADR_0017}")
     assert adr.startswith("# 0017: ")
-    header = adr.partition("\n## Context\n")[0].splitlines()
+    # ADR 0028's pointer came later and sits below ADR 0016's. Its own test checks it.
+    header = _header_before_adr_0028(ADR_0017)
     assert "- **Status:** accepted" in header
     assert "- **Date:** 2026-12-14" in header
     # The clean-up of ADR 0016 removed one of the files this ADR names and three of the
@@ -2715,9 +2737,21 @@ def _header_before_adr_0027(name: str) -> list[str]:
 
     ADR 0020's test checks that its own pointer closes each header it was added to. ADR
     0027 added one below it on ADR 0003, so that test reads the header without that line,
-    and ADR 0027's test checks the line itself.
+    and ADR 0027's test checks the line itself. ADR 0028's pointers came later still, so
+    they are left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0027_POINTER)]
+    older = _header_before_adr_0028(name)
+    return [line for line in older if not line.startswith(ADR_0027_POINTER)]
+
+
+def _header_before_adr_0028(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0028, which put its pointer in last.
+
+    ADR 0028 added one to the foot of the headers of ADRs 0005 and 0017. The tests of
+    the ADRs before it check where their own pointers sit, so they read the header
+    without that line, and ADR 0028's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0028_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -3836,7 +3870,8 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
         "adds no row to the table above, because nothing in AWS changes",
     ):
         assert phrase in three, phrase
-    assert len(re.findall(r"^\| \d[ab]? \|", runbook, re.MULTILINE)) == 7
+    # Seven rows on the day of the move. The upload role's pull request added the eighth.
+    assert len(re.findall(r"^\| \d[ab]? \|", runbook, re.MULTILINE)) == 8
 
     # Each module's bullet names its folder and every file in it. The file the clean-up
     # removed is named nowhere in the runbook.
@@ -3860,7 +3895,12 @@ def test_aws_runbook_says_how_infra_is_laid_out_and_how_to_read_a_plan_after_a_m
 
     wiring = bullet("The wiring goes one way.")
     assert "`raw_zone` gives the bucket to `sync`" in wiring
-    assert "`sync` gives `cost` the two roles the budget action stops" in wiring
+    # Three roles since ADR 0028: the sync's two, and the upload role from `raw_zone`.
+    assert (
+        "`cost` gets the three roles the budget action stops: two from `sync`, and the "
+        "laptop's upload role from `raw_zone`"
+    ) in wiring
+    assert "Nothing points back." in wiring
 
     init = bullet("Run `terraform init` once")
     assert "after pulling this change" in init
@@ -4723,14 +4763,17 @@ def test_aws_runbook_names_no_repo_secret_and_no_workflow_check():
     assert "replace `/backtrack/sync/spotify_refresh_token` the same way" in token
     assert "While the workflow still runs" not in runbook
 
-    # Who uploads: the function. Never the laptop.
+    # Who uploads what the sync fetches: the function. Never the laptop, which uploads
+    # the export and nothing else (ADR 0028).
     assert (
-        "Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does."
+        "Leave `SYNC_TARGET` empty there: the function uploads what the sync fetches. The "
+        "laptop never does."
     ) in runbook
     assert "only the workflow uploads" not in runbook
 
     # The checks: every row, in order. The schedule has its own row, the log read is of
-    # that run, and no row starts a workflow.
+    # that run, and no row starts a workflow. The last two are the upload role's
+    # (ADR 0028), and their own test reads what they say.
     checks = _section(runbook, "## Checks")
     rows = [line for line in checks.splitlines() if line.startswith("| ")][1:]
     assert [row.strip("| ").split(" | ")[0] for row in rows] == [
@@ -4740,6 +4783,7 @@ def test_aws_runbook_names_no_repo_secret_and_no_workflow_check():
         f"Wait for the next :17 or :47 past the hour {RUN_CLOCK}",
         "Read that run's log",
         "The Budgets page",
+        *UPLOAD_ROLE_CHECKS,
     ]
     scheduled = _table_row(checks, f"Wait for the next :17 or :47 past the hour {RUN_CLOCK}")
     assert scheduled[1] == (
@@ -6446,13 +6490,46 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     )
     assert EXPORT_LAYOUT in layout
     assert layout.endswith(f"([ADR 0027](../adr/{ADR_0027})).")
-    assert [line for line in questions if "**Answered:**" in line] == [layout]
+    # It was the only one answered until ADR 0028 answered the one on the upload's role,
+    # and that ADR's test reads that answer. The uploader's pull request answered two
+    # more, both picks made on 2026-12-22 that change no ADR: which fields are dropped
+    # (and, picked on 2026-12-23, how a cleaned file is written), and what happens to
+    # the download. The other five still stand.
+    answered = [line for line in questions if "**Answered:**" in line]
+    assert len(answered) == 4
+    assert answered[0] == layout
+    dropped, original, role = answered[1:]
+    assert role.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
+    assert dropped.startswith(
+        "- Is any other field dropped too, such as the user agent or `conn_country`? "
+        "**Answered:** no, `ip_addr` only."
+    )
+    for phrase in (
+        "a field dropped from a write-once object can't be added back",
+        "written back without it as compact JSON",
+        "the same records and fields in the same order",
+        "text that isn't ASCII kept as text",
+        "is not byte for byte the file Spotify sent",
+    ):
+        assert phrase in dropped, phrase
+    assert original.startswith(
+        "- What happens to the downloaded original, which still holds `ip_addr`, after the "
+        "upload? **Answered:** I delete it by hand, once the upload's check has passed and "
+        "the export is loaded with the row count and date range the dry run printed."
+    )
+    assert original.endswith("([the runbook](../runbooks/request-spotify-export.md)).")
+    # The format doc says how a cleaned file is written too, in the same words.
+    assert (
+        "A cleaned file, fake or real, is written as compact JSON: the same records and "
+        "fields in the same order, text that isn't ASCII kept as text, and no spacing "
+        "between them."
+    ) in " ".join(_read("docs/data-sources.md").split())
 
     # The architecture gives the export's layout beside the API's, and says what of
-    # phase 3 is built. That was the fake export and nothing after it, in one sentence
-    # that ended "The upload permission, the uploader and `raw.plays_export` are still to
-    # come." The uploader is built now, so the sentence is pinned in two parts: what
-    # `make fake` writes, here, and what is built and what is still to come, word for
+    # phase 3 is built. First that was the fake export and nothing after it. Then the
+    # upload permission was written and not applied (ADR 0028), and now the uploader is
+    # built too. So the sentence is pinned in parts: what `make fake` writes and the
+    # upload permission, here, and what is built and what is still to come, word for
     # word, in the test of the uploader's docs below.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
@@ -6464,10 +6541,11 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "zone, with a made-up `ip_addr` in every record"
     )
     assert built in load_step
-    assert (
+    assert "The upload permission is written and not yet applied" in load_step
+    assert load_step.endswith(
         "Applying the upload permission, the real upload and `raw.plays_export` are still "
         "to come."
-    ) in load_step
+    )
 
     # The README says what `make fake` writes, and that nothing loads the export yet.
     readme = _read("README.md")
@@ -6476,14 +6554,25 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "make fake       # no Spotify app yet? generate fake API responses and a fake "
         "export (kept apart from real data)"
     ) in run_it.splitlines()
-    assert (
+    (fake_line,) = [line for line in run_it.splitlines() if line.startswith("`make fake` also")]
+    assert fake_line.startswith(
         "`make fake` also writes a fake export to `data/fake/export/`, beside the fake raw "
         "zone: a fake download, with a made-up `ip_addr` in every record."
-    ) in run_it
+    )
+    assert "Nothing loads the export yet." in fake_line
     assert (
-        "Nothing loads the export yet. Applying the upload permission, the real upload and "
-        "`raw.plays_export` are still to come (phase 3)."
-    ) in run_it
+        "The upload permission is written in `infra/` and not yet applied "
+        f"([ADR 0028](docs/adr/{ADR_0028}))."
+    ) in fake_line
+    assert fake_line.endswith(
+        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "to come (phase 3)."
+    )
+    # Neither still lists the uploader, or the upload permission itself, among what is
+    # to come: the one is built and the other is written.
+    for text in (load_step, fake_line):
+        assert "The upload permission, the uploader" not in text
+        assert "The uploader and `raw.plays_export` are still to come" not in text
 
     # No doc that describes the plan says the fake export sits in the fake raw zone, or
     # that a later piece of phase 3 is built. The uploader was one of these pieces until
@@ -6835,3 +6924,404 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
     # The rule the doc gives is the one the function follows: the end, cut, not rounded.
     assert "read as the play's end and cut to whole seconds" in overlap
     assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"
+
+
+# The two rows the upload role added to the AWS runbook's Checks table (ADR 0028), by
+# their first cells: what the role lets through, and what it refuses.
+UPLOAD_ROLE_CHECKS = (
+    "Upload the export with the `backtrack-upload` profile (phase 3, step 4)",
+    'The two test uploads in "What it refuses" above, with the `backtrack-upload` profile',
+)
+# Where the export goes in the bucket, down to its first folder, as the docs write it.
+# The upload role may add objects under it and nowhere else.
+EXPORT_PREFIX = "`raw/spotify_export/`"
+
+
+def _upload_role_section(runbook: str) -> str:
+    """The AWS runbook's section on the upload role, up to the tfvars step."""
+    _, found, rest = runbook.partition("\nAbout the upload role (PR 7):\n")
+    assert found, "no section on the upload role"
+    section = rest.partition("\nOnce, before the first plan")[0]
+    assert section != rest, "the upload role section should end before the tfvars step"
+    return section
+
+
+def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it():
+    from ingestion import raw_zone
+
+    adr = _read(f"docs/adr/{ADR_0028}")
+    assert adr.startswith("# 0028: The laptop uploads the export through a role of its own\n")
+    header = _header(ADR_0028)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-23" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:** ")]
+    for older in (ADR_0005, ADR_0017):
+        assert f"[ADR {older[:4]}]({older})" in changes, older
+    assert not [line for line in header if line.startswith("- **Changed by:**")]
+
+    # The prefix the docs give is the one the code gives: the bucket's root and the first
+    # folder of the export's layout. tests/test_infra.py holds the Terraform to the same.
+    from_the_code = (raw_zone.S3_ROOT / raw_zone.EXPORT_DIR.parts[0]).as_posix()
+    assert f"`{from_the_code}/`" == EXPORT_PREFIX
+    assert EXPORT_LAYOUT.startswith(EXPORT_PREFIX.rstrip("`"))
+
+    # What stood before: one role on the laptop, and it only reads.
+    context = _section(adr, "## Context")
+    for fact in (
+        "`backtrack-read`",
+        "lists the bucket and reads its objects",
+        "only the Lambda service can use it",
+        "Which role uploads the export?",
+    ):
+        assert fact in context, fact
+
+    # Decision 2, one bullet for each part of it.
+    decision = _section(adr, "## Decision")
+    role = _bullet(decision, "A separate upload role.")
+    for phrase in ("`backtrack-upload`", "the `raw_zone` module", "beside the read role"):
+        assert phrase in role, phrase
+    narrow = _bullet(decision, "One action, one prefix.")
+    for phrase in ("`s3:PutObject`", EXPORT_PREFIX, "It can't read, list or delete"):
+        assert phrase in narrow, phrase
+    once = _bullet(decision, "Write-once.")
+    assert "`If-None-Match`" in once
+    assert "the condition the sync's role has" in once
+    assert "([ADR 0012](0012-uploads-are-as-delivered-and-write-once.md))" in once
+    trust = _bullet(decision, "The same trust rule as the read role.")
+    assert "the role `aws login` signs in to" in trust
+    budget = _bullet(decision, "The budget action blocks it too.")
+    assert "the sync's two roles" in budget
+    profile = _bullet(decision, "A profile of its own.")
+    for phrase in ("`UPLOAD_PROFILE=backtrack-upload`", "`AWS_PROFILE=backtrack-read`"):
+        assert phrase in profile, phrase
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == 6
+
+    # I gave no reason of my own, and the ADR says so, as ADRs 0025 and 0027 do.
+    why = _section(adr, "## Why")
+    assert "I picked this from two options on 2026-12-22." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    assert "stays read-only" in why
+
+    # The one option not picked, and why not.
+    alternatives = _section(adr, "## Alternatives considered")
+    not_picked = _bullet(alternatives, "One more permission on `backtrack-read`:")
+    assert "Less Terraform" in not_picked
+    assert "the role `make load` uses every day could then write to the bucket" in not_picked
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == 1
+
+    # What follows: the pointers, what stands, and that writing the role applies nothing.
+    consequences = _section(adr, "## Consequences")
+    for phrase in (
+        "`Changed by` pointer",
+        "[ADR 0012](0012-uploads-are-as-delivered-and-write-once.md) stands",
+        "Nothing is applied by the change that writes the role.",
+        "The `terraform apply` waits until the uploader is built",
+        "Nothing is destroyed or replaced.",
+        "guards against mistakes, not against someone holding the admin session",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no link to a private place, no absolute path, no em dash, and
+    # nothing that names the account or the bucket.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    assert "arn:aws" not in adr
+    assert "backtrack-raw-" not in adr
+    assert not re.search(r"\d{12}", adr)
+    assert "http" not in adr
+    # And nothing counted or dated from the real export. Every number in the ADR's prose
+    # is one of these, so a count can't come in under any wording, and no month is named.
+    assert _numbers_in_prose(adr) == sorted(
+        [
+            *("2026", "12", "23"),  # the ADR's date
+            *("2026", "12", "22"),  # the day I picked, in "Why"
+            "3",  # "Phase 3 uploads the lifetime export"
+            "3",  # "The phase 3 spec left the question open."
+            "3",  # "S3 refuses a name that is taken"
+            "3",  # "The phase 3 spec's question on the upload's role is answered."
+            *("3", "7"),  # "(phase 3, step 7)", the track lookups
+        ]
+    )
+    assert not re.findall(MONTH_NAME, _prose(adr))
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-22", "2026-12-23"}
+
+    # The index lists it, with the role, what it may do and what it was picked over.
+    (index_line,) = re.findall(
+        rf"^- \[0028\]\({re.escape(ADR_0028)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    for phrase in (
+        "a role of its own, `backtrack-upload`",
+        "not through one more permission on the read role",
+        EXPORT_PREFIX,
+        "the budget action blocks it",
+    ):
+        assert phrase in index_line, phrase
+
+    # ADRs 0005 and 0017 point here from the last line of their headers, in one sentence
+    # each, and nothing else in them moved. No other ADR points here: the tests of the
+    # older ADRs read every header with this pointer left out, so one added anywhere
+    # else would pass them unseen.
+    pointed_here = [
+        path.name
+        for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
+        if any(ADR_0028 in line for line in _header(path.name) if "Changed by" in line)
+    ]
+    assert pointed_here == [ADR_0005, ADR_0017]
+    said = {}
+    for name in pointed_here:
+        older = _header(name)
+        assert [line for line in older if line.startswith(ADR_0028_POINTER)] == [older[-1]], name
+        said[name] = older[-1].removeprefix(ADR_0028_POINTER)
+        assert said[name].endswith(".") and len(_sentences(said[name])) == 1, name
+    for phrase in ("an upload role beside the read-only one", "the budget action blocks it too"):
+        assert phrase in said[ADR_0005], phrase
+    for phrase in ("the `raw_zone` module", "hands it to `cost`", "three roles", "three outputs"):
+        assert phrase in said[ADR_0017], phrase
+    assert _without_pointers(ADR_0005) == POINTED_TO_ADR_0019[ADR_0005][1]
+    assert _without_pointers(ADR_0017) == NOT_POINTED_TO_ADR_0019[ADR_0017]
+    # ADR 0012 is the write-once rule this role reuses. It is not changed and gains no line.
+    adr_0012 = "0012-uploads-are-as-delivered-and-write-once.md"
+    assert "0028" not in _read(f"docs/adr/{adr_0012}")
+    assert _without_pointers(adr_0012) == NOT_POINTED_TO_ADR_0019[adr_0012]
+
+    # The phase 3 spec: step 2 names the role and both checks, and says the Terraform is
+    # written and not applied. Its question on the role is answered where it was asked.
+    phase_3 = _read(PHASE_3)
+    permission = _table_row(_section(phase_3, "## Scope"), "2")[2]
+    for phrase in (
+        "It is a role of its own, `backtrack-upload`, that the laptop switches into only for "
+        f"the upload ([ADR 0028](../adr/{ADR_0028})).",
+        "checks gain two: the laptop can upload to the export prefix, and can't upload "
+        "anywhere else or without the header.",
+        "The Terraform is written and not applied yet: the `terraform apply` waits for the "
+        "uploader (step 3).",
+    ):
+        assert phrase in permission, phrase
+    assert "checks gain one" not in phase_3
+    (asked,) = [
+        line
+        for line in _section(phase_3, "## Open questions").splitlines()
+        if line.startswith("- Does the upload use the laptop's read role")
+    ]
+    assert asked.startswith(
+        "- Does the upload use the laptop's read role with one more permission, or a "
+        "separate upload role? **Answered:** a separate upload role, `backtrack-upload`"
+    )
+    assert EXPORT_PREFIX in asked
+    assert asked.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
+
+    # The architecture and the README: written, not applied, and what is still to come.
+    # The uploader was in that list until it was built. Applying the permission is in
+    # it now.
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    for phrase in (
+        "The upload permission is written and not yet applied: a role of its own, "
+        "`backtrack-upload`, that my laptop switches into only for the upload",
+        f"can add objects under {EXPORT_PREFIX} and do nothing else",
+        f"([ADR 0028](adr/{ADR_0028})).",
+        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "to come.",
+    ):
+        assert phrase in load_step, phrase
+    run_it = _section(_read("README.md"), "## Run it")
+    assert (
+        "The upload permission is written in `infra/` and not yet applied "
+        f"([ADR 0028](docs/adr/{ADR_0028})). Applying the upload permission, the real upload "
+        "and `raw.plays_export` are still to come (phase 3)."
+    ) in run_it
+
+    # No doc that describes the plan says the role is in AWS already.
+    applied = re.compile(
+        r"upload (?:role|permission) (?:is|was|has been) (?:now |already )?applied", re.IGNORECASE
+    )
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not applied.search(text), path.relative_to(ROOT)
+
+
+def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refuses():
+    runbook = _read(AWS_RUNBOOK)
+    section = _upload_role_section(runbook)
+    # After the schedule's section, the last of phase 1's.
+    assert runbook.index("About the schedule and alarm (PR 6):") < runbook.index(
+        "About the upload role (PR 7):"
+    )
+
+    def bullet(lead: str) -> str:
+        return _bullet(section, lead)
+
+    # Its row in the table of what each pull request adds.
+    row = _table_row(runbook, "7")[1]
+    for phrase in (
+        "one upload-only IAM role for the laptop, `backtrack-upload`",
+        f"`s3:PutObject` under {EXPORT_PREFIX}",
+        "only for a name that is free",
+        "The budget action now stops this role too",
+    ):
+        assert phrase in row, phrase
+
+    # What it may do, and what it may not.
+    may = bullet("What the upload role can do.")
+    for phrase in (
+        f"Add a file under {EXPORT_PREFIX} (`s3:PutObject`)",
+        "only when the upload sends the `If-None-Match: *` header",
+        "An upload without the header is refused (AccessDenied)",
+        "so is one whose name is taken (412 Precondition Failed)",
+        "It can't read, list, overwrite or delete",
+        "not under `raw/spotify_api/`, where the sync's files are",
+        "`make load` never does",
+        f"([ADR 0028](../adr/{ADR_0028}))",
+    ):
+        assert phrase in may, phrase
+    who = bullet("Who can use the upload role.")
+    for phrase in (
+        "The same as the read-only role",
+        "any session of the role `aws login` signs in to",
+        "`infra/modules/raw_zone/read_role.tf`",
+        "`infra/modules/raw_zone/upload_role.tf`",
+        "guards against mistakes, not a stolen session",
+    ):
+        assert phrase in who, phrase
+
+    # Written, and applied later: what that plan should show, and nothing destroyed.
+    later = bullet("Not applied yet.")
+    for phrase in (
+        "The Terraform is written, and nothing in AWS has changed.",
+        "The `terraform apply` waits until the uploader is merged",
+        "end with 2 to add, 4 to change and 0 to destroy",
+        "add two resources, the role and its policy",
+        "change four in place: the budget action, the Budgets role's policy and the "
+        "Budgets role's description, which each gain the upload role, and the sync function",
+        "gets new code because `make package` zips `ingestion/raw_zone.py`",
+        "The Budgets role's policy shows as known after apply, and the document it is "
+        "built from as read during apply",
+        "one new output, `upload_role_arn`",
+        "Nothing is destroyed or replaced",
+        "Anything else in the plan means stop and do not apply",
+    ):
+        assert phrase in later, phrase
+
+    # The profile: set up like the read one, named in `.env`, and never signed in with.
+    for phrase in (
+        'aws configure set role_arn "$(terraform -chdir=infra output -raw upload_role_arn)" '
+        "--profile backtrack-upload",
+        "aws configure set source_profile backtrack-admin --profile backtrack-upload",
+        "aws configure set region ap-southeast-2 --profile backtrack-upload",
+        "Put `UPLOAD_PROFILE=backtrack-upload` in `.env`",
+        "`AWS_PROFILE` stays `backtrack-read`",
+        "Never `aws login --profile backtrack-upload`",
+    ):
+        assert phrase in section, phrase
+    assert bullet("Its profile.")
+    stopped = bullet("The budget action stops it too.")
+    assert "an upload is refused until the block is lifted" in stopped
+
+    # What it lets through has no test upload: an object can't be removed again.
+    allowed = bullet("What it allows.")
+    assert "There is no test upload that should succeed" in allowed
+    assert "the first object the role adds is a file of the export" in allowed
+
+    # What it refuses: two uploads of nothing. One is outside the export's prefix and
+    # carries the header. The other is inside it and carries none. Neither is where
+    # `make load` lists, so even a wrong policy couldn't put a stray object in its way.
+    refuses = bullet("What it refuses.")
+    commands = re.findall(r"^\s*(aws s3api put-object .+)$", section, re.MULTILINE)
+    assert len(commands) == 2
+    inside = EXPORT_PREFIX.strip("`")
+    keys = []
+    for command in commands:
+        assert command.endswith("--profile backtrack-upload"), command
+        assert '--bucket "$bucket"' in command, command
+        assert "--body" not in command, command
+        (key,) = re.findall(r"--key (\S+)", command)
+        # Both keys are under raw/, the widest prefix a wrong policy is likely to
+        # allow, so the first one would get through a policy widened to raw/*.
+        assert key.startswith("raw/"), key
+        assert not key.startswith("raw/spotify_api/"), key
+        keys.append((key.startswith(inside), "--if-none-match '*'" in command))
+    assert keys == [(False, True), (True, False)]
+    assert 'bucket="$(terraform -chdir=infra output -raw raw_bucket_name)"' in section
+    for phrase in (
+        "Each must be refused with `AccessDenied` when calling the `PutObject` operation",
+        "`AccessDenied` when calling `AssumeRole` proves nothing",
+        "An error that says `explicit deny` means the budget action's block is on the role",
+        "A role with no policy at all would pass this check too",
+        "AWS's error text names the account, so never paste it anywhere",
+        "The first is outside the export prefix, and the second has no `If-None-Match` header",
+        "shows neither key",
+        "If either upload is not refused, stop",
+    ):
+        assert phrase in section, phrase
+    assert refuses
+
+    # The Checks table: the two rows, last, and what each expects.
+    checks = _section(runbook, "## Checks")
+    rows = [line for line in checks.splitlines() if line.startswith("| ")][1:]
+    assert [row.strip("| ").split(" | ")[0] for row in rows][-2:] == list(UPLOAD_ROLE_CHECKS)
+    can, cannot = (_table_row(checks, first_cell)[1] for first_cell in UPLOAD_ROLE_CHECKS)
+    assert can == (
+        f"The export's files appear under {EXPORT_PREFIX} (`aws s3 ls` with the "
+        "`backtrack-read` profile)"
+    )
+    assert cannot == (
+        "`AccessDenied` when calling `PutObject` for each, one outside the export prefix "
+        "and one without the header, and neither key exists afterwards"
+    )
+    assert "The last two are for the export's upload (phase 3)" in checks
+
+    # Where I would look when the budget is spent, and after the apply.
+    fired = _bullet(_section(runbook, "## If something looks wrong"), "The budget action fired:")
+    assert "The laptop's upload role is blocked too" in fired
+    assert (
+        'After PR 7, set up the `backtrack-upload` profile and prove what the role refuses, '
+        'as "About the upload role" gives.'
+    ) in runbook
+    assert runbook.index("After PR 6, confirm") < runbook.index("After PR 7, set up")
+    # How `infra/` is laid out: the module that holds the role, and the file.
+    layout = _bullet(runbook, "`raw_zone`")
+    assert "the laptop's upload role (`upload_role.tf`)" in layout
+
+    # The repo is public: no address, no ARN, no account ID, no inbox and no bucket name.
+    assert "http" not in section
+    assert "arn:aws" not in section
+    assert "backtrack-raw-" not in section
+    assert "@" not in section
+    assert not re.search(r"\d{12}", section)
+
+
+def test_env_example_names_the_upload_profile_and_says_never_to_sign_in_with_it():
+    template = _read(".env.example")
+    # One active line, with the profile's name filled in, as the read profile's is.
+    assert re.findall(r"^#? ?(UPLOAD_PROFILE=.*)$", template, re.MULTILINE) == [
+        "UPLOAD_PROFILE=backtrack-upload"
+    ]
+    assert re.search(r"^UPLOAD_PROFILE=backtrack-upload$", template, re.MULTILINE)
+    # It sits in phase 3's block, after the read profile, which keeps its own line.
+    phase_1, marker, phase_3 = template.partition("# Phase 3: the export upload")
+    assert marker
+    assert re.search(r"^AWS_PROFILE=backtrack-read$", phase_1, re.MULTILINE)
+    assert "UPLOAD_PROFILE" not in phase_1
+    block = phase_3.partition("# Phase 4")[0]
+    assert "UPLOAD_PROFILE=backtrack-upload" in block
+
+    # The comment above it: what the profile is for, and never to sign in with it.
+    setting = "\nUPLOAD_PROFILE=backtrack-upload"
+    paragraphs = [_unwrapped(paragraph).strip() for paragraph in block.split("\n\n")]
+    (comment,) = [paragraph for paragraph in paragraphs if paragraph.endswith(setting)]
+    for phrase in (
+        "The upload-only profile the export's upload uses.",
+        "It switches into the upload role using the same sign-in",
+        "Never run aws login with this profile.",
+        "`make load` keeps AWS_PROFILE",
+    ):
+        assert phrase in comment, phrase
+    # Both profiles carry the warning, each above its own line.
+    assert template.count("Never run aws login with this profile") == 2
+    # Still no slot for a long-lived key, and no account detail.
+    for banned in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "arn:aws", "backtrack-raw-"):
+        assert banned not in template, banned
+    assert not re.search(r"\d{12}", template)

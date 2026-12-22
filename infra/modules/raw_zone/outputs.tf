@@ -27,3 +27,17 @@ output "read_role_arn" {
   # which is marked the same way.
   sensitive = true
 }
+
+# The upload role as an object: a small group of named values, its ARN and its name.
+# It is the shape of one entry in the sync module's roles_to_stop, because main.tf
+# joins it to that list for the cost module: the budget action blocks this role too
+# (ADR 0028). The top-level output reads the ARN out of it.
+#
+# Not marked sensitive, for the reason that list isn't. A mark would follow the
+# values into the Budgets role's policy and the budget action, and Terraform plans a
+# change to a resource when one of its values becomes sensitive. The top-level output
+# for the ARN is marked.
+output "upload_role" {
+  description = "The upload role, as its ARN and its name, for the list of roles the budget action blocks and for the top-level output."
+  value       = { arn = aws_iam_role.upload.arn, name = aws_iam_role.upload.name }
+}
