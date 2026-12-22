@@ -5621,11 +5621,16 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
     assert _names_in(built.partition("Its columns: ")[2].partition(".")[0]) == DIM_DATE_COLUMNS
     for said in (
         "a table in `marts` with one row for each New Zealand calendar day, a `date_day`.",
-        "The days are counted, not read off the plays (a date spine), "
-        "so a day with no plays has a row.",
+        "The days are counted, not read off the plays (a date spine).",
         "It starts on the day of the first play and ends on the day of the last sync that was "
-        "loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day",
-        "every day in it is a day the sync looked at, so a day with no plays is a true zero.",
+        "loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day.",
+        "So a day with no plays has a row and shows as zero, and the quiet days after the last "
+        "play are there too.",
+        # The zero is only as good as the sync: the doc says when it holds, and points at
+        # the check `make load` prints and the ADR behind it.
+        "That zero is true as long as the sync kept up: a response holds the last 50 plays, "
+        "so more than 50 plays between two syncs loses some, and `make load` prints the "
+        "possible gaps ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)).",
         "`week_start` is the Monday",
         "`day_of_week` runs from 1 for Monday to 7 for Sunday",
         "`year_month` is text like `2026-11`",
@@ -5666,12 +5671,15 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
-    for place in (run_it, transform):
+    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
         assert (
             "`dim_date` is built too: a table in `marts` with one row per New Zealand calendar "
             "day, counted from the day of the first play to the day of the last sync that was "
-            "loaded. Every day in it is a day the sync looked at, so a day with no plays is a "
-            "true zero." in place
+            "loaded, so a day with no plays has a row and shows as zero, and the quiet days "
+            "after the last play are there too. That zero is true as long as the sync kept up: "
+            "a response holds the last 50 plays, so more than 50 plays between two syncs loses "
+            "some, and `make load` prints the possible gaps "
+            f"([ADR 0006]({folder}0006-sync-keeps-no-cursor.md))." in place
         )
         assert (
             place.index("The first marts are built")
@@ -5686,9 +5694,29 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
     )
     assert "then builds and tests the eleven." in transform
 
-    # No doc that describes the plan still lists it as to come.
-    for path in _non_adr_docs():
-        for line in path.read_text(encoding="utf-8").splitlines():
+    # The ADR the docs point at is there, and says what a gap is.
+    adr_0006 = _read("docs/adr/0006-sync-keeps-no-cursor.md")
+    assert "Every run asks for the last 50 plays" in adr_0006
+    assert "some plays may have been missed in between" in adr_0006
+
+    # No doc that describes the plan still lists it as to come, and none still says a day
+    # with no plays is a true zero outright: more than 50 plays between two syncs loses
+    # some, so the zero holds only while the sync kept up. The model and its .yml are held
+    # to the same.
+    described = [
+        *_non_adr_docs(),
+        ROOT / "transform" / "models" / "marts" / "_marts.yml",
+        ROOT / "transform" / "models" / "marts" / "dim_date.sql",
+    ]
+    for path in described:
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "is a true zero.",
+            "true zero",
+            "is a day the sync looked at",
+        ):
+            assert stale not in " ".join(text.split()), f"{path.relative_to(ROOT)}: {stale}"
+        for line in text.splitlines():
             if "Still to come" in line:
                 listed = line.partition("Still to come")[2].partition(".")[0]
                 assert "dim_date" not in listed, path.relative_to(ROOT)

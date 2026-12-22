@@ -9,14 +9,17 @@ Two warehouses are read here, both in temp folders and neither with a real play 
   a row.
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied and
   filled with invented rows, built under three session time zones. Its first play is in the
-  New Zealand morning, one day in the middle has no plays, its last sync is a week after its
-  last play and also in the New Zealand morning, and the stretch runs over a year end.
+  New Zealand morning, two days in the middle have no plays, its last sync is a week after
+  its last play and also in the New Zealand morning, and the stretch runs over a year end.
+  It has two users: the first play is one's, the last sync is the other's, and one day is
+  in neither's own stretch.
 
 What a day's week, month and weekday should be is worked out here with Python's datetime,
 never with the model's own SQL.
 """
 
 import json
+import re
 import shutil
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -113,37 +116,37 @@ LAST_SYNC = "crafted/dt=2027-01-05/181500.json"
 # Fetched after every other file, and holding no row that can be read as a play.
 UNREADABLE_SYNC = "crafted/dt=2027-01-09/000000.json"
 FETCHED_AT = {
-    # The first sync ran the New Zealand day after the first play.
+    # The first sync ran the New Zealand day after the first play. It is user 2's only one.
     FIRST_SYNC: "2026-12-27T01:00:00Z",
+    # The rest are user 1's.
     MIDDLE_SYNC: "2026-12-30T06:00:00Z",
     # 7:15 am on Wednesday 6 January in New Zealand, and still 5 January in UTC and in Los
     # Angeles. A week after the last play.
     LAST_SYNC: "2027-01-05T18:15:00Z",
     UNREADABLE_SYNC: "2027-01-09T00:00:00Z",
 }
-# 8:30 am on Saturday 26 December in New Zealand, and still 25 December in UTC.
+# 8:30 am on Saturday 26 December in New Zealand, and still 25 December in UTC. User 2's
+# only play, and the first play of all.
 FIRST_PLAY = "2026-12-25T19:30:00.000Z"
-# Nothing on Sunday 27 December. Then Monday, Tuesday (one play by each of two users) and
-# Wednesday 30 December, the last play.
-MONDAY_PLAY = "2026-12-28T02:00:00.000Z"
+# Nothing on Sunday 27 or Monday 28 December. Then user 1's two plays: Tuesday, and
+# Wednesday 30 December, the last play of all.
 TUESDAY_PLAY = "2026-12-29T10:59:00.000Z"
-OTHER_USERS_PLAY = "2026-12-29T01:00:00.000Z"
 LAST_PLAY = "2026-12-30T04:00:00.000Z"
-# (user_id, played_at), oldest first.
-PLAYS = [
-    (1, FIRST_PLAY),
-    (1, MONDAY_PLAY),
-    (2, OTHER_USERS_PLAY),
-    (1, TUESDAY_PLAY),
-    (1, LAST_PLAY),
-]
+# Each user's plays as (user_id, played_at), oldest first.
+USER_2_PLAYS = [(2, FIRST_PLAY)]
+USER_1_PLAYS = [(1, TUESDAY_PLAY), (1, LAST_PLAY)]
 
 # What the crafted table should hold, written out by hand: Saturday 26 December 2026 to
 # Wednesday 6 January 2027, twelve days.
 CRAFTED_FIRST_DAY = date(2026, 12, 26)
-CRAFTED_QUIET_DAY = date(2026, 12, 27)
+CRAFTED_QUIET_DAYS = [date(2026, 12, 27), date(2026, 12, 28)]
 CRAFTED_LAST_PLAY_DAY = date(2026, 12, 30)
 CRAFTED_LAST_DAY = date(2027, 1, 6)
+# Each user's own stretch, from their first play's day to their last sync's day. Neither is
+# the whole table, and Monday 28 December is in neither: a calendar made from one user's
+# rows, or from each user's stretch on its own, would not be the table above.
+USER_2_STRETCH = (date(2026, 12, 26), date(2026, 12, 27))
+USER_1_STRETCH = (date(2026, 12, 29), date(2027, 1, 6))
 # Rows of it, written out by hand too: date_day, week_start, year_month, year, month,
 # day_of_week, day_name, is_weekend.
 NAMED_DAYS = [
@@ -202,9 +205,9 @@ def track_body(track_id="track_invented"):
 def crafted_rows():
     """The rows as (user_id, source_file, position, item).
 
-    A response holds the newest plays, newest first, and a play stays in every response
-    after it. So the last sync holds a copy of every play, and the copy staging keeps of
-    each one is fetched then.
+    A response is one user's: it holds that user's newest plays, newest first, and a play
+    stays in every response after it. So user 1's last sync holds a copy of each of user
+    1's plays, and the copy staging keeps of each one is fetched then.
     """
     rows = []
 
@@ -213,9 +216,9 @@ def crafted_rows():
             item = {"track": track_body(), "played_at": played_at, "context": None}
             rows.append((user_id, source_file, position, item))
 
-    response(FIRST_SYNC, PLAYS[:1])
-    response(MIDDLE_SYNC, PLAYS)
-    response(LAST_SYNC, PLAYS)
+    response(FIRST_SYNC, USER_2_PLAYS)
+    response(MIDDLE_SYNC, USER_1_PLAYS)
+    response(LAST_SYNC, USER_1_PLAYS)
     # Fetched three days after the last sync above, with nothing staging can read as a play:
     # one row with no played_at, one with no track ID. stg_plays drops both, so this fetch
     # is not in it, and the table must not run on to its day.
@@ -352,17 +355,20 @@ def test_the_crafted_calendar_is_exactly_the_days_from_first_play_to_last_sync_o
 
 def test_a_day_with_no_plays_between_two_days_with_plays_has_a_row(crafted):
     played_on = staged_days(crafted["warehouse"])
-    before = CRAFTED_QUIET_DAY - timedelta(days=1)
-    after = CRAFTED_QUIET_DAY + timedelta(days=1)
+    # Saturday and Tuesday have plays, and the Sunday and Monday between them have none.
+    before = CRAFTED_QUIET_DAYS[0] - timedelta(days=1)
+    after = CRAFTED_QUIET_DAYS[-1] + timedelta(days=1)
+    assert (before, after) == (date(2026, 12, 26), date(2026, 12, 29))
     assert before in played_on and after in played_on
-    assert CRAFTED_QUIET_DAY not in played_on
+    assert not played_on & set(CRAFTED_QUIET_DAYS)
 
     days = [row[0] for row in crafted["rows"]]
 
-    assert days.count(CRAFTED_QUIET_DAY) == 1
+    for quiet in CRAFTED_QUIET_DAYS:
+        assert days.count(quiet) == 1, quiet
     # Every day with a play is there too, so a fact's date_nz always finds its day.
     assert played_on <= set(days)
-    assert len(played_on) == 4
+    assert played_on == {date(2026, 12, 26), date(2026, 12, 29), date(2026, 12, 30)}
 
 
 def test_the_calendar_ends_on_the_last_syncs_day_when_that_is_after_the_last_play(crafted):
@@ -445,10 +451,39 @@ def test_a_fetch_with_no_readable_play_does_not_move_the_end(crafted):
 
 
 def test_two_users_share_one_calendar(crafted):
-    users = query(crafted["warehouse"], "select distinct user_id from staging.stg_plays")
-    assert sorted(users) == [(1,), (2,)]
+    # Each user's own stretch, read from stg_plays: their first play's day, and the day of
+    # their newest fetch, worked out in Python.
+    epoch = instant("1970-01-01T00:00:00Z")
+    stretches = {
+        user_id: (first_day, nz_day(epoch + timedelta(microseconds=last_fetch)))
+        for user_id, first_day, last_fetch in query(
+            crafted["warehouse"],
+            "select user_id, min(date_nz), max(epoch_us(fetched_at)) "
+            "from staging.stg_plays group by user_id",
+        )
+    }
+    assert stretches == {1: USER_1_STRETCH, 2: USER_2_STRETCH}
+    # The first play is user 2's and the last sync is user 1's, so neither user's rows alone
+    # give the table: without user 2 it starts three days late, and without user 1 it ends
+    # ten days early.
+    assert USER_2_STRETCH[0] < USER_1_STRETCH[0]
+    assert USER_2_STRETCH[1] < USER_1_STRETCH[1]
+
     days = [row[0] for row in crafted["rows"]]
-    assert len(days) == len(set(days))
+
+    # One calendar for everyone: from the earliest first play of any user to the newest
+    # sync of any user.
+    assert days[0] == USER_2_STRETCH[0] == date(2026, 12, 26)
+    assert days[-1] == USER_1_STRETCH[1] == date(2027, 1, 6)
+    assert days == days_from(USER_2_STRETCH[0], USER_1_STRETCH[1])
+    assert days != days_from(*USER_1_STRETCH)
+    assert days != days_from(*USER_2_STRETCH)
+    # Monday 28 December is in neither user's own stretch, and it is there, once: the table
+    # is not the two stretches put together either.
+    in_a_stretch = {*days_from(*USER_1_STRETCH), *days_from(*USER_2_STRETCH)}
+    assert set(days) - in_a_stretch == {date(2026, 12, 28)}
+    assert days.count(date(2026, 12, 28)) == 1
+    assert len(days) == len(set(days)) == 12
 
 
 def test_with_no_plays_at_all_the_build_passes_and_dim_date_is_empty(built, tmp_path):
@@ -698,12 +733,56 @@ def test_the_last_syncs_day_follows_new_zealands_daylight_saving(zone, last_fetc
     assert [row[0] for row in rows] == days_from(first, last)
 
 
-def model_sql():
-    """The model's SQL without its comments, in lower case, and its comments on their own."""
-    lines = (TRANSFORM / "models" / "marts" / "dim_date.sql").read_text().splitlines()
+def split_sql(text):
+    """SQL without its comments, in lower case, and its comments on their own.
+
+    In the SQL, runs of white space become one space, and any before a `(` is dropped, so
+    `now ()` reads as `now()`.
+    """
+    lines = text.splitlines()
     code = " ".join(line.partition("--")[0] for line in lines).lower()
     comments = " ".join(line.partition("--")[2].strip() for line in lines if "--" in line)
-    return " ".join(code.split()), " ".join(comments.split())
+    return re.sub(r"\s+\(", "(", " ".join(code.split())), " ".join(comments.split())
+
+
+def model_sql():
+    return split_sql((TRANSFORM / "models" / "marts" / "dim_date.sql").read_text())
+
+
+# Every way DuckDB has to ask what the time is, or what zone the session is in.
+CLOCKS = (
+    "current_date",
+    "current_timestamp",
+    "current_time",
+    "current_localtime",
+    "current_localtimestamp",
+    "localtime",
+    "localtimestamp",
+    "now(",
+    "today(",
+    "get_current_",
+    "transaction_timestamp",
+    "current_setting",
+    "set timezone",
+)
+
+
+def test_the_clock_check_reads_a_call_however_it_is_spaced():
+    code, comments = split_sql(
+        "select\n"
+        "    now  ()  as a, -- today() in a comment\n"
+        "    Current_LocalTimestamp\n"
+        "    ( ) as b"
+    )
+    assert code == "select now() as a, current_localtimestamp( ) as b"
+    assert comments == "today() in a comment"
+    assert [clock for clock in CLOCKS if clock in code] == [
+        "current_localtime",
+        "current_localtimestamp",
+        "localtime",
+        "localtimestamp",
+        "now(",
+    ]
 
 
 def test_the_model_names_the_zone_and_never_asks_what_day_it_is():
@@ -713,17 +792,7 @@ def test_the_model_names_the_zone_and_never_asks_what_day_it_is():
     assert "min(date_nz)" in code
     # Nothing reads the clock, so the table is the same whenever it is built, and nothing
     # reads or sets the session's time zone.
-    for clock in (
-        "current_date",
-        "current_timestamp",
-        "current_time",
-        "now(",
-        "today(",
-        "get_current_",
-        "localtimestamp",
-        "current_setting",
-        "set timezone",
-    ):
+    for clock in CLOCKS:
         assert clock not in code, clock
     # The days are counted with range(), not read from the plays or from a package.
     assert "range(" in code
@@ -735,10 +804,29 @@ def test_the_model_says_what_its_last_day_leans_on_and_that_phase_3_revisits_it(
     for said in (
         "the newest play's kept copy comes from the newest response",
         "the last sync's time",
+        # The one case that fact leaves out, which the crafted unreadable file is.
+        "a last response with no readable play",
+        "the table ends at the sync before it",
         "Phase 3 has to revisit this",
         "export plays have no fetch time",
     ):
         assert said in comments, said
+
+
+def test_the_model_and_its_description_say_when_a_days_zero_can_be_trusted(built):
+    # A day with no plays shows as zero. That is only as true as the sync is complete, and
+    # neither place may say more than that.
+    _, comments = model_sql()
+    for said in (
+        "That zero is true as long as the sync kept up",
+        "a response holds the last 50 plays",
+        "more than 50 plays between two syncs loses some",
+    ):
+        assert said in comments, said
+        assert said in description(built), said
+    for overstated in ("true zero", "a day the sync looked at"):
+        assert overstated not in comments, overstated
+        assert overstated not in description(built), overstated
 
 
 # AC4: a table in `marts`, with exactly these columns, and a tested key.
@@ -830,7 +918,8 @@ def test_dim_dates_description_states_its_grain_and_where_it_starts_and_ends(bui
         "`date_day`",
         "It starts on the day of the first play",
         "ends on the day of the last sync that was loaded",
-        "a day with no plays has a row",
+        "a day with no plays has a row and shows as zero",
+        "the quiet days after the last play are there too",
         "`stg_plays`",
     ):
         assert part in said, part

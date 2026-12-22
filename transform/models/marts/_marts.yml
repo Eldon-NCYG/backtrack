@@ -173,13 +173,14 @@ models:
   - name: dim_date
     description: >
       Grain: one row per New Zealand calendar day. A day is one `date_day`. The days are
-      counted, not read off the plays, so a day with no plays has a row and a chart shows
-      a zero for it. It starts on the day of the first play (the earliest `date_nz` in
-      `stg_plays`) and ends on the day of the last sync that was loaded (the newest
-      `fetched_at` in `stg_plays`, as a New Zealand day), so every day in it is a day the
-      sync looked at. It has no rows when there are no plays. The table is the same
-      whenever and wherever it is built: nothing in it reads the clock or the session's
-      time zone.
+      counted, not read off the plays. It starts on the day of the first play (the
+      earliest `date_nz` in `stg_plays`) and ends on the day of the last sync that was
+      loaded (the newest `fetched_at` in `stg_plays`, as a New Zealand day). So a day with
+      no plays has a row and shows as zero, and the quiet days after the last play are
+      there too. That zero is true as long as the sync kept up: a response holds the last
+      50 plays, so more than 50 plays between two syncs loses some. It has no rows when
+      there are no plays. The table is the same whenever and wherever it is built: nothing
+      in it reads the clock or the session's time zone.
     columns:
       - name: date_day
         description: >
