@@ -1,0 +1,743 @@
+"""Tests for the fake export: the fake download `make fake` writes beside the fake raw zone.
+
+Most tests look at the export in memory. The rest run the generator in a temporary folder.
+Nothing here touches data/ in the repo, and every record is invented.
+"""
+
+import ast
+import copy
+import ipaddress
+import json
+import random
+import re
+import sys
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ingestion import fake_api, fake_export, raw_zone
+from ingestion.fake_api import build_playlist_answers, build_responses
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = 1
+DAYS = 7
+# Written out here, not read from the generator, so a field dropped there fails here: the
+# 23 fields of a real export's record, in the order every fake record must carry them.
+FIELDS = [
+    "ts",
+    "platform",
+    "ms_played",
+    "conn_country",
+    "ip_addr",
+    "master_metadata_track_name",
+    "master_metadata_album_artist_name",
+    "master_metadata_album_album_name",
+    "spotify_track_uri",
+    "episode_name",
+    "episode_show_name",
+    "spotify_episode_uri",
+    "audiobook_title",
+    "audiobook_uri",
+    "audiobook_chapter_uri",
+    "audiobook_chapter_title",
+    "reason_start",
+    "reason_end",
+    "shuffle",
+    "skipped",
+    "offline",
+    "offline_timestamp",
+    "incognito_mode",
+]
+TRACK_FIELDS = FIELDS[5:9]
+EPISODE_FIELDS = FIELDS[9:12]
+AUDIOBOOK_FIELDS = FIELDS[12:16]
+TEXT, TEXT_OR_NULL = (str,), (str, type(None))
+# The types a real export's fields were seen to hold. bool is listed apart from int:
+# Python counts True as an int, and a play time of `true` would be wrong.
+FIELD_TYPES = {
+    "ts": TEXT,
+    "platform": TEXT,
+    "ms_played": (int,),
+    "conn_country": TEXT,
+    "ip_addr": TEXT,
+    **dict.fromkeys(TRACK_FIELDS + EPISODE_FIELDS + AUDIOBOOK_FIELDS, TEXT_OR_NULL),
+    "reason_start": TEXT,
+    "reason_end": TEXT,
+    "shuffle": (bool,),
+    "skipped": (bool,),
+    "offline": (bool,),
+    "offline_timestamp": (int, type(None)),
+    "incognito_mode": (bool, type(None)),
+}
+# The three address ranges reserved for documentation (RFC 5737). No real host has one.
+DOCUMENTATION_RANGES = [
+    ipaddress.ip_network(block) for block in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
+]
+FILE_NAME = re.compile(r"Streaming_History_Audio_\d{4}(_\d+)?\.json")
+TS_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# The default week, two more seeds, and a one-day run: what the export must hold can't
+# be luck with one seed, or need a whole week of API plays.
+RUNS = [(1, 7), (2, 7), (3, 7), (1, 1)]
+
+
+def _export(seed: int = SEED, days: int = DAYS) -> list[tuple[str, list[dict]]]:
+    return fake_export.build_export(seed, build_responses(seed, days))
+
+
+def _records(files: list[tuple[str, list[dict]]]) -> list[dict]:
+    return [record for _, records in files for record in records]
+
+
+def _api_plays(seed: int = SEED, days: int = DAYS) -> list[dict]:
+    """Every different play the fake API returned, read without the export's help."""
+    plays = {}
+    for _, response in build_responses(seed, days):
+        for item in response["items"]:
+            plays[(item["played_at"], item["track"]["id"])] = item
+    return list(plays.values())
+
+
+def _whole_seconds(played_at: str) -> str:
+    """The API's played_at with its milliseconds cut off, worked out apart from the generator."""
+    return played_at.partition(".")[0] + "Z"
+
+
+def _is_music(record: dict) -> bool:
+    return record["spotify_track_uri"] is not None
+
+
+@pytest.fixture(scope="module")
+def files():
+    return _export()
+
+
+@pytest.fixture(scope="module")
+def records(files):
+    return _records(files)
+
+
+@pytest.fixture(scope="module", params=RUNS, ids=[f"seed {s}, {d} days" for s, d in RUNS])
+def run(request):
+    """One run's export records, beside the API plays of the same seed and days."""
+    seed, days = request.param
+    return _records(_export(seed, days)), _api_plays(seed, days)
+
+
+def _run_main(monkeypatch, *args: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["fake_api", *args])
+    fake_api.main()
+
+
+def _tree(folder: Path) -> dict[str, bytes]:
+    """Every file under a folder, by its path from that folder, with its bytes."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+# AC1: the export's place in a raw zone
+
+
+def test_export_path_is_a_folder_per_delivery_and_the_file_name_as_sent():
+    path = raw_zone.export_path(Path("root"), date(2031, 2, 3), "Streaming_History_Audio_2030.json")
+
+    assert path == Path(
+        "root/spotify_export/streaming_history/delivered=2031-02-03/"
+        "Streaming_History_Audio_2030.json"
+    )
+    assert raw_zone.EXPORT_DIR == Path("spotify_export/streaming_history")
+
+
+def test_export_path_keeps_the_file_name_whatever_it_is():
+    # The name is Spotify's, so it is never rebuilt from its parts.
+    name = "Streaming_History_Audio_2030_12.json"
+
+    path = raw_zone.export_path(raw_zone.S3_ROOT, date(2031, 12, 31), name)
+
+    assert path.as_posix() == f"raw/spotify_export/streaming_history/delivered=2031-12-31/{name}"
+
+
+def test_the_export_and_the_api_files_have_folders_of_their_own_under_one_root():
+    export = raw_zone.export_path(Path("root"), date(2031, 2, 3), "a.json")
+
+    for api_folder in (raw_zone.SOURCE_DIR, raw_zone.PLAYLIST_DIR):
+        assert not export.is_relative_to(Path("root") / api_folder)
+        assert not export.is_relative_to(Path("root") / api_folder.parent)
+    # The loader lists `spotify_api/` only, so it can't see an export file.
+    assert raw_zone.EXPORT_DIR.parts[0] != raw_zone.SOURCE_DIR.parts[0]
+
+
+def test_nothing_else_in_ingestion_spells_the_exports_place():
+    layout = (ROOT / "ingestion" / "raw_zone.py").read_text(encoding="utf-8")
+    assert "spotify_export" in layout
+    assert "delivered=" in layout
+    others = sorted(set((ROOT / "ingestion").glob("*.py")) - {ROOT / "ingestion" / "raw_zone.py"})
+    assert ROOT / "ingestion" / "fake_export.py" in others
+    for path in others:
+        text = path.read_text(encoding="utf-8")
+        for spelling in ("spotify_export", "delivered="):
+            assert spelling not in text, f"{path.name} spells {spelling}"
+
+
+def test_raw_zone_still_imports_only_what_the_lambda_zip_has():
+    # raw_zone.py is in the function's zip, so a new import there could break the sync.
+    tree = ast.parse((ROOT / "ingestion" / "raw_zone.py").read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(node.module)
+
+    assert imported == {"datetime", "pathlib"}
+
+
+def test_the_layout_functions_the_sync_uses_are_what_they_were():
+    fetched_at = datetime(2031, 2, 3, 4, 5, 6, tzinfo=UTC)
+
+    assert raw_zone.raw_path(Path("root"), fetched_at) == Path(
+        "root/spotify_api/recently_played/dt=2031-02-03/20310203T040506Z.json"
+    )
+    assert raw_zone.playlist_path(Path("root"), fetched_at, "Mix") == Path(
+        "root/spotify_api/playlists/dt=2031-02-03/20310203T040506Z_Mix.json"
+    )
+    assert raw_zone.S3_ROOT == Path("raw")
+
+
+# AC2: the files, their names, and the 23 fields
+
+
+@pytest.mark.parametrize(("seed", "days"), RUNS)
+def test_there_are_at_least_two_files_named_as_spotify_names_them(seed, days):
+    names = [name for name, _ in _export(seed, days)]
+
+    assert len(names) >= 2
+    assert len(set(names)) == len(names)
+    for name in names:
+        assert FILE_NAME.fullmatch(name), name
+
+
+def test_the_default_export_has_both_kinds_of_file_name(files):
+    names = [name for name, _ in files]
+
+    prefix = "Streaming_History_Audio_"
+    assert [name for name in names if re.fullmatch(rf"{prefix}\d{{4}}\.json", name)]
+    assert [name for name in names if re.fullmatch(rf"{prefix}\d{{4}}_\d+\.json", name)]
+
+
+def test_no_file_is_empty_and_every_record_is_in_one_file(files, records):
+    assert all(file_records for _, file_records in files)
+    assert sum(len(file_records) for _, file_records in files) == len(records)
+
+
+def test_every_record_has_exactly_the_23_fields_in_one_order(run):
+    records, _ = run
+
+    assert len(FIELDS) == len(set(FIELDS)) == 23
+    assert records
+    for record in records:
+        # A list, so the order counts as well as the names.
+        assert list(record) == FIELDS
+
+
+def test_the_generator_names_the_same_23_fields():
+    assert list(fake_export.FIELDS) == FIELDS
+
+
+def test_every_field_holds_a_type_the_real_export_holds(run):
+    records, _ = run
+
+    assert set(FIELD_TYPES) == set(FIELDS)
+    for record in records:
+        for field, allowed in FIELD_TYPES.items():
+            assert type(record[field]) in allowed, (field, record[field])
+        assert TS_FORMAT.fullmatch(record["ts"]), record["ts"]
+        assert record["ms_played"] >= 0
+
+
+def test_every_kind_of_value_the_real_export_holds_shows_up(run):
+    records, _ = run
+
+    # Each field that can be null is null somewhere and set somewhere, and each true or
+    # false field is both, so the loader meets every case.
+    for field, allowed in FIELD_TYPES.items():
+        seen = {type(record[field]) for record in records}
+        assert seen == set(allowed), field
+    for field in ("shuffle", "skipped", "offline"):
+        assert {record[field] for record in records} == {True, False}, field
+    assert {record["incognito_mode"] for record in records} == {True, False, None}
+
+
+def test_the_records_of_a_file_are_oldest_first_and_so_are_the_files(files):
+    in_order = [record["ts"] for _, file_records in files for record in file_records]
+
+    assert in_order == sorted(in_order)
+
+
+def test_a_file_is_named_for_the_year_of_its_records(files):
+    for name, file_records in files:
+        year = name.removeprefix("Streaming_History_Audio_")[:4]
+        assert {record["ts"][:4] for record in file_records} == {year}
+
+
+def test_write_export_writes_each_file_as_a_json_array_of_its_records(tmp_path, files):
+    fake_export.write_export(tmp_path, files)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(name for name, _ in files)
+    for name, file_records in files:
+        saved = json.loads((tmp_path / name).read_text(encoding="utf-8"))
+        assert isinstance(saved, list)
+        assert saved == file_records
+        # json.loads keeps the order of the keys as written.
+        assert all(list(record) == FIELDS for record in saved)
+
+
+# AC3: a made-up ip_addr
+
+
+def test_every_ip_addr_is_inside_a_range_reserved_for_documentation(run):
+    records, _ = run
+
+    for record in records:
+        address = ipaddress.ip_address(record["ip_addr"])
+        assert any(address in block for block in DOCUMENTATION_RANGES), record["ip_addr"]
+
+
+def test_the_ip_addrs_come_from_all_three_ranges_and_are_not_all_one_address(records):
+    addresses = {ipaddress.ip_address(record["ip_addr"]) for record in records}
+
+    assert len(addresses) > 3
+    for block in DOCUMENTATION_RANGES:
+        assert any(address in block for address in addresses), block
+
+
+# AC4: what the later steps must handle
+
+
+def test_some_plays_are_from_long_before_the_fake_api_week(run):
+    records, api_plays = run
+    first_api_play = min(item["played_at"] for item in api_plays)
+    a_year_before = datetime.fromisoformat(first_api_play) - timedelta(days=365)
+
+    old = [r for r in records if datetime.fromisoformat(r["ts"]) < a_year_before]
+
+    assert len(old) >= 20
+    assert any(_is_music(record) for record in old)
+
+
+def test_the_export_holds_every_play_the_fake_api_returned_exactly_once(run):
+    records, api_plays = run
+    in_export = Counter((r["ts"], r["spotify_track_uri"]) for r in records)
+
+    assert api_plays
+    for item in api_plays:
+        key = (_whole_seconds(item["played_at"]), item["track"]["uri"])
+        assert in_export[key] == 1, key
+
+
+def test_the_overlapping_records_are_the_apis_own_plays_and_no_others(run):
+    # Inside the API's week the export's music is the API's plays, with the same track
+    # URIs: not look-alikes, none missing and none added.
+    records, api_plays = run
+    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
+    last = max(_whole_seconds(item["played_at"]) for item in api_plays)
+
+    in_the_week = [r for r in records if first <= r["ts"] <= last]
+
+    assert sorted((r["ts"], r["spotify_track_uri"]) for r in in_the_week) == sorted(
+        (_whole_seconds(item["played_at"]), item["track"]["uri"]) for item in api_plays
+    )
+
+
+def test_an_overlapping_record_carries_the_api_tracks_names(run):
+    records, api_plays = run
+    by_key = {(r["ts"], r["spotify_track_uri"]): r for r in records}
+
+    for item in api_plays:
+        track = item["track"]
+        record = by_key[(_whole_seconds(item["played_at"]), track["uri"])]
+        assert record["master_metadata_track_name"] == track["name"]
+        assert record["master_metadata_album_album_name"] == track["album"]["name"]
+        assert record["master_metadata_album_artist_name"] == track["artists"][0]["name"]
+        assert 0 < record["ms_played"] <= track["duration_ms"]
+        assert record["skipped"] == (record["ms_played"] < track["duration_ms"])
+
+
+def test_some_tracks_are_ones_the_fake_api_never_returned(run):
+    records, api_plays = run
+    api_uris = {item["track"]["uri"] for item in api_plays}
+    export_uris = {r["spotify_track_uri"] for r in records if _is_music(r)}
+
+    only_in_the_export = export_uris - api_uris
+
+    assert len(only_in_the_export) >= 3
+    assert all(re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", uri) for uri in export_uris)
+    # And some old plays are of tracks the API does know, so a track can be in both.
+    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
+    assert {r["spotify_track_uri"] for r in records if r["ts"] < first} & api_uris
+
+
+def test_every_record_is_a_track_a_podcast_episode_or_an_audiobook_and_only_one(run):
+    records, _ = run
+
+    kinds = Counter()
+    for record in records:
+        filled = [
+            name
+            for name, group in (
+                ("track", TRACK_FIELDS),
+                ("episode", EPISODE_FIELDS),
+                ("audiobook", AUDIOBOOK_FIELDS),
+            )
+            if any(record[field] is not None for field in group)
+        ]
+        assert len(filled) == 1, record
+        kinds[filled[0]] += 1
+    assert set(kinds) == {"track", "episode", "audiobook"}
+    assert kinds["track"] > kinds["episode"] + kinds["audiobook"]
+
+
+def test_a_podcast_record_has_null_track_fields_and_its_episode_fields_set(run):
+    records, _ = run
+
+    podcasts = [r for r in records if r["spotify_episode_uri"] is not None]
+
+    assert podcasts
+    for record in podcasts:
+        assert all(record[field] is None for field in TRACK_FIELDS + AUDIOBOOK_FIELDS)
+        assert all(isinstance(record[field], str) and record[field] for field in EPISODE_FIELDS)
+        assert record["spotify_episode_uri"].startswith("spotify:episode:")
+
+
+def test_an_audiobook_record_has_null_track_and_episode_fields_and_its_own_set(run):
+    records, _ = run
+
+    audiobooks = [r for r in records if r["audiobook_uri"] is not None]
+
+    assert audiobooks
+    for record in audiobooks:
+        assert all(record[field] is None for field in TRACK_FIELDS + EPISODE_FIELDS)
+        assert all(isinstance(record[field], str) and record[field] for field in AUDIOBOOK_FIELDS)
+
+
+def test_an_offline_play_carries_an_offline_timestamp_and_no_other_play_does(run):
+    records, _ = run
+
+    offline = [r for r in records if r["offline"]]
+
+    assert offline
+    assert all(type(r["offline_timestamp"]) is int for r in offline)
+    assert all(r["offline_timestamp"] is None for r in records if not r["offline"])
+    for record in offline:
+        # Seconds since 1970, and no later than the moment the play ended.
+        ended = datetime.fromisoformat(record["ts"]).timestamp()
+        assert 0 < record["offline_timestamp"] <= ended
+
+
+def test_some_music_was_skipped_and_some_played_under_30_seconds(run):
+    records, _ = run
+    music = [r for r in records if _is_music(r)]
+
+    assert any(r["skipped"] for r in music)
+    assert any(not r["skipped"] for r in music)
+    assert any(r["ms_played"] < 30_000 for r in music)
+    assert any(r["ms_played"] >= 30_000 for r in music)
+    # A skipped play that still ran past 30 seconds, so the two flags can't be one flag.
+    assert any(r["skipped"] and r["ms_played"] >= 30_000 for r in music)
+
+
+def test_the_two_short_plays_are_made_on_purpose_not_left_to_chance(monkeypatch):
+    # With a generator that never draws a skip, and no API plays to bring their own, the
+    # only short plays left are the two the export makes on purpose.
+    class NeverSkips(random.Random):
+        def random(self):
+            return 0.99
+
+    monkeypatch.setattr(fake_export.random, "Random", NeverSkips)
+
+    music = [r for r in _records(fake_export.build_export(SEED, [])) if _is_music(r)]
+
+    skipped = sorted(r["ms_played"] for r in music if r["skipped"])
+    assert len(skipped) == 2
+    assert skipped[0] < 30_000 <= skipped[1]
+    assert all(r["reason_end"] == "fwdbtn" for r in music if r["skipped"])
+
+
+def test_one_play_was_in_incognito_mode(run):
+    records, _ = run
+
+    assert any(r["incognito_mode"] is True for r in records)
+
+
+def test_there_is_exactly_one_pair_of_exact_duplicates(run):
+    records, _ = run
+
+    # Every field of the record, so two plays that differ anywhere are not a pair.
+    copies = Counter(json.dumps(record, sort_keys=True) for record in records)
+    repeated = {body: count for body, count in copies.items() if count > 1}
+
+    assert list(repeated.values()) == [2]
+    # It is a play of a track, the kind the union will have to pick one of.
+    (body,) = repeated
+    assert json.loads(body)["spotify_track_uri"] is not None
+
+
+def test_no_two_other_records_share_a_ts_and_a_track(run):
+    # The duplicate pair is the only repeat of a play's ts and track, so a later rule
+    # for duplicates has one case to handle and not several by accident.
+    records, _ = run
+
+    plays = Counter((r["ts"], r["spotify_track_uri"]) for r in records if _is_music(r))
+
+    assert sorted(plays.values())[-2:] == [1, 2]
+
+
+def test_some_names_have_non_ascii_text_and_the_files_keep_it_as_text(tmp_path, files, records):
+    names = [
+        record[field]
+        for record in records
+        for field in TRACK_FIELDS[:3] + ["episode_name", "episode_show_name"]
+        if record[field] is not None
+    ]
+    non_ascii = {name for name in names if not name.isascii()}
+    assert len(non_ascii) >= 3
+
+    fake_export.write_export(tmp_path, files)
+
+    written = b"".join(path.read_bytes() for path in sorted(tmp_path.iterdir()))
+    assert b"\\u" not in written
+    for name in non_ascii:
+        # The name's own UTF-8 bytes are in the file, not an escape for them.
+        assert name.encode("utf-8") in written
+    written.decode("utf-8")
+
+
+def test_every_made_up_name_says_it_is_fake(records):
+    # So nobody takes an invented record for a real play.
+    for record in records:
+        for field in ("master_metadata_track_name", "episode_name", "audiobook_title"):
+            if record[field] is not None:
+                assert "fake" in record[field].lower(), record[field]
+
+
+# AC5: one function gives an overlapping play its ts
+
+
+def test_overlap_ts_is_played_at_cut_to_whole_seconds():
+    assert fake_export.overlap_ts("2031-02-03T04:05:06.000Z") == "2031-02-03T04:05:06Z"
+    # Cut, not rounded: 999 milliseconds stay in the same second.
+    assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"
+    assert fake_export.overlap_ts("2031-12-31T23:59:59.500Z") == "2031-12-31T23:59:59Z"
+
+
+def test_overlap_ts_says_it_is_an_assumption_the_union_will_revisit():
+    said = " ".join(fake_export.overlap_ts.__doc__.split())
+
+    assert "assumption" in said
+    assert "union" in said
+    assert "played_at" in said
+
+
+def test_every_overlapping_ts_comes_from_overlap_ts_and_nothing_else(monkeypatch):
+    # Swap the one function for another rule. If anything else worked a ts out, some
+    # record of the API's week would still carry the old one.
+    api_plays = _api_plays()
+    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
+    before = _records(_export())
+    assert sum(1 for r in before if r["ts"] >= first) == len(api_plays)
+
+    monkeypatch.setattr(fake_export, "overlap_ts", lambda played_at: "2099-01-01T00:00:00Z")
+    after = _records(_export())
+
+    assert len(after) == len(before)
+    moved = [r for r in after if r["ts"] == "2099-01-01T00:00:00Z"]
+    assert len(moved) == len(api_plays)
+    assert Counter(r["spotify_track_uri"] for r in moved) == Counter(
+        item["track"]["uri"] for item in api_plays
+    )
+    assert not [r for r in after if first <= r["ts"] < "2099"]
+
+
+# AC6: the fake API's files are untouched, and the generator is deterministic
+
+
+def test_the_same_seed_gives_the_same_export_and_another_seed_a_different_one(files):
+    assert _export() == files
+    assert _export(SEED + 1) != files
+
+
+def test_building_the_export_changes_nothing_in_the_api_responses():
+    responses = build_responses(SEED, DAYS)
+    before = copy.deepcopy(responses)
+
+    fake_export.build_export(SEED, responses)
+
+    assert responses == before
+
+
+def test_the_export_draws_from_a_generator_of_its_own(monkeypatch):
+    # The API's week has drawn everything it will by the time the export is built, and
+    # the export is handed the finished responses, not that generator. The only one left
+    # to disturb is Python's shared one, and the export must leave it alone too.
+    random.seed(2031)
+    expected = random.random()
+
+    random.seed(2031)
+    _export()
+
+    assert random.random() == expected
+    # And every generator the export makes is seeded, so no run depends on the clock.
+    seeds = []
+    real = random.Random
+
+    class Recording(real):
+        def __init__(self, *args):
+            seeds.append(args)
+            super().__init__(*args)
+
+    monkeypatch.setattr(fake_export.random, "Random", Recording)
+    fake_export.build_export(SEED, build_responses(SEED, DAYS))
+    assert seeds
+    assert all(args and args[0] is not None for args in seeds)
+
+
+def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    _run_main(monkeypatch)
+
+    files = _export()
+    folder = tmp_path / "data" / "fake" / "export"
+    assert fake_export.FAKE_EXPORT_DIR == Path("data/fake/export")
+    assert sorted(path.name for path in folder.iterdir()) == sorted(name for name, _ in files)
+    assert len(files) >= 2
+    for name, file_records in files:
+        assert FILE_NAME.fullmatch(name)
+        saved = json.loads((folder / name).read_text(encoding="utf-8"))
+        assert isinstance(saved, list)
+        assert saved == file_records
+        assert all(list(record) == FIELDS for record in saved)
+    # The summary says what was written: how many files and records, and the date range.
+    records = _records(files)
+    printed = capsys.readouterr().out
+    assert f"Wrote {len(files)} fake export files to data/fake/export" in printed
+    assert f"Export records: {len(records)}" in printed
+    assert f"Export date range: {records[0]['ts']} to {records[-1]['ts']}" in printed
+
+
+def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypatch, capsys):
+    # Byte for byte: the fake raw zone holds what the two API writers alone write. With
+    # the pinned fingerprints in test_fake_api.py, that is the files as they were.
+    monkeypatch.chdir(tmp_path)
+    alone = tmp_path / "alone"
+    fake_api.write_responses(alone, build_responses(SEED, DAYS))
+    fake_api.write_playlist_answers(alone, build_playlist_answers(SEED, DAYS))
+
+    _run_main(monkeypatch)
+
+    assert _tree(tmp_path / "data" / "fake" / "raw") == _tree(alone)
+    assert _tree(alone)
+
+
+def test_two_runs_write_the_same_bytes_the_exports_included(tmp_path, monkeypatch, capsys):
+    trees = []
+    for run_number in ("first", "second"):
+        folder = tmp_path / run_number
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        _run_main(monkeypatch)
+        trees.append(_tree(folder / "data" / "fake"))
+
+    assert [name for name in trees[0] if name.startswith("export/")]
+    assert [name for name in trees[0] if name.startswith("raw/")]
+    assert trees[0] == trees[1]
+
+
+def test_running_again_leaves_no_export_file_from_the_earlier_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _run_main(monkeypatch, "--seed", "2")
+    folder = tmp_path / "data" / "fake" / "export"
+    # Two files no run of seed 1 writes: one named like an export file, one not.
+    (folder / "Streaming_History_Audio_1999.json").write_text("[]")
+    (folder / "left_over.txt").write_text("from an earlier run")
+    earlier = _tree(folder)
+
+    _run_main(monkeypatch, "--days", "1")
+
+    expected = _export(1, 1)
+    assert sorted(path.name for path in folder.iterdir()) == sorted(name for name, _ in expected)
+    for name, file_records in expected:
+        assert json.loads((folder / name).read_text(encoding="utf-8")) == file_records
+    assert _tree(folder) != earlier
+
+
+def test_main_refuses_when_the_export_folder_is_a_symlink(tmp_path, monkeypatch, capsys):
+    # If data/fake/export pointed at the real download, the clean-up would delete it.
+    real = tmp_path / "real_export"
+    real.mkdir()
+    (real / "keep.json").write_text("[]")
+    (tmp_path / "data" / "fake").mkdir(parents=True)
+    (tmp_path / "data" / "fake" / "export").symlink_to(real)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit, match="symlink"):
+        _run_main(monkeypatch, "--days", "1")
+
+    assert [path.name for path in real.iterdir()] == ["keep.json"]
+    # Refused before anything was written or deleted, in the fake raw zone too.
+    assert not (tmp_path / "data" / "fake" / "raw").exists()
+
+
+def test_main_has_no_option_to_put_the_export_somewhere_else(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    for option in ("--export", "--export-dir", "--out"):
+        with pytest.raises(SystemExit):
+            _run_main(monkeypatch, option, str(tmp_path / "elsewhere"))
+
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_the_fake_delivery_date_is_a_fixed_date_after_the_fake_week():
+    assert type(fake_export.FAKE_DELIVERED) is date
+    last = max(r["ts"] for r in _records(_export()))
+
+    # An export can't hold a play from after the day it was delivered.
+    assert fake_export.FAKE_DELIVERED.isoformat() > last[:10]
+
+
+# AC7: the loader can't see the fake download
+
+
+def test_the_fake_download_is_outside_the_fake_raw_zone():
+    assert not fake_export.FAKE_EXPORT_DIR.is_relative_to(fake_api.FAKE_RAW_ROOT)
+    assert not fake_api.FAKE_RAW_ROOT.is_relative_to(fake_export.FAKE_EXPORT_DIR)
+    assert fake_export.FAKE_EXPORT_DIR.parent == fake_api.FAKE_RAW_ROOT.parent
+
+
+def test_nothing_under_the_fake_raw_zone_is_an_export_file_or_holds_ip_addr(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+
+    _run_main(monkeypatch)
+
+    raw = _tree(tmp_path / "data" / "fake" / "raw")
+    assert raw
+    for name, body in raw.items():
+        assert b"ip_addr" not in body, name
+        assert "spotify_export" not in name
+        assert "Streaming_History" not in name
+        assert name.startswith("spotify_api/")
+    # The export is where it should be, and it does hold the field, so the check above
+    # is looking for the right text.
+    export = _tree(tmp_path / "data" / "fake" / "export")
+    assert export
+    assert all(b'"ip_addr"' in body for body in export.values())
+    # Nothing else was written anywhere.
+    everything = _tree(tmp_path)
+    assert len(everything) == len(raw) + len(export)
