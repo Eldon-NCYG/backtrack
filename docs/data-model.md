@@ -49,6 +49,18 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 - `stg_track_artists` has one row for each artist credit on a track, a `track_id` and an `artist_id`. Its columns: `track_id`, `artist_id`, `artist_name`, `artist_position`, `fetched_at`. `artist_position` counts from 0, the primary artist.
 - `stg_album_artists` has one row for each artist credit on an album, an `album_id` and an `artist_id`, from the album's own list. Its columns: `album_id`, `artist_id`, `artist_name`, `artist_position`, `fetched_at`.
 
+`dim_track`, `dim_album`, `dim_artist`, `bridge_track_artist` and `bridge_album_artist` are built: five tables in `marts`, the first of the star schema below. Each reads the four staging views above and is made again, whole, on every build. None has a `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
+- `dim_track` has one row for each `track_id`. Its columns: `track_id`, `track_uri`, `isrc`, `track_name`, `album_id`, `duration_ms`. It has the rows of `stg_tracks`.
+- `dim_album` has one row for each `album_id`. Its columns: `album_id`, `album_name`, `album_type`, `release_year`, `total_tracks`, `album_image_url`. It has the rows of `stg_albums`.
+- `dim_artist` has one row for each `artist_id`. Its columns: `artist_id`, `artist_name`. It holds every artist in either credits model, once, so a compilation's album artist, who is on no track, is there. The name is the one on the credit fetched last. Credits tie on that all the time, because one play credits an artist on the track and on its album at the same instant, so a tie goes to a track's credit before an album's, then to the highest track or album ID, then to the highest name. The row never depends on the order the credits are read in.
+- `bridge_track_artist` has one row for each track–artist pair, a `track_id` and an `artist_id`. Its columns: `track_id`, `artist_id`, `artist_position`. It has the rows of `stg_track_artists`.
+- `bridge_album_artist` has one row for each album–artist pair, an `album_id` and an `artist_id`. Its columns: `album_id`, `artist_id`, `artist_position`. It has the rows of `stg_album_artists`.
+
+DuckDB is not asked to enforce a key or a foreign key, so dbt tests do it. Each table's key is tested. A `relationships` test checks both bridges against `dim_artist`, each bridge against its track or album, and `dim_track.album_id` against `dim_album`. Two more tests fail any track, and any album, that doesn't have exactly one position-0 row in its bridge, so a track with no artists stops the build.
+
+Still to come in phase 2: `stg_playlists`, `dim_date`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` and `mart_monthly_top`.
+
 From phase 3, step 6, `stg_plays` unions the two sources, the export wins where they overlap, and podcasts are filtered out. The grain stays one music play. The API doesn't return `ms_played` or `skipped`, so those columns, the stream flag and `fct_sessions.skips` are filled for export plays only.
 
 The sync also saves the details of each playlist a play was started from, as raw files ([ADR 0008](adr/0008-sync-fetches-playlist-details.md)). `dim_playlist` is built from them ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).
@@ -150,6 +162,8 @@ The album is its own dimension, one row per Spotify album, joined straight from 
 The playlist is its own dimension too, one row per playlist played from ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)). `fct_plays.playlist_id` is null when a play wasn't started from a playlist, and `context_type` says where it was started instead. The rows come from the plays, not the details files, so a playlist made by Spotify, which can't be read, still has a row, with no name. The latest answer overwrites the details (type 1), and the raw zone keeps every answer in case the history is ever needed.
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw.
+
+The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn.
 
 `dim_artist.popularity` needs a rethink before phase 4's `dim_artist` snapshot: Spotify's development mode stopped returning it in 2026. See [data-sources.md](data-sources.md).
 
