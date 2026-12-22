@@ -695,9 +695,9 @@ MANY_ZONES = [*ZONES, "Pacific/Kiritimati", "Pacific/Pago_Pago"]
 
 @pytest.mark.parametrize("zone", MANY_ZONES)
 def test_a_year_over_daylight_saving_changes_and_a_leap_day_is_right_under_any_zone(zone):
-    # 20 September 2027 to 10 November 2028: the clocks change twice in New Zealand and
-    # twice in Los Angeles, and 2028 is a leap year. Every day must still come out once,
-    # with its own week and weekday, whichever zone the session is in.
+    # 20 September 2027 to 10 November 2028: the clocks change three times in New Zealand
+    # and three times in Los Angeles, and 2028 is a leap year. Every day must still come
+    # out once, with its own week and weekday, whichever zone the session is in.
     first = date(2027, 9, 20)
     last_fetch = "2028-11-09T19:00:00Z"
     last = date(2028, 11, 10)
@@ -763,7 +763,9 @@ CLOCKS = (
     "get_current_",
     "transaction_timestamp",
     "current_setting",
+    # DuckDB takes the setting spelt as one word or as two.
     "set timezone",
+    "set time zone",
 )
 
 
@@ -783,6 +785,20 @@ def test_the_clock_check_reads_a_call_however_it_is_spaced():
         "localtimestamp",
         "now(",
     ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "set timezone = 'UTC'",
+        "SET TimeZone to 'UTC'",
+        "set time zone 'UTC'",
+        "Set  Time\nZone 'UTC'",
+    ],
+)
+def test_the_clock_check_reads_the_time_zone_setting_however_it_is_spelt(setting):
+    code, _ = split_sql(f"{{{{ config(pre_hook=\"{setting}\") }}}}\nselect 1 as a")
+    assert [clock for clock in CLOCKS if clock in code] in (["set timezone"], ["set time zone"])
 
 
 def test_the_model_names_the_zone_and_never_asks_what_day_it_is():
