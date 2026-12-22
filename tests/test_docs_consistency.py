@@ -6273,13 +6273,46 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
         "draw it.",
         "Its key is tested as one expression over the three columns, every column is tested "
         "`not_null`, a `relationships` test checks `track_id` against `dim_track`",
-        "one more test fails the build when a user's `plays` don't add up to that user's rows "
-        "in `fct_plays`.",
+        "one more test checks that a user's `plays` add up to that user's rows in `fct_plays`.",
+        # What that test protects, and what it doesn't: in a whole build two other tests
+        # fail first and dbt skips the mart, so the doc doesn't say this one catches those.
+        "On a build that passes, that test passing is the proof the totals hold.",
+        "It guards the mart's own query: a join or a filter there that loses or repeats a play "
+        "fails it.",
+        "A play whose day is missing from `dim_date` fails the `relationships` test from "
+        "`fct_plays.date_nz` first, and a day that is in `dim_date` twice fails its `unique` "
+        "test first.",
+        "dbt then skips `mart_monthly_top` and every test on it, so the totals test fails by "
+        "itself only on such a change to the query, or when the mart is built alone.",
         "It carries `user_id`",
     ):
         assert said in paragraphs["mart_monthly_top"], said
+    assert "one more test fails the build when a user's `plays` don't add up" not in data_model
     totals_test = "assert_mart_monthly_top_plays_add_up_to_fct_plays"
     assert (ROOT / "transform" / "tests" / f"{totals_test}.sql").is_file()
+    # The test's own header, the model and the .yml say the same, and none says it is the
+    # test that notices a play with no day.
+    header = " ".join(
+        line.partition("--")[2].strip()
+        for line in _read(f"transform/tests/{totals_test}.sql").splitlines()
+        if line.startswith("--")
+    )
+    for said in (
+        "In a whole `dbt build`, this is not the test that catches those two.",
+        "fails the relationships test from fct_plays.date_nz first",
+        "fails dim_date's unique test first",
+        "dbt then skips mart_monthly_top and every test on it, this one included.",
+        "This test fails by itself in two cases.",
+        "On a build that passes, this test passing is the proof that the totals hold.",
+    ):
+        assert said in header, said
+    assert "This is the test that notices" not in header
+    model = " ".join(_read("transform/models/marts/mart_monthly_top.sql").split())
+    assert "When that test fails, dbt skips this model" in model
+    assert "It guards this query." in model
+    marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
+    assert "A test checks that, so on a build that passes the totals hold." in marts_yml
+    assert "dbt then skips this table and its tests." in marts_yml
 
     # In the order built, after the sessions and the two facts, and then nothing is left.
     assert (

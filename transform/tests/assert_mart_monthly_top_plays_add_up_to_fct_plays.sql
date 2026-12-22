@@ -5,7 +5,18 @@
 -- over a user's months and tracks, is that user's row count in fct_plays. The mart finds
 -- the month by joining each play to dim_date, and a join can lose a play, when its day is
 -- not in the calendar, or repeat one, when a day is there twice. The mart's own key and
--- not_null tests pass either way. This is the test that notices.
+-- not_null tests pass either way.
+--
+-- In a whole `dbt build`, this is not the test that catches those two. A play whose day
+-- is missing from dim_date fails the relationships test from fct_plays.date_nz first. A
+-- day that is in dim_date twice fails dim_date's unique test first. Either way dbt then
+-- skips mart_monthly_top and every test on it, this one included.
+--
+-- This test fails by itself in two cases. One is when the mart is built alone, with
+-- `dbt build --select mart_monthly_top`, which runs none of those other tests. The other
+-- is when the mart's own query changes so that it loses or repeats a play, with a
+-- different join or a filter, while the tables it reads are fine. On a build that
+-- passes, this test passing is the proof that the totals hold.
 --
 -- It compares user by user, as the mart counts: one user's lost play and another's
 -- repeated play would cancel out in one total for everyone.

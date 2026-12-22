@@ -701,6 +701,16 @@ def test_the_month_comes_from_dim_date_and_never_from_played_at():
         assert clock not in code, clock
 
 
+def test_the_totals_test_reads_no_clock_and_turns_no_instant_into_a_day_or_text():
+    # The singular test is SQL of this change too, so it is held to what the models are.
+    code, _ = split_sql((TRANSFORM / "tests" / f"{TOTALS_TEST}.sql").read_text())
+    assert "from {{ ref('fct_plays') }}" in code and "from {{ ref('mart_monthly_top') }}" in code
+    for clock in CLOCKS:
+        assert clock not in code, clock
+    for conversion in ("time zone", "timezone", "strftime", "::", "date_trunc", "played_at"):
+        assert conversion not in code, conversion
+
+
 # AC9: the tests on the model, as the manifest shows them, and the two integer columns.
 
 
