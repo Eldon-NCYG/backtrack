@@ -43,8 +43,7 @@ models:
           Which session the play is in: the `session_id` of a row in `fct_sessions`. It is
           the md5 hash of `user_id`, a `|` and `session_started_at` as a whole number of
           microseconds (`epoch_us`), so it is text, and it is the same whatever time zone
-          the build runs in. It stays the same for as long as the session's first play
-          does.
+          the build runs in. It changes only when the session's first play changes.
         data_tests:
           - not_null
       - name: session_started_at

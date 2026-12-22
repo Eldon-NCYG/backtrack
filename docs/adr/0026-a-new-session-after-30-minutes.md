@@ -23,7 +23,7 @@ Two things had to be pinned down: whether a play exactly 30 minutes after the on
 I picked the ID from three options on 2026-12-21. I took the recommendation and gave no reason of my own. The recommendation's reasons:
 
 - It is one column, so dbt's built-in `unique` and `relationships` tests work as they are, and a join from a play to its session names one column.
-- A session keeps its ID for as long as its first play is the same. Phase 3 adds years of earlier sessions and changes none of the IDs already here.
+- A session's ID changes only when its first play changes. The sessions phase 3 adds before the first play here leave the IDs as they are.
 
 The rule itself was not a choice: the 30 minutes was already in the data model. Only its edge and the order of the plays are new.
 
@@ -35,6 +35,8 @@ The rule itself was not a choice: the 30 minutes was already in the data model. 
 ## Consequences
 
 - The star schema's `session_id` is text on both facts, not an `int`, and the value says nothing by itself.
-- A new play less than 30 minutes before a session's first play becomes that session's first play, so the session's start changes and its ID with it. That is by design: the ID says where the session starts. Only an earlier session, more than 30 minutes before, leaves the later IDs as they were.
+- A new play 30 minutes or less before a session's first play becomes that session's first play, so the session's start changes and its ID with it. That is by design: the ID says where the session starts.
+- A new play between two sessions, 30 minutes or less from both, joins them into one instead. The joined session keeps the earlier ID and the later ID is gone.
+- A session added earlier, which ends more than 30 minutes before the next one starts, leaves every ID as it was.
 - Known limit: a single track longer than 30 minutes puts two `played_at` values more than 30 minutes apart, so it splits a session in the middle of continuous listening. Nothing is built for it. Phase 3 can revisit it once the export's `ms_played` settles whether `played_at` is the start or the end of a play.
 - For the same open question `fct_sessions` has no duration column: it holds `started_at` and `ended_at`, the first and the last `played_at`.

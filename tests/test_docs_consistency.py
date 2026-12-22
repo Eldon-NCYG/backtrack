@@ -5986,10 +5986,21 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         f"so it is text ([ADR 0026](adr/{ADR_0026})).",
         "`epoch_us` is the instant as a whole number of microseconds.",
         "The timestamp as text would follow the session's time zone",
-        "A session keeps its ID for as long as its first play is the same",
+        "A session's ID changes only when its first play changes.",
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "changes no ID, so the sessions phase 3 adds before the first play here leave the IDs "
+        "as they are.",
+        "A new play 30 minutes or less before a session's first play becomes its first play, "
+        "so that ID changes.",
+        "A new play between two sessions, 30 minutes or less from both, joins them into one "
+        "instead, which keeps the earlier ID and drops the later one.",
         "One track longer than 30 minutes splits a session in two",
     ):
         assert said in hashed, said
+    # It doesn't say that loading older plays changes no ID: a play can move a session's start
+    # or join two sessions, and the export covers the days that are already here too.
+    assert "changes no ID that is already here" not in models
+    assert "loading older plays" not in models
 
     # The tests that stand in for constraints, each of the two singular ones with its file.
     for said in (
@@ -6035,7 +6046,8 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
     for join in (
         "fct_sessions }o--|| dim_date : date_nz",
         "fct_plays }o--|| dim_date : date_nz",
-        "fct_plays }o--o| fct_sessions : session_id",
+        # One or more plays to exactly one session: each play is in one, and none is empty.
+        "fct_plays }|--|| fct_sessions : session_id",
         "fct_plays }o--|| dim_track : track_id",
         "fct_plays }o--|| dim_album : album_id",
     ):
@@ -6147,6 +6159,12 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     assert "I took the recommendation and gave no reason of my own." in why
     assert "The recommendation's reasons:" in why
     assert "The rule itself was not a choice" in why
+    # How long an ID lasts, without the claim that phase 3 changes none of the IDs here.
+    assert "A session's ID changes only when its first play changes." in why
+    assert (
+        "The sessions phase 3 adds before the first play here leave the IDs as they are." in why
+    )
+    assert "changes none of the IDs already here" not in adr
 
     # The two options turned down, each with what it would cost.
     alternatives = _section(adr, "## Alternatives considered")
@@ -6159,9 +6177,12 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     # What follows: when an ID changes on purpose, and the limit that is left as it is.
     consequences = _section(adr, "## Consequences")
     for fact in (
-        "A new play less than 30 minutes before a session's first play becomes that session's "
+        "A new play 30 minutes or less before a session's first play becomes that session's "
         "first play, so the session's start changes and its ID with it. That is by design",
-        "Only an earlier session, more than 30 minutes before, leaves the later IDs as they were.",
+        "A new play between two sessions, 30 minutes or less from both, joins them into one "
+        "instead. The joined session keeps the earlier ID and the later ID is gone.",
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "leaves every ID as it was.",
         "Known limit: a single track longer than 30 minutes",
         "Phase 3 can revisit it once the export's `ms_played` settles whether `played_at` is the "
         "start or the end of a play.",
@@ -6179,7 +6200,8 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     others = [
         path for path in sorted((ROOT / "docs" / "adr").glob("0*.md")) if path.name != ADR_0026
     ]
-    assert len(others) == 26  # the template and ADRs 0001 to 0025
+    # The template and ADRs 0001 to 0025 at least: a later ADR adds to the list.
+    assert len(others) >= 26
     for path in others:
         text = path.read_text(encoding="utf-8")
         assert "ADR 0026" not in text and ADR_0026 not in text, path.name
@@ -6191,6 +6213,7 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     assert "exactly 30 minutes is not a new one" in index_line
     assert "`session_id` is the `md5` of `user_id`" in index_line
     assert "not a running number" in index_line
+    assert index_line.endswith("so an ID changes only when its session's first play does.")
     assert index.rstrip().splitlines()[-1].startswith(f"- [0026]({ADR_0026}): ")
 
     # The data model, the README and the architecture each point at it.

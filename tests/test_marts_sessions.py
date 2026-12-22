@@ -218,6 +218,10 @@ FIRST_START = "2027-01-01T00:00:00.000Z"
 NINETIES_START = "1995-04-24T22:13:20.000Z"
 # The instant user 1 and user 2 each start a session at.
 SHARED_START = "2027-01-01T03:00:00.000Z"
+# The first and the last play of user 1's long session: 75 minutes apart, with two plays
+# between them.
+LONG_START = "2027-01-01T05:00:00.000Z"
+LONG_END = "2027-01-01T06:15:00.000Z"
 
 # Each play as (user_id, played_at, track_id, the session it should be in). The label is
 # written by hand: the tests hold the models to it.
@@ -237,6 +241,13 @@ CRAFTED_PLAYS = [
     (1, SHARED_START, "track_h", "1 tied start"),
     (1, SHARED_START, "track_g", "1 tied start"),
     (1, "2027-01-01T03:05:00.000Z", "track_a", "1 tied start"),
+    # Four plays, each 25 minutes after the one before: no gap is more than 30 minutes, so
+    # it is one session, and its last play is 75 minutes after its first. A rule that
+    # measured from the session's first play would cut it.
+    (1, LONG_START, "track_d", "1 long run"),
+    (1, "2027-01-01T05:25:00.000Z", "track_e", "1 long run"),
+    (1, "2027-01-01T05:50:00.000Z", "track_f", "1 long run"),
+    (1, LONG_END, "track_g", "1 long run"),
     # Ten to midnight on 1 January in New Zealand, then ten past midnight on 2 January.
     (1, "2027-01-01T10:50:00.000Z", "track_b", "1 over midnight"),
     (1, "2027-01-01T11:10:00.000Z", "track_c", "1 over midnight"),
@@ -252,8 +263,8 @@ CRAFTED_PLAYS = [
     (11, NINETIES_START, "track_a", "11 nineties"),
 ]
 # What the labels above come to, counted by hand.
-CRAFTED_SESSION_COUNT = 8
-SESSIONS_PER_USER = {1: 5, 2: 2, 11: 1}
+CRAFTED_SESSION_COUNT = 9
+SESSIONS_PER_USER = {1: 6, 2: 2, 11: 1}
 
 # One response file per user, each fetched after all of that user's plays.
 SYNC_OF = {
@@ -501,8 +512,8 @@ def failed_tests(target):
     return sorted(uid.split(".")[2] for uid, status in statuses(target).items() if status == "fail")
 
 
-# AC1: exactly 30 minutes is the same session, a millisecond more is a new one, and a user's
-# first play starts one.
+# AC1: exactly 30 minutes is the same session, a millisecond more is a new one, a user's
+# first play starts one, and a session runs on for as long as no gap is more than 30 minutes.
 
 
 def test_the_crafted_gaps_are_the_ones_the_comments_say():
@@ -511,17 +522,56 @@ def test_the_crafted_gaps_are_the_ones_the_comments_say():
     # Exactly 30 minutes, then 30 minutes and one millisecond.
     assert second - first == HALF_AN_HOUR
     assert third - second == HALF_AN_HOUR + 1_000
-    # No other gap inside one user's plays is near the line: each is at most 20 minutes or
-    # at least 100, so only these two say where the line is.
+    # No other gap inside one user's plays is at the line: each is at most 25 minutes or at
+    # least 100, so only these two say where the line is.
     by_user = defaultdict(list)
     for user_id, played_at, _, _ in CRAFTED_PLAYS[3:]:
         by_user[user_id].append(micros(played_at))
     by_user[1].append(third)
+    gaps = []
     for moments in by_user.values():
         moments.sort()
         for before, after in itertools.pairwise(moments):
             minutes = (after - before) / 60_000_000
-            assert minutes <= 20 or minutes >= 100, (before, after)
+            assert minutes <= 25 or minutes >= 100, (before, after)
+            gaps.append(minutes)
+    # The 25-minute gaps are the three inside the long session, and no other is over 20.
+    assert sorted(gap for gap in gaps if 20 < gap < 100) == [25, 25, 25]
+
+
+def test_a_session_can_run_longer_than_30_minutes_when_no_gap_is(crafted):
+    chain = [play for play in CRAFTED_PLAYS if play[3] == "1 long run"]
+    moments = [micros(play[1]) for play in chain]
+    assert {play[0] for play in chain} == {1}
+    assert (moments[0], moments[-1]) == (micros(LONG_START), micros(LONG_END))
+    # Each play is 25 minutes after the one before, and the last is 75 minutes after the
+    # first: every play from the third on is more than 30 minutes after the session began.
+    twenty_five_minutes = 25 * 60 * 1_000_000
+    assert [after - before for before, after in itertools.pairwise(moments)] == [
+        twenty_five_minutes
+    ] * 3
+    assert [moment - moments[0] > HALF_AN_HOUR for moment in moments] == [False, False, True, True]
+    # The play before the chain is more than 30 minutes earlier, and so is the chain's last
+    # play from the play after it: the session is these four plays and no others.
+    user_1 = sorted(micros(play[1]) for play in CRAFTED_PLAYS if play[0] == 1)
+    before = max(moment for moment in user_1 if moment < moments[0])
+    after = min(moment for moment in user_1 if moment > moments[-1])
+    assert moments[0] - before > HALF_AN_HOUR < after - moments[-1]
+
+    found = [
+        session_of(crafted[INT], user_id, played_at, track_id)
+        for user_id, played_at, track_id, _ in chain
+    ]
+
+    # All four are in one session, which starts at the first of them.
+    assert found == [(python_id(1, moments[0]), moments[0])] * 4
+    row = session_row(crafted, "1 long run")
+    assert (row["started_at"], row["ended_at"]) == (moments[0], moments[-1])
+    assert row["tracks_played"] == 4
+    assert row["ended_at"] - row["started_at"] == 3 * twenty_five_minutes > 2 * HALF_AN_HOUR
+    # And fct_plays gives the four that session, and no other play has it.
+    in_session = sorted(play[1] for play in crafted[PLAYS] if play[5] == row["session_id"])
+    assert in_session == moments
 
 
 def test_a_play_exactly_30_minutes_after_the_one_before_is_in_the_same_session(crafted):
@@ -672,14 +722,19 @@ def test_every_window_in_int_sessions_is_per_user_and_ordered_by_played_at_then_
     # window that leaves track_id out. It would still leave the order of a tie to chance,
     # so the SQL itself is read: each window names the user, then both columns, in order.
     code, _ = model_sql(INT)
-    windows = re.findall(r"over\(([^)]*)\)", code)
-    assert len(windows) == 2
-    for window in windows:
-        assert window.strip().startswith("partition by user_id order by played_at, track_id"), (
-            window
-        )
-    assert code.count(" over(") == len(windows)
-    assert "lag(played_at) over(" in code
+    per_user = "partition by user_id order by played_at, track_id"
+    up_to_this_play = "rows between unbounded preceding and current row"
+    # Each window is read whole, so nothing follows track_id but the frame of the second: a
+    # `track_id desc` or one more sort column starts with the right words and is still wrong.
+    windows = [window.strip() for window in re.findall(r"over\(([^)]*)\)", code)]
+    assert windows == [per_user, f"{per_user} {up_to_this_play}"]
+    assert code.count("over") == code.count(" over(") == len(windows)
+    # The first is the lag's and the second is the session start's.
+    assert f"lag(played_at) over( {per_user} ) as previous_played_at" in code
+    assert (
+        "max(case when starts_session then played_at end) "
+        f"over( {per_user} {up_to_this_play} ) as session_started_at"
+    ) in code
 
 
 # AC3: two users' plays never share a session.
@@ -756,7 +811,7 @@ def test_user_1_and_user_11_get_two_ids_where_their_numbers_run_together(crafted
 
 
 # AC4: session_id is the same under any session time zone, and the same before and after an
-# earlier session is added.
+# earlier session is added. It changes only when the session's first play changes.
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -857,6 +912,76 @@ def test_adding_an_earlier_session_leaves_every_later_session_id_unchanged(craft
     assert len(int_after) == len(plays_after) == len(CRAFTED_PLAYS) + 1
 
 
+def test_a_new_play_that_moves_a_start_or_joins_two_sessions_changes_those_ids_only(
+    crafted, tmp_path
+):
+    warehouse = tmp_path / "later.duckdb"
+    shutil.copy(crafted["warehouse"], warehouse)
+    # One new play is 15 minutes before the long session's first play and 100 minutes after
+    # the play before it, so it becomes that session's first play. The other is 15 minutes
+    # after the last play of user 1's first session and 15 minutes and a millisecond before
+    # the first play of the next, so it joins the two.
+    moving, joining = "2027-01-01T04:45:00.000Z", "2027-01-01T00:45:00.000Z"
+    assert micros(LONG_START) - micros(moving) <= HALF_AN_HOUR
+    assert micros(moving) - micros("2027-01-01T03:05:00.000Z") > HALF_AN_HOUR
+    assert micros(joining) - micros("2027-01-01T00:30:00.000Z") <= HALF_AN_HOUR
+    assert micros("2027-01-01T01:00:00.001Z") - micros(joining) <= HALF_AN_HOUR
+    con = duckdb.connect(str(warehouse))
+    add_plays(
+        con,
+        [
+            (
+                1,
+                "crafted/dt=2027-01-03/010000_later.json",
+                "2027-01-03T01:00:00Z",
+                position,
+                {"track": track_body("track_h"), "played_at": played_at, "context": None},
+            )
+            for position, played_at in enumerate((moving, joining))
+        ],
+    )
+    con.close()
+
+    result, target = run_dbt(tmp_path, warehouse, "later", time_zone="UTC")
+
+    assert result.returncode == 0, result.stdout
+    assert not_passed(target) == {}
+    was = {label: session["session_id"] for label, session in expected_sessions().items()}
+    touched = {was["1 first"], was["1 after the gap"], was["1 long run"]}
+    untouched = [row for row in crafted[SESSIONS] if row[0] not in touched]
+    assert len(untouched) == CRAFTED_SESSION_COUNT - 3
+    # The long session starts at the new play, with five plays. The first two sessions are
+    # one, from the first play of the first to the last play of the second, with seven.
+    moved = (
+        python_id(1, micros(moving)),
+        1,
+        micros(moving),
+        micros(LONG_END),
+        date(2027, 1, 1),
+        5,
+    )
+    joined = (
+        was["1 first"],
+        1,
+        micros(FIRST_START),
+        micros("2027-01-01T01:20:00.000Z"),
+        date(2027, 1, 1),
+        7,
+    )
+    after = rows_of(warehouse, SESSIONS)
+    # Every other session is there row for row, so no other ID changed.
+    assert sorted(after) == sorted([*untouched, moved, joined])
+    ids = {row[0] for row in after}
+    # The moved session has a new ID, made from its new first play, and its old ID is gone.
+    assert moved[0] != was["1 long run"]
+    assert was["1 long run"] not in ids
+    # The joined session keeps the earlier ID, and the later ID is gone.
+    assert was["1 first"] in ids
+    assert was["1 after the gap"] not in ids
+    # And the plays point at the sessions that are there now.
+    assert {row[5] for row in rows_of(warehouse, PLAYS)} == ids
+
+
 # AC5: fct_sessions has one row per session, with its first and last played_at, its count
 # and its first play's day.
 
@@ -879,6 +1004,7 @@ def test_the_crafted_sessions_are_as_written_out_by_hand(crafted):
             4,
         ),
         "1 tied start": (1, SHARED_START, "2027-01-01T03:05:00.000Z", date(2027, 1, 1), 3),
+        "1 long run": (1, LONG_START, LONG_END, date(2027, 1, 1), 4),
         "1 over midnight": (
             1,
             "2027-01-01T10:50:00.000Z",

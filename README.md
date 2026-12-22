@@ -71,7 +71,7 @@ erDiagram
     fct_plays }o--|| dim_track : track_id
     fct_plays }o--|| dim_album : album_id
     fct_plays }o--|| dim_date : date_nz
-    fct_plays }o--o| fct_sessions : session_id
+    fct_plays }|--|| fct_sessions : session_id
     fct_sessions }o--|| dim_date : date_nz
     dim_track ||--o{ bridge_track_artist : track_id
     dim_artist ||--o{ bridge_track_artist : artist_id

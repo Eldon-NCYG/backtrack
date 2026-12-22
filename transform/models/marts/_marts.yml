@@ -224,8 +224,9 @@ models:
         description: >
           The session's ID: the md5 hash of `user_id`, a `|` and `started_at` as a whole
           number of microseconds (`epoch_us`). Text, and the same whatever time zone the
-          build runs in. It stays the same for as long as the session's first play does,
-          so loading older plays changes no later session's ID.
+          build runs in. It changes only when the session's first play changes. A session
+          added earlier, which ends more than 30 minutes before this one starts, leaves it
+          as it is (ADR 0026).
         data_tests:
           - unique
           - not_null
