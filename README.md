@@ -4,15 +4,9 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
-> Status: **Phase 2 (DuckDB and dbt)** in progress. Phase 1, the scheduled sync, is built, and its last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). The phases are in [docs/phases/](docs/phases/README.md).
+> Status: **Phase 2 (DuckDB and dbt)** in progress. Phase 1, the scheduled sync, is built. The phases are in [docs/phases/](docs/phases/README.md), and the decisions behind them are in [docs/adr/](docs/adr/README.md).
 >
-> On 2026-12-16 the roadmap was re-planned into five phases, each ending in something that works ([ADR 0019](docs/adr/0019-five-phases-each-ending-in-something-that-works.md)). The same day, DuckDB and dbt moved ahead of the export, which Spotify hadn't delivered yet ([ADR 0020](docs/adr/0020-duckdb-and-dbt-before-the-export.md)). The order is the scheduled sync, DuckDB and dbt, the export backfill, the dashboard, then photos and Google Timeline.
->
-> Phase 1 was re-planned on 2026-11-25 to start from the API instead of the export ([ADR 0004](docs/adr/0004-api-first-mvp.md)). The first scaffold's export-first code was removed and the pipeline is being rebuilt one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
->
-> On 2026-11-27 the sync moved off my laptop and into the cloud. It lands in S3, so plays are collected whether or not the laptop is on ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md), [ADR 0014](docs/adr/0014-sync-runs-every-30-minutes.md)).
->
-> It first ran on a scheduled GitHub Actions workflow, but GitHub started only a run or two of the 48 a day. Since 2026-12-14 AWS runs the sync: EventBridge Scheduler starts a Lambda function that runs it every 30 minutes ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)), except from 2 am to 8 am Auckland time, when I'm asleep ([ADR 0018](docs/adr/0018-sync-pauses-from-2-to-8-am.md)). The workflow is gone: GitHub Actions runs CI only.
+> The pipeline is being built one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 
 ## Architecture
 
