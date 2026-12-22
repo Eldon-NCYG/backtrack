@@ -2044,9 +2044,9 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
         ),
     }
     # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2),
-    # the path printer dbt's build uses (phase 2, step 1) and the fake export (phase 3,
-    # step 1).
-    added_since = ["load_api.py", "warehouse_path.py", "fake_export.py"]
+    # the path printer dbt's build uses (phase 2, step 1), the fake export (phase 3,
+    # step 1) and the export's uploader (phase 3, step 3). None is in the function's zip.
+    added_since = ["load_api.py", "warehouse_path.py", "fake_export.py", "upload_export.py"]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
     # its own tests pin what it writes.
