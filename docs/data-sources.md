@@ -84,7 +84,7 @@ Checked against my own account on 2026-11-30, looking at status codes, sizes and
 
 - Requested from Spotify's privacy settings, under Download your data → **Extended streaming history**, a separate package from the account data. Covers the lifetime of the account, and Spotify says it can take up to 30 days to arrive. See [the runbook](runbooks/request-spotify-export.md).
 - Files: `Streaming_History_Audio_*.json`, each a JSON array with one object per play.
-- The download also holds video files, `Streaming_History_Video_*.json`, and a PDF. Both are left out: only the audio files are uploaded ([ADR 0026](adr/0026-one-folder-per-export-delivery.md)).
+- The download also holds video files, `Streaming_History_Video_*.json`, and a PDF. Both are left out: only the audio files are uploaded ([ADR 0027](adr/0027-one-folder-per-export-delivery.md)).
 - `ts` is when the stream ended, in UTC.
 - Real files also contain `ip_addr` (dropped by the uploader before anything leaves the laptop, and never stored), podcast and audiobook fields, and `offline_timestamp`.
 

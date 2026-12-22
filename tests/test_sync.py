@@ -2001,7 +2001,7 @@ def _what_the_code_does(source: str) -> str:
 def _raw_zone_without_the_export(source: str) -> str:
     """raw_zone.py's code with what the export's layout added taken out again.
 
-    ADR 0026 added three things, which the sync never uses: the `EXPORT_DIR` constant, the
+    ADR 0027 added three things, which the sync never uses: the `EXPORT_DIR` constant, the
     `export_path` function, and `date` beside `datetime` in an import. Each must be there
     to be taken out, so this fails if one is renamed or goes missing. Anything else that
     changed stays in, and the fingerprint then shows it.
@@ -2058,7 +2058,7 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
         if name == "raw_zone.py":
-            # It gained the export's place in a raw zone (ADR 0026), on purpose. With that
+            # It gained the export's place in a raw zone (ADR 0027), on purpose. With that
             # taken out again, it is still the file the sync was deployed with.
             source = _raw_zone_without_the_export(source)
         now = _what_the_code_does(source)
