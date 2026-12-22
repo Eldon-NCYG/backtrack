@@ -1,8 +1,9 @@
-"""How the tests run dbt and make: shared by test_dbt_project.py and test_staging.py.
+"""How the tests run dbt and make: shared by test_dbt_project.py and the test files of the
+models (test_staging.py, test_staging_catalogue.py and test_marts_catalogue.py).
 
 dbt always runs against a small warehouse in a temp folder, never against real settings,
 with a bare environment. Its target and logs go under the temp folder too, so the project's
-own folder stays clean. The `built` fixture in conftest.py is the one clean build both
+own folder stays clean. The `built` fixture in conftest.py is the one clean build those
 test files read.
 """
 
