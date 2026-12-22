@@ -18,11 +18,11 @@ Terraform needs something to sign in with, so these steps can't be automated.
 6. Install the AWS CLI (2.32 or later) and run `aws login --profile backtrack-admin --region ap-southeast-2`. A browser tab opens; sign in and pick your project. The CLI then holds credentials that last 12 hours and renew themselves for up to 90 days, so there is no key on disk.
 7. Sign out of the root user. From here on, sign in with `aws login --profile backtrack-admin`.
 
-ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses. It also planned a second, read-only sign-in for `make load`. Here there is one sign-in, and a read-only role reached through it (PR 4). `make load` reads the bucket through that role ([ADR 0022](../adr/0022-make-load-tops-up-a-local-copy.md)).
+ADR 0005 planned a separate admin permission set used only for Terraform. On the new account experience the `backtrack-admin` profile signs in as the project's own full-access role instead, the same one the console uses. It also planned a second, read-only sign-in for `make load`. Here there is one sign-in, and a read-only role reached through it (PR 4). `make load` reads the bucket through that role ([ADR 0022](../adr/0022-make-load-tops-up-a-local-copy.md)). From phase 3 an upload role is reached the same way, for the export alone (PR 7, [ADR 0028](../adr/0028-a-separate-role-uploads-the-export.md)).
 
 ## Part 2: the resources (Terraform)
 
-Everything below is defined in `infra/`. Nothing is created in the console. It is built in seven pull requests, cost guardrails first, so the alerts exist before anything that can spend does:
+Everything below is defined in `infra/`. Nothing is created in the console. It is built in eight pull requests, cost guardrails first, so the alerts exist before anything that can spend does. The first seven are phase 1's, and the eighth is phase 3's:
 
 | PR | Adds |
 |---|---|
@@ -33,15 +33,16 @@ Everything below is defined in `infra/`. Nothing is created in the console. It i
 | 4 | one read-only IAM role for the laptop, `backtrack-read`: `s3:ListBucket` on this bucket and `s3:GetObject` on its objects, and nothing else |
 | 5 | the sync's Lambda function, `backtrack-sync`, started by hand only, with its own role, its log group and four Parameter Store parameters for its secrets. The budget action now stops its role too |
 | 6 | one EventBridge Scheduler schedule, `backtrack-sync`, that starts the function at :17 and :47 past the hour (Auckland time, never from 2 am to 8 am), with its own role, and one CloudWatch alarm, `backtrack-sync-errors`, that emails the alert inbox when a run fails, through one SNS topic with one email subscription. The budget action now stops the schedule's role too |
+| 7 | one upload-only IAM role for the laptop, `backtrack-upload`, for the export (phase 3): `s3:PutObject` under `raw/spotify_export/`, only for a name that is free, and nothing else. The budget action now stops this role too |
 
 How `infra/` is laid out ([ADR 0017](../adr/0017-terraform-grouped-into-modules.md)):
 
 - **Three modules.** The Terraform is grouped by use case into three folders under `infra/modules/`. Each folder is a module: a folder of `.tf` files that the top level calls. The grouping came after PR 6 and adds no row to the table above, because nothing in AWS changes: each resource only gets a new address.
-- **`raw_zone`** (`infra/modules/raw_zone/`) holds the bucket (`bucket.tf`) and the laptop's read-only role (`read_role.tf`).
+- **`raw_zone`** (`infra/modules/raw_zone/`) holds the bucket (`bucket.tf`), the laptop's read-only role (`read_role.tf`) and, since PR 7, the laptop's upload role (`upload_role.tf`).
 - **`sync`** (`infra/modules/sync/`) holds the function (`sync_function.tf`), its secrets (`sync_secrets.tf`), the schedule (`sync_schedule.tf`) and the alarm (`sync_alarm.tf`).
 - **`cost`** (`infra/modules/cost/`) holds the budget and the anomaly alerts (`cost.tf`) and the budget action (`budget_action.tf`).
 - **The top level** is `infra/` itself, and every command still runs from there. `main.tf` calls the three modules. `moved.tf` holds one `moved` block per resource: it tells Terraform the resource has a new address, so Terraform renames it in the state file and leaves the real one alone. `versions.tf`, `providers.tf`, `variables.tf` and `outputs.tf` are where they were. There is still one state file.
-- **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `sync` gives `cost` the two roles the budget action stops. Nothing points back.
+- **The wiring goes one way.** `raw_zone` gives the bucket to `sync`, and `cost` gets the three roles the budget action stops: two from `sync`, and the laptop's upload role from `raw_zone`. Nothing points back.
 - **Run `terraform init` once** after pulling this change, so Terraform registers the modules before the next plan.
 - **A plan after a move must show moves only.** Each resource gets a line saying it "has moved to" its module address, and the plan ends with 0 to add, 0 to change and 0 to destroy. Anything to add or destroy means stop and do not apply: Terraform has read a new address as a new resource. The bucket's `prevent_destroy` does not help here: that setting goes away with the old address, so Terraform would plan the delete. For every resource, reading the plan is the only check.
 
@@ -53,10 +54,10 @@ About the bucket (PR 2):
 
 About the budget action (PR 3b):
 
-- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to the sync function's role and the schedule's role, and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused, Scheduler can't start the function, and collection stops. Nothing already in the bucket is touched.
-- **It limits, it doesn't prevent.** AWS works from billing data that can be up to a day old, so spend can pass US$5 before the block lands. It also stops only the sync: what is already stored keeps costing. And the budget counts every charge in the account, so a charge from anything else can block the sync too.
-- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on those two roles. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
-- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. That means both roles: the function's and the schedule's. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
+- **What it does.** When the month's actual spend passes 100% of the US$5 budget, AWS Budgets attaches the policy `backtrack-sync-stop` to three roles: the sync function's, the schedule's and the laptop's upload role, and emails the alert inbox. The policy denies everything, and in IAM a deny always beats an allow, so every upload is refused, Scheduler can't start the function, and collection stops. Nothing already in the bucket is touched.
+- **It limits, it doesn't prevent.** AWS works from billing data that can be up to a day old, so spend can pass US$5 before the block lands. It also stops only the sync and the export's upload: what is already stored keeps costing. And the budget counts every charge in the account, so a charge from anything else can block the sync too.
+- **Who attaches it.** AWS Budgets, through the role `backtrack-budget-action`. Only the Budgets service can use that role, only for this account, and all it can do is attach or detach this one policy on those three roles. Terraform never attaches the policy itself: if it did, the sync would be blocked from the first apply.
+- **Lifting it.** Find the cause first. Then open the budget in the console, find the action under Action history and reverse it, which detaches the policy. An AWS blog post says the policy also comes off by itself when the next month's budget starts. That isn't in the user guide and hasn't been seen here, so don't count on it either way: after any email from the action, and again once the next month has started, look at the role's attached policies in IAM. That means all three roles: the function's, the schedule's and the upload role. While the policy is attached, expect Terraform to refuse to delete or replace the role or the policy. Detach it first.
 - **Not proven.** The action can't be test-fired without spending US$5, so it has not been seen firing. After the apply it should show as Standby, which means AWS is watching the threshold.
 
 About the read-only role (PR 4):
@@ -104,6 +105,32 @@ About the schedule and alarm (PR 6):
 - **Pausing it.** Set `state = "DISABLED"` in `infra/modules/sync/sync_schedule.tf` and apply, so Terraform and AWS agree. Set it back to `"ENABLED"` the same way. Pause in the console only in an emergency, then match it in Terraform: otherwise the next apply switches the schedule back on.
 - **Nothing else starts the sync.** This schedule is the only thing that starts the sync by itself. GitHub Actions runs CI only, with no secret and no way into AWS: the clean-up removed the sync's workflow and its role ([ADR 0016](../adr/0016-scheduler-and-lambda-run-the-sync.md)). A run by hand is the `aws lambda invoke` command "A late night" above gives, and it needs the admin sign-in. There is no fallback: if the function breaks, the fix is to the function. A hand-started run beside a scheduled one is harmless: uploads are write-once and repeats are removed downstream ([ADR 0006](../adr/0006-sync-keeps-no-cursor.md)).
 
+About the upload role (PR 7):
+
+- **What the upload role can do.** Add a file under `raw/spotify_export/` (`s3:PutObject`), and only when the upload sends the `If-None-Match: *` header, as the sync's role must. An upload without the header is refused (AccessDenied), and so is one whose name is taken (412 Precondition Failed). It can't read, list, overwrite or delete, and it can't write anywhere else in the bucket: not under `raw/spotify_api/`, where the sync's files are. The export's uploader (phase 3, step 3) uses it. `make load` never does: it keeps the read-only role ([ADR 0028](../adr/0028-a-separate-role-uploads-the-export.md)).
+- **Who can use the upload role.** The same as the read-only role: any session of the role `aws login` signs in to. The two roles share one trust rule, in `infra/modules/raw_zone/read_role.tf`, and the upload role itself is in `infra/modules/raw_zone/upload_role.tf`. Like the read-only role, it guards against mistakes, not a stolen session.
+- **Not applied yet.** The Terraform is written, and nothing in AWS has changed. The `terraform apply` waits until the uploader is merged, so the role exists once there is something to use it. That plan should end with 2 to add, 4 to change and 0 to destroy. It should add two resources, the role and its policy. It should change four in place: the budget action, the Budgets role's policy and the Budgets role's description, which each gain the upload role, and the sync function, which gets new code because `make package` zips `ingestion/raw_zone.py`, which gained the export's layout. The Budgets role's policy shows as known after apply, and the document it is built from as read during apply: the upload role's ARN doesn't exist until then. It also lists one new output, `upload_role_arn`. Nothing is destroyed or replaced. Anything else in the plan means stop and do not apply.
+- **Its profile.** A third profile, `backtrack-upload`, uses the `backtrack-admin` session to switch into the role. Set it up once, after the apply, from the repo root:
+
+  ```bash
+  aws configure set role_arn "$(terraform -chdir=infra output -raw upload_role_arn)" --profile backtrack-upload
+  aws configure set source_profile backtrack-admin --profile backtrack-upload
+  aws configure set region ap-southeast-2 --profile backtrack-upload
+  ```
+
+  They print nothing. Put `UPLOAD_PROFILE=backtrack-upload` in `.env`: the uploader reads the profile's name from there, and `AWS_PROFILE` stays `backtrack-read`. Never `aws login --profile backtrack-upload`: that would replace the profile with a full-access sign-in.
+- **The budget action stops it too.** The upload role is one of the three roles the budget action blocks. Once the month's budget is spent, an upload is refused until the block is lifted ("About the budget action" above).
+- **What it allows.** There is no test upload that should succeed. Nothing in daily use can remove an object, so the first object the role adds is a file of the export: the upload itself is the proof (phase 3, step 4).
+- **What it refuses.** Prove it once, after the profile is set up, from the repo root. These are two uploads of nothing, and both must be refused:
+
+  ```bash
+  bucket="$(terraform -chdir=infra output -raw raw_bucket_name)"
+  aws s3api put-object --bucket "$bucket" --key raw/upload-role-check --if-none-match '*' --profile backtrack-upload
+  aws s3api put-object --bucket "$bucket" --key raw/spotify_export/upload-role-check --profile backtrack-upload
+  ```
+
+  The first is outside the export prefix, and the second has no `If-None-Match` header. Each must be refused with `AccessDenied` when calling the `PutObject` operation: that wording is the proof that S3 read the role's policy. `AccessDenied` when calling `AssumeRole` proves nothing: the profile couldn't switch into the role, so fix the profile and run both again. An error that says `explicit deny` means the budget action's block is on the role ("About the budget action" above), so lift it and run both again. A role with no policy at all would pass this check too, and that shows only at the real upload. AWS's error text names the account, so never paste it anywhere. Then `aws s3 ls` on each of the two keys, with the `backtrack-read` profile, shows neither key. If either upload is not refused, stop: the policy is wrong. The command sends no file, so what it added is an empty object, and nothing about plays. Leave it where it is, and fix the policy before any real upload.
+
 Once, before the first plan: `cp infra/terraform.tfvars.example infra/terraform.tfvars` and set `alert_email` to an inbox you read. `terraform.tfvars` is gitignored, because this repo is public.
 
 For each pull request, from `infra/`:
@@ -114,11 +141,13 @@ For each pull request, from `infra/`:
 4. Merge the pull request, then `terraform apply` from `main`, so what exists in AWS always matches `main`.
 5. Back up `infra/terraform.tfstate` somewhere private outside the repo. It's gitignored. Without it Terraform forgets what it created.
 
-After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`: `make load` uses the three to top up its local copy ("How `make load` uses it" above). Leave `SYNC_TARGET` empty there: the function uploads. The laptop never does.
+After PR 4, set up the `backtrack-read` profile as above. Put the bucket name, the region and `AWS_PROFILE=backtrack-read` in `.env`: `make load` uses the three to top up its local copy ("How `make load` uses it" above). Leave `SYNC_TARGET` empty there: the function uploads what the sync fetches. The laptop never does.
 
 After PR 5, do the first runs and put the four values in, in the order "About the sync function" gives.
 
 After PR 6, confirm the alert email's subscription, run the fire drill, then watch the first scheduled run, in the order "About the schedule and alarm" gives.
+
+After PR 7, set up the `backtrack-upload` profile and prove what the role refuses, as "About the upload role" gives. Its apply comes later than its merge: it waits for the uploader.
 
 CI runs `terraform fmt -check` and `terraform validate` on every pull request. They read only the files; `plan` and `apply` need AWS and run on the laptop only.
 
@@ -135,7 +164,7 @@ GitHub Actions runs CI only. It holds no secret and has no way into AWS, so noth
 
 ## Checks
 
-Run these before trusting the sync. Each one should fail or pass exactly as written.
+Run these before trusting the sync. Each one should fail or pass exactly as written. The last two are for the export's upload (phase 3), after the `terraform apply` that adds the upload role.
 
 | Check | Expected |
 |---|---|
@@ -145,15 +174,17 @@ Run these before trusting the sync. Each one should fail or pass exactly as writ
 | Wait for the next :17 or :47 past the hour (Auckland time, never from 2 am to 8 am) | The function runs by itself and a new plays object appears under `raw/`, plus one for each playlist played from ("The first scheduled run" above) |
 | Read that run's log | Nothing about plays, no bucket name, no ARN |
 | The Budgets page | One US$5 budget, three alerts, one action |
+| Upload the export with the `backtrack-upload` profile (phase 3, step 4) | The export's files appear under `raw/spotify_export/` (`aws s3 ls` with the `backtrack-read` profile) |
+| The two test uploads in "What it refuses" above, with the `backtrack-upload` profile | `AccessDenied` when calling `PutObject` for each, one outside the export prefix and one without the header, and neither key exists afterwards |
 
 ## Bulk uploads
 
-The scheduled sync is the only thing that uploads without asking. Anything bigger (the export in phase 3, photos in phase 5) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag.
+The scheduled sync is the only thing that uploads without asking. Anything bigger (the export in phase 3, photos in phase 5) is a dry run first: it prints the file count, total size and estimated monthly cost, and uploads only with an explicit confirm flag. The export goes up through the laptop's upload role ("About the upload role" above).
 
 ## If something looks wrong
 
 - **A cost alert email, or a bill above a few cents:** pause the schedule ("Pausing it" above), which is the only thing that starts the sync by itself, then look at Cost Explorer by service. S3 should be the only line.
-- **The budget action fired:** the function's uploads are blocked and Scheduler can't start the function. Collection has stopped. Find the cause before lifting the block (see "About the budget action" above).
+- **The budget action fired:** the function's uploads are blocked and Scheduler can't start the function. Collection has stopped. The laptop's upload role is blocked too. Find the cause before lifting the block (see "About the budget action" above).
 - **A credential may have leaked:** there are no long-lived AWS keys to rotate. Run `aws logout --profile backtrack-admin` and revoke the sign-in sessions in IAM Identity Center, and for Spotify follow the rules in the [Spotify runbook](spotify-api-setup.md).
 - **The schedule stopped:** no run starts, so nothing fails and the alarm stays quiet. The heartbeat is how I find out: its alert email comes after two hours without a successful sync, or at 9:47 am if the 8:17 am run is the one that never came. Its [runbook](heartbeat-setup.md) says what to check: the schedule's state, Scheduler's metrics and the budget action.
 
