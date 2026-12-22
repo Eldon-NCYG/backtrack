@@ -23,7 +23,7 @@ Two things had to be pinned down: whether a play exactly 30 minutes after the on
 I picked the ID from three options on 2026-12-21. I took the recommendation and gave no reason of my own. The recommendation's reasons:
 
 - It is one column, so dbt's built-in `unique` and `relationships` tests work as they are, and a join from a play to its session names one column.
-- A session's ID changes only when its first play changes. The sessions phase 3 adds before the first play here leave the IDs as they are.
+- A session's ID changes only when its first play changes. A session added earlier, which ends more than 30 minutes before the next one starts, changes no ID, and phase 3 adds years of those.
 
 The rule itself was not a choice: the 30 minutes was already in the data model. Only its edge and the order of the plays are new.
 

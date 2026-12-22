@@ -94,8 +94,9 @@ select
     -- session's own key is two columns, and a hash folds them into one, so the built-in
     -- unique and relationships tests work on it and a join names one column. md5 gives
     -- 32 characters of text. The ID depends only on the session's first play, so it
-    -- changes only when that play does: a whole session added earlier, as phase 3 will
-    -- add, leaves it as it is.
+    -- changes only when that play does. A session added earlier, which ends more than
+    -- 30 minutes before this one starts, leaves it as it is, and phase 3 adds years of
+    -- those.
     --
     -- epoch_us is the instant as a whole number of microseconds since 1970. Casting the
     -- timestamp to text instead would write it in the session's time zone, and the same

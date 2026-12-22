@@ -5988,8 +5988,7 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         "The timestamp as text would follow the session's time zone",
         "A session's ID changes only when its first play changes.",
         "A session added earlier, which ends more than 30 minutes before the next one starts, "
-        "changes no ID, so the sessions phase 3 adds before the first play here leave the IDs "
-        "as they are.",
+        "changes no ID, and phase 3 adds years of those.",
         "A new play 30 minutes or less before a session's first play becomes its first play, "
         "so that ID changes.",
         "A new play between two sessions, 30 minutes or less from both, joins them into one "
@@ -6162,8 +6161,12 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     # How long an ID lasts, without the claim that phase 3 changes none of the IDs here.
     assert "A session's ID changes only when its first play changes." in why
     assert (
-        "The sessions phase 3 adds before the first play here leave the IDs as they are." in why
+        "A session added earlier, which ends more than 30 minutes before the next one starts, "
+        "changes no ID, and phase 3 adds years of those." in why
     )
+    # Phase 3's export also covers the days already here, so no sentence says it leaves
+    # every ID as it is.
+    assert "leave the IDs as they are" not in adr
     assert "changes none of the IDs already here" not in adr
 
     # The two options turned down, each with what it would cost.
