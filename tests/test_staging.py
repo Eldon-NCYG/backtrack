@@ -1,5 +1,6 @@
 """The staging model `stg_plays` in transform/models/staging: one row per music play. The
-catalogue's four staging models have their own file, test_staging_catalogue.py.
+catalogue's four staging models have their own file, test_staging_catalogue.py, and so has
+`stg_playlists`, test_staging_playlists.py.
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
@@ -848,7 +849,7 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_six_views_the_eight_tables_and_nothing_else(built):
+def test_the_build_makes_the_seven_views_the_eight_tables_and_nothing_else(built):
     assert relations(built["warehouse"]) == [
         ("intermediate", "int_sessions", "VIEW"),
         ("marts", "bridge_album_artist", "BASE TABLE"),
@@ -863,6 +864,7 @@ def test_the_build_makes_the_six_views_the_eight_tables_and_nothing_else(built):
         ("raw", "plays_api", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
         ("staging", "stg_albums", "VIEW"),
+        ("staging", "stg_playlists", "VIEW"),
         ("staging", "stg_plays", "VIEW"),
         ("staging", "stg_track_artists", "VIEW"),
         ("staging", "stg_tracks", "VIEW"),
@@ -935,6 +937,7 @@ def test_every_model_and_every_model_column_has_a_description(built):
         "int_sessions",
         "stg_album_artists",
         "stg_albums",
+        "stg_playlists",
         "stg_plays",
         "stg_track_artists",
         "stg_tracks",
