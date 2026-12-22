@@ -505,9 +505,13 @@ def test_with_no_plays_at_all_the_build_passes_and_dim_date_is_empty(built, tmp_
     assert {row[0]: row[1] for row in described} == TYPES
 
 
-def test_a_last_sync_before_the_first_play_gives_no_rows_and_no_error(built, tmp_path):
+def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_facts_day_tests(
+    built, tmp_path
+):
     # It can't happen in real data: a play is fetched after it is played. Counting from a
-    # later day down to an earlier one gives nothing, and the build still passes.
+    # later day down to an earlier one gives nothing, and the model itself has no error. The
+    # play's day is then in no calendar, so the two foreign key tests from the facts to
+    # dim_date fail, on purpose, and nothing else does: no other test fails or is skipped.
     warehouse = tmp_path / "backwards.duckdb"
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
@@ -518,10 +522,14 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_no_error(built, tmp
 
     result, target = run_dbt(tmp_path, warehouse, "backwards", time_zone="UTC")
 
-    assert result.returncode == 0, result.stdout
-    assert not_passed(target) == {}
+    assert statuses(target)[MODEL] == "success"
     assert query(warehouse, "select count(*) from staging.stg_plays") == [(1,)]
     assert calendar(warehouse) == []
+    assert result.returncode != 0
+    assert {uid.split(".")[2]: status for uid, status in not_passed(target).items()} == {
+        "relationships_fct_plays_date_nz__date_day__ref_dim_date_": "fail",
+        "relationships_fct_sessions_date_nz__date_day__ref_dim_date_": "fail",
+    }
 
 
 # AC2: each day's week, month and weekday.
@@ -657,7 +665,7 @@ def test_a_play_in_the_new_zealand_morning_of_the_first_day_is_inside_the_table(
 
 
 def test_every_plays_day_is_in_the_table(built, crafted):
-    # What the facts' foreign key will lean on: no play's date_nz is outside the calendar.
+    # What the facts' foreign keys lean on: no play's date_nz is outside the calendar.
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         outside = query(
             warehouse,
@@ -891,17 +899,30 @@ def test_date_day_has_unique_and_not_null_and_dim_date_has_no_other_test(built):
     assert attached(built["target"]) == [("not_null", "date_day"), ("unique", "date_day")]
     nodes = manifest(built["target"])["nodes"]
     found = statuses(built["target"])
-    ours = [
+    reading = [
         node
         for node in nodes.values()
         if node["resource_type"] == "test" and MODEL in node["depends_on"]["nodes"]
     ]
-    # Two tests read the table, both dbt's own, both written under date_day, and both pass.
+    ours = [node for node in reading if node.get("attached_node") == MODEL]
+    # Two tests are the table's own, both dbt's, both written under date_day, and both pass.
     assert len(ours) == 2
     for node in ours:
         assert node["test_metadata"].get("namespace") is None
         assert node["column_name"] == "date_day"
         assert node["config"]["severity"].lower() == "error"
+        assert found[node["unique_id"]] == "pass", node["unique_id"]
+    # The only other tests that read it are the two facts' foreign keys, each written under
+    # the fact's own date_nz and pointing at date_day.
+    theirs = [node for node in reading if node.get("attached_node") != MODEL]
+    assert sorted(node["attached_node"] for node in theirs) == [
+        "model.backtrack.fct_plays",
+        "model.backtrack.fct_sessions",
+    ]
+    for node in theirs:
+        assert node["test_metadata"]["name"] == "relationships"
+        assert node["column_name"] == "date_nz"
+        assert node["test_metadata"]["kwargs"]["field"] == "date_day"
         assert found[node["unique_id"]] == "pass", node["unique_id"]
 
 
