@@ -149,6 +149,8 @@ An invented record, with the fields a track leaves null taken out:
 
 The fake raw zone gets the cleaned copy: `make fake` then lands each file there with `ip_addr` dropped, using the uploader's own cleaning and its proof of it (`ingestion/upload_export.py`).
 
+A cleaned file, fake or real, is written as compact JSON: the same records and fields in the same order, text that isn't ASCII kept as text, and no spacing between them. It holds what was delivered with `ip_addr` dropped, and is not byte for byte the delivered file.
+
 It holds what the uploader, the loader and the union must cope with:
 
 - Plays from long before the fake API's week, some of tracks the fake API never returned, with names that aren't ASCII.

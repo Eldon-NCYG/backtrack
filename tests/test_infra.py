@@ -4,6 +4,10 @@ It also builds the Lambda function ADR 0016 moves the sync to, with its paramete
 role and its log group, the schedule that starts it, and the alarm that emails when a
 run fails.
 
+For phase 3 it builds the role my laptop uploads the export with (ADR 0028): it may add
+a file under the export's prefix whose name is free, and nothing else. The tests hold
+that prefix to the one ingestion/raw_zone.py gives.
+
 The Terraform is three modules, each a folder under infra/modules/, and the top level
 only calls them. The first tests check that layout, how the modules are wired together,
 and that every resource has a `moved` block from the address it had before the split.
@@ -25,7 +29,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ingestion import lambda_handler, sync_recently_played
+from ingestion import lambda_handler, raw_zone, sync_recently_played
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
@@ -100,6 +104,17 @@ LAYOUT = {
     ),
 }
 
+# What was built after the move, so it was never at a top-level address and has no
+# `moved` block: for each module, the files added since, with the resources in each.
+# The first is the laptop's upload role for the export (ADR 0028).
+BUILT_AFTER_THE_MOVE = {
+    "raw_zone": {
+        "upload_role.tf": ["aws_iam_role.upload", "aws_iam_role_policy.export_upload"],
+    },
+    "sync": {},
+    "cost": {},
+}
+
 
 def _module_code(module):
     """The code of every file in one module, comments removed."""
@@ -167,17 +182,25 @@ def test_top_level_only_calls_the_three_modules_and_builds_nothing_itself():
 
 def test_each_module_holds_exactly_its_files_and_no_resource_is_in_two_modules():
     addresses = []
+    assert sorted(BUILT_AFTER_THE_MOVE) == sorted(LAYOUT)
     for module, (moved, added) in LAYOUT.items():
+        since = BUILT_AFTER_THE_MOVE[module]
         folder = MODULES / module
-        assert sorted(path.name for path in folder.glob("*.tf")) == sorted(moved + added), module
+        assert sorted(path.name for path in folder.glob("*.tf")) == sorted(
+            moved + added + list(since)
+        ), module
         assert not [path.name for path in folder.iterdir() if path.is_dir()], module
-        # Every resource is in a file that was moved whole. The added files build nothing.
+        # Every resource is in a file that was moved whole, or in one built since the
+        # move. The files added for the move itself build nothing.
         building = [
             path.name
             for path in sorted(folder.glob("*.tf"))
             if _managed(_code(path.read_text(encoding="utf-8")))
         ]
-        assert building == moved, module
+        assert building == sorted(moved + list(since)), module
+        # A file built since holds exactly the resources listed for it.
+        for name, resources in since.items():
+            assert _managed(_code((folder / name).read_text(encoding="utf-8"))) == resources, name
         addresses += _managed(_module_code(module))
     # Before the split every address was in one namespace. No two modules reuse one, so
     # each old address can only have gone to one place.
@@ -263,12 +286,30 @@ def test_every_resource_has_one_moved_block_from_its_old_address_into_its_module
     assert len(moves) == code.count("moved {")
 
     # What should be there is read from the modules' own files, not typed again here.
-    managed = {module: _managed(_module_code(module)) for module in LAYOUT}
+    # A resource built after the move was never at a top-level address, so it has no
+    # block: a `moved` block is only for a resource the state file knew by another name.
+    since = {
+        module: [address for resources in files.values() for address in resources]
+        for module, files in BUILT_AFTER_THE_MOVE.items()
+    }
+    managed = {
+        module: [
+            address for address in _managed(_module_code(module)) if address not in since[module]
+        ]
+        for module in LAYOUT
+    }
     assert _move_problems(moves, managed) == []
+    for module, addresses in since.items():
+        for address in addresses:
+            assert address in _managed(_module_code(module)), address
+            assert address not in ADDRESSES_BEFORE_THE_MOVE, address
+            assert not [move for move in moves if address in move[0] or address in move[1]], address
     # The number of resource blocks, counted by hand, in case both readings above miss
     # the same block: 32 on the day of the move, less the three the clean-up removed.
+    # The upload role and its policy came later, which makes 31 resources in all.
     assert len(ADDRESSES_BEFORE_THE_MOVE) == 32
     assert len(moves) == sum(len(addresses) for addresses in managed.values()) == 29
+    assert sum(len(_managed(_module_code(module))) for module in LAYOUT) == 31
     # The addresses the state file knew the resources by before the move, typed out from
     # `main` on that day. The check above only says moved.tf agrees with the modules. If a
     # resource were renamed in both, they would still agree, and Terraform would find
@@ -321,10 +362,13 @@ def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
         "raw_bucket_name": "module.raw_zone.bucket_name",
         "alert_email": "var.alert_email",
     }
+    # The cost module's list is the sync's two roles and then the raw zone's upload role
+    # (ADR 0028). So raw_zone now feeds cost as well as sync, and still nothing points
+    # back: cost hands nothing out, and sync nothing to raw_zone.
     assert _module_call("cost") == {
         "source": '"./modules/cost"',
         "alert_email": "var.alert_email",
-        "roles_to_stop": "module.sync.roles_to_stop",
+        "roles_to_stop": ROLES_TO_STOP,
     }
 
     # Each module asks for exactly what it is given and hands out exactly what is read.
@@ -333,7 +377,7 @@ def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
         for module in LAYOUT
     }
     assert names == {
-        "raw_zone": ([], ["bucket_arn", "bucket_name", "read_role_arn"]),
+        "raw_zone": ([], ["bucket_arn", "bucket_name", "read_role_arn", "upload_role"]),
         "sync": (["alert_email", "raw_bucket_arn", "raw_bucket_name"], ["roles_to_stop"]),
         "cost": (["alert_email", "roles_to_stop"], []),
     }
@@ -343,6 +387,10 @@ def test_modules_are_wired_one_way_from_raw_zone_to_sync_to_cost():
     assert _handed_out("raw_zone", "bucket_arn") == "aws_s3_bucket.raw.arn"
     assert _handed_out("raw_zone", "bucket_name") == "aws_s3_bucket.raw.bucket"
     assert _handed_out("raw_zone", "read_role_arn") == "aws_iam_role.read.arn"
+    # The upload role goes out as one object, in the shape of an entry of the sync's list.
+    assert _handed_out("raw_zone", "upload_role") == (
+        "{ arn = aws_iam_role.upload.arn, name = aws_iam_role.upload.name }"
+    )
 
     # What comes in is used once each, where that direct reference was: the upload
     # policy, the function's settings and the alarm's subscription. The budget's five
@@ -382,13 +430,14 @@ def test_every_module_variable_and_output_is_described_and_only_pass_through_arn
     assert hidden == {("raw_zone", "output", "read_role_arn")}
 
 
-def _roles_to_stop(field):
-    """The roles the budget action is given, in order, as each one's `arn` or `name`.
+# What main.tf gives the cost module as the roles to stop: the sync module's list with
+# the raw zone's upload role joined on the end (ADR 0028). `concat` joins lists, so the
+# one role is wrapped in a list of its own.
+ROLES_TO_STOP = "concat(module.sync.roles_to_stop, [module.raw_zone.upload_role])"
 
-    Followed back from the cost module's variable: main.tf fills it from the sync
-    module's output, and that output lists the roles.
-    """
-    assert _module_call("cost")["roles_to_stop"] == "module.sync.roles_to_stop"
+
+def _sync_roles_to_stop():
+    """The roles the sync module hands out to be stopped, in order, as (by ARN, by name)."""
     output = _declared("sync", "output")["roles_to_stop"]
     listed = re.search(r"^  value = \[\n(.*?)^  \]$", output, re.MULTILINE | re.DOTALL).group(1)
     roles = re.findall(
@@ -397,22 +446,50 @@ def _roles_to_stop(field):
         re.MULTILINE,
     )
     assert len(roles) == len(listed.splitlines()), "every line of the list is one role"
+    return roles
+
+
+def _roles_to_stop(field):
+    """The roles the budget action is given, in order, as each one's `arn` or `name`.
+
+    Followed back from the cost module's variable: main.tf fills it from the sync
+    module's output, which lists the sync's roles, and then from the raw zone module's
+    output for the upload role.
+    """
+    assert _module_call("cost")["roles_to_stop"] == ROLES_TO_STOP
+    upload = re.fullmatch(
+        r"\{ arn = (aws_iam_role\.\w+)\.arn, name = (aws_iam_role\.\w+)\.name \}",
+        _handed_out("raw_zone", "upload_role"),
+    )
+    assert upload, "the upload role goes out as one { arn, name } object"
+    roles = [*_sync_roles_to_stop(), upload.groups()]
     # Each entry's ARN and name are the same role's.
     assert all(by_arn == by_name for by_arn, by_name in roles)
     return [f"{role}.{field}" for role, _ in roles]
 
 
-def test_roles_to_stop_lists_the_functions_then_the_schedules_role_and_no_other():
-    # Two roles since the clean-up removed the workflow's, which was the first of three.
-    # The two that are left keep the order the budget action has always listed them in.
+def test_roles_to_stop_lists_the_syncs_two_roles_then_the_upload_role_and_no_other():
+    # The sync module still hands out its two, in the order the budget action has always
+    # listed them in: two since the clean-up removed the workflow's, the first of three.
+    assert _sync_roles_to_stop() == [
+        ("aws_iam_role.sync_function", "aws_iam_role.sync_function"),
+        ("aws_iam_role.sync_schedule", "aws_iam_role.sync_schedule"),
+    ]
+    # Three roles since the laptop's upload role joined them (ADR 0028). It comes last,
+    # so the two that were there keep their places.
     assert _roles_to_stop("arn") == [
         "aws_iam_role.sync_function.arn",
         "aws_iam_role.sync_schedule.arn",
+        "aws_iam_role.upload.arn",
     ]
     assert _roles_to_stop("name") == [
         "aws_iam_role.sync_function.name",
         "aws_iam_role.sync_schedule.name",
+        "aws_iam_role.upload.name",
     ]
+    # The upload role's entry is not marked sensitive, for the reason the sync's list
+    # isn't: the mark would follow the values into the budget action and its policy.
+    assert "sensitive" not in _declared("raw_zone", "output")["upload_role"]
     description = re.search(
         r'^  description = "([^"]+)"$', _declared("sync", "output")["roles_to_stop"], re.MULTILINE
     ).group(1)
@@ -448,6 +525,8 @@ def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive(
     # There were three. The clean-up removed sync_role_arn, the workflow role's ARN, which
     # only fed a repo secret. The other two keep their names and stay sensitive, and the
     # bucket name's description no longer says it feeds an Actions secret: none is left.
+    # There are three again since the upload role (ADR 0028): its ARN is the third, for
+    # the laptop's backtrack-upload profile, read out of the object the module hands out.
     expected = {
         "raw_bucket_name": (
             "The raw zone bucket's name, for RAW_BUCKET in .env.",
@@ -456,6 +535,10 @@ def test_top_level_outputs_keep_their_names_and_descriptions_and_stay_sensitive(
         "read_role_arn": (
             "The read-only role's ARN, for the backtrack-read profile on the laptop.",
             "module.raw_zone.read_role_arn",
+        ),
+        "upload_role_arn": (
+            "The upload role's ARN, for the backtrack-upload profile on the laptop.",
+            "module.raw_zone.upload_role.arn",
         ),
     }
     code = _code(_read("outputs.tf"))
@@ -758,6 +841,7 @@ def test_nothing_in_infra_lets_github_into_aws():
         "backtrack-read",
         "backtrack-sync-function",
         "backtrack-sync-schedule",
+        "backtrack-upload",
     ]
     assert len(roles) == everything.count('resource "aws_iam_role" ')
 
@@ -777,15 +861,30 @@ def test_nothing_in_any_module_can_widen_who_or_what():
         "inline_policy",
     ):
         assert loophole not in everything, loophole
-    # Four roles in all the modules: the Lambda function's, the one EventBridge Scheduler
-    # starts the function with, the one AWS Budgets uses to block those two, and the
-    # laptop's read-only one. Each has one way in, and nothing else lets anything assume
-    # a role. The workflow's role was the fifth, and the clean-up removed it.
+    # Five roles in all the modules: the Lambda function's, the one EventBridge Scheduler
+    # starts the function with, the one AWS Budgets uses to block roles, and the laptop's
+    # two, read-only and upload-only (ADR 0028). Each has one way in, and nothing else
+    # lets anything assume a role. The workflow's role was once the fifth, and the
+    # clean-up removed it.
     roles = re.findall(r'^resource "aws_iam_role" "(\w+)"', everything, re.MULTILINE)
-    assert sorted(roles) == ["budget_action", "read", "sync_function", "sync_schedule"]
-    assert everything.count("assume_role_policy") == 4
+    assert sorted(roles) == ["budget_action", "read", "sync_function", "sync_schedule", "upload"]
+    assert everything.count("assume_role_policy") == 5
+    # Four ways in for five roles: the laptop's two share one trust document, the read
+    # role's, so there are still four trust rules and no new one to get wrong.
     assert re.findall(r'"(sts:\w+)"', everything) == ["sts:AssumeRole"] * 4
     assert everything.count("sts:") == 4
+    trusted = re.findall(
+        r"^\s*assume_role_policy\s*=\s*data\.aws_iam_policy_document\.(\w+)\.json$",
+        everything,
+        re.MULTILINE,
+    )
+    assert sorted(trusted) == [
+        "budget_action_trust",
+        "read_trust",
+        "read_trust",
+        "sync_function_trust",
+        "sync_schedule_trust",
+    ]
     # Every AWS service named anywhere. Each may become one role: Budgets its own, Lambda
     # the function's, Scheduler the schedule's.
     assert sorted(re.findall(r'"([\w.-]+\.amazonaws\.com)"', everything)) == [
@@ -793,11 +892,12 @@ def test_nothing_in_any_module_can_widen_who_or_what():
         "lambda.amazonaws.com",
         "scheduler.amazonaws.com",
     ]
-    # Every policy document is one these tests read. A thirteenth would be unchecked.
+    # Every policy document is one these tests read. A fourteenth would be unchecked.
     documents = re.findall(r'^data "aws_iam_policy_document" "(\w+)"', everything, re.MULTILINE)
     assert sorted(documents) == [
         "budget_action_attach",
         "budget_action_trust",
+        "export_upload",
         "raw_tls_only",
         "read_only",
         "read_trust",
@@ -853,7 +953,7 @@ def test_stop_policy_denies_everything_and_terraform_attaches_it_to_nothing():
     # The description is the one the policy was created with. IAM cannot edit a managed
     # policy's description, so any other wording makes Terraform delete the guardrail and
     # create it again. It names backtrack-sync, the workflow's role, which the clean-up
-    # removed. budget_action.tf's comments name the two roles the action attaches it to.
+    # removed. budget_action.tf's comments name the three roles the action attaches it to.
     assert (
         'description = "Denies everything. AWS Budgets attaches it to backtrack-sync when '
         'the monthly budget is spent."'
@@ -911,15 +1011,18 @@ def test_budgets_role_trusts_only_aws_budgets_acting_for_this_account():
         re.MULTILINE,
     )
     assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
-    # Its description names the two roles it may touch. Unlike a managed policy's, a
-    # role's description can be edited in place.
+    # Its description names the three roles the action blocks: the upload role joined
+    # the sync's two (ADR 0028). Unlike a managed policy's, a role's description is
+    # edited in place, so it says what is true. What the role may touch is its policy:
+    # test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_roles.
     assert (
         'description        = "AWS Budgets uses this to attach or detach backtrack-sync-stop '
-        'on backtrack-sync-function and backtrack-sync-schedule. Nothing else."'
+        'on backtrack-sync-function, backtrack-sync-schedule and backtrack-upload. '
+        'Nothing else."'
     ) in role
 
 
-def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_roles():
+def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_three_roles():
     code = _code(_read("budget_action.tf"))
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     assert attach.count("statement {") == 1
@@ -929,14 +1032,16 @@ def test_budgets_role_can_only_attach_or_detach_the_stop_policy_on_the_two_sync_
         attach,
         re.MULTILINE,
     )
-    # Two roles and no other: the Lambda function's, and the one the schedule starts the
-    # function with. Attaching a policy to any role would be a route to full admin.
+    # Three roles and no other: the Lambda function's, the one the schedule starts the
+    # function with, and the laptop's upload role (ADR 0028). Attaching a policy to any
+    # role would be a route to full admin.
     # They reach this module as a list: the ARN of each role in it, and nothing added.
     resources = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
     assert resources == "for role in var.roles_to_stop : role.arn"
     assert _roles_to_stop("arn") == [
         "aws_iam_role.sync_function.arn",
         "aws_iam_role.sync_schedule.arn",
+        "aws_iam_role.upload.arn",
     ]
     # And one policy: it can't attach AdministratorAccess to any of them.
     assert attach.count("condition {") == 1
@@ -974,10 +1079,11 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
         r"execution_role_arn\s*=\s*aws_iam_role\.budget_action\.arn$", action, re.MULTILINE
     )
 
-    # The stop policy, on the sync's two roles and nothing else: the Lambda function's,
-    # and the one the schedule starts the function with (ADR 0016). With the second one
-    # blocked the schedule can't start the function, so the runs stop at the source
-    # instead of each one failing and setting off the alarm.
+    # The stop policy, on three roles and nothing else. Two are the sync's: the Lambda
+    # function's, and the one the schedule starts the function with (ADR 0016). With the
+    # second one blocked the schedule can't start the function, so the runs stop at the
+    # source instead of each one failing and setting off the alarm. The third is the
+    # laptop's upload role (ADR 0028), so a spent budget stops an export upload too.
     assert action.count("iam_action_definition {") == 1
     assert re.search(r"policy_arn\s*=\s*aws_iam_policy\.sync_stop\.arn$", action, re.MULTILINE)
     # They reach this module as a list: the name of each role in it, and nothing added.
@@ -986,8 +1092,9 @@ def test_budget_action_blocks_the_sync_by_itself_once_the_budget_is_spent():
     assert _roles_to_stop("name") == [
         "aws_iam_role.sync_function.name",
         "aws_iam_role.sync_schedule.name",
+        "aws_iam_role.upload.name",
     ]
-    # The same two, in the same order, that the Budgets role is allowed to touch.
+    # The same three, in the same order, that the Budgets role is allowed to touch.
     attach = _block(code, 'data "aws_iam_policy_document" "budget_action_attach"')
     allowed = re.search(r"^\s*resources\s*=\s*\[(.+)\]$", attach, re.MULTILINE).group(1)
     assert allowed.replace(".arn", ".name") == roles
@@ -1068,8 +1175,9 @@ def test_read_role_can_only_list_the_bucket_and_read_its_objects():
     )
     # The only * in the file is "every object in the bucket".
     assert code.count("*") == 1
-    # Every S3 action or condition key named anywhere in the module. Only the sync's role
-    # can write, and nothing can delete. `s3:*` is the bucket policy's Deny.
+    # Every S3 action or condition key named anywhere in the modules. Only the sync's role
+    # and the laptop's upload role can write, each only a name that is free, and nothing
+    # can delete. `s3:*` is the bucket policy's Deny.
     assert sorted(set(re.findall(r'"(s3:[\w*-]+)"', _all_terraform()))) == [
         "s3:*",
         "s3:GetObject",
@@ -1077,6 +1185,161 @@ def test_read_role_can_only_list_the_bucket_and_read_its_objects():
         "s3:PutObject",
         "s3:if-none-match",
     ]
+
+
+def _export_upload_document():
+    """The one policy document in upload_role.tf: what the upload role may do."""
+    return _block(_code(_read("upload_role.tf")), 'data "aws_iam_policy_document" "export_upload"')
+
+
+def _conditions(document):
+    """Every `condition` block of a policy document, each with its spacing evened out."""
+    return [" ".join(block.split()) for block in _blocks(document, "condition")]
+
+
+def test_upload_role_can_only_add_files_under_the_export_prefix():
+    # Decision 2 (ADR 0028): the laptop switches into a role of its own for the export's
+    # upload. One statement, one action, one prefix. It can't read, list, delete or write
+    # anywhere else in the bucket.
+    upload = _export_upload_document()
+    assert upload.count("statement {") == 1
+    assert re.findall(r'^\s*sid\s*=\s*"(\w+)"$', upload, re.MULTILINE) == ["AddNewExportFilesOnly"]
+    assert re.findall(r'^\s*effect\s*=\s*"(\w+)"$', upload, re.MULTILINE) == ["Allow"]
+    assert re.findall(r"^\s*actions\s*=\s*\[(.+)\]$", upload, re.MULTILINE) == ['"s3:PutObject"']
+    # The export's prefix under the raw zone's bucket. Not the bucket itself, not all of
+    # raw/, where the sync's files are, and not every object.
+    (resources,) = re.findall(r"^\s*resources\s*=\s*\[(.+)\]$", upload, re.MULTILINE)
+    assert resources == '"${aws_s3_bucket.raw.arn}/raw/spotify_export/*"'
+    for wider in (
+        "aws_s3_bucket.raw.arn]",
+        '"${aws_s3_bucket.raw.arn}/*"',
+        '"${aws_s3_bucket.raw.arn}/raw/*"',
+        '"*"',
+    ):
+        assert wider not in upload, wider
+
+    # The file names nothing else the role could do: its one action, the header's
+    # condition key, and one wildcard, the end of the export prefix.
+    code = _code(_read("upload_role.tf"))
+    assert sorted(re.findall(r'"(\w+:[\w*-]+)"', code)) == ["s3:PutObject", "s3:if-none-match"]
+    assert code.count("*") == 1
+    assert code.count('data "aws_iam_policy_document"') == 1
+
+
+def test_the_export_prefix_in_terraform_is_the_one_raw_zone_py_gives():
+    # The layout lives in ingestion/raw_zone.py, and the uploader builds its keys from
+    # it. If the folder were renamed there and not here, every upload would be refused.
+    prefix = (raw_zone.S3_ROOT / raw_zone.EXPORT_DIR.parts[0]).as_posix()
+    assert prefix == "raw/spotify_export"
+    (resources,) = re.findall(
+        r"^\s*resources\s*=\s*\[(.+)\]$", _export_upload_document(), re.MULTILINE
+    )
+    assert resources == '"${aws_s3_bucket.raw.arn}/' + prefix + '/*"'
+
+    # Every key the layout gives an export file is under the prefix, whatever the
+    # delivery date and the file's name. No key of the sync's is.
+    inside = prefix + "/"
+    for delivered, name in ((date(2031, 2, 3), "NAME.json"), (date(1999, 12, 31), "a b.json")):
+        key = raw_zone.export_path(raw_zone.S3_ROOT, delivered, name).as_posix()
+        assert key.startswith(inside), key
+    fetched = datetime(2031, 2, 3, 4, 5, 6, tzinfo=UTC)
+    for key in (
+        raw_zone.raw_path(raw_zone.S3_ROOT, fetched),
+        raw_zone.playlist_path(raw_zone.S3_ROOT, fetched, "PLAYLIST"),
+    ):
+        assert not key.as_posix().startswith(inside), key
+    # The prefix ends at a folder: the slash comes before the wildcard, so a folder
+    # whose name only starts the same way is outside it.
+    assert resources.endswith('/spotify_export/*"')
+
+
+def test_upload_role_must_send_if_none_match_exactly_as_the_syncs_role_must():
+    # Write-once (ADR 0012): the upload has to say "only if this name is free", so S3
+    # refuses a name that is taken and no object is ever overwritten. An upload without
+    # the header is not allowed at all.
+    upload = _export_upload_document()
+    sync = _block(_code(_read("sync_function.tf")), 'data "aws_iam_policy_document" "sync_upload"')
+    assert upload.count("condition {") == sync.count("condition {") == 1
+    assert _conditions(upload) == ['test = "Null" variable = "s3:if-none-match" values = ["false"]']
+    # The same condition, written the same way, as the role that has uploaded every play.
+    assert _conditions(upload) == _conditions(sync)
+    # And it is on the only statement there is: nothing is allowed without it.
+    assert upload.count("statement {") == 1
+    assert upload.index("statement {") < upload.index("condition {")
+
+
+def test_upload_role_is_reached_the_same_way_as_the_read_role_and_no_other():
+    code = _code(_read("upload_role.tf"))
+    role = _block(code, 'resource "aws_iam_role" "upload"')
+    assert re.search(r'^\s*name\s*=\s*"backtrack-upload"$', role, re.MULTILINE)
+    assert re.search(r'^\s*description\s*=\s*"[^"]+"$', role, re.MULTILINE)
+    assert re.search(r"^\s*max_session_duration\s*=\s*3600$", role, re.MULTILINE)
+    assert _settings(role) == [
+        "assume_role_policy",
+        "description",
+        "max_session_duration",
+        "name",
+    ]
+    # Who may become it: the read role's own trust document, not a copy of it, so the
+    # two rules can't drift apart. That document names the one role `aws login` signs in
+    # to (test_read_role_trusts_only_the_role_the_laptop_signs_in_to).
+    read = _block(_code(_read("read_role.tf")), 'resource "aws_iam_role" "read"')
+    trusted = [
+        re.findall(r"^\s*assume_role_policy\s*=\s*(.+)$", block, re.MULTILINE)
+        for block in (role, read)
+    ]
+    assert trusted == [["data.aws_iam_policy_document.read_trust.json"]] * 2
+    # The file has no trust rule of its own to widen: no principal and no STS action.
+    for own in ("principals", "identifiers", "sts:", "laptop_sign_in_role"):
+        assert own not in code, own
+
+    # The role is given the export's document, by one inline policy, and nothing else.
+    inline = _block(code, 'resource "aws_iam_role_policy" "export_upload"')
+    assert re.search(r'^\s*name\s*=\s*"add-new-export-files"$', inline, re.MULTILINE)
+    assert re.search(r"^\s*role\s*=\s*aws_iam_role\.upload\.id$", inline, re.MULTILINE)
+    assert re.search(
+        r"^\s*policy\s*=\s*data\.aws_iam_policy_document\.export_upload\.json$",
+        inline,
+        re.MULTILINE,
+    )
+    assert _managed(code) == ["aws_iam_role.upload", "aws_iam_role_policy.export_upload"]
+
+
+def test_every_inline_policy_goes_to_its_own_role_so_the_read_and_sync_roles_gain_nothing():
+    # The option not picked was one more permission on backtrack-read (ADR 0028). Each
+    # inline policy, with the role it is on and the document it carries: the read role
+    # still has its one, the function's role its three and the schedule's its one.
+    everything = _all_terraform()
+    names = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
+    given = {}
+    for name in names:
+        inline = _block(everything, f'resource "aws_iam_role_policy" "{name}"')
+        (role,) = re.findall(r"^\s*role\s*=\s*aws_iam_role\.(\w+)\.id$", inline, re.MULTILINE)
+        (document,) = re.findall(
+            r"^\s*policy\s*=\s*data\.aws_iam_policy_document\.(\w+)\.json$", inline, re.MULTILINE
+        )
+        given[name] = (role, document)
+    assert given == {
+        "budget_action": ("budget_action", "budget_action_attach"),
+        "export_upload": ("upload", "export_upload"),
+        "read_only": ("read", "read_only"),
+        "sync_function_logs": ("sync_function", "sync_function_logs"),
+        "sync_function_parameters": ("sync_function", "sync_function_parameters"),
+        "sync_function_upload": ("sync_function", "sync_upload"),
+        "sync_schedule_invoke": ("sync_schedule", "sync_schedule_invoke"),
+    }
+    # The export's document is used once, by the upload role's policy.
+    assert everything.count("data.aws_iam_policy_document.export_upload.json") == 1
+    # The upload role is named in its own file and where the module hands it out, and
+    # nowhere in the sync or cost modules. The export prefix is written in one place.
+    for path in _terraform_files():
+        code = _code(path.read_text(encoding="utf-8"))
+        where = str(path.relative_to(INFRA))
+        named = "aws_iam_role.upload" in code
+        assert named == (
+            where in ("modules/raw_zone/upload_role.tf", "modules/raw_zone/outputs.tf")
+        ), where
+        assert ("spotify_export" in code) == (where == "modules/raw_zone/upload_role.tf"), where
 
 
 def test_one_block_makes_the_four_parameters_the_handler_reads_as_secure_strings():
@@ -1201,14 +1464,20 @@ def test_function_role_can_only_add_files_under_raw_whose_name_is_free():
     everything = _all_terraform()
     assert everything.count("data.aws_iam_policy_document.sync_upload.json") == 1
     assert everything.count('data "aws_iam_policy_document" "sync_upload"') == 1
-    # Still one place in all the modules that allows a write to the bucket.
-    assert everything.count('"s3:PutObject"') == 1
+    # Two places in all the modules allow a write to the bucket: this one, and the
+    # laptop's upload role, on the export's prefix only (ADR 0028). Both are an Allow of
+    # the one action, and neither works without the header
+    # (test_upload_role_must_send_if_none_match_exactly_as_the_syncs_role_must).
+    assert everything.count('"s3:PutObject"') == 2
+    assert everything.count('actions   = ["s3:PutObject"]') == 2
+    assert everything.count('variable = "s3:if-none-match"') == 2
     # Every inline policy Terraform gives a role: the Budgets role's, the laptop's
-    # read-only role's, the function's three and the schedule's. The workflow role's own
-    # went with the role.
+    # upload role's and read-only role's, the function's three and the schedule's. The
+    # workflow role's own went with the role.
     inline = re.findall(r'^resource "aws_iam_role_policy" "(\w+)"', everything, re.MULTILINE)
     assert sorted(inline) == [
         "budget_action",
+        "export_upload",
         "read_only",
         "sync_function_logs",
         "sync_function_parameters",
