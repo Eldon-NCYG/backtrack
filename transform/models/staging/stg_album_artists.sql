@@ -67,7 +67,8 @@ newest as (
 credits as (
 
     -- unnest() turns the list into rows, one per artist, and generate_subscripts() gives
-    -- each one's place in the list. A null or empty list gives no rows.
+    -- each one's place in the list. A null or empty list gives no rows, and nothing fails
+    -- here: a test on the marts fails any album without exactly one position-0 artist.
     select
         fetched_at,
         album_id,

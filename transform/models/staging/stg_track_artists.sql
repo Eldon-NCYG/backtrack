@@ -59,7 +59,8 @@ credits as (
     -- unnest() turns a list into rows, one per item, and repeats the row's other columns
     -- beside each. generate_subscripts() beside it gives each item's place in the list.
     -- A null or empty list gives no rows at all, so a track with no artists has no
-    -- credits, and nothing fails.
+    -- credits, and nothing fails here. The build still stops for such a track, further
+    -- on: a test on the marts fails any track without exactly one position-0 artist.
     select
         fetched_at,
         track_id,
