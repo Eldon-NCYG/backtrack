@@ -730,21 +730,37 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
     in_the_api_too = len(_api_plays())
     assert 0 < in_the_api_too < len(records)
     printed = capsys.readouterr().out.splitlines()
-    assert printed[-3:] == [
+    assert printed[-4:-1] == [
         f"Wrote {len(files)} fake export files to data/fake/export",
         f"Export records: {len(records)}, of which {in_the_api_too} are the API's plays too",
         f"Export date range: {records[0]['ts']} to {records[-1]['ts']}",
     ]
     # Seed 1's default week, written down.
-    assert printed[-3:-1] == [
+    assert printed[-4:-2] == [
         "Wrote 6 fake export files to data/fake/export",
         "Export records: 393, of which 248 are the API's plays too",
     ]
+    # And the last line: the cleaned copy the fake raw zone got.
+    assert printed[-1] == (
+        "Landed 6 cleaned fake export files, with ip_addr dropped, in "
+        "data/fake/raw/spotify_export/streaming_history/delivered=2026-11-20"
+    )
+
+
+# Where `make fake` lands the cleaned fake export, from the fake raw zone's root.
+LANDED_IN = "spotify_export/streaming_history/delivered=2026-11-20"
+
+
+def _cleaned(records: list[dict]) -> bytes:
+    """A file's records with `ip_addr` taken off, as bytes, worked out apart from the uploader."""
+    kept = [{key: value for key, value in r.items() if key != "ip_addr"} for r in records]
+    return json.dumps(kept, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypatch, capsys):
-    # Byte for byte: the fake raw zone holds what the two API writers alone write. With
-    # the pinned fingerprints in test_fake_api.py, that is the files as they were.
+    # Byte for byte: the API's part of the fake raw zone holds what the two API writers
+    # alone write. With the pinned fingerprints in test_fake_api.py, that is the files as
+    # they were. The cleaned export beside them is in a folder of its own.
     monkeypatch.chdir(tmp_path)
     alone = tmp_path / "alone"
     fake_api.write_responses(alone, build_responses(SEED, DAYS))
@@ -752,8 +768,49 @@ def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypat
 
     _run_main(monkeypatch)
 
-    assert _tree(tmp_path / "data" / "fake" / "raw") == _tree(alone)
+    raw = _tree(tmp_path / "data" / "fake" / "raw")
+    api = {name: body for name, body in raw.items() if name.startswith("spotify_api/")}
+    assert api == _tree(alone)
     assert _tree(alone)
+    assert all(name.startswith(f"{LANDED_IN}/") for name in raw.keys() - api.keys())
+
+
+def test_main_lands_the_cleaned_export_in_the_fake_raw_zone_by_the_uploaders_own_functions(
+    tmp_path, monkeypatch, capsys
+):
+    from ingestion import upload_export
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    real_clean, real_prove, real_land = (
+        upload_export.clean,
+        upload_export.prove,
+        upload_export.land,
+    )
+    monkeypatch.setattr(
+        upload_export, "clean", lambda raw: calls.append("clean") or real_clean(raw)
+    )
+    monkeypatch.setattr(
+        upload_export, "prove", lambda *args: calls.append("prove") or real_prove(*args)
+    )
+    monkeypatch.setattr(
+        upload_export, "land", lambda *args: calls.append("land") or real_land(*args)
+    )
+
+    _run_main(monkeypatch)
+
+    files = _export()
+    landed = _tree(tmp_path / "data" / "fake" / "raw" / LANDED_IN)
+    # Each file of the download, under its own name, cleaned: the very bytes.
+    assert landed == {name: _cleaned(file_records) for name, file_records in files}
+    in_the_layout = raw_zone.export_path(Path(), fake_export.FAKE_DELIVERED, "x").parent
+    assert LANDED_IN == in_the_layout.as_posix()
+    # Every file was cleaned and proved by the uploader, then landed by it, in one go.
+    assert calls == ["clean", "prove"] * len(files) + ["land"]
+    # The generator has no cleaning of its own: it calls the uploader's.
+    source = (ROOT / "ingestion" / "fake_api.py").read_text(encoding="utf-8")
+    assert "upload_export.land_fake()" in source
+    assert "def clean" not in source
 
 
 def test_two_runs_write_the_same_bytes_the_exports_included(tmp_path, monkeypatch, capsys):
@@ -766,18 +823,42 @@ def test_two_runs_write_the_same_bytes_the_exports_included(tmp_path, monkeypatc
         trees.append(_tree(folder / "data" / "fake"))
 
     assert [name for name in trees[0] if name.startswith("export/")]
-    assert [name for name in trees[0] if name.startswith("raw/")]
+    assert [name for name in trees[0] if name.startswith("raw/spotify_api/")]
+    assert [name for name in trees[0] if name.startswith(f"raw/{LANDED_IN}/")]
     assert trees[0] == trees[1]
+
+
+def test_a_second_run_in_the_same_folder_writes_the_same_files_again(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    _run_main(monkeypatch)
+    first = _tree(tmp_path / "data" / "fake")
+    capsys.readouterr()
+
+    _run_main(monkeypatch)
+
+    assert _tree(tmp_path / "data" / "fake") == first
+    # The landing folder was cleared first, so every file landed new: none was "already
+    # there", which in a write-once zone would have kept an earlier run's bytes.
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Landed 6 cleaned fake export files")
 
 
 def test_running_again_leaves_no_export_file_from_the_earlier_run(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     _run_main(monkeypatch, "--seed", "2")
     folder = tmp_path / "data" / "fake" / "export"
+    landing = tmp_path / "data" / "fake" / "raw" / "spotify_export" / "streaming_history"
     # Two files no run of seed 1 writes: one named like an export file, one not.
     (folder / "Streaming_History_Audio_1999.json").write_text("[]")
     (folder / "left_over.txt").write_text("from an earlier run")
+    # The same in the fake raw zone's copy, and a whole delivery from another day.
+    (landing / "delivered=2026-11-20" / "Streaming_History_Audio_1999.json").write_text("[]")
+    (landing / "delivered=2026-11-20" / "left_over.txt").write_text("from an earlier run")
+    (landing / "delivered=2025-01-01").mkdir()
+    (landing / "delivered=2025-01-01" / "Streaming_History_Audio_2024.json").write_text("[]")
     earlier = _tree(folder)
+    earlier_landing = _tree(landing)
 
     _run_main(monkeypatch, "--days", "1")
 
@@ -786,6 +867,33 @@ def test_running_again_leaves_no_export_file_from_the_earlier_run(tmp_path, monk
     for name, file_records in expected:
         assert json.loads((folder / name).read_text(encoding="utf-8")) == file_records
     assert _tree(folder) != earlier
+    # The landing folder holds this run's cleaned files and nothing from before: seed 2's
+    # files of the same names were replaced, not left as "already there".
+    assert _tree(landing) == {
+        f"delivered=2026-11-20/{name}": _cleaned(file_records) for name, file_records in expected
+    }
+    assert _tree(landing) != earlier_landing
+
+
+@pytest.mark.parametrize("linked", ["spotify_export", "spotify_export/streaming_history"])
+def test_main_refuses_when_the_folder_the_cleaned_export_lands_in_is_a_symlink(
+    tmp_path, monkeypatch, capsys, linked
+):
+    # If it pointed at a real raw zone's export folder, the clean-up would delete it.
+    real = tmp_path / "real_raw_zone"
+    real.mkdir()
+    (real / "keep.json").write_text("[]")
+    link = tmp_path / "data" / "fake" / "raw" / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit, match="symlink"):
+        _run_main(monkeypatch, "--days", "1")
+
+    assert [path.name for path in real.iterdir()] == ["keep.json"]
+    # Refused before anything was written or deleted.
+    assert not list((tmp_path / "data").rglob("*.json"))
 
 
 def test_main_refuses_when_the_export_folder_is_a_symlink(tmp_path, monkeypatch, capsys):
@@ -834,9 +942,12 @@ def test_the_fake_download_is_outside_the_fake_raw_zone():
     assert fake_export.FAKE_EXPORT_DIR.parent == fake_api.FAKE_RAW_ROOT.parent
 
 
-def test_nothing_under_the_fake_raw_zone_is_an_export_file_or_holds_ip_addr(
+def test_no_file_under_the_fake_raw_zone_holds_ip_addr_and_the_export_files_there_are_cleaned(
     tmp_path, monkeypatch, capsys
 ):
+    # Until the uploader was built, nothing under the fake raw zone was an export file.
+    # Now `make fake` lands the export there, cleaned: no file under it holds `ip_addr`,
+    # and each export file there is the download's file of the same name minus that field.
     monkeypatch.chdir(tmp_path)
 
     _run_main(monkeypatch)
@@ -845,14 +956,28 @@ def test_nothing_under_the_fake_raw_zone_is_an_export_file_or_holds_ip_addr(
     assert raw
     for name, body in raw.items():
         assert b"ip_addr" not in body, name
-        assert "spotify_export" not in name
-        assert "Streaming_History" not in name
-        assert name.startswith("spotify_api/")
-    # The export is where it should be, and it does hold the field, so the check above
+        assert name.startswith(("spotify_api/", f"{LANDED_IN}/")), name
+    # The download is where it should be, and it does hold the field, so the check above
     # is looking for the right text.
     export = _tree(tmp_path / "data" / "fake" / "export")
     assert export
     assert all(b'"ip_addr"' in body for body in export.values())
+    # The export files in the raw zone: one for each file of the download, and each is
+    # that file, parsed, minus `ip_addr`, with every other field as it was.
+    landed = {
+        name.removeprefix(f"{LANDED_IN}/"): body
+        for name, body in raw.items()
+        if "Streaming_History" in name or "spotify_export" in name
+    }
+    assert sorted(landed) == sorted(export)
+    for name, body in landed.items():
+        original = json.loads(export[name])
+        assert json.loads(body) == [
+            {key: value for key, value in record.items() if key != "ip_addr"}
+            for record in original
+        ]
+        kept = [field for field in FIELDS if field != "ip_addr"]
+        assert all(list(record) == kept for record in json.loads(body))
     # Nothing else was written anywhere.
     everything = _tree(tmp_path)
     assert len(everything) == len(raw) + len(export)
