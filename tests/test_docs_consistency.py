@@ -35,8 +35,12 @@ ADR_0022 = "0022-make-load-tops-up-a-local-copy.md"
 ADR_0023 = "0023-one-rule-picks-the-warehouse.md"
 ADR_0024 = "0024-staging-holds-the-play-only.md"
 ADR_0025 = "0025-listening-tables-carry-user-id.md"
+ADR_0026 = "0026-one-folder-per-export-delivery.md"
+ADR_0003 = "0003-full-refresh-export-loader.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
+# The same for ADR 0026, which points ADR 0003 at the write-once raw zone.
+ADR_0026_POINTER = f"- **Changed by:** [ADR 0026]({ADR_0026}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
 # the roadmap, in order, and its spec.
 ROADMAP = (
@@ -2698,9 +2702,21 @@ def _header_before_adr_0020(name: str) -> list[str]:
     """An ADR's header as it was before ADR 0020, which put its pointer in last.
 
     The tests of the ADRs before 0020 check where their own pointers sit, so they read
-    the header without that one line. ADR 0020's test checks the line itself.
+    the header without that one line. ADR 0020's test checks the line itself. ADR 0026's
+    pointer came later still, so it is left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0020_POINTER)]
+    older = _header_before_adr_0026(name)
+    return [line for line in older if not line.startswith(ADR_0020_POINTER)]
+
+
+def _header_before_adr_0026(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0026, which put its pointer in last.
+
+    ADR 0020's test checks that its own pointer closes each header it was added to. ADR
+    0026 added one below it on ADR 0003, so that test reads the header without that line,
+    and ADR 0026's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0026_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -3066,7 +3082,8 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
         ADR_0018: "- **Changes:** ",
     }
     for name, said in POINTED_TO_ADR_0020.items():
-        older = _header(name)
+        # ADR 0026's pointer came later and sits below this one, on ADR 0003 only.
+        older = _header_before_adr_0026(name)
         assert "- **Status:** accepted" in older, name
         assert older[-1] == ADR_0020_POINTER + said, name
         assert [line for line in older if line.startswith(ADR_0020_POINTER)] == [older[-1]]
@@ -5863,3 +5880,242 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
             if "Still to come" in line:
                 listed = line.partition("Still to come")[2].partition(".")[0]
                 assert "dim_date" not in listed, path.relative_to(ROOT)
+
+
+# The export's place in a raw zone, as ADR 0026 writes it: the bucket's `raw/` root, a
+# folder per delivery, and the file under the name Spotify gave it.
+EXPORT_LAYOUT = (
+    "`raw/spotify_export/streaming_history/delivered=<YYYY-MM-DD>/<file name as Spotify sent it>`"
+)
+
+
+def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow_it():
+    from datetime import date
+
+    from ingestion import raw_zone
+
+    adr = _read(f"docs/adr/{ADR_0026}")
+    assert adr.startswith(
+        "# 0026: The export lands in one folder per delivery, and only its audio files go up\n"
+    )
+    header = _header(ADR_0026)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-22" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:** ")]
+    assert f"[ADR 0003]({ADR_0003})" in changes
+    assert "no longer rebuilds the raw zone folder" in changes
+
+    # Decision 1: the layout, word for word, and it is the one the code gives.
+    decision = _section(adr, "## Decision")
+    folder = _bullet(decision, "One folder per delivery.")
+    assert EXPORT_LAYOUT in folder
+    from_the_code = raw_zone.export_path(raw_zone.S3_ROOT, date(2031, 2, 3), "NAME").as_posix()
+    in_the_adr = EXPORT_LAYOUT.strip("`").replace("<YYYY-MM-DD>", "2031-02-03")
+    assert from_the_code == in_the_adr.replace("<file name as Spotify sent it>", "NAME")
+    assert "`ingestion/raw_zone.py`" in folder
+    newest = _bullet(decision, "The loader reads the newest delivery only.")
+    assert "A lifetime export holds everything the one before did" in newest
+    assert "count plays twice" in newest
+    # Decision 5: audio only.
+    audio = _bullet(decision, "Audio only.")
+    assert "`Streaming_History_Audio_*.json`" in audio
+    assert "The video files and the PDF are left out" in audio
+    # What it changes in ADR 0003: the table is rebuilt, the raw zone folder is not.
+    rebuilt = _bullet(decision, "The loader rebuilds the table, not the raw zone.")
+    for phrase in ("`raw.plays_export`", "write-once", "tops up its local copy"):
+        assert phrase in rebuilt, phrase
+
+    # The two layouts not picked, and the files not picked.
+    alternatives = _section(adr, "## Alternatives considered")
+    by_year = _bullet(alternatives, "One folder per year:")
+    assert "don't split cleanly by year" in by_year
+    assert "collide" in by_year
+    assert "collide" in _bullet(alternatives, "A flat folder:")
+    assert "Nothing from the export would be lost" in _bullet(alternatives, "Audio and video:")
+
+    # I gave no reason of my own, and the ADR says so, as ADR 0025 does.
+    why = _section(adr, "## Why")
+    assert "I picked both on 2026-12-22" in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+
+    # The repo is public: no link to a private place, no absolute path, no em dash. And
+    # nothing counted or dated from the real export: the only numbers are ADR numbers,
+    # the day the pick was made, and the layout's own.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    assert not re.search(r"\b\d[\d,.]*\s*(?:records|plays|files|tracks|MB|GB)\b", adr)
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+
+    # The index lists it, with the layout and both rules.
+    (index_line,) = re.findall(
+        rf"^- \[0026\]\({re.escape(ADR_0026)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    for phrase in (
+        "one folder per delivery",
+        "`spotify_export/streaming_history/delivered=<YYYY-MM-DD>/`",
+        "the newest delivery only",
+        "only the audio files go up",
+    ):
+        assert phrase in index_line, phrase
+
+    # ADR 0003 points here from the last line of its header, in one line, and nothing
+    # else in it moved: its body still says what was decided then.
+    older = _header(ADR_0003)
+    assert [line for line in older if line.startswith(ADR_0026_POINTER)] == [older[-1]]
+    said = older[-1].removeprefix(ADR_0026_POINTER)
+    for phrase in (
+        "The raw zone is write-once",
+        "rebuilds `raw.plays_export` only",
+        "tops up its local copy of the raw zone",
+        "does not rebuild the raw zone folder",
+    ):
+        assert phrase in said, phrase
+    assert _without_pointers(ADR_0003) == POINTED_TO_ADR_0019[ADR_0003][1]
+    assert (
+        "`load_export.py` rebuilds the raw zone folder and `raw.plays_export` from scratch "
+        "on every run."
+    ) in _section(_read(f"docs/adr/{ADR_0003}"), "## Decision")
+    assert "`Changed by` pointer" in _section(adr, "## Consequences")
+
+    # The phase 3 spec: step 1 is a fake download beside the fake raw zone, not in it.
+    phase_3 = _read(PHASE_3)
+    fake_export = _table_row(_section(phase_3, "## Scope"), "1")[2]
+    for phrase in (
+        "(`make fake`) also writes a fake download in the export's format, to "
+        "`data/fake/export/`",
+        "beside the fake-data raw zone and not inside it",
+        "Its records carry a made-up `ip_addr`, so a test can prove the uploader drops it.",
+        "A raw zone, fake or real, never holds `ip_addr`: the cleaned copy lands there in "
+        "step 3.",
+    ):
+        assert phrase in fake_export, phrase
+    assert "format, inside the fake-data raw zone" not in phase_3
+    # Its question on the layout is answered where it was asked, and the rest still stand.
+    questions = [
+        line
+        for line in _section(phase_3, "## Open questions").splitlines()
+        if line.startswith("- ")
+    ]
+    assert len(questions) == 9
+    (layout,) = [line for line in questions if "prefix and file layout" in line]
+    assert layout.startswith(
+        "- What prefix and file layout does the export get in the bucket? **Answered:** "
+        "one folder per delivery, "
+    )
+    assert EXPORT_LAYOUT in layout
+    assert layout.endswith(f"([ADR 0026](../adr/{ADR_0026})).")
+    assert [line for line in questions if "**Answered:**" in line] == [layout]
+
+    # The architecture gives the export's layout beside the API's, and says what of
+    # phase 3 is built: the fake export, and nothing after it.
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
+    assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
+    assert f"([ADR 0026](adr/{ADR_0026}))" in raw_zone_step
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    built = (
+        "Of phase 3, the fake export is built: `make fake` writes a fake download to "
+        "`data/fake/export/`, beside the fake raw zone, with a made-up `ip_addr` in every "
+        "record. The upload permission, the uploader and `raw.plays_export` are still to "
+        "come."
+    )
+    assert built in load_step
+
+    # The README says what `make fake` writes, and that nothing loads the export yet.
+    readme = _read("README.md")
+    run_it = _section(readme, "## Run it")
+    assert (
+        "make fake       # no Spotify app yet? generate fake API responses and a fake "
+        "export (kept apart from real data)"
+    ) in run_it.splitlines()
+    assert (
+        "`make fake` also writes a fake export to `data/fake/export/`, beside the fake raw "
+        "zone: a fake download, with a made-up `ip_addr` in every record. Nothing loads it "
+        "yet. The upload permission, the uploader and `raw.plays_export` are still to come "
+        "(phase 3)."
+    ) in run_it
+
+    # No doc that describes the plan says the fake export sits in the fake raw zone, or
+    # that a later piece of phase 3 is built.
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
+        for piece in ("uploader", "upload permission"):
+            assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
+                f"{path.relative_to(ROOT)}: {piece}"
+            )
+
+
+# What docs/data-sources.md calls each type a field of the export was seen to hold.
+EXPORT_FIELD_TYPES = {
+    "text": {str},
+    "integer": {int},
+    "true or false": {bool},
+    "text or null": {str, type(None)},
+    "integer or null": {int, type(None)},
+    "true, false or null": {bool, type(None)},
+}
+
+
+def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_same():
+    from ingestion import fake_api, fake_export
+
+    sources = _read("docs/data-sources.md")
+    export = _section(sources, "## Spotify extended streaming history (export, phase 3)")
+
+    # The table: one row per field, in the order a record carries them.
+    fields = _section(export, "### The fields of a record")
+    rows = re.findall(r"^\| `(\w+)` \| ([^|]+?) \|$", fields, re.MULTILINE)
+    listed = [name for name, _ in rows]
+    assert len(listed) == len(set(listed)) == 23
+    assert listed == list(fake_export.FIELDS)
+    assert "Every record has the same 23 fields" in export
+
+    # Each type the doc gives is the type the fake export writes: every kind of value
+    # the doc lists shows up in the fake records, and no other kind does.
+    files = fake_export.build_export(1, fake_api.build_responses(1, 7))
+    records = [record for _, file_records in files for record in file_records]
+    for name, said in rows:
+        kind = said.partition(" (")[0]
+        assert kind in EXPORT_FIELD_TYPES, (name, said)
+        assert {type(record[name]) for record in records} == EXPORT_FIELD_TYPES[kind], name
+    # The one field with a note: it is listed because it arrives, and never kept.
+    (ip_addr,) = [said for name, said in rows if name == "ip_addr"]
+    assert ip_addr == "text (dropped before the upload, never stored)"
+    assert [said for _, said in rows if "(" in said] == [ip_addr]
+
+    # What the download holds beyond the audio files, and what it doesn't hold.
+    assert "There is no user agent field." in export
+    assert "`Streaming_History_Video_*.json`" in export
+    (left_out,) = [line for line in export.splitlines() if "a PDF" in line]
+    assert "Both are left out" in left_out
+    assert f"([ADR 0026](adr/{ADR_0026}))" in left_out
+
+    # Nothing counted or dated from the real export: no number of records, plays, files
+    # or bytes, and no year but the one the invented example and the check date share.
+    assert not re.search(r"\b\d[\d,.]*\s*(?:records|plays|files|tracks|MB|GB|KB)\b", export)
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", export)) == {"2026"}
+    assert "Checked on 2026-12-22, looking at file names, field names and types only." in export
+
+    # The invented example is still there, and every field it shows is one of the 23.
+    example = json.loads(re.search(r"```json\n(.*?)\n```", export, re.DOTALL).group(1))
+    assert example["ts"] == "2026-11-24T21:05:00Z"
+    assert example["master_metadata_track_name"] == "Never Gonna Give You Up"
+    assert set(example) < set(listed)
+    assert "ip_addr" not in example
+
+    # The fake export: where it is, that its address is made up, and what it holds.
+    (fake,) = [line for line in export.splitlines() if line.startswith("`make fake` writes a fake")]
+    for phrase in (
+        "`data/fake/export/`",
+        "beside the fake raw zone, never in it",
+        "a made-up `ip_addr`",
+        "192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24",
+        "`ingestion/fake_export.py`",
+    ):
+        assert phrase in fake, phrase
+    (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
+    assert "an assumption" in overlap
+    assert fake_export.overlap_ts.__name__ == "overlap_ts"
