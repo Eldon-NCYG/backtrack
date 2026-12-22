@@ -8,13 +8,18 @@
 -- It starts on the New Zealand day of the first play. date_nz in stg_plays is that day
 -- already, worked out with the zone named.
 --
--- It ends on the New Zealand day of the last sync that was loaded, not of the last play.
--- Every day in the table is then a day the sync looked at, so a day with no plays is a
--- true zero, and the quiet days after the last play are there too. The last sync's time
--- is taken as the newest fetched_at in stg_plays. That leans on one fact: every response
--- holds the newest plays, so the newest play's kept copy comes from the newest response,
--- and the newest fetched_at in stg_plays is the last sync's time. Phase 3 has to revisit
--- this, because export plays have no fetch time.
+-- It ends on the New Zealand day of the last sync that was loaded, not of the last play,
+-- so the quiet days after the last play are there too, each showing as zero. That zero
+-- is true as long as the sync kept up: a response holds the last 50 plays, so more than
+-- 50 plays between two syncs loses some (ADR 0006), and a day's count is then short.
+--
+-- The last sync's time is taken as the newest fetched_at in stg_plays. That leans on one
+-- fact: every response holds the newest plays, so the newest play's kept copy comes from
+-- the newest response, and the newest fetched_at in stg_plays is the last sync's time.
+-- One narrow case is left out: a last response with no readable play (an empty one, or
+-- only rows with no played_at or no track ID) is not in stg_plays, so the table ends at
+-- the sync before it. Phase 3 has to revisit this, because export plays have no fetch
+-- time.
 --
 -- Nothing here reads the clock or the session's time zone, so the same plays give the
 -- same table on any machine, on any day. With no plays at all there is no first day, and
