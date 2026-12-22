@@ -1,14 +1,49 @@
-# Runbook: request the Spotify export
+# Runbook: request the Spotify export, and upload it
 
 The export is phase 3's input: phase 3 uploads it to the S3 raw zone and loads it ([ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)).
 
 **When to ask:** during phase 2, after the sync has started, so it arrives before phase 3 starts. An export requested after the sync started overlaps the API data, so it fills any gaps the sync left.
 
+## Request it
+
 1. In a web browser (not the app), go to spotify.com/account/privacy and log in.
 2. Under **Download your data**, tick **Extended streaming history**. The other options can stay unticked.
 3. Click **Request data**, then confirm using the link in the email Spotify sends.
-4. Wait for the second email. Spotify says up to 30 days; it's usually a few days. The download link expires, so download it soon.
-5. Unzip it and copy the `Streaming_History_Audio_*.json` files into `data/export/`.
-6. Run the uploader dry first (phase 3, step 3). Check that the printed date range starts when you expect and ends after the first sync, then upload with the confirm flag (phase 3, step 4). It drops `ip_addr` before anything leaves the laptop.
+4. Wait for the second email. Spotify says up to 30 days; it's usually a few days. The download link expires, so download it soon. Note the day that email comes: it is the export's delivery date.
+5. Unzip it.
 
 Never commit these files. `data/` is gitignored.
+
+## Upload it
+
+The uploader is `make upload` (phase 3, step 3). It drops `ip_addr` before anything leaves the laptop: each audio file is cleaned here, and every run first proves, on every file, that the cleaned copy is the original with that one field dropped and nothing else changed. One file that fails stops the run before it talks to AWS.
+
+It needs the upload permission to be applied first (phase 3, step 2), and its profile's name in `.env` as `UPLOAD_PROFILE`. The real upload is done once (phase 3, step 4). Objects in the bucket can't be changed or removed afterwards, so read the dry run before confirming.
+
+1. **Copy the audio files.** Copy the `Streaming_History_Audio_*.json` files from the unzipped folder into `data/export/`. The video files and the PDF stay behind: only the audio files go up ([ADR 0027](../adr/0027-one-folder-per-export-delivery.md)).
+2. **Set the delivery date.** In `.env`, set `EXPORT_DELIVERED` to the day of the second email, written `YYYY-MM-DD`. It names the delivery's folder in the bucket. There is no default, and the uploader stops without it.
+3. **Sign in.** `aws login --profile backtrack-admin`, if the last sign-in has expired. Never run `aws login` with any other profile.
+4. **Dry run.** `make upload`. It reads, cleans and proves every file, prints what would go up, and sends nothing. It makes no call to AWS.
+5. **Read what it printed.** Stop if a line is not what you expect:
+   - **Files to upload:** the number of audio files in the download.
+   - **Files left out:** none, or only files you copied by mistake, such as a video file.
+   - **Total size after cleaning** and **Estimated cost:** a little under the size of the files on disk, and cents a month.
+   - **Destination:** `raw/spotify_export/streaming_history/delivered=<the date you set>/`.
+   - **Rows** and **Date range:** the range starts when you first used Spotify and ends after the first sync.
+6. **Confirm.** `make upload CONFIRM=1`. It proves every file again, then sends one upload per file. S3 refuses a name that is already taken, and the uploader counts that file as already there and goes on. So a run that stopped part-way is finished by running the same command again.
+7. **Check.** `make upload CHECK=1`. It reads the delivery's folder back with the read-only profile: the object names must match the file names, each object must be byte for byte the file as cleaned here, and no object holds `ip_addr`. It must end with `Check passed`. This check, not the upload's exit code, is what says the upload is right.
+
+Keep the download until the export has been loaded and its row count and date range match the dry run's (phase 3, step 5). It still holds `ip_addr`, so it is deleted after that, by hand.
+
+To try any of this without real plays, add `FAKE=1`: `make upload FAKE=1`, `make upload FAKE=1 CONFIRM=1` and `make upload FAKE=1 CHECK=1` work on the fake export `make fake` wrote and the fake raw zone, and never reach AWS.
+
+## If the upload was wrong
+
+A wrong delivery date, a file that should not have gone up, or a check that fails. While the download is still on the laptop it can be put right:
+
+1. I remove the delivery's folder from the bucket myself, by hand, in the console, with the admin sign-in. The bucket keeps versions, so this means deleting every version of each object in the folder, not only the object: a plain delete leaves the old version behind.
+2. Then the upload again, under the same date: dry run, confirm, check.
+
+This is the one exception to "never delete from the raw zone". No coding agent ever does it, and no role the pipeline uses can.
+
+Once the download has been deleted there is nothing left to upload again. A wrong delivery then means a new export from Spotify, which lands under its own date, in a folder of its own.
