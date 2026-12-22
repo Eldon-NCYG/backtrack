@@ -1,15 +1,16 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# So far these are eight: the catalogue's five, which are the track, album and artist
-# dimensions and the two bridges between them, dim_date, the calendar, and the two facts,
-# fct_sessions and fct_plays. A dimension has no user_id: a track is the same track, and
-# a day the same day, whoever plays it. A fact is something one user did, so it has one
-# (ADR 0025).
+# So far these are nine: the catalogue's five, which are the track, album and artist
+# dimensions and the two bridges between them, dim_date, the calendar, dim_playlist, the
+# playlists played from, and the two facts, fct_sessions and fct_plays. A dimension has no
+# user_id: a track is the same track, and a day the same day, whoever plays it. A fact is
+# something one user did, so it has one (ADR 0025).
 #
 # DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
 # fails for any value in the column that isn't in the other table's column. It skips
-# nulls, so a track with no album passes.
+# nulls, so a track with no album passes, and so does a play that wasn't started from a
+# playlist.
 #
 # On the dimensions only the keys are tested not_null. A real track should always have a
 # name, but nothing here promises it until a build on real data has shown it. On the
@@ -211,6 +212,50 @@ models:
       - name: is_weekend
         description: True on a Saturday and a Sunday, and false on every other day.
 
+  - name: dim_playlist
+    description: >
+      Grain: one row per playlist played from. A playlist is one `playlist_id`. The rows
+      come from the plays: every playlist ID in `stg_plays`, once. The details come from
+      `stg_playlists`, which keeps the answer fetched last. A playlist that never got an
+      answer, such as one made by Spotify, has a row with a null name, so every play from
+      a playlist finds its row here. A playlist with an answer and no play has no row. The
+      latest answer overwrites the details (type 1): a renamed playlist shows its new name
+      on every play, and no history is kept. It has no `user_id`: when two users each have
+      an answer for one playlist, the one fetched last is used, and the lower `user_id`'s
+      when both were fetched at the same instant.
+    columns:
+      # Only the key is tested not_null. A playlist with no answer has a null in every
+      # other column, on purpose.
+      - name: playlist_id
+        description: The playlist's Spotify ID. `playlist_id` on a play is one of these.
+        data_tests:
+          - unique
+          - not_null
+      - name: playlist_name
+        description: >
+          The playlist's name, as the answer fetched last gives it. Null when the playlist
+          never got an answer.
+      - name: description
+        description: >
+          The playlist's description, as delivered: an empty string stays empty and a null
+          stays null. Also null when the playlist never got an answer.
+      - name: owner_name
+        description: The display name of the user who owns the playlist.
+      - name: is_public
+        description: >
+          Whether the playlist is public. Null when Spotify doesn't say, and when the
+          playlist never got an answer.
+      - name: is_collaborative
+        description: Whether other users can change the playlist.
+      - name: image_url
+        description: >
+          The URL of the playlist's cover: the first image in Spotify's list. Null when
+          the playlist has no images.
+      - name: last_fetched_at
+        description: >
+          When the sync fetched the answer these details come from (UTC). Null when the
+          playlist never got an answer.
+
   - name: fct_sessions
     description: >
       Grain: one row per listening session. A session is one `session_id`: a run of one
@@ -268,9 +313,9 @@ models:
       Grain: one row per play. A play is one `user_id`, `played_at` and `track_id`: two
       different tracks can carry the same `played_at`. It has exactly the plays of
       `stg_plays`, each with the session `int_sessions` puts it in. The row holds IDs, and
-      the names are in the tables they point at: `dim_track`, `dim_album`, `dim_date` and
-      `fct_sessions`. The dashboard counts plays from this table. It has no listen time:
-      the API doesn't report one.
+      the names are in the tables they point at: `dim_track`, `dim_album`, `dim_date`,
+      `dim_playlist` and `fct_sessions`. The dashboard counts plays from this table. It has
+      no listen time: the API doesn't report one.
     data_tests:
       # The key is three columns, and the built-in unique test takes one. So it is given
       # one expression that joins the three, as on stg_plays: epoch_us is the instant as a
@@ -339,6 +384,14 @@ models:
       - name: playlist_id
         description: >
           The playlist's Spotify ID when the play was started from a playlist, and null
-          otherwise.
+          otherwise. A `playlist_id` in `dim_playlist`.
+        data_tests:
+          # A foreign key that can be null. Most plays weren't started from a playlist, and
+          # "no playlist" is a real answer, not a missing one. The test skips a null, so
+          # it checks only the plays that name a playlist.
+          - relationships:
+              arguments:
+                to: ref('dim_playlist')
+                field: playlist_id
       - name: source
         description: Which source the play came from. Always `api` until the export joins in.
