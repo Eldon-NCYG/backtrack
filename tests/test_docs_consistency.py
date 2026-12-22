@@ -6635,6 +6635,8 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
     uploader = _table_row(scope, "3")[2]
     for phrase in (
         "Its records and their fields keep their order.",
+        "The file is written back as compact JSON, so it holds what was delivered and is "
+        "not byte for byte the delivered file.",
         "**Built:** `make upload` (`ingestion/upload_export.py`), with `CONFIRM=1` to "
         "upload, `CHECK=1` to read the upload back and `FAKE=1` to work on the fake export.",
         "The delivery date is typed (`EXPORT_DELIVERED`)",
@@ -7096,8 +7098,9 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
         f"the upload ([ADR 0028](../adr/{ADR_0028})).",
         "checks gain two: the laptop can upload to the export prefix, and can't upload "
         "anywhere else or without the header.",
-        "The Terraform is written and not applied yet: the `terraform apply` waits for the "
-        "uploader (step 3).",
+        # It waited for the uploader until the uploader was built.
+        "The Terraform is written and not applied yet: the `terraform apply` is the next "
+        "step, now the uploader (step 3) is built.",
     ):
         assert phrase in permission, phrase
     assert "checks gain one" not in phase_3
