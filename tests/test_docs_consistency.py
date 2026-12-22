@@ -5889,6 +5889,44 @@ EXPORT_LAYOUT = (
 )
 
 
+# The three address ranges reserved for documentation, as the docs write them.
+DOCUMENTATION_RANGES = ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
+# Any month, spelt out or cut short, as a date in words would name it.
+MONTH_NAME = (
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+    r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b"
+)
+
+
+def _prose(text: str) -> str:
+    """A doc's own sentences: what is left without code, link targets and address ranges.
+
+    Fenced blocks, inline code, the target of each link (its text stays) and the three
+    documentation address ranges are taken out. None is a sentence about the export, and
+    each holds numbers of its own: field names, file paths, an invented record.
+    """
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    text = re.sub(r"`[^`\n]*`", " ", text)
+    text = re.sub(r"\]\([^)\s]*\)", "]", text)
+    for block in DOCUMENTATION_RANGES:
+        text = text.replace(block, " ")
+    return text
+
+
+def _numbers_in_prose(text: str) -> list[str]:
+    """Every number written in a doc's prose, sorted, with ADR numbers left out.
+
+    A real export's counts and dates must never reach the repo. A list of banned nouns
+    ("48,213 streams") is dodged by rewording ("over 48,000 of them", "48k", "14 audio
+    files"), so the tests list every number a doc is allowed and fail on any other, or
+    on one more of the same. A number runs from its first digit to its last, through
+    commas and points, with a `k` or `m` straight after it. An ADR's number is told
+    apart by its two leading zeros, which a count would never have.
+    """
+    found = re.findall(r"\d(?:[\d,.]*\d)?[kKmM]?", _prose(text))
+    return sorted(number for number in found if not re.fullmatch(r"00\d\d", number))
+
+
 def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow_it():
     from datetime import date
 
@@ -5949,14 +5987,24 @@ def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     assert "I took the recommendation and gave no reason of my own." in why
     assert "The recommendation's reasons:" in why
 
-    # The repo is public: no link to a private place, no absolute path, no em dash. And
-    # nothing counted or dated from the real export: the only numbers are ADR numbers,
-    # the day the pick was made, and the layout's own.
+    # The repo is public: no link to a private place, no absolute path, no em dash.
     assert "\u2014" not in adr
     assert not re.search(r"/Users/|/home/", adr)
     assert "notion" not in adr.lower()
-    assert not re.search(r"\b\d[\d,.]*\s*(?:records|plays|files|tracks|MB|GB)\b", adr)
+    # And nothing counted or dated from the real export. Every number in the ADR's prose
+    # is one of these, so a count can't come in under any wording, and no month is named.
+    assert _numbers_in_prose(adr) == sorted(
+        [
+            *("2026", "12", "22"),  # the ADR's date
+            *("2026", "12", "22"),  # the day I picked, in "Why"
+            "3",  # "Phase 3 puts the lifetime export in the raw zone"
+            "3",  # "The phase 3 spec's question"
+            *("3", "5"),  # "(phase 3, step 5)", where the export loader is built
+        ]
+    )
+    assert not re.findall(MONTH_NAME, _prose(adr))
     assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-22"}
 
     # The index lists it, with the layout and both rules.
     (index_line,) = re.findall(
@@ -6064,6 +6112,10 @@ def test_adr_0026_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
+    # Nor do the README or the architecture say the export itself is up or loaded.
+    for path in ("README.md", "docs/architecture.md"):
+        done = r"export (?:is|was|has been) (?:now |already )?(?:uploaded|loaded)\b"
+        assert not re.search(done, " ".join(_read(path).split())), path
 
 
 # What docs/data-sources.md calls each type a field of the export was seen to hold.
@@ -6111,30 +6163,37 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
     assert "Both are left out" in left_out
     assert f"([ADR 0026](adr/{ADR_0026}))" in left_out
 
-    # Nothing counted or dated from the real export. No number of anything a download
-    # holds, whatever it is called, or of bytes: the section's own numbers are of fields,
-    # days to wait, seconds and address ranges.
-    counted = (
-        r"streams?|entries|entry|objects?|rows?|records?|plays?|tracks?|files?|songs?|"
-        r"episodes?|artists?|albums?|items?|lines?|bytes|[KMG]B"
+    # Nothing counted or dated from the real export. Every number in the section's prose
+    # is one of these and appears this many times, so a count can't come in under any
+    # wording, with any noun or none, or by matching a number the section already uses.
+    assert _numbers_in_prose(export) == sorted(
+        [
+            "30",  # Spotify says an export can take up to 30 days to arrive
+            *("2026", "12", "22"),  # the day the download was looked at
+            "23",  # "Every record has the same 23 fields"
+            *("3", "5"),  # "the profile in phase 3, step 5 checks it"
+            "23",  # the fake export has "these same 23 fields"
+            "30",  # the fake export holds "a play under 30 seconds"
+        ]
     )
-    assert not re.findall(rf"\b\d[\d,.]*\s*(?:{counted})\b", export, re.IGNORECASE)
+    # No month is named anywhere in it, so no date is written in words, with or without
+    # its day, its year, an ordinal or an "of".
+    assert not re.findall(MONTH_NAME, _prose(export))
     # No year but the one the invented example and the check date share, and no full
     # date but those two: the day the download was looked at, and the example's own.
     assert set(re.findall(r"\b(?:19|20)\d{2}\b", export)) == {"2026"}
-    assert "Checked on 2026-12-22, looking at file names, field names and types only." in export
+    assert (
+        "Checked on 2026-12-22, looking at file names, sizes, field names and types only. "
+        "No values were read."
+    ) in export
     assert sorted(set(re.findall(r"\d{4}-\d{2}-\d{2}", export))) == ["2026-11-24", "2026-12-22"]
     assert export.count("2026-12-22") == 1
     assert export.count("2026-11-24") == 1
-    # And no date written out in words or with slashes, with or without its year.
-    month = (
-        r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
-        r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-    )
-    ordinal = r"(?:st|nd|rd|th)?"
-    in_words = rf"\b\d{{1,2}}{ordinal}\s+{month}\b|\b{month}\s+\d{{1,4}}{ordinal}\b"
-    assert not re.findall(in_words, export)
-    assert not re.findall(r"\b\d{1,4}/\d{1,2}/\d{1,4}\b", export)
+    # The older line no longer states which fields are null as a fact: the paragraph
+    # under the table says it is only what the field names suggest.
+    (real_files,) = [line for line in export.splitlines() if line.startswith("- Real files")]
+    assert real_files.endswith("podcast and audiobook fields, and `offline_timestamp`.")
+    assert "null track fields" not in export
 
     # The invented example is still there, and every field it shows is one of the 23.
     example = json.loads(re.search(r"```json\n(.*?)\n```", export, re.DOTALL).group(1))
