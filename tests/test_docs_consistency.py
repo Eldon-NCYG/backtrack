@@ -5042,8 +5042,11 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert "`make docs` is its own change after the staging models" in run_it
     assert "`make docs` comes with the first models" not in run_it
     assert "once phase 2 builds them" not in readme
-    for built in ("fct_plays", "dim_date"):
+    # `dim_date` was in this list until it was built: its own test, further down, now pins
+    # that the README says so.
+    for built in ("fct_plays", "fct_sessions"):
         assert f"`{built}` is built" not in readme, built
+    assert "`dim_date` is built too" in readme
     transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
     assert len(transform) == 1
     assert "models come in step 3" not in transform[0]
@@ -5106,10 +5109,30 @@ CATALOGUE_MARTS = {
         ["album_id", "artist_id", "artist_position"],
     ),
 }
+# The calendar's columns as built, in order, and how the star schema draws each one.
+DIM_DATE_COLUMNS = [
+    "date_day",
+    "week_start",
+    "year_month",
+    "year",
+    "month",
+    "day_of_week",
+    "day_name",
+    "is_weekend",
+]
+DIM_DATE_DRAWN = [
+    "date date_day PK",
+    "date week_start",
+    "string year_month",
+    "int year",
+    "int month",
+    "int day_of_week",
+    "string day_name",
+    "bool is_weekend",
+]
 # The models phase 2 has not built yet, as each doc lists them after "Still to come".
 STILL_TO_COME = [
     "stg_playlists",
-    "dim_date",
     "int_sessions",
     "fct_sessions",
     "fct_plays",
@@ -5117,7 +5140,7 @@ STILL_TO_COME = [
     "mart_monthly_top",
 ]
 STILL_TO_COME_LIST = (
-    "`stg_playlists`, `dim_date`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` "
+    "`stg_playlists`, `int_sessions`, `fct_sessions`, `fct_plays`, `dim_playlist` "
     "and `mart_monthly_top`."
 )
 
@@ -5237,7 +5260,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # Since the catalogue's staging models (the ADR 0025 test below), stg_plays is no longer
     # the only model, and `stg_playlists` is no longer the next thing built. Since the
     # catalogue's marts (the test after that), "the marts" are no longer all still to come:
-    # each doc names the models that are, one by one.
+    # each doc names the models that are, one by one. Since `dim_date` (its own test,
+    # further down) it is not one of them, and the build makes eleven models.
     assert (
         f"Still to come: {STILL_TO_COME_LIST} "
         "All but `stg_playlists` are the rest of step 4 of phase 2." in run_it
@@ -5247,7 +5271,10 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         "All but `stg_playlists` are the rest of step 4." in transform
     )
     assert _names_in(STILL_TO_COME_LIST) == STILL_TO_COME
-    assert "ten models so far: five staging views and the catalogue's five marts" in run_it
+    assert (
+        "eleven models so far: five staging views, the catalogue's five marts and `dim_date`"
+        in run_it
+    )
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for stale in (
@@ -5263,6 +5290,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
             "and the marts are still to come",
             "five staging models so far",
             "builds and tests the five.",
+            "ten models so far",
+            "builds and tests the ten.",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
@@ -5282,8 +5311,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
 
     # Nothing names a model that isn't built as built: every model in the data model's
     # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
-    # four staging models and its five marts. What is left is phase 2's models still to
-    # come and phase 3's two raw tables.
+    # four staging models and its five marts, and dim_date. What is left is phase 2's
+    # models still to come and phase 3's two raw tables.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
@@ -5293,6 +5322,7 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         "stg_plays",
         *CATALOGUE_STAGING,
         *CATALOGUE_MARTS,
+        "dim_date",
     }
     assert built < set(models)
     not_built = [model for model in models if model not in built]
@@ -5450,8 +5480,11 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
             f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
         )
     assert "The catalogue's four staging models are built too" in run_it
-    # Five staging views, and since the catalogue's marts (the next test) five tables too.
-    assert "`make build` runs the raw tables' tests, then builds and tests the ten." in transform
+    # Five staging views, since the catalogue's marts (the next test) five tables too, and
+    # since dim_date (the test after that) a sixth.
+    assert (
+        "`make build` runs the raw tables' tests, then builds and tests the eleven." in transform
+    )
 
 
 def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_built():
@@ -5557,10 +5590,133 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
     assert "five tables in `marts`" in transform
 
     # No doc that describes the plan says a model still to come is built, and the check
-    # can tell the five that are from the seven that aren't.
+    # can tell the five that are from the six that aren't.
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for model in STILL_TO_COME:
             assert not _said_to_be_built(text, model), f"{path.relative_to(ROOT)}: {model}"
     assert _said_to_be_built(built, "bridge_album_artist")
     assert not _said_to_be_built(models, "mart_monthly_top")
+
+
+def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
+    data_model = _read("docs/data-model.md")
+    models = _section(data_model, "## Phase 2 and 3 models")
+
+    # The .yml lists the eight columns built, and no user_id (ADR 0025).
+    assert _marts_columns("dim_date") == DIM_DATE_COLUMNS
+    assert len(DIM_DATE_COLUMNS) == 8
+    assert "user_id" not in DIM_DATE_COLUMNS
+    assert "dim_date" in TABLES_WITHOUT_USER_ID
+
+    # The data model: it is in the table, named as built, with what one row is, the columns
+    # the .yml lists, where it starts and ends, and why it ends there.
+    assert _table_row(models, "`dim_date`") == [
+        "`dim_date`",
+        "One NZ calendar day",
+        "Phase 2, step 4",
+    ]
+    (built,) = [line for line in models.splitlines() if line.startswith("`dim_date` is built:")]
+    assert _said_to_be_built(built, "dim_date")
+    assert _names_in(built.partition("Its columns: ")[2].partition(".")[0]) == DIM_DATE_COLUMNS
+    for said in (
+        "a table in `marts` with one row for each New Zealand calendar day, a `date_day`.",
+        "The days are counted, not read off the plays (a date spine).",
+        "It starts on the day of the first play and ends on the day of the last sync that was "
+        "loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day.",
+        "So a day with no plays has a row and shows as zero, and the quiet days after the last "
+        "play are there too.",
+        # The zero is only as good as the sync: the doc says when it holds, and points at
+        # the check `make load` prints and the ADR behind it.
+        "That zero is true as long as the sync kept up: a response holds the last 50 plays, "
+        "so more than 50 plays between two syncs loses some, and `make load` prints the "
+        "possible gaps ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)).",
+        "`week_start` is the Monday",
+        "`day_of_week` runs from 1 for Monday to 7 for Sunday",
+        "`year_month` is text like `2026-11`",
+        "`is_weekend` is true on Saturday and Sunday",
+        "Nothing in it reads the clock or the session's time zone",
+        f"it has no `user_id` ([ADR 0025](adr/{ADR_0025})).",
+        "Phase 3 has to revisit where it ends, because export plays have no fetch time.",
+    ):
+        assert said in built, said
+    # After the catalogue's marts, and before what is still to come, which it has left.
+    assert (
+        models.index("`bridge_album_artist` are built:")
+        < models.index("`dim_date` is built:")
+        < models.index("Still to come in phase 2: ")
+    )
+    assert "dim_date" not in STILL_TO_COME
+    assert len(STILL_TO_COME) == 6
+    assert f"Still to come in phase 2: {STILL_TO_COME_LIST}" in models
+
+    # The star schema draws it with exactly the eight columns built, in the order built,
+    # and the plays' day still joins to it.
+    entities = dict(
+        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
+    )
+    assert [line.strip() for line in entities["dim_date"].splitlines()] == DIM_DATE_DRAWN
+    assert [line.split()[1] for line in DIM_DATE_DRAWN] == DIM_DATE_COLUMNS
+    assert _er_joins(data_model).count("fct_plays }o--|| dim_date : date_nz") == 1
+    assert (
+        "The other four catalogue tables are built with the columns drawn. So is `dim_date`."
+        in data_model
+    )
+
+    # The README and the architecture name it as built too, in the same words: where it
+    # starts, where it ends, and why. Each still lists the six models to come.
+    run_it = _section(_read("README.md"), "## Run it")
+    (transform,) = [
+        line
+        for line in _read("docs/architecture.md").splitlines()
+        if line.startswith("5. **Transform.**")
+    ]
+    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+        assert (
+            "`dim_date` is built too: a table in `marts` with one row per New Zealand calendar "
+            "day, counted from the day of the first play to the day of the last sync that was "
+            "loaded, so a day with no plays has a row and shows as zero, and the quiet days "
+            "after the last play are there too. That zero is true as long as the sync kept up: "
+            "a response holds the last 50 plays, so more than 50 plays between two syncs loses "
+            "some, and `make load` prints the possible gaps "
+            f"([ADR 0006]({folder}0006-sync-keeps-no-cursor.md))." in place
+        )
+        assert (
+            place.index("The first marts are built")
+            < place.index("`dim_date` is built too")
+            < place.index("Still to come: ")
+        )
+        to_come = place.partition("Still to come: ")[2].partition(".")[0]
+        assert _names_in(to_come) == STILL_TO_COME
+    assert (
+        "eleven models so far: five staging views, the catalogue's five marts and `dim_date`"
+        in run_it
+    )
+    assert "then builds and tests the eleven." in transform
+
+    # The ADR the docs point at is there, and says what a gap is.
+    adr_0006 = _read("docs/adr/0006-sync-keeps-no-cursor.md")
+    assert "Every run asks for the last 50 plays" in adr_0006
+    assert "some plays may have been missed in between" in adr_0006
+
+    # No doc that describes the plan still lists it as to come, and none still says a day
+    # with no plays is a true zero outright: more than 50 plays between two syncs loses
+    # some, so the zero holds only while the sync kept up. The model and its .yml are held
+    # to the same.
+    described = [
+        *_non_adr_docs(),
+        ROOT / "transform" / "models" / "marts" / "_marts.yml",
+        ROOT / "transform" / "models" / "marts" / "dim_date.sql",
+    ]
+    for path in described:
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "is a true zero.",
+            "true zero",
+            "is a day the sync looked at",
+        ):
+            assert stale not in " ".join(text.split()), f"{path.relative_to(ROOT)}: {stale}"
+        for line in text.splitlines():
+            if "Still to come" in line:
+                listed = line.partition("Still to come")[2].partition(".")[0]
+                assert "dim_date" not in listed, path.relative_to(ROOT)

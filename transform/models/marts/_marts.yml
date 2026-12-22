@@ -1,9 +1,9 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# So far these are the catalogue's five: the track, album and artist dimensions and the
-# two bridges between them. None has a user_id: a track is the same track whoever plays
-# it (ADR 0025).
+# So far these are six: the catalogue's five, which are the track, album and artist
+# dimensions and the two bridges between them, and dim_date, the calendar. None has a
+# user_id: a track is the same track, and a day the same day, whoever plays it (ADR 0025).
 #
 # DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
 # fails for any value in the column that isn't in the other table's column. It skips
@@ -169,3 +169,39 @@ models:
         description: >
           The artist's place in Spotify's list of the album's artists, counting from 0.
           Position 0 is the primary artist, and every album has exactly one.
+
+  - name: dim_date
+    description: >
+      Grain: one row per New Zealand calendar day. A day is one `date_day`. The days are
+      counted, not read off the plays. It starts on the day of the first play (the
+      earliest `date_nz` in `stg_plays`) and ends on the day of the last sync that was
+      loaded (the newest `fetched_at` in `stg_plays`, as a New Zealand day). So a day with
+      no plays has a row and shows as zero, and the quiet days after the last play are
+      there too. That zero is true as long as the sync kept up: a response holds the last
+      50 plays, so more than 50 plays between two syncs loses some. It has no rows when
+      there are no plays. The table is the same whenever and wherever it is built: nothing
+      in it reads the clock or the session's time zone.
+    columns:
+      - name: date_day
+        description: >
+          The calendar day in New Zealand (Pacific/Auckland). `date_nz` on a play is one
+          of these.
+        data_tests:
+          - unique
+          - not_null
+      - name: week_start
+        description: >
+          The Monday of the day's week. A Monday is its own. It can be in the month or
+          the year before the day's, and before the table's first day.
+      - name: year_month
+        description: The day's year and month as text, such as `2026-11`.
+      - name: year
+        description: The day's year, as a number.
+      - name: month
+        description: The day's month, as a number from 1 for January to 12 for December.
+      - name: day_of_week
+        description: The day's place in the week, from 1 for Monday to 7 for Sunday.
+      - name: day_name
+        description: The weekday's name in English, from `Monday` to `Sunday`.
+      - name: is_weekend
+        description: True on a Saturday and a Sunday, and false on every other day.
