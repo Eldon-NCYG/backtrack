@@ -13,7 +13,8 @@ Which export, and where it lands:
 
 - real: the files EXPORT_GLOB names (the audio files in data/export by default), into
   the S3 bucket, under the folder for the day EXPORT_DELIVERED gives. That date is typed,
-  never guessed: there is no default.
+  never guessed: there is no default. A date earlier than the newest play in the files
+  stops the run, since the folder it names can't be renamed once it is written.
 - fake: with FAKE=1, the fake download `make fake` wrote, under the generator's own fixed
   date, into the fake raw zone. No AWS client is ever made, and no setting can point a
   fake run anywhere else.
@@ -22,12 +23,14 @@ The two can't mix. A real run refuses files in data/fake, by the loader's own ru
 what the fake zone is, and a fake run refuses a link that leads out of it.
 
 Only the audio files go up (ADR 0027). Video files, the PDF and anything else beside
-them are left out and counted.
+them are left out and counted. A hidden file, one whose name starts with a dot, is left
+out and not counted: a Mac puts its own in any folder it has shown.
 
 Every run proves the cleaning before it does anything else, on every file: the cleaned
 copy, parsed, is the original, parsed, minus `ip_addr`, and the bytes that would be sent
-don't hold the text `ip_addr`. One file that fails stops the whole run before any AWS
-call. The bytes proved are the bytes sent: they are kept, not made a second time.
+don't hold the text `ip_addr`, in capitals or not. One file that fails stops the whole
+run before any AWS call. The bytes proved are the bytes sent: they are kept, not made a
+second time.
 
 The bucket is write-once (ADR 0012). Each file is one PutObject with If-None-Match, never
 boto3's managed transfer, which becomes a multipart upload above 8 MB. S3 refuses a name
@@ -55,7 +58,7 @@ import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import boto3
@@ -111,6 +114,14 @@ BAD_DATE = "EXPORT_DELIVERED must be a real date written YYYY-MM-DD."
 FUTURE_DATE = (
     "EXPORT_DELIVERED is a day that hasn't come yet. It is the day the export arrived."
 )
+# Neither date is in it: not the one typed, and not a play's.
+TOO_EARLY = (
+    "EXPORT_DELIVERED is earlier than the newest play in the files, and an export can't "
+    "hold a play from after it arrived. Check the date, and its year. Nothing was uploaded."
+)
+# A `ts` is UTC and the delivery date is the day it was where I am, so the two can be a
+# day apart with nothing wrong.
+DELIVERED_SLACK = timedelta(days=1)
 NO_AUDIO = (
     f"EXPORT_GLOB matches no audio file ({AUDIO_GLOB}). Copy the export's audio files into "
     "data/export/ first."
@@ -326,7 +337,8 @@ def find(pattern: str) -> tuple[list[Path], list[Path]]:
     """The audio files a pattern matches, and what is left out, each by name.
 
     Left out is every other file the pattern matched, and every other file in a folder
-    it matched in: the video files, the PDF, anything else.
+    it matched in: the video files, the PDF, anything else. A hidden file, such as the
+    .DS_Store a Mac leaves, is not one of them: it is never uploaded and never counted.
     """
     matched = [Path(found) for found in glob.glob(pattern)]
     matched = [path for path in matched if path.is_file()]
@@ -339,7 +351,11 @@ def find(pattern: str) -> tuple[list[Path], list[Path]]:
     beside = {
         path for folder in {path.parent for path in matched} for path in folder.iterdir()
     }
-    left_out = sorted(path for path in beside | set(matched) if path.is_file())
+    left_out = sorted(
+        path
+        for path in beside | set(matched)
+        if path.is_file() and not path.name.startswith(".")
+    )
     return audio, [path for path in left_out if path not in audio]
 
 
@@ -440,6 +456,9 @@ def clean(raw: bytes) -> bytes:
     except UnicodeEncodeError:
         # Half of a pair of \u escapes, which is no character at all.
         raise NotCopyable("holds text that is not valid Unicode.") from None
+    except ValueError:
+        # A number such as 1e400. Python reads it as infinity, which is not JSON to write.
+        raise NotCopyable("holds a number too big to copy.") from None
 
 
 def identical(one, other) -> bool:
@@ -461,20 +480,40 @@ def prove(name: str, original: bytes, body: bytes) -> None:
     """Stop the run unless `body` is the original minus `ip_addr`, and nothing but.
 
     It doesn't trust the cleaner, and shares no code with it. It parses both files
-    itself, takes `ip_addr` off the original's records in its own way, and compares. And
-    it reads the bytes as they would be sent: the text `ip_addr` must be nowhere in them,
-    as a field or inside a value.
+    itself, takes `ip_addr` off the original's records in its own way, and compares. It
+    refuses a record that names a field twice by itself, since Python would keep the last
+    of the two and the comparison would never see the first. And it reads the bytes as
+    they would be sent: the text `ip_addr` must be nowhere in them, as a field or inside
+    a value, in capitals or not. The cleaner drops the exact field only, so a field named
+    `IP_ADDR` is still in the cleaned copy, and it stops the run here.
     """
-    if DROPPED.encode() in body:
+    if DROPPED.encode() in body.lower():
+        how = "" if DROPPED.encode() in body else " in another letter case"
         raise UploadError(
-            f"{name}: the cleaned copy still holds the text {DROPPED}. Nothing was uploaded."
+            f"{name}: the cleaned copy still holds the text {DROPPED}{how}. Nothing was uploaded."
         )
+    twice = []  # one entry for each field a record names again, in either file
+
+    def each_field(pairs: list[tuple[str, object]]) -> dict:
+        record = {}
+        for field, value in pairs:
+            if field in record:
+                twice.append(None)
+            record[field] = value
+        return record
+
     try:
+        records = json.loads(original, object_pairs_hook=each_field)
+        if twice:
+            raise UploadError(
+                f"{name}: the original holds a record with the same field twice. "
+                "Nothing was uploaded."
+            )
         expected = []
-        for record in json.loads(original):
+        for record in records:
             fields = [field for field in record if field != DROPPED]
             expected.append({field: record[field] for field in fields})
-        same = identical(expected, json.loads(body))
+        same = identical(expected, json.loads(body, object_pairs_hook=each_field)) and not twice
     except (ValueError, RecursionError, AttributeError, TypeError):
         same = False
     if not same:
@@ -499,10 +538,27 @@ def measure(name: str, body: bytes) -> Cleaned:
     )
 
 
+def not_before_the_plays(delivered: date, cleaned: list[Cleaned]) -> None:
+    """Stop a run whose delivery date is earlier than the plays it would file under it.
+
+    The delivery's folder is write-once, so a mistyped year would keep the whole export
+    under the wrong date for good. The newest `ts` of each file is read as a day. One
+    that can't be says nothing either way and is passed over: the dry run prints the
+    date range to be read.
+    """
+    days = []
+    for each in cleaned:
+        with contextlib.suppress(ValueError):
+            days.append(date.fromisoformat((each.last_ts or "")[:10]))
+    if days and delivered < max(days) - DELIVERED_SLACK:
+        raise UploadError(TOO_EARLY)
+
+
 def prepare(source: Source) -> list[Cleaned]:
     """Read, clean and prove every file. Nothing is sent, and no AWS client exists yet.
 
     The sizes are checked before a file is opened, and again once the files are cleaned.
+    Last, the delivery date is checked against the plays, before anything is printed.
     """
     guard([path.stat().st_size for path in source.files])
     cleaned = []
@@ -515,6 +571,7 @@ def prepare(source: Source) -> list[Cleaned]:
         prove(path.name, original, body)
         cleaned.append(measure(path.name, body))
     guard([len(each.body) for each in cleaned])
+    not_before_the_plays(source.delivered, cleaned)
     return cleaned
 
 
@@ -576,21 +633,27 @@ def land(store: Folder | Bucket, cleaned: list[Cleaned], say: Say | None = None)
 def check(store: Folder | Bucket, cleaned: list[Cleaned]) -> tuple[list[str], bool]:
     """Read the delivery's folder back and compare it with the files cleaned here.
 
-    The names must match both ways. Each object with a file here is downloaded, compared
-    byte for byte with the cleaned file, and read for the text `ip_addr`. An object with
-    no file here is extra, and fails the check without being downloaded.
+    The names must match both ways. Every object in the folder is downloaded and read for
+    the text `ip_addr`, in capitals or not: one with no file here too, which is extra and
+    fails the check whatever it holds. An object with a file here is also compared with
+    the cleaned file, byte for byte.
+
+    An object over the size cap is not downloaded. It is counted as not read, so the
+    count of objects holding `ip_addr` never speaks for it, and it fails the check: it is
+    either extra, or different from a cleaned file that is inside the cap.
     """
     here = {each.name: each.body for each in cleaned}
     there = store.sizes()
-    different = holding = 0
-    for name in sorted(here.keys() & there.keys()):
+    different = holding = unread = 0
+    for name in sorted(there):
         if there[name] > MAX_FILE_BYTES:
-            # Too big to be the cleaned file, and not worth the download to say so.
-            different += 1
+            # Too big to be a cleaned file, and not worth the download to say so.
+            unread += 1
+            different += name in here
             continue
         body = store.read(name)
-        different += body != here[name]
-        holding += DROPPED.encode() in body
+        different += name in here and body != here[name]
+        holding += DROPPED.encode() in body.lower()
     missing = len(here.keys() - there.keys())
     extra = len(there.keys() - here.keys())
     lines = [
@@ -599,6 +662,10 @@ def check(store: Folder | Bucket, cleaned: list[Cleaned]) -> tuple[list[str], bo
         f"Missing: {missing}, extra: {extra}, different: {different}, "
         f"holding {DROPPED}: {holding}",
     ]
+    if unread:
+        lines.append(
+            f"Not read: {unread} (over {MAX_FILE_BYTES // MB} MB, so not looked in for {DROPPED})"
+        )
     return lines, not (missing or extra or different or holding)
 
 
