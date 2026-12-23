@@ -1301,6 +1301,27 @@ def test_folder_markers_and_keys_that_are_not_json_are_passed_over_and_not_count
     assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
 
 
+@pytest.mark.parametrize("name", [f"._{AUDIO}", ".hidden.json"])
+def test_a_hidden_json_key_in_a_delivery_is_passed_over_as_one_here_would_be(
+    bucket, capsys, name
+):
+    # A load passes over a hidden file beside the audio files, so the top-up does too: it
+    # is not fetched, not counted, and stops nothing.
+    objects = in_the_bucket()
+    hidden = f"{DELIVERY}{name}"
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {hidden: b"[{", **objects}, fetched=list(objects))
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1] == (
+        f"Export top-up: {len(FILES)} files in the bucket, 0 already here, {len(FILES)} fetched."
+    )
+    assert not here(hidden).exists()
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+
+
 def test_a_json_key_in_a_place_the_loader_never_reads_is_fetched_and_the_load_goes_on(
     bucket, capsys
 ):
