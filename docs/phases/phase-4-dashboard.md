@@ -8,7 +8,7 @@
 
 | Step | Deliverable | Acceptance criteria |
 |---|---|---|
-| 1 | Dashboard | Evidence running locally with the pages in [the dashboard plan](../../dashboard/README.md): Overview, Charts, the artist, song and playlist pages, Habits and Data health. The period picker reaches back to my first play, which gives the time machine and eras. Every number counts plays, not minutes ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). The data health page shows the sync's runs and possible gaps, and when a playlist answer was last saved beside when a play last came from a playlist. README updated. |
+| 1 | Dashboard | Evidence running locally with the pages in [the dashboard plan](../../dashboard/README.md): Overview, Charts, the artist, song and playlist pages, Habits and Data health. Once phase 3 has rebuilt the marts on the whole history, the period picker reaches back to my first play, which gives the time machine and eras. Every number counts plays, not minutes ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). The data health page shows the sync's runs and possible gaps, and when a playlist answer was last saved beside when a play last came from a playlist. README updated. |
 | 2 | Genres and weather | Artist genres and images (Spotify `GET /artists/{id}` first, MusicBrainz by ISRC where Spotify has none), hourly weather from Open-Meteo, `dim_artist` as a dbt snapshot, and the Genres page. More `make enrich` steps ([how the extras work](#how-the-extras-work)). |
 | 3 | Cloud warehouse | The warehouse on MotherDuck. |
 | 4 | Orchestration | Dagster runs load, enrich and build on a schedule, with retries, backfills and failure alerts. |

@@ -40,7 +40,7 @@ ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
 ADR_0029 = "0029-the-dashboard-starts-beside-phase-3.md"
 ADR_0030 = "0030-legacy-evidence-pinned.md"
-ADR_0003 ="0003-full-refresh-export-loader.md"
+ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
@@ -7661,6 +7661,13 @@ DASHBOARD_WAITS_FOR_THE_EXPORT = (
     r"before the dashboard is built",
     r"after phases 2 and 3 build the marts",
     r"dashboard waits for (?:the export|phase 3)",
+    # The same thing put other ways: the dashboard after, once or later than the export
+    # or phase 3, inside one sentence. "Beside phase 3, not after it" is the new plan's
+    # own wording and matches none of these.
+    r"dashboard\b[^.|]{0,60}\b(?:after|once|later than|following)\b[^.|]{0,30}"
+    r"(?:the export|phase 3)",
+    r"once phase 3 (?:is )?(?:done|finished|complete)",
+    r"dashboard is the last step",
 )
 
 
@@ -7875,6 +7882,16 @@ def test_adr_0029_starts_the_dashboard_beside_phase_3_and_the_docs_follow_it():
         f"them ([ADR 0019](../adr/{ADR_0019}))."
     ) in phase_2.split("\n\n")[2]
 
+    # The phase 4 spec's step 1 can be met while phase 3 is still under way: the picker
+    # reaches back to my first play only once phase 3 has rebuilt the marts, and the
+    # criterion says so.
+    step_1 = _table_row(_section(_read(PHASE_4), "## Scope"), "1")[2]
+    assert (
+        "Once phase 3 has rebuilt the marts on the whole history, the period picker reaches "
+        "back to my first play, which gives the time machine and eras."
+    ) in step_1
+    assert ". The period picker reaches back to my first play" not in step_1
+
     # The dashboard plan: when it is built, what the picker reaches meanwhile, and what a
     # first play is meanwhile.
     plan = _read("dashboard/README.md")
@@ -7925,9 +7942,19 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
     assert "- **Date:** 2026-12-23" in header
     # It changes no older ADR: none had picked a version of Evidence.
     assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    # A later ADR may link to this one. None may claim in its header to be changed by it.
     for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
         if path.name != ADR_0030:
-            assert ADR_0030 not in path.read_text(encoding="utf-8"), path.name
+            assert not [line for line in _header(path.name) if ADR_0030 in line], path.name
+    # No reason of mine about my time or my work is given here either (ADR 0029's test
+    # holds the same list for ADR 0029).
+    for personal in (
+        *("employer", "employment", "career", "interview", "boss", "workplace"),
+        *("job", "busy", "hours", "deadline", "priorities"),
+    ):
+        assert not re.search(rf"\b{personal}\b", adr, re.IGNORECASE), personal
+    for phrase in ("less time", "short of time", "more time", "my time", "run out"):
+        assert phrase not in adr.lower(), phrase
 
     # The two Evidences, and the question the phase 4 spec left open.
     context = _section(adr, "## Context")
@@ -8060,9 +8087,10 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
         "DuckDB's Node package is overridden",
     ):
         assert phrase in index_line, phrase
-    # The index ends on these two, in order.
+    # The index lists the two side by side, in order. Later ADRs follow them.
     entries = re.findall(r"^- \[(\d{4})\]", _read(ADR_INDEX), re.MULTILINE)
-    assert entries[-2:] == ["0029", "0030"]
+    assert entries == sorted(entries)
+    assert entries[entries.index("0029") + 1] == "0030"
 
     # The phase 4 spec's question is answered where it was asked, in one bullet, and
     # nothing is left to decide "at the start of phase 4".
