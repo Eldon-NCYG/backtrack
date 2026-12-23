@@ -4,7 +4,7 @@ An ELT pipeline over my Spotify listening history: an API sync every 30 minutes,
 
 **Why:** I wanted to see exactly what I was playing in any month, years back. Spotify's API only remembers my last 50 plays, and no existing tool gave me that view over data I control. So I'm building it, and using it to learn data engineering properly.
 
-> Status: **Phase 2 (DuckDB and dbt)** in progress. Phase 1, the scheduled sync, is built. The phases are in [docs/phases/](docs/phases/README.md), and the decisions behind them are in [docs/adr/](docs/adr/README.md).
+> Status: **Phase 3 (export backfill)** in progress. Phase 1, the scheduled sync, and phase 2, DuckDB and dbt, are built. The phases are in [docs/phases/](docs/phases/README.md), and the decisions behind them are in [docs/adr/](docs/adr/README.md).
 >
 > The pipeline is being built one step at a time, each in its own pull request. Until that's done, the commands below describe the target, not what runs today.
 
