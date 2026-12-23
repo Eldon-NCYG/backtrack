@@ -6810,10 +6810,11 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 
     # The architecture gives the export's layout beside the API's, and says what of
     # phase 3 is built. First that was the fake export and nothing after it. Then the
-    # upload permission was written and not applied (ADR 0028), and now the uploader is
-    # built too. So the sentence is pinned in parts: what `make fake` writes and the
-    # upload permission, here, and what is built and what is still to come, word for
-    # word, in the test of the uploader's docs below.
+    # upload permission was written and not applied (ADR 0028), then the uploader was
+    # built, and now the permission is applied and the real export is up. So the sentence
+    # is pinned in parts: what `make fake` writes and the upload permission, here, and
+    # what is built and what is still to come, word for word, in the test of the
+    # uploader's docs below.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
     assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
@@ -6824,10 +6825,10 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "zone, with a made-up `ip_addr` in every record"
     )
     assert built in load_step
-    assert "The upload permission is written and not yet applied" in load_step
+    assert "The upload permission is applied: a role of its own" in load_step
     assert load_step.endswith(
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come."
+        "`make load` does not read it yet: `raw.plays_export` and its loader are still to "
+        "come."
     )
 
     # The README says what `make fake` writes, and that nothing loads the export yet.
@@ -6843,24 +6844,23 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "zone: a fake download, with a made-up `ip_addr` in every record."
     )
     assert "Nothing loads the export yet." in fake_line
-    assert (
-        "The upload permission is written in `infra/` and not yet applied "
-        f"([ADR 0028](docs/adr/{ADR_0028}))."
-    ) in fake_line
+    assert f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028}))" in fake_line
     assert fake_line.endswith(
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "Nothing loads the export yet. The loader that builds `raw.plays_export` is still "
         "to come (phase 3)."
     )
-    # Neither still lists the uploader, or the upload permission itself, among what is
-    # to come: the one is built and the other is written.
+    # Neither still lists the uploader, the upload permission or the real upload among
+    # what is to come: the first is built, the second applied and the third done.
     for text in (load_step, fake_line):
         assert "The upload permission, the uploader" not in text
         assert "The uploader and `raw.plays_export` are still to come" not in text
+        assert "the real upload and `raw.plays_export` are still to come" not in text
 
     # No doc that describes the plan says the fake export sits in the fake raw zone, or
     # that a later piece of phase 3 is built. The uploader was one of these pieces until
-    # it was built. The ones still to come are held here: the upload permission, as
-    # before, and the export's table and its loader.
+    # it was built. The ones still to come are held here: the export's table and its
+    # loader. The upload permission is held too, as before: it is applied, which is not
+    # the word for a piece of the pipeline that is written and tested.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
@@ -6868,16 +6868,23 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
-    # Nor do the README or the architecture say the export itself is up or loaded.
+    # Nor do the README or the architecture say the export itself is loaded. Until the
+    # real upload this held "uploaded" too. Each now says the export is up, in these words.
     for path in ("README.md", "docs/architecture.md"):
-        done = r"export (?:is|was|has been) (?:now |already )?(?:uploaded|loaded)\b"
-        assert not re.search(done, " ".join(_read(path).split())), path
+        said = " ".join(_read(path).split())
+        done = r"export (?:is|was|has been) (?:now |already )?loaded\b"
+        assert not re.search(done, said), path
+        assert (
+            "real export is in the raw zone: uploaded on 23 December 2026 with `ip_addr` "
+            "dropped, and checked with `make upload CHECK=1`."
+        ) in said, path
 
 
 def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come():
     from ingestion import upload_export
 
-    # The architecture and the README: built, how it runs, and the three things left.
+    # The architecture and the README: built, how it runs, and the one thing left. There
+    # were three until the upload permission was applied and the real export uploaded.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     for phrase in (
@@ -6887,8 +6894,8 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
         "and `make upload CHECK=1` reads the delivery's folder back and compares it.",
         "With `FAKE=1` it works on the fake export and never reaches AWS.",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come.",
+        "`make load` does not read it yet: `raw.plays_export` and its loader are still to "
+        "come.",
     ):
         assert phrase in load_step, phrase
     run_it = _section(_read("README.md"), "## Run it")
@@ -6899,7 +6906,7 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "and compares it.",
         "Add `FAKE=1` and each works on the fake export and the fake raw zone, and never "
         "reaches AWS.",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
+        "Nothing loads the export yet. The loader that builds `raw.plays_export` is still "
         "to come (phase 3).",
     ):
         assert phrase in run_it, phrase
@@ -6913,7 +6920,8 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         assert "the uploader and `raw.plays_export` are still to come" not in text, path.name
 
     # The phase's spec: step 3 says it is built and how it is run, and step 4 what proves
-    # the upload. Step 4 itself is not marked built: the real upload is still to do.
+    # the upload. Step 4 is not marked built, because it built nothing. It was not marked
+    # at all until the real upload. It is marked done now.
     scope = _section(_read(PHASE_3), "## Scope")
     uploader = _table_row(scope, "3")[2]
     for phrase in (
@@ -6934,6 +6942,10 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
     assert "It reads every object in the delivery's folder for that" in upload
     assert "What proves the upload is this check, not the uploader's exit code." in upload
     assert "**Built:**" not in upload
+    assert upload.endswith(
+        "**Done:** uploaded on 23 December 2026 with `make upload CONFIRM=1`, under its "
+        "delivery date, and the check passed."
+    )
     assert (ROOT / "ingestion" / "upload_export.py").is_file()
     assert upload_export.DROPPED == "ip_addr"
 
@@ -7220,6 +7232,21 @@ UPLOAD_ROLE_CHECKS = (
 # Where the export goes in the bucket, down to its first folder, as the docs write it.
 # The upload role may add objects under it and nowhere else.
 EXPORT_PREFIX = "`raw/spotify_export/`"
+# How the docs said the upload role was written and still to be applied, in each wording
+# they used until the apply. Read with whitespace folded to single spaces.
+UPLOAD_ROLE_NOT_APPLIED = re.compile(
+    r"not (?:yet )?applied"
+    r"|applying the upload permission"
+    r"|`terraform apply` (?:waits|is the next step)"
+    r"|apply comes later"
+    r"|waits for the uploader"
+    r"|permission to be applied first"
+    r"|nothing in AWS has changed",
+    re.IGNORECASE,
+)
+# The day the upload role was applied and the real export uploaded, as the docs write it.
+# It is the only date these passages may hold: nothing dated from the export itself.
+APPLIED_ON = "23 December 2026"
 
 
 def _upload_role_section(runbook: str) -> str:
@@ -7372,8 +7399,9 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     assert "0028" not in _read(f"docs/adr/{adr_0012}")
     assert _without_pointers(adr_0012) == NOT_POINTED_TO_ADR_0019[adr_0012]
 
-    # The phase 3 spec: step 2 names the role and both checks, and says the Terraform is
-    # written and not applied. Its question on the role is answered where it was asked.
+    # The phase 3 spec: step 2 names the role and both checks, and says the step is done.
+    # It said the Terraform was written and not applied until the apply. Its question on
+    # the role is answered where it was asked.
     phase_3 = _read(PHASE_3)
     permission = _table_row(_section(phase_3, "## Scope"), "2")[2]
     for phrase in (
@@ -7381,9 +7409,9 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
         f"the upload ([ADR 0028](../adr/{ADR_0028})).",
         "checks gain two: the laptop can upload to the export prefix, and can't upload "
         "anywhere else or without the header.",
-        # It waited for the uploader until the uploader was built.
-        "The Terraform is written and not applied yet: the `terraform apply` is the next "
-        "step, now the uploader (step 3) is built.",
+        # It waited for the uploader until the uploader was built, and then it ran.
+        "**Done:** the `terraform apply` ran on 23 December 2026, once the uploader (step "
+        "3) was built, and both test uploads were refused, as the runbook says they must be.",
     ):
         assert phrase in permission, phrase
     assert "checks gain one" not in phase_3
@@ -7399,34 +7427,32 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     assert EXPORT_PREFIX in asked
     assert asked.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
 
-    # The architecture and the README: written, not applied, and what is still to come.
-    # The uploader was in that list until it was built. Applying the permission is in
-    # it now.
+    # The architecture and the README: applied, and what is still to come. The uploader
+    # was in that list until it was built, and applying the permission until it was
+    # applied. The export's table and its loader are what is left of it.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     for phrase in (
-        "The upload permission is written and not yet applied: a role of its own, "
+        "The upload permission is applied: a role of its own, "
         "`backtrack-upload`, that my laptop switches into only for the upload",
         f"can add objects under {EXPORT_PREFIX} and do nothing else",
         f"([ADR 0028](adr/{ADR_0028})).",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come.",
+        "`make load` does not read it yet: `raw.plays_export` and its loader are still to "
+        "come.",
     ):
         assert phrase in load_step, phrase
     run_it = _section(_read("README.md"), "## Run it")
     assert (
-        "The upload permission is written in `infra/` and not yet applied "
-        f"([ADR 0028](docs/adr/{ADR_0028})). Applying the upload permission, the real upload "
-        "and `raw.plays_export` are still to come (phase 3)."
+        f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028})), and the real "
+        "export is in the raw zone"
     ) in run_it
 
-    # No doc that describes the plan says the role is in AWS already.
-    applied = re.compile(
-        r"upload (?:role|permission) (?:is|was|has been) (?:now |already )?applied", re.IGNORECASE
-    )
+    # Until the apply, no doc that describes the plan could say the role was in AWS. It
+    # is there now, so the check is turned round: none says it is still to be applied.
+    # The test of what the docs say now the role is applied, further down, reads them all.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert not applied.search(text), path.relative_to(ROOT)
+        assert not UPLOAD_ROLE_NOT_APPLIED.search(text), path.relative_to(ROOT)
 
 
 def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refuses():
@@ -7473,21 +7499,25 @@ def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refus
     ):
         assert phrase in who, phrase
 
-    # Written, and applied later: what that plan should show, and nothing destroyed.
-    later = bullet("Not applied yet.")
+    # Written, and applied later. The bullet said what that plan should show until the
+    # apply, and says what it did show now: the same resources, and nothing destroyed. Its
+    # count of changes was one more than the bullet had said, and the test of what a plan
+    # shows when the function's code changes, further down, holds why. "Anything else in
+    # the plan means stop and do not apply" went with the plan it was about: the same
+    # rule for the line that plan gained is held there too.
+    later = bullet("Applied.")
     for phrase in (
-        "The Terraform is written, and nothing in AWS has changed.",
-        "The `terraform apply` waits until the uploader is merged",
-        "end with 2 to add, 4 to change and 0 to destroy",
-        "add two resources, the role and its policy",
-        "change four in place: the budget action, the Budgets role's policy and the "
-        "Budgets role's description, which each gain the upload role, and the sync function",
-        "gets new code because `make package` zips `ingestion/raw_zone.py`",
-        "The Budgets role's policy shows as known after apply, and the document it is "
+        "The role is in AWS: the `terraform apply` ran from `main` on 23 December 2026.",
+        "It waited until the uploader was merged",
+        "ended with 2 to add, 5 to change and 0 to destroy",
+        "added two resources, the role and its policy",
+        "changed four in place: the budget action, the Budgets role's policy and the "
+        "Budgets role's description, which each gained the upload role, and the sync function",
+        "got new code because `make package` zips `ingestion/raw_zone.py`",
+        "The Budgets role's policy showed as known after apply, and the document it is "
         "built from as read during apply",
         "one new output, `upload_role_arn`",
-        "Nothing is destroyed or replaced",
-        "Anything else in the plan means stop and do not apply",
+        "Nothing was destroyed or replaced",
     ):
         assert phrase in later, phrase
 
@@ -7564,7 +7594,9 @@ def test_aws_runbook_says_what_the_upload_role_is_and_how_to_prove_what_it_refus
     assert "The laptop's upload role is blocked too" in fired
     assert (
         'After PR 7, set up the `backtrack-upload` profile and prove what the role refuses, '
-        'as "About the upload role" gives.'
+        'as "About the upload role" gives. Its apply came later than its merge, because it '
+        'waited for the uploader. The apply, the profile and the proof are all done ("Applied" '
+        "above)."
     ) in runbook
     assert runbook.index("After PR 6, confirm") < runbook.index("After PR 7, set up")
     # How `infra/` is laid out: the module that holds the role, and the file.
@@ -7611,3 +7643,337 @@ def test_env_example_names_the_upload_profile_and_says_never_to_sign_in_with_it(
     for banned in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "arn:aws", "backtrack-raw-"):
         assert banned not in template, banned
     assert not re.search(r"\d{12}", template)
+
+
+def _schedule_section(runbook: str) -> str:
+    """The AWS runbook's section on the schedule and alarm, up to the upload role's."""
+    rest = runbook.partition("\nAbout the schedule and alarm (PR 6):\n")[2]
+    section = rest.partition("\nAbout the upload role (PR 7):")[0]
+    assert rest and section != rest, "the schedule's section should end at the upload role's"
+    return section
+
+
+def _from(text: str, start: str) -> str:
+    """`text` from the one place `start` begins, to its end."""
+    assert text.count(start) == 1, start
+    return start + text.partition(start)[2]
+
+
+def test_the_upload_role_is_applied_and_no_doc_still_says_it_is_not():
+    # The role was written in one pull request and applied after the next, the uploader's.
+    # Until the apply the docs said "written and not applied". They say applied now, with
+    # the day, and that the profile is set up and the role refused what it must.
+    runbook = _read(AWS_RUNBOOK)
+    section = _upload_role_section(runbook)
+    applied = _bullet(section, "Applied.")
+    assert applied.startswith(
+        f"- **Applied.** The role is in AWS: the `terraform apply` ran from `main` on {APPLIED_ON}."
+    )
+    for phrase in (
+        "It waited until the uploader was merged, so the role came once there was something "
+        "to use it.",
+        "The profile below was set up the same day",
+        'both test uploads in "What it refuses" were refused, as they must be',
+    ):
+        assert phrase in applied, phrase
+    # The bullet it replaced is gone, and the new one sits where it was.
+    assert "Not applied yet" not in runbook
+    assert "nothing in AWS has changed" not in section
+    assert re.findall(r"^- \*\*(.+?)\*\*", section, re.MULTILINE) == [
+        "What the upload role can do.",
+        "Who can use the upload role.",
+        "Applied.",
+        "Its profile.",
+        "The budget action stops it too.",
+        "What it allows.",
+        "What it refuses.",
+    ]
+    # How to set the profile up and prove the role stays in the runbook: a new laptop
+    # needs the first, and a changed policy the second.
+    assert "Set it up once, after the apply, from the repo root:" in section
+    assert "Prove it once, after the profile is set up, from the repo root." in section
+
+    # The check reads for each wording the docs used, so it is not passing on nothing.
+    for old in (
+        "- **Not applied yet.** The Terraform is written, and nothing in AWS has changed.",
+        "The `terraform apply` waits until the uploader is merged",
+        "Its apply comes later than its merge: it waits for the uploader.",
+        "The Terraform is written and not applied yet: the `terraform apply` is the next step",
+        "The upload permission is written and not yet applied",
+        "The upload permission is written in `infra/` and not yet applied",
+        "Applying the upload permission, the real upload and `raw.plays_export` are still to come",
+        "It needs the upload permission to be applied first (phase 3, step 2)",
+    ):
+        assert UPLOAD_ROLE_NOT_APPLIED.search(old), old
+    # No doc that describes the plan says any of it now, and nor does the env template.
+    for path in [*_non_adr_docs(), ROOT / ".env.example", ROOT / ADR_INDEX]:
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        found = UPLOAD_ROLE_NOT_APPLIED.search(text)
+        assert not found, f"{path.relative_to(ROOT)}: {found.group(0)}"
+    # ADR 0028 is the decision as it was made, on the day the role was written, so it
+    # keeps its one bullet that says the apply waits. Nothing else in it says so.
+    adr = _read(f"docs/adr/{ADR_0028}")
+    said = [line for line in adr.splitlines() if UPLOAD_ROLE_NOT_APPLIED.search(line)]
+    assert len(said) == 1
+    assert said[0].startswith("- Nothing is applied by the change that writes the role.")
+    assert said[0] in _section(adr, "## Consequences").splitlines()
+
+    # Where each other doc said it, and what it says now.
+    after = (
+        'After PR 7, set up the `backtrack-upload` profile and prove what the role refuses, '
+        'as "About the upload role" gives. Its apply came later than its merge, because it '
+        'waited for the uploader. The apply, the profile and the proof are all done ("Applied" '
+        "above)."
+    )
+    assert after in runbook.splitlines()
+    export_runbook = _section(_read("docs/runbooks/request-spotify-export.md"), "## Upload it")
+    assert (
+        "It uses the upload permission (phase 3, step 2), which is applied, and needs its "
+        "profile's name in `.env` as `UPLOAD_PROFILE`"
+    ) in export_runbook
+    permission = _table_row(_section(_read(PHASE_3), "## Scope"), "2")[2]
+    assert permission.endswith(
+        f"**Done:** the `terraform apply` ran on {APPLIED_ON}, once the uploader (step 3) was "
+        "built, and both test uploads were refused, as the runbook says they must be."
+    )
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    assert "The upload permission is applied: a role of its own, `backtrack-upload`" in load_step
+    assert f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028}))" in _section(
+        _read("README.md"), "## Run it"
+    )
+
+
+def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
+    # The plan for the upload role's apply had one line the runbook had not expected: the
+    # schedule's policy, as known after apply. Any plan that changes the function's code
+    # shows it, so the runbook says what it is, why it is there and when it is safe.
+    runbook = _read(AWS_RUNBOOK)
+    schedule = _schedule_section(runbook)
+    changes = _bullet(schedule, "When the function's code changes.")
+    for phrase in (
+        "A plan that changes the function's code also lists this role's policy, "
+        "`module.sync.aws_iam_role_policy.sync_schedule_invoke`, as updated in-place, with "
+        "its policy known after apply.",
+        "The policy is built from the function's ARN, and Terraform won't work it out until "
+        "the function is updated.",
+        "The plan lists the document it is built from too, "
+        "`module.sync.data.aws_iam_policy_document.sync_schedule_invoke`, as read during apply.",
+        "The function is updated in place and its ARN stays the same, so the policy comes "
+        "out unchanged, and the apply does not count it as changed",
+        "the plan counts one more change than the apply reports",
+        "It is safe when the statement the plan prints is the one already in place: "
+        "`lambda:InvokeFunction`, on the sync function only.",
+        # The upload role's bullet said this of its whole plan until that plan was applied.
+        "Anything else in that statement means stop and do not apply.",
+        'The apply of the upload role showed it ("Applied" below).',
+    ):
+        assert phrase in changes, phrase
+    # It follows the bullet on the role the policy belongs to.
+    leads = re.findall(r"^- \*\*(.+?)\*\*", schedule, re.MULTILINE)
+    assert leads.index("When the function's code changes.") == (
+        leads.index("The schedule's role") + 1
+    )
+
+    # The Terraform is what the bullet says it is: one policy on the schedule's role,
+    # built from a document whose one statement lets it start the sync function, by ARN.
+    terraform = (ROOT / "infra" / "modules" / "sync" / "sync_schedule.tf").read_text(
+        encoding="utf-8"
+    )
+    document = re.search(
+        r'data "aws_iam_policy_document" "sync_schedule_invoke" \{(.*?)\n\}', terraform, re.DOTALL
+    ).group(1)
+    assert document.count("statement {") == 1
+    assert re.search(r'actions\s*=\s*\["lambda:InvokeFunction"\]', document)
+    assert re.search(r"resources\s*=\s*\[aws_lambda_function\.sync\.arn\]", document)
+    policy = re.search(
+        r'resource "aws_iam_role_policy" "sync_schedule_invoke" \{(.*?)\n\}', terraform, re.DOTALL
+    ).group(1)
+    assert re.search(r"role\s*=\s*aws_iam_role\.sync_schedule\.id", policy)
+    assert re.search(
+        r"policy\s*=\s*data\.aws_iam_policy_document\.sync_schedule_invoke\.json", policy
+    )
+    # And `sync` is the module both are in, as the two addresses say.
+    assert 'module "sync"' in (ROOT / "infra" / "main.tf").read_text(encoding="utf-8")
+
+    # The steps for each pull request send a reader of a plan there.
+    steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
+        "\nAfter PR 4,"
+    )[0]
+    (plan_step,) = [line for line in steps.splitlines() if line.startswith("3. ")]
+    assert plan_step.endswith(
+        "When the function's code changes, the plan also lists the schedule's policy, and "
+        'that is expected ("When the function\'s code changes" above).'
+    )
+
+    # What the upload role's plan and apply said, as seen. The count the runbook gave
+    # before the apply, four to change, is gone from the runbook.
+    applied = _bullet(_upload_role_section(runbook), "Applied.")
+    for phrase in (
+        "It ended with 2 to add, 5 to change and 0 to destroy: the fifth was the schedule's "
+        "policy, which a plan lists whenever the function's code changes "
+        '("When the function\'s code changes" above).',
+        "The apply reported 2 added, 4 changed and 0 destroyed, and a second plan showed no "
+        "changes.",
+    ):
+        assert phrase in applied, phrase
+    assert "4 to change" not in runbook
+    assert "That plan should end with" not in runbook
+
+    # The repo is public: no address, no ARN, no account ID, no inbox and no bucket name.
+    for banned in ("http", "arn:aws", "backtrack-raw-", "@"):
+        assert banned not in changes, banned
+    assert not re.search(r"\d{12}", changes)
+
+
+def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_loader_is_still_to_come():
+    # The real export went up on the day the role was applied, and its check passed. The
+    # README, the architecture and the phase's spec say so, and say what is left.
+    up = (
+        f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
+        "and checked with `make upload CHECK=1`."
+    )
+    run_it = _section(_read("README.md"), "## Run it").splitlines()
+    (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
+    assert f", and the {up} Nothing loads the export yet." in fake_line
+    assert fake_line.endswith(
+        "Nothing loads the export yet. The loader that builds `raw.plays_export` is still "
+        "to come (phase 3)."
+    )
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    assert load_step.endswith(
+        f"The {up} `make load` does not read it yet: `raw.plays_export` and its loader are "
+        "still to come."
+    )
+    # What was still to come before the upload is in neither.
+    for text in (fake_line, load_step):
+        assert "the real upload" not in text
+        assert "not yet applied" not in text
+
+    # The phase's table: steps 2 and 4 are done, step 3 is built as before, and step 5,
+    # the load, is the next one. No later step carries a mark.
+    scope = _section(_read(PHASE_3), "## Scope")
+    cells = {n: _table_row(scope, str(n))[2] for n in range(1, 9)}
+    assert cells[2].endswith(
+        f"**Done:** the `terraform apply` ran on {APPLIED_ON}, once the uploader (step 3) was "
+        "built, and both test uploads were refused, as the runbook says they must be."
+    )
+    assert cells[4].endswith(
+        f"**Done:** uploaded on {APPLIED_ON} with `make upload CONFIRM=1`, under its delivery "
+        "date, and the check passed."
+    )
+    assert cells[5].endswith(
+        "**Next:** this is the next step. `make load` still works and does not read the "
+        "export yet. Once the load's row count and date range match the dry run's, I delete "
+        "the download by hand, and the union (step 6) follows."
+    )
+    marks = {n: re.findall(r"\*\*(Built|Done|Next):\*\*", cell) for n, cell in cells.items()}
+    assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Next"]} | {
+        n: [] for n in (6, 7, 8)
+    }
+    # What the step asks of the upload is as it was, ahead of the mark.
+    for phrase in (
+        "The real export, uploaded once after a dry run.",
+        "no object holds `ip_addr`",
+        "What proves the upload is this check, not the uploader's exit code.",
+    ):
+        assert phrase in cells[4].partition("**Done:**")[0], phrase
+    assert "Data profiled: date range, podcast share, nulls and exact duplicates." in (
+        cells[5].partition("**Next:**")[0]
+    )
+
+    # The export runbook: my upload is done, and the steps stay for the one after it.
+    upload_it = _section(_read("docs/runbooks/request-spotify-export.md"), "## Upload it")
+    assert (
+        "The real upload is done once (phase 3, step 4). Mine is done, and its check passed."
+    ) in upload_it
+
+    # The loader is not built, and no doc says it is: `make load` runs the API's loader
+    # alone, and there is no loader for the export to run. When there is one, these
+    # sentences are no longer true and move with it.
+    assert not (ROOT / "ingestion" / "load_export.py").exists()
+    makefile = _read("Makefile")
+    (load_recipe,) = re.findall(r"^load:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    assert load_recipe.strip() == "$(PY) -m ingestion.load_api"
+    built = re.compile(
+        r"(?:export(?:'s)? loader|`raw\.plays_export`),? (?:is|are|was|has been) "
+        r"(?:now |already )?(?:built|loaded)\b",
+        re.IGNORECASE,
+    )
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not built.search(text), path.relative_to(ROOT)
+
+
+def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_export():
+    # The repo is public, and these passages are about my real export and my AWS account.
+    # Every number in the prose of each is listed here, as for ADRs 0027 and 0028 and the
+    # export's runbook, so a count of files or plays can't come in under any wording. The
+    # one date is the day of the apply and the upload: no delivery date, no first or last
+    # play, no year of listening. No file of the export is named, and nothing of the
+    # account: no ID, no ARN and no bucket name.
+    runbook = _read(AWS_RUNBOOK)
+    scope = _section(_read(PHASE_3), "## Scope")
+    run_it = _section(_read("README.md"), "## Run it").splitlines()
+    (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
+    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
+    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
+    steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
+        "\nAfter PR 4,"
+    )[0]
+    (plan_step,) = [line for line in steps.splitlines() if line.startswith("3. ")]
+    (after_pr_7,) = [line for line in runbook.splitlines() if line.startswith("After PR 7,")]
+    the_day = ("23", "2026")
+    passages = {
+        "the README": (
+            _from(fake_line, "The upload permission is applied"),
+            [*the_day, "3"],  # "(phase 3)"
+        ),
+        "the architecture": (_from(load_step, "The upload permission is applied"), [*the_day]),
+        "phase 3, step 2": (
+            _from(_table_row(scope, "2")[2], "**Done:**"),
+            [*the_day, "3"],  # "the uploader (step 3)"
+        ),
+        "phase 3, step 4": (_from(_table_row(scope, "4")[2], "**Done:**"), [*the_day]),
+        "phase 3, step 5": (
+            _from(_table_row(scope, "5")[2], "**Next:**"),
+            ["6"],  # "the union (step 6)"
+        ),
+        "the AWS runbook, applied": (
+            _bullet(_upload_role_section(runbook), "Applied."),
+            [
+                *the_day,
+                *("2", "5", "0"),  # the plan: to add, to change, to destroy
+                *("2", "4", "0"),  # the apply: added, changed, destroyed
+            ],
+        ),
+        "the AWS runbook, the function's code": (
+            _bullet(_schedule_section(runbook), "When the function's code changes."),
+            [],
+        ),
+        "the AWS runbook, the plan step": (
+            _from(plan_step, "When the function's code changes, the plan"),
+            [],
+        ),
+        "the AWS runbook, after PR 7": (after_pr_7, ["7"]),  # "After PR 7"
+    }
+    for name, (passage, numbers) in passages.items():
+        assert _numbers_in_prose(passage) == sorted(numbers), name
+        # A month is named only in the one date, and no date is written in digits.
+        assert re.findall(MONTH_NAME, passage.replace(APPLIED_ON, "")) == [], name
+        assert passage.count(APPLIED_ON) == (1 if "2026" in numbers else 0), name
+        assert not re.search(r"\d{4}-\d{2}-\d{2}", passage), name
+        assert "delivered=" not in passage, name
+        assert "Streaming_History" not in passage, name
+        assert not re.search(r"\d{12}", passage), name
+        for banned in ("arn:aws", "backtrack-raw-", "@", "http", "\u2014"):
+            assert banned not in passage, f"{name}: {banned}"
+    # The export's runbook names no date at all, and its own test holds its numbers. The
+    # two sentences it gained have none.
+    upload_it = _section(_read("docs/runbooks/request-spotify-export.md"), "## Upload it")
+    for sentence in (
+        "It uses the upload permission (phase 3, step 2), which is applied",
+        "Mine is done, and its check passed.",
+    ):
+        assert sentence in upload_it, sentence
