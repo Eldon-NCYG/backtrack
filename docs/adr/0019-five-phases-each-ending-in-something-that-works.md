@@ -4,6 +4,7 @@
 - **Date:** 2026-12-16
 - **Changes:** the roadmap in [docs/phases/](../phases/README.md), and the phase or week that ADRs 0001 to 0005 and 0007 to 0011 give for a piece of work. Each of those decisions stands.
 - **Changed by:** [ADR 0020](0020-duckdb-and-dbt-before-the-export.md). The export hadn't arrived, so DuckDB and dbt now come before it, in phase 2, and the export backfill is phase 3.
+- **Changed by:** [ADR 0029](0029-the-dashboard-starts-beside-phase-3.md). The dashboard's pages are built beside the export backfill, not after it, so they are on the API plays alone until the marts are rebuilt on the whole history.
 
 ## Context
 

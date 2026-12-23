@@ -1,6 +1,6 @@
 # Dashboard
 
-Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on the whole history. It will read only from the `marts` schema. Which version of Evidence is decided at the start of phase 4 (see the [phase 4 open questions](../docs/phases/phase-4-dashboard.md#open-questions)).
+Evidence site, set up in phase 4, step 1, beside phase 3, on the marts phase 2 built ([ADR 0029](../docs/adr/0029-the-dashboard-starts-beside-phase-3.md)). Until phase 3 rebuilds the marts on the whole history, its pages show the plays since the first sync only. It will read only from the `marts` schema. It is built on legacy Evidence, pinned at exact versions ([ADR 0030](../docs/adr/0030-legacy-evidence-pinned.md)).
 
 The look was agreed on a clickable mockup with made-up data, kept in my private notes. This page is the plan the site is built against.
 
@@ -32,7 +32,7 @@ The look was agreed on a clickable mockup with made-up data, kept in my private 
 
 The mockup draws only the artist detail page; the song and playlist pages follow its layout. It doesn't draw the playlist answer check on the data health page yet.
 
-The time machine and eras aren't pages of their own. The export is in before the dashboard is built, so the period picker reaches back to my first play, any month can be picked, and the Charts page's number one of each month shows the eras.
+The time machine and eras aren't pages of their own. Once phase 3 has rebuilt the marts on the whole history, the period picker reaches back to my first play, any month can be picked, and the Charts page's number one of each month shows the eras. Until then the picker reaches back to the first sync.
 
 ## New favourites
 
@@ -46,7 +46,7 @@ A song I've just found and play over and over. The rule:
 
 A window function over `fct_plays` finds each song's first play: `min(played_at) over (partition by user_id, track_id)` adds it to every play of that song.
 
-Phase 3 loads the export before the dashboard is built, so a song's first play ever is its real first play, not its first play since the sync started. The same goes for the "songs new to me" total.
+Until phase 3 rebuilds the marts with the export, a song's first play ever is its first play since the sync started, so a song I've known for years shows as new. After that it is its real first play. The same goes for the "songs new to me" total.
 
 ## Open questions
 

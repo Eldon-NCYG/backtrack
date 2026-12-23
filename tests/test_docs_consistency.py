@@ -38,7 +38,9 @@ ADR_0025 = "0025-listening-tables-carry-user-id.md"
 ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
-ADR_0003 = "0003-full-refresh-export-loader.md"
+ADR_0029 = "0029-the-dashboard-starts-beside-phase-3.md"
+ADR_0030 = "0030-legacy-evidence-pinned.md"
+ADR_0003 ="0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
 ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
@@ -46,6 +48,8 @@ ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 ADR_0027_POINTER = f"- **Changed by:** [ADR 0027]({ADR_0027}). "
 # And for ADR 0028, which points ADRs 0005 and 0017 at the laptop's upload role.
 ADR_0028_POINTER = f"- **Changed by:** [ADR 0028]({ADR_0028}). "
+# And for ADR 0029, which points ADRs 0019 and 0020 at the dashboard built beside phase 3.
+ADR_0029_POINTER = f"- **Changed by:** [ADR 0029]({ADR_0029}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
 # the roadmap, in order, and its spec.
 ROADMAP = (
@@ -1634,13 +1638,18 @@ def test_claude_md_says_where_the_project_ends_and_what_is_parked():
     instructions = _read("CLAUDE.md")
     context = _section(instructions, "## Project context")
     # The whole bullet, word for word: a sentence added to it could open a parked phase
-    # again, and a check for phrases wouldn't see that.
+    # again, and a check for phrases wouldn't see that. One sentence was added since, and
+    # it opens one step and no more: phase 4's step 1, the dashboard, beside phase 3
+    # (ADR 0029). The extras and phase 5 are parked in the same words as before.
     assert (
         "- `docs/phases/`: the spec for each phase. **Current phase: 3 (export backfill).** "
         "Phases 1 and 2 are built. "
         "Phase 1's last step, the clean-up, came early, on 16 December "
         f"([ADR 0016](docs/adr/{ADR_0016})). "
         "**The project ends at the dashboard on my whole listening history.** "
+        "Phase 4's step 1, the dashboard, is built beside phase 3 "
+        f"([ADR 0029](docs/adr/{ADR_0029})): phase 3 goes first when both wait on me, and "
+        "one dashboard pull request is open at a time. "
         "Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and "
         "phase 5 are parked: don't build or plan them unless I ask."
     ) in context.splitlines()
@@ -2753,9 +2762,21 @@ def _header_before_adr_0028(name: str) -> list[str]:
 
     ADR 0028 added one to the foot of the headers of ADRs 0005 and 0017. The tests of
     the ADRs before it check where their own pointers sit, so they read the header
-    without that line, and ADR 0028's test checks the line itself.
+    without that line, and ADR 0028's test checks the line itself. ADR 0029's pointers
+    came later still, so they are left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0028_POINTER)]
+    older = _header_before_adr_0029(name)
+    return [line for line in older if not line.startswith(ADR_0028_POINTER)]
+
+
+def _header_before_adr_0029(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0029, which put its pointer in last.
+
+    ADR 0029 added one to the foot of the headers of ADRs 0019 and 0020. ADR 0020's test
+    checks that its own pointer closes ADR 0019's header, so it reads the header without
+    that line, and ADR 0029's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0029_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -2880,7 +2901,10 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert "time machine and eras" in _table_row(scope, "1")[2]
     assert "MusicBrainz" in _table_row(scope, "2")[2]
     questions = _section(phase_4, "## Open questions")
-    for question in ("Which Evidence?", "at the start of phase 4", "EventBridge Scheduler"):
+    # "Which Evidence?" was to be decided at the start of phase 4. ADR 0030 decided it, so
+    # the question is still listed and now carries its answer. ADR 0030's test holds the
+    # answer's words.
+    for question in ("Which Evidence?", "**Answered:** legacy Evidence", "EventBridge Scheduler"):
         assert question in questions, question
 
     # Phase 5: photos, then Google Timeline, in one phase, with the day view a dashboard page.
@@ -3254,7 +3278,13 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     limits = _section(phase_2, "## Known limits")
     first_plays = _bullet(limits, "First plays.")
     assert "Until phase 3 loads the export" in first_plays
-    assert "the dashboard comes after phase 3" in first_plays
+    # It said "the dashboard comes after phase 3, so its pages see real first plays" until
+    # ADR 0029 put the dashboard's pages beside phase 3. They see the limit now.
+    assert "the dashboard comes after phase 3" not in first_plays
+    assert (
+        f"The dashboard's pages are built beside phase 3 ([ADR 0029](../adr/{ADR_0029})), so "
+        "they show those songs as new until phase 3's step 8 rebuilds the marts."
+    ) in first_plays
     for lead in ("Freshness.", "One writer."):
         assert _bullet(limits, lead), lead
     questions = _section(phase_2, "## Open questions")
@@ -3443,9 +3473,12 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         ),
         PHASE_3: ("Each file otherwise goes up as delivered, as the sync's responses do.",),
         PHASE_4: (
+            # It went on "so the dashboard is built once, on the whole history" until ADR
+            # 0029 put step 1 beside phase 3. Which phase builds the marts and which adds
+            # the export is as it was. ADR 0029's test holds the rest of the paragraph.
             "[Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and "
-            "[phase 3](phase-3-export-backfill.md) adds the export to them, so the dashboard "
-            "is built once, on the whole history",
+            "[phase 3](phase-3-export-backfill.md) adds the export to them (",
+            "It is built beside phase 3, not after it",
             "([phase 3](phase-3-export-backfill.md#how-the-track-lookups-work))",
         ),
         "docs/runbooks/request-spotify-export.md": (
@@ -3471,9 +3504,14 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         ),
         "docs/runbooks/spotify-api-setup.md": ("The sync is a phase 1, step 3 deliverable.",),
         "dashboard/README.md": (
-            "Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on "
-            "the whole history.",
-            "Phase 3 loads the export before the dashboard is built",
+            # It was "set up in phase 4, step 1, after phases 2 and 3 build the marts on the
+            # whole history" and "Phase 3 loads the export before the dashboard is built"
+            # until ADR 0029. The phase and step are the same, and phase 3 still brings the
+            # real first plays: when it rebuilds the marts, not before the pages exist.
+            "Evidence site, set up in phase 4, step 1, beside phase 3, on the marts phase 2 "
+            "built",
+            "Until phase 3 rebuilds the marts with the export, a song's first play ever is "
+            "its first play since the sync started",
         ),
         "docs/data-sources.md": (
             "Phase 2 loads the API plays into the warehouse, and phase 3 uploads the export to "
@@ -7611,3 +7649,444 @@ def test_env_example_names_the_upload_profile_and_says_never_to_sign_in_with_it(
     for banned in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "arn:aws", "backtrack-raw-"):
         assert banned not in template, banned
     assert not re.search(r"\d{12}", template)
+
+
+# The ways a doc used to say that the dashboard waits for the export. ADR 0029 ended that,
+# so no doc that describes the current plan may say it again. ADRs 0019 and 0020 said it
+# and are left as written, each under a pointer to ADR 0029.
+DASHBOARD_WAITS_FOR_THE_EXPORT = (
+    r"dashboard (?:still )?comes after",
+    r"dashboard (?:is|are) (?:still )?built once",
+    r"built once, on the whole history",
+    r"before the dashboard is built",
+    r"after phases 2 and 3 build the marts",
+    r"dashboard waits for (?:the export|phase 3)",
+)
+
+
+def test_adr_0029_starts_the_dashboard_beside_phase_3_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0029}")
+    assert adr.startswith("# 0029: The dashboard starts beside phase 3\n")
+    header = _header(ADR_0029)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-23" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:** ")]
+    for older in (ADR_0019, ADR_0020):
+        assert f"[ADR {older[:4]}]({older})" in changes, older
+    for phrase in (
+        "Both said the dashboard comes after the export.",
+        "Phase 4's step 1, the dashboard's pages, is now built beside phase 3.",
+        "The five phases, their order on the roadmap and what each one holds stand.",
+    ):
+        assert phrase in changes, phrase
+    assert not [line for line in header if line.startswith("- **Changed by:**")]
+
+    # What stood before, and what is different now.
+    context = _section(adr, "## Context")
+    for fact in (
+        "so that it would be built once, on the whole history",
+        "the dashboard still came after the export",
+        "Phase 2 is finished.",
+        "Every mart the dashboard reads is built and tested, on the API plays.",
+        "Phase 3 is under way",
+        "Does the dashboard still wait for all of that?",
+    ):
+        assert fact in context, fact
+
+    # Decision 1, one bullet for each part of it. The last two keep it narrow: the current
+    # phase doesn't move, and nothing after step 1 is opened.
+    decision = _section(adr, "## Decision")
+    starts = _bullet(decision, "The dashboard starts now.")
+    for phrase in (
+        "Phase 4's step 1",
+        "[the dashboard plan](../../dashboard/README.md)",
+        "is built beside phase 3, on the marts phase 2 built",
+    ):
+        assert phrase in starts, phrase
+    first = _bullet(decision, "Phase 3 goes first.")
+    assert "both wait on me" in first
+    one = _bullet(decision, "One dashboard pull request at a time.")
+    assert "At most one is open" in one
+    current = _bullet(decision, "The current phase is still phase 3.")
+    assert "The roadmap keeps its five rows in the same order" in current
+    only = _bullet(decision, "Only step 1.")
+    assert "Phase 4's steps 2 to 5 are not started by this." in only
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == 5
+
+    # I gave no reason of my own, and the ADR says so, as ADRs 0025, 0027 and 0028 do. The
+    # recommendation's reasons are about the marts and about phase 3's waits, and nothing
+    # else: the repo is public, and why the pace changed is not its business.
+    why = _section(adr, "## Why")
+    assert "I picked this on 2026-12-23." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    reasons = [line for line in why.splitlines() if line.startswith("- ")]
+    assert len(reasons) == 2
+    for phrase in (
+        "The export adds rows and columns to the marts the pages read.",
+        "No table, grain or key changes",
+        "without being rewritten",
+    ):
+        assert phrase in reasons[0], phrase
+    for phrase in (
+        "Phase 3 has waits in it",
+        "track lookups that run under Spotify's rate limits",
+        "The pages can be built in those waits.",
+    ):
+        assert phrase in reasons[1], phrase
+    for personal in (
+        *("employer", "employment", "career", "interview", "boss", "workplace"),
+        *("job", "busy", "hours", "deadline", "priorities"),
+    ):
+        assert not re.search(rf"\b{personal}\b", adr, re.IGNORECASE), personal
+    for phrase in ("less time", "short of time", "more time", "my time", "run out"):
+        assert phrase not in adr.lower(), phrase
+
+    # The one option not picked, and why not.
+    alternatives = _section(adr, "## Alternatives considered")
+    not_picked = _bullet(alternatives, "Wait for phase 3 to finish:")
+    assert "the order ADRs 0019 and 0020 set" in not_picked
+    assert "nothing of the dashboard could start while phase 3 waits" in not_picked
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == 1
+
+    # What follows: the pointers, and the three things a page on real plays lacks until
+    # phase 3's step 8, said plainly.
+    consequences = _section(adr, "## Consequences")
+    for phrase in (
+        "each gain a `Changed by` pointer to this ADR, and are otherwise left as written",
+        "Until phase 3's step 8 rebuilds the marts, the pages on my real plays show three "
+        "limits: nothing before the first sync, every song as new to me, and no skips.",
+        "Each is the data's limit, not a page's.",
+        "They do now, until step 8.",
+        "the pages are checked again on the whole history",
+        "Whichever merges second rebases onto `main` and takes the next free numbers.",
+        "Phase 4's extras and phase 5 stay parked there.",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no link to a private place, no absolute path, no em dash, no
+    # month and no day but the ADR's own, so the day of the first sync can't come in.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    assert "mockup" not in adr.lower()
+    assert "http" not in adr
+    assert not re.findall(MONTH_NAME, _prose(adr))
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-23"}
+
+    # The index lists it, with the three rules and what the pages show meanwhile.
+    (index_line,) = re.findall(
+        rf"^- \[0029\]\({re.escape(ADR_0029)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    for phrase in (
+        "the dashboard's pages (phase 4, step 1) are built beside phase 3, not after it",
+        "Phase 3 goes first when both wait on me",
+        "one dashboard pull request is open at a time",
+        "until phase 3 rebuilds the marts the pages show only the plays the sync has saved",
+    ):
+        assert phrase in index_line, phrase
+
+    # ADRs 0019 and 0020 point here from the last line of their headers, in one sentence
+    # each, and nothing else in them moved. No other ADR points here: the tests of the
+    # older ADRs read every header with this pointer left out, so one added anywhere else
+    # would pass them unseen.
+    pointed_here = [
+        path.name
+        for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
+        if any(ADR_0029 in line for line in _header(path.name) if "Changed by" in line)
+    ]
+    assert pointed_here == [ADR_0019, ADR_0020]
+    said = {}
+    for name in pointed_here:
+        older = _header(name)
+        assert [line for line in older if line.startswith(ADR_0029_POINTER)] == [older[-1]], name
+        said[name] = older[-1].removeprefix(ADR_0029_POINTER)
+        assert said[name].endswith(".") and len(_sentences(said[name])) == 1, name
+    assert said[ADR_0019] == (
+        "The dashboard's pages are built beside the export backfill, not after it, so they "
+        "are on the API plays alone until the marts are rebuilt on the whole history."
+    )
+    assert said[ADR_0020] == (
+        "The dashboard no longer comes after the export: its pages are built beside phase 3, "
+        "and see first plays since the sync started until phase 3 rebuilds the marts."
+    )
+    # ADR 0019's pointer sits straight under ADR 0020's, and ADR 0020's under its `Changes`.
+    assert _header(ADR_0019)[-2].startswith(ADR_0020_POINTER)
+    assert _header(ADR_0020)[-2].startswith("- **Changes:** ")
+    # Both are as written but for pointer lines: ADR 0019's fingerprint is the one ADR
+    # 0020's test holds, and ADR 0020 is fingerprinted here for the first time.
+    assert _without_pointers(ADR_0019) == (
+        "c37175d680ae26000c85ff789f1d99aabb4f03c848ca53e9b08ab9522263429a"
+    )
+    assert _without_pointers(ADR_0020) == (
+        "f0b1243c4240edd6964b8a53cba34ca1fb3fa8abffb97fd61464aec833480923"
+    )
+
+    # CLAUDE.md gives an agent leave for step 1 and nothing more. The whole bullet is held
+    # word for word in the test of what is parked. Here: the sentence is there once, the
+    # current phase didn't move, and no other line of CLAUDE.md names the ADR.
+    instructions = _read("CLAUDE.md")
+    leave = (
+        "Phase 4's step 1, the dashboard, is built beside phase 3 "
+        f"([ADR 0029](docs/adr/{ADR_0029})): phase 3 goes first when both wait on me, and "
+        "one dashboard pull request is open at a time."
+    )
+    assert instructions.count(leave) == 1
+    assert instructions.count("ADR 0029") == 1
+    assert "**Current phase: 3 (export backfill).**" in instructions
+    assert "Current phase: 4" not in instructions
+    (bullet,) = [line for line in instructions.splitlines() if leave in line]
+    assert bullet.startswith("- `docs/phases/`: the spec for each phase.")
+    assert bullet.endswith("phase 5 are parked: don't build or plan them unless I ask.")
+
+    # The roadmap says it in one line of its own, beside ADR 0020's, and its five rows
+    # are untouched (the ADR 0020 test holds them).
+    roadmap = _read(PHASES_INDEX).splitlines()
+    line = (
+        "The dashboard's pages, phase 4's step 1, are built beside phase 3, not after it "
+        f"([ADR 0029](../adr/{ADR_0029}))."
+    )
+    assert line in roadmap
+    after_0020 = next(n for n, text in enumerate(roadmap) if f"(../adr/{ADR_0020})" in text)
+    assert roadmap.index(line) == after_0020 + 2
+
+    # The phase 4 spec: step 1 is built beside phase 3, and what its pages lack meanwhile.
+    phase_4 = _read(PHASE_4)
+    intro = phase_4.split("\n\n")[2]
+    assert intro == (
+        "[Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and "
+        "[phase 3](phase-3-export-backfill.md) adds the export to them "
+        f"([ADR 0019](../adr/{ADR_0019}), [ADR 0020](../adr/{ADR_0020})). "
+        "Step 1 is the dashboard itself, and a place I could stop. "
+        f"It is built beside phase 3, not after it ([ADR 0029](../adr/{ADR_0029})): until "
+        "phase 3 rebuilds the marts on the whole history, its pages show the plays since the "
+        "first sync only, with no skips and every song new to me. "
+        "Steps 2 to 5 are the extras."
+    )
+
+    # The phase 2 spec: the marts it built are what the pages are built on. Its first-plays
+    # limit is in the ADR 0020 test.
+    phase_2 = _read(PHASE_2)
+    assert (
+        "[Phase 3](phase-3-export-backfill.md) adds the export to the same marts. The "
+        "dashboard's pages are built on these marts beside phase 3 "
+        f"([ADR 0029](../adr/{ADR_0029})), and reach the whole history when phase 3 rebuilds "
+        f"them ([ADR 0019](../adr/{ADR_0019}))."
+    ) in phase_2.split("\n\n")[2]
+
+    # The dashboard plan: when it is built, what the picker reaches meanwhile, and what a
+    # first play is meanwhile.
+    plan = _read("dashboard/README.md")
+    paragraphs = plan.split("\n\n")
+    assert paragraphs[1] == (
+        "Evidence site, set up in phase 4, step 1, beside phase 3, on the marts phase 2 built "
+        f"([ADR 0029](../docs/adr/{ADR_0029})). Until phase 3 rebuilds the marts on the whole "
+        "history, its pages show the plays since the first sync only. It will read only from "
+        "the `marts` schema. It is built on legacy Evidence, pinned at exact versions "
+        f"([ADR 0030](../docs/adr/{ADR_0030}))."
+    )
+    assert (
+        "The time machine and eras aren't pages of their own. Once phase 3 has rebuilt the "
+        "marts on the whole history, the period picker reaches back to my first play, any "
+        "month can be picked, and the Charts page's number one of each month shows the eras. "
+        "Until then the picker reaches back to the first sync."
+    ) in paragraphs
+    assert (
+        "Until phase 3 rebuilds the marts with the export, a song's first play ever is its "
+        "first play since the sync started, so a song I've known for years shows as new. "
+        "After that it is its real first play. "
+        'The same goes for the "songs new to me" total.'
+    ) in paragraphs
+
+    # No doc that describes the current plan still says the dashboard waits for the
+    # export, however it was put. The retros record what happened, and the ADRs old plans.
+    for path in _non_adr_docs():
+        if "retros" in path.parts:
+            continue
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        for wording in DASHBOARD_WAITS_FOR_THE_EXPORT:
+            found = re.search(wording, text, re.IGNORECASE)
+            assert not found, f"{path.relative_to(ROOT)}: {found.group(0) if found else ''}"
+    # Among the ADRs, only the two that decided it and the one that changed it say it.
+    for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
+        if path.name in (ADR_0019, ADR_0020, ADR_0029):
+            continue
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        for wording in DASHBOARD_WAITS_FOR_THE_EXPORT:
+            assert not re.search(wording, text, re.IGNORECASE), f"{path.name}: {wording}"
+
+
+def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0030}")
+    assert adr.startswith("# 0030: Legacy Evidence, pinned\n")
+    header = _header(ADR_0030)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-23" in header
+    # It changes no older ADR: none had picked a version of Evidence.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
+        if path.name != ADR_0030:
+            assert ADR_0030 not in path.read_text(encoding="utf-8"), path.name
+
+    # The two Evidences, and the question the phase 4 spec left open.
+    context = _section(adr, "## Context")
+    legacy = _bullet(context, "Legacy Evidence")
+    assert "reads a local DuckDB file and builds a static site" in legacy
+    assert "It is the version being replaced." in legacy
+    core = _bullet(context, "Evidence Core")
+    assert "runs each query live against a warehouse through a server" in core
+    assert "a MotherDuck connector but none for a local DuckDB file" in core
+    for fact in (
+        "Evidence has split in two (checked 2026-12-03)",
+        "The phase 4 spec left the question open: which Evidence?",
+        "I ran one on 2026-12-23, with legacy Evidence, in a scratch folder outside the repo.",
+    ):
+        assert fact in context, fact
+
+    # Decision 2, one bullet for each part of it. Every version the trial proved is held
+    # here to the character: the ADR is where the pins are written down before the
+    # Evidence project exists, and a pin that drifts here would be built wrong.
+    decision = _section(adr, "## Decision")
+    versions = _bullet(decision, "Legacy Evidence, at exact versions.")
+    assert re.findall(r"`(@evidence-dev/[a-z-]+)` (\d+\.\d+\.\d+)", versions) == [
+        ("@evidence-dev/evidence", "40.1.8"),
+        ("@evidence-dev/core-components", "5.4.2"),
+        ("@evidence-dev/duckdb", "2.0.1"),
+    ]
+    assert "each written without a range, with the lock file committed" in versions
+    template = _bullet(decision, "Started from the last legacy template.")
+    assert "`evidence-dev/template` at commit `4b13d42e`, of 6 February 2026" in template
+    assert "The template's newest commit is Evidence Core" in template
+    override = _bullet(decision, "DuckDB's Node package is overridden.")
+    assert "`@duckdb/node-api` is held at `2.0.1-r.2` by an npm override" in override
+    assert "The connector asks for DuckDB 1.4, which refuses the warehouse file." in override
+    typescript = _bullet(decision, "TypeScript is held at `^5`.")
+    assert "Without that a fresh install fails on a peer conflict." in typescript
+    plugins = _bullet(decision, "Only two plugins are listed.")
+    for phrase in (
+        "`evidence.config.yaml`",
+        "`@evidence-dev/core-components` and `@evidence-dev/duckdb` and nothing else",
+        "A datasource that is listed but not installed fails the run.",
+    ):
+        assert phrase in plugins, phrase
+    statistics = _bullet(decision, "Usage statistics are off.")
+    assert "Legacy sends anonymous usage statistics by default." in statistics
+    assert "Every Evidence command runs with `SEND_ANONYMOUS_USAGE_STATS=no`." in statistics
+    frozen = _bullet(decision, "Frozen.")
+    assert "The versions move only in a change of their own" in frozen
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == 7
+    # Every version number in the ADR is one of the trial's, so a pin can't be given a
+    # second value anywhere else in it.
+    assert sorted(set(re.findall(r"\b\d+\.\d+\.\d+(?:-r\.\d+)?", adr))) == [
+        "1.4.2",  # the DuckDB that read the fallback's Parquet
+        "2.0.1",  # `@evidence-dev/duckdb`, and the DuckDB that wrote the Parquet
+        "2.0.1-r.2",  # `@duckdb/node-api`
+        "40.1.8",  # `@evidence-dev/evidence`
+        "5.4.2",  # `@evidence-dev/core-components`
+    ]
+
+    # I gave no reason of my own, and the ADR says so. The reasons are what the trial saw.
+    why = _section(adr, "## Why")
+    assert "I picked this on 2026-12-23." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    for phrase in (
+        "a fresh install needed no `--force`",
+        "`evidence build` wrote a static site of three pages in about 20 seconds",
+        "The pages drew in a browser",
+        "the dashboard needs no server and no cloud warehouse",
+        "By its docs it has no connector for a local DuckDB file and no static build.",
+        "I didn't try it.",
+    ):
+        assert phrase in why, phrase
+
+    # The one option not picked, and why not.
+    alternatives = _section(adr, "## Alternatives considered")
+    not_picked = _bullet(alternatives, "Evidence Core:")
+    assert "the version that is maintained" in not_picked
+    assert "the warehouse on MotherDuck first" in not_picked
+    assert "the site would be a server, not a static site" in not_picked
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == 1
+
+    # What follows: the question is answered, when to stop, the fallback and the traps.
+    consequences = _section(adr, "## Consequences")
+    for phrase in (
+        "The phase 4 spec's question on which Evidence is answered.",
+        "If an install ever needs `--force` or `--legacy-peer-deps`, or the override stops "
+        "working, the work stops there and I decide.",
+        "Parquet written from the marts by DuckDB 2.0.1 was read by DuckDB 1.4.2 with its "
+        "types intact.",
+        "it is a stop and a report, not a quiet switch",
+        "Python's `duckdb` and Node's `@duckdb/node-api` must stay on the same version.",
+        "842 packages and 684 MB",
+        "`dashboard/.evidence/`",
+        "`dashboard/build/`",
+        "On the real warehouse those are real plays",
+        "An absolute path fails.",
+        "So the source step always runs with `--strict`.",
+        "A page per artist is built only if a link to it exists at build time.",
+        "The date picker is a day out with the browser in New Zealand time",
+        "a `DATE` arrives as a `TIMESTAMP` at midnight",
+        "So no page works out a day or an hour from `played_at`: both come from dbt.",
+        "A heatmap draws its axes in the order the rows arrive",
+        "`evidence preview` downloads a package when run",
+        "Not tried: the live-reload server, the site at a phone's width, any real data, and "
+        "Evidence Core.",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no link out of it, no absolute path, no em dash. The trial ran
+    # on fake data, and the ADR counts nothing of mine: the only dates are the day the
+    # split was checked, the ADR's own day, and the template commit's.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    assert "mockup" not in adr.lower()
+    assert "http" not in adr
+    assert "AGENTS.md" not in adr
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-03", "2026-12-23"}
+    assert re.findall(MONTH_NAME, _prose(adr)) == ["February"]
+
+    # The index lists it, with what was picked, why, and what was not.
+    (index_line,) = re.findall(
+        rf"^- \[0030\]\({re.escape(ADR_0030)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    for phrase in (
+        "the dashboard is built on legacy Evidence, pinned at exact versions",
+        "it reads the local DuckDB file and builds a static site",
+        "Evidence Core has no connector for a local DuckDB file",
+        "DuckDB's Node package is overridden",
+    ):
+        assert phrase in index_line, phrase
+    # The index ends on these two, in order.
+    entries = re.findall(r"^- \[(\d{4})\]", _read(ADR_INDEX), re.MULTILINE)
+    assert entries[-2:] == ["0029", "0030"]
+
+    # The phase 4 spec's question is answered where it was asked, in one bullet, and
+    # nothing is left to decide "at the start of phase 4".
+    questions = _section(_read(PHASE_4), "## Open questions").splitlines()
+    (asked,) = [line for line in questions if line.startswith("- Which Evidence?")]
+    assert asked == (
+        "- Which Evidence? **Answered:** legacy Evidence, pinned at exact versions "
+        f"([ADR 0030](../adr/{ADR_0030})). It reads the local DuckDB file and builds a static "
+        "site, and a trial against the fake warehouse proved it. Evidence Core, the current "
+        "version, lists no connector for a local DuckDB file."
+    )
+    assert "at the start of phase 4" not in "\n".join(questions)
+    assert "half-day spike" not in _read(PHASE_4)
+
+    # The dashboard plan links the ADR from its first paragraph, and no longer says the
+    # version is still to be decided. Its two other open questions stand.
+    plan = _read("dashboard/README.md")
+    assert f"([ADR 0030](../docs/adr/{ADR_0030}))" in plan.split("\n\n")[1]
+    assert "Which version of Evidence is decided" not in plan
+    still_open = _section(plan, "## Open questions")
+    assert "Where is each song's first play worked out" in still_open
+    assert "([phase 4](../docs/phases/phase-4-dashboard.md#open-questions))" in still_open
+    # No doc pins a version that the ADR doesn't: the versions live in the ADR until the
+    # Evidence project is set up.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "40.1.8" not in text and "2.0.1-r.2" not in text, path.relative_to(ROOT)
