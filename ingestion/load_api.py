@@ -99,13 +99,15 @@ NOT_A_FETCH = "The bucket holds a .json file not named for the fetch it holds. N
 TOO_BIG = f"A file in the bucket is over {MAX_BYTES // (1024 * 1024)} MB. Nothing was fetched."
 WRONG_SIZE = "A download was not the size the bucket listed. Run `make load` again."
 NO_AWSCRT = "boto3 can't read the `aws login` sign-in without the awscrt package. Run `make setup`."
-SIGN_IN = (
+# Each of the next three is in two parts. The first part is shared with the export's
+# uploader (ingestion/upload_export.py), which ends the line in its own words.
+SIGNED_OUT = (
     "The AWS sign-in has expired or is missing. Run `aws login --profile backtrack-admin`, "
-    "then `make load` again. `make load OFFLINE=1` loads the copy already here."
 )
-NO_PROFILE = (
-    "AWS_PROFILE names a profile that isn't set up on this machine. See docs/runbooks/aws-setup.md."
-)
+SIGN_IN = f"{SIGNED_OUT}then `make load` again. `make load OFFLINE=1` loads the copy already here."
+NOT_SET_UP = "names a profile that isn't set up on this machine. See docs/runbooks/aws-setup.md."
+NO_PROFILE = f"AWS_PROFILE {NOT_SET_UP}"
+OR_OFFLINE = ", or run `make load OFFLINE=1` to load the copy already here."
 # What S3 and STS each call a sign-in that has run out.
 EXPIRED_CODES = ("ExpiredToken", "ExpiredTokenException")
 
@@ -210,11 +212,17 @@ def read_user_id() -> int:
     return int(value)
 
 
+def read_flag(name: str) -> bool:
+    """A switch given on the command line, such as FAKE=1: on at 1, off when empty."""
+    value = os.environ.get(name, "").strip()
+    if value not in ("", "1"):
+        raise LoadError(f"{name} must be 1 or left empty.")
+    return bool(value)
+
+
 def choose_zone() -> Zone:
     """Fake when FAKE=1 or RAW_ROOT is not set, real otherwise. .env decides (make loads it)."""
-    fake = os.environ.get("FAKE", "").strip()
-    if fake not in ("", "1"):
-        raise LoadError("FAKE must be 1 or left empty.")
+    fake = read_flag("FAKE")
     user_id = read_user_id()
     raw_root = os.environ.get("RAW_ROOT", "").strip()
     if fake or not raw_root:
@@ -230,44 +238,49 @@ def choose_zone() -> Zone:
 
 
 def read_offline() -> bool:
-    offline = os.environ.get("OFFLINE", "").strip()
-    if offline not in ("", "1"):
-        raise LoadError("OFFLINE must be 1 or left empty.")
-    return bool(offline)
+    return read_flag("OFFLINE")
 
 
-def require_aws(name: str) -> str:
-    """A setting the top-up needs. Its value is never printed."""
+def require_aws(name: str, otherwise: str = OR_OFFLINE) -> str:
+    """A setting a call to AWS needs. Its value is never printed.
+
+    `otherwise` ends the line: for the top-up, how to load without the bucket.
+    """
     value = os.environ.get(name, "").strip()
     if not value:
         raise LoadError(
-            f"{name} is not set. Fill it in .env (see docs/runbooks/aws-setup.md), or run "
-            "`make load OFFLINE=1` to load the copy already here."
+            f"{name} is not set. Fill it in .env (see docs/runbooks/aws-setup.md){otherwise}"
         )
     return value
 
 
 @contextlib.contextmanager
-def aws_errors():
-    """Turn what boto3 raises into one line that says what to do, never AWS's own text."""
+def aws_errors(
+    doing: str = "read the bucket", sign_in: str = SIGN_IN, no_profile: str = NO_PROFILE
+):
+    """Turn what boto3 raises into one line that says what to do, never AWS's own text.
+
+    The top-up uses it as it is. The export's uploader gives its own words for what it
+    was doing, and for a sign-in or a profile that is missing.
+    """
     try:
         yield
     except MissingDependencyException:
         raise LoadError(NO_AWSCRT) from None
     except (LoginRefreshRequired, LoginTokenLoadError, NoCredentialsError):
         # The `aws login` session behind the profile ran out, or was never started.
-        raise LoadError(SIGN_IN) from None
+        raise LoadError(sign_in) from None
     except ProfileNotFound:
-        raise LoadError(NO_PROFILE) from None
+        raise LoadError(no_profile) from None
     except ClientError as problem:
         # AWS answered with an error. Only its short code, such as AccessDenied.
         code = str(problem.response.get("Error", {}).get("Code", ""))
         if code in EXPIRED_CODES:
-            raise LoadError(SIGN_IN) from None
-        raise LoadError(f"Could not read the bucket ({short(code)}).") from None
+            raise LoadError(sign_in) from None
+        raise LoadError(f"Could not {doing} ({short(code)}).") from None
     except BotoCoreError as problem:
         # No answer, or a download that stopped part-way. Only the kind of error.
-        raise LoadError(f"Could not read the bucket ({type(problem).__name__}).") from None
+        raise LoadError(f"Could not {doing} ({type(problem).__name__}).") from None
 
 
 def read_by_find(parts: list[str]) -> re.Pattern | None:

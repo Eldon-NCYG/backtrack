@@ -238,6 +238,38 @@ def test_make_fake_then_make_load_with_no_env_file_builds_both_tables_in_the_fak
     assert not (tmp_path / REAL_WAREHOUSE).exists()
 
 
+def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_the_loader_reads(
+    folder, monkeypatch, capsys
+):
+    # `make fake` now lands the cleaned fake export in the fake raw zone too. This loader
+    # lists `spotify_api/` only, so it loads the same rows with the export there or not.
+    from ingestion.raw_zone import EXPORT_DIR
+
+    monkeypatch.setattr(sys, "argv", ["fake_api"])
+    fake_api.main()
+    capsys.readouterr()
+    landed = fake_api.FAKE_RAW_ROOT / EXPORT_DIR
+    assert list(landed.rglob("Streaming_History_Audio_*.json"))
+
+    code, with_the_export, err = load(capsys)
+    assert (code, err) == (0, "")
+    rows = (plays_rows(), playlist_rows())
+    shutil.rmtree(landed)
+    code, without_it, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert with_the_export == without_it
+    assert (plays_rows(), playlist_rows()) == rows
+    # The counts are the API week's own, as before the export was there.
+    assert summary(with_the_export)["Rows in raw.plays_api"] == str(len(items_of(WEEK)))
+    empty = sum(1 for _, response in WEEK if not response["items"])
+    assert summary(with_the_export)["Plays files read"] == f"{len(WEEK)} ({empty} empty)"
+    tables = query(
+        FAKE_WAREHOUSE, "select table_name from information_schema.tables order by table_name"
+    )
+    assert tables == [("playlists_api",), ("plays_api",)]
+
+
 def test_with_no_raw_root_the_fake_zone_is_loaded(fake_week, capsys):
     code, out, err = load(capsys)
 
