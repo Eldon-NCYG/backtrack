@@ -8,6 +8,7 @@ answered by botocore's Stubber, and a test that asks for a client any other way 
 
 import ast
 import copy
+import dataclasses
 import io
 import json
 import os
@@ -1721,13 +1722,30 @@ def test_an_object_exactly_at_the_size_cap_is_fetched(bucket, monkeypatch, capsy
     new = in_the_bucket(WEEK[30:31])
     ((key, data),) = new.items()
     # The cap is 5 MB. Lowered here to this file's size, so the test needn't hold 5 MB.
-    monkeypatch.setattr(load_api, "MAX_BYTES", len(data))
+    # The top-up reads the cap from its part, so that is what is lowered.
+    at_the_cap = dataclasses.replace(load_api.API_FILES, max_bytes=len(data))
+    monkeypatch.setattr(load_api, "API_FILES", at_the_cap)
     bucket.holds(new)
 
     code, out, err = load(capsys)
 
     assert (code, err) == (0, "")
     assert here(key).read_bytes() == data
+
+
+def test_an_object_one_byte_over_a_lowered_size_cap_is_refused(bucket, monkeypatch, capsys):
+    # The other side of the same line: the lowered cap is the one the top-up reads.
+    new = in_the_bucket(WEEK[30:31])
+    ((key, data),) = new.items()
+    one_under = dataclasses.replace(load_api.API_FILES, max_bytes=len(data) - 1)
+    monkeypatch.setattr(load_api, "API_FILES", one_under)
+    bucket.lists([(key, len(data))])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: A file in the bucket is over 5 MB. Nothing was fetched.\n"
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert not here(key).exists()
 
 
 # Top-up AC4: two S3 operations only, under one prefix, and every page of keys.

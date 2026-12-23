@@ -9,10 +9,12 @@ are answered by botocore's Stubber, and a test that asks for a client any other 
 """
 
 import ast
+import dataclasses
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -504,6 +506,93 @@ def test_a_newest_delivery_with_no_audio_file_stops_the_load(real_zone, capsys):
     assert no_tables(REAL_WAREHOUSE)
 
 
+def test_a_hidden_file_beside_the_audio_files_is_passed_over(real_zone, capsys):
+    # A Mac writes `._<name>` beside a file it copies to some disks. The uploader leaves
+    # a hidden file out, and so does the loader.
+    land(REAL_RAW_ROOT)
+    delivery = export_path(REAL_RAW_ROOT, DELIVERED, "x").parent
+    (delivery / "._Streaming_History_Audio_2020.json").write_bytes(b"\x00\x05\x16\x07")
+    (delivery / f".{FILES[0][0]}").write_text("[{")
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+    assert said(out)["Export files read"] == f"{len(FILES)}, delivered {DELIVERED:%Y-%m-%d}"
+
+
+@pytest.mark.parametrize("day", [date(2031, 6, 1), OLDER], ids=["the newest", "an older one"])
+def test_a_file_named_like_a_delivery_stops_the_load(real_zone, capsys, day):
+    # Not a folder, so not a delivery. Passed over, the delivery before it would load in
+    # its place without a word.
+    land(REAL_RAW_ROOT)
+    stray = export_path(REAL_RAW_ROOT, day, "x").parent
+    stray.write_text("[]")
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {stray.relative_to(REAL_RAW_ROOT).as_posix()} is named like a "
+        "delivery and is not a folder.\n"
+    )
+    assert no_tables(REAL_WAREHOUSE)
+
+
+@pytest.mark.parametrize("depth", [2, 1], ids=["the folder of deliveries", "the folder above it"])
+def test_a_file_where_the_exports_folder_should_be_stops_the_load(real_zone, capsys, depth):
+    # Not the same as no export yet: an empty table here would hide a broken raw zone.
+    before = loaded_once(capsys)
+    shutil.rmtree(REAL_RAW_ROOT / EXPORT_DIR.parts[0])
+    in_the_way = REAL_RAW_ROOT.joinpath(*EXPORT_DIR.parts[:depth])
+    in_the_way.parent.mkdir(parents=True, exist_ok=True)
+    in_the_way.write_text("not a folder")
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {in_the_way.relative_to(REAL_RAW_ROOT).as_posix()} is not a folder.\n"
+    )
+    assert three_tables(REAL_WAREHOUSE) == before
+
+
+def test_a_delivery_folder_that_is_a_link_stops_the_load(real_zone, capsys):
+    # The API's loader has no rule for a link it finds in the raw zone. The export's has:
+    # a delivery is a folder of the raw zone itself, never a link to one somewhere else.
+    kept = Path("kept")
+    land(kept)
+    delivery = export_path(REAL_RAW_ROOT, DELIVERED, "x").parent
+    delivery.parent.mkdir(parents=True)
+    delivery.symlink_to(
+        export_path(kept, DELIVERED, "x").parent.resolve(), target_is_directory=True
+    )
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {delivery.relative_to(REAL_RAW_ROOT).as_posix()} is a link. The "
+        "export is read from the raw zone's own folders and files only.\n"
+    )
+    assert no_tables(REAL_WAREHOUSE)
+
+
+@pytest.mark.parametrize("target", ["a file", "nothing"])
+def test_an_audio_file_that_is_a_link_stops_the_load(real_zone, capsys, target):
+    land(REAL_RAW_ROOT)
+    name = "Streaming_History_Audio_2040.json"
+    elsewhere = Path("elsewhere.json")
+    if target == "a file":
+        elsewhere.write_bytes(as_text(minus_ip(RECORDS[:3])))
+    export_path(REAL_RAW_ROOT, DELIVERED, name).symlink_to(elsewhere.absolute())
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {source_file(DELIVERED, name)} is a link. The export is read from "
+        "the raw zone's own folders and files only.\n"
+    )
+    assert no_tables(REAL_WAREHOUSE)
+
+
 # AC2: a full refresh.
 
 
@@ -983,6 +1072,42 @@ def test_an_object_over_the_exports_cap_stops_the_load_before_anything_is_downlo
     assert not (REAL_RAW_ROOT / EXPORT_DIR).exists()
 
 
+def test_an_export_file_exactly_at_the_exports_cap_is_fetched_and_loaded(
+    bucket, monkeypatch, capsys
+):
+    key = export_path(S3_ROOT, DELIVERED, AUDIO).as_posix()
+    data = as_text(minus_ip(RECORDS[:3]))
+    # The cap is 50 MB. Lowered here to this file's size, so the test needn't hold 50 MB.
+    # The top-up reads the cap from its part, so that is what is lowered.
+    at_the_cap = dataclasses.replace(load_export.EXPORT_FILES, max_bytes=len(data))
+    monkeypatch.setattr(load_export, "EXPORT_FILES", at_the_cap)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {key: data})
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert here(key).read_bytes() == data
+    assert len(export_rows(REAL_WAREHOUSE)) == 3
+
+
+def test_an_export_file_one_byte_over_the_exports_cap_is_refused(bucket, monkeypatch, capsys):
+    tries = never_opened(monkeypatch)
+    key = export_path(S3_ROOT, DELIVERED, AUDIO).as_posix()
+    data = as_text(minus_ip(RECORDS[:3]))
+    one_under = dataclasses.replace(load_export.EXPORT_FILES, max_bytes=len(data) - 1)
+    monkeypatch.setattr(load_export, "EXPORT_FILES", one_under)
+    bucket.api_is_up_to_date()
+    bucket.lists(EXPORT_PREFIX, [(key, len(data))])
+
+    err = a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+
+    assert err == TOO_BIG_LINE
+    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    assert tries == []
+    assert not (REAL_RAW_ROOT / EXPORT_DIR).exists()
+
+
 def test_the_exports_cap_is_50_mb_and_the_apis_is_still_5(bucket):
     assert load_export.MAX_BYTES == upload_export.MAX_FILE_BYTES == 50 * MB
     assert load_api.MAX_BYTES == MAX_BYTES == 5 * MB
@@ -1022,6 +1147,7 @@ def test_an_api_object_over_5_mb_is_still_refused(bucket, monkeypatch, capsys):
 
 DELIVERY = f"raw/{source_file(DELIVERED, 'x')}".removesuffix("x")
 AUDIO = "Streaming_History_Audio_2030.json"
+VIDEO = "Streaming_History_Video_2030.json"
 
 
 @pytest.mark.parametrize(
@@ -1095,6 +1221,10 @@ def test_a_key_that_a_link_leads_out_of_raw_root_stops_the_load(bucket, monkeypa
         f"{DELIVERY.replace('2031-02-03', '')}{AUDIO}",
         f"{DELIVERY.replace('delivered', 'Delivered')}{AUDIO}",
         f"{DELIVERY.replace('delivered', 'DELIVERED').replace('2031-02-03', 'x')}deeper/{AUDIO}",
+        f"{DELIVERY.replace('streaming_history', 'Streaming_History')}notes.json",
+        f"{DELIVERY.replace('streaming_history', 'STREAMING_HISTORY')}{VIDEO}",
+        f"{DELIVERY.rstrip('/')}.json",
+        f"{DELIVERY.replace('delivered=2031-02-03/', 'Delivered=2032-01-01.json')}",
     ],
     ids=[
         "a video file",
@@ -1105,6 +1235,10 @@ def test_a_key_that_a_link_leads_out_of_raw_root_stops_the_load(bucket, monkeypa
         "a delivery folder with no date",
         "a delivery folder in another letter case",
         "below a folder named like a delivery, in capitals",
+        "another .json, with the export's folder in another letter case",
+        "a video file, with the export's folder in capitals",
+        "a .json file named like a delivery, beside the deliveries",
+        "a .json file named like a delivery in another letter case, beside the deliveries",
     ],
 )
 def test_a_json_key_the_loader_would_refuse_once_here_stops_the_load_before_any_download(
@@ -1163,6 +1297,51 @@ def test_a_json_key_in_a_place_the_loader_never_reads_is_fetched_and_the_load_go
     assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
 
 
+@pytest.mark.parametrize("name", [AUDIO, "notes.json"])
+def test_a_json_key_in_a_folder_inside_a_delivery_is_fetched_and_never_read(bucket, capsys, name):
+    # Only the files directly inside a delivery's folder are its audio files. One a
+    # folder further down is copied to its place, counted by the top-up and left unread:
+    # this one isn't even JSON, and the load goes on.
+    objects = in_the_bucket()
+    deeper = f"{DELIVERY}deeper/{name}"
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {**objects, deeper: b"{not json"})
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1] == (
+        f"Export top-up: {len(FILES) + 1} files in the bucket, 0 already here, "
+        f"{len(FILES) + 1} fetched."
+    )
+    assert here(deeper).read_bytes() == b"{not json"
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+    assert said(out)["Export files read"] == f"{len(FILES)}, delivered {DELIVERED:%Y-%m-%d}"
+
+
+def test_an_audio_file_under_the_exports_folder_in_another_letter_case_is_fetched_to_its_place(
+    bucket, capsys
+):
+    # The key is checked as a delivery's file whatever the case of the export's folder:
+    # on a Mac, `Streaming_History` is the folder the loader reads. A well-named audio
+    # file passes and is copied to the place its key names. (One that isn't is refused:
+    # see the keys above.)
+    key = f"{DELIVERY.replace('streaming_history', 'Streaming_History')}{AUDIO}"
+    data = as_text(minus_ip(RECORDS[:3]))
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {key: data})
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert here(key).read_bytes() == data
+    assert out.splitlines()[1] == "Export top-up: 1 files in the bucket, 0 already here, 1 fetched."
+    # Where folders ignore case it landed in the folder the loader reads, and loads.
+    # Where they don't, it is in a folder the loader never reads.
+    same_folder = export_path(REAL_RAW_ROOT, DELIVERED, AUDIO).exists()
+    assert len(export_rows(REAL_WAREHOUSE)) == (3 if same_folder else 0)
+
+
 def test_the_exports_loader_asks_s3_for_nothing_itself():
     # The read role allows a listing and an object. The export's top-up makes both
     # through the API loader's own functions, so this file names no call at all.
@@ -1209,6 +1388,355 @@ def test_files_only_on_the_laptop_are_never_changed_or_deleted(bucket, capsys):
     assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
 
 
+# A copy of a delivery that a top-up left part-way is marked, and never loaded.
+
+# The file the top-up keeps in a delivery's folder while that delivery is being copied down.
+MARK = "incomplete.mark"
+
+
+def mark_of(delivered: date = DELIVERED) -> Path:
+    return export_path(REAL_RAW_ROOT, delivered, MARK)
+
+
+def incomplete_line(delivered: date = DELIVERED) -> str:
+    """What a load says of a newest delivery that carries the mark: its folder, and what to do."""
+    folder = export_path(Path(), delivered, "x").parent.as_posix()
+    return (
+        f"Load failed: {folder} is an incomplete copy of a delivery: a top-up stopped "
+        "part-way through it. Run `make load` again without OFFLINE=1.\n"
+    )
+
+
+def without_the_bucket(monkeypatch, how: str) -> str:
+    """Turn the top-up off, one way or the other. Returns the line the load then starts with."""
+    if how == "OFFLINE=1":
+        monkeypatch.setenv("OFFLINE", "1")
+        return OFFLINE
+    monkeypatch.delenv("RAW_BUCKET")
+    return NO_BUCKET
+
+
+def says_nothing_of_a_file(printed: str) -> bool:
+    """True if no file of the export is named in what a load printed."""
+    return not any(name in printed for name, _ in FILES) and "Streaming_History" not in printed
+
+
+def test_the_mark_is_not_a_json_file_and_the_layout_gives_no_file_its_name():
+    assert load_export.INCOMPLETE == MARK
+    assert not MARK.endswith(".json")
+    assert not upload_export.AUDIO_NAME.fullmatch(MARK)
+    # A key of that name in the bucket is passed over, as any file that isn't .json is.
+    assert load_export.place(REAL_RAW_ROOT, f"{DELIVERY}{MARK}") is None
+
+
+@pytest.mark.parametrize("how", ["OFFLINE=1", "no bucket set"])
+def test_a_top_up_that_stops_part_way_through_a_delivery_marks_it_and_it_is_not_loaded(
+    bucket, monkeypatch, capsys, how
+):
+    # An older delivery is here whole, and loaded.
+    land(REAL_RAW_ROOT, OLDER)
+    older = in_the_bucket(OLDER)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, older, fetched=[])
+    assert load(capsys)[0] == 0
+    before = three_tables(REAL_WAREHOUSE)
+    assert not mark_of(OLDER).exists()
+    # A newer one is in the bucket now. Its first file is fetched, and the second fails.
+    objects = in_the_bucket()
+    first, second = list(objects)[:2]
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {**older, **objects}, fetched=[first])
+    bucket.refuses("get_object", "AccessDenied")
+
+    err = a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+
+    assert err == "Load failed: Could not read the bucket (AccessDenied).\n"
+    assert here(first).read_bytes() == objects[first]
+    assert not here(second).exists()
+    assert mark_of().is_file()
+    assert not mark_of(OLDER).exists()
+
+    # The fragment is the newest delivery here. Loaded, it would replace the whole table.
+    first_line = without_the_bucket(monkeypatch, how)
+    result = load(capsys)
+
+    assert a_load_failure(*result, said=(first_line,)) == incomplete_line()
+    assert says_nothing_of_a_file(result[1] + result[2])
+    assert three_tables(REAL_WAREHOUSE) == before
+    assert mark_of().is_file()
+
+
+@pytest.mark.parametrize("fails", ["the download", "the save"])
+def test_a_top_up_that_fails_on_a_deliverys_first_file_marks_it_too(
+    bucket, monkeypatch, capsys, fails
+):
+    objects = in_the_bucket()
+    first = list(objects)[0]
+    bucket.api_is_up_to_date()
+    if fails == "the download":
+        bucket.lists(EXPORT_PREFIX, [(key, len(data)) for key, data in objects.items()])
+        bucket.refuses("get_object", "AccessDenied")
+        line = "Load failed: Could not read the bucket (AccessDenied).\n"
+    else:
+        bucket.holds(EXPORT_PREFIX, objects, fetched=[first])
+        line = "Load failed: Could not save a file from the bucket (OSError).\n"
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as for_this_load:
+        if fails == "the save":
+            for_this_load.setattr(load_api.os, "replace", full_disk)
+        assert a_load_failure(*load(capsys), said=(API_UP_TO_DATE,)) == line
+
+    # The delivery's folder is here with no audio file in it, and it is marked.
+    delivery = mark_of().parent
+    assert [path.name for path in delivery.iterdir()] == [MARK]
+    monkeypatch.setenv("OFFLINE", "1")
+
+    err = a_load_failure(*load(capsys), said=(OFFLINE,))
+
+    assert err == incomplete_line()
+    assert "holds no audio file" not in err
+    assert no_tables(REAL_WAREHOUSE)
+
+
+def test_a_normal_run_after_one_that_stopped_finishes_the_copy_clears_the_mark_and_loads(
+    bucket, capsys
+):
+    objects = in_the_bucket()
+    first, *rest = list(objects)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[first])
+    bucket.refuses("get_object", "AccessDenied")
+    a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+    assert mark_of().is_file()
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=rest)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1] == (
+        f"Export top-up: {len(FILES)} files in the bucket, 1 already here, "
+        f"{len(FILES) - 1} fetched."
+    )
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+    assert not list(Path("data").rglob(MARK))
+    assert sorted(path.name for path in mark_of().parent.iterdir()) == sorted(
+        name for name, _ in FILES
+    )
+
+
+def test_a_delivery_is_marked_from_before_its_first_file_is_saved_until_its_last_one_is(
+    bucket, monkeypatch, capsys
+):
+    objects = in_the_bucket()
+    names = [key.rsplit("/", 1)[1] for key in objects]
+    seen = []
+    taken_away = []
+    save = load_api.save
+    unlink = Path.unlink
+
+    def audio_files_here() -> list[str]:
+        return sorted(each.name for each in mark_of().parent.glob("*.json"))
+
+    def watched(path, data):
+        seen.append((path.name, mark_of().is_file(), audio_files_here()))
+        save(path, data)
+
+    def watched_unlink(path, *args, **kwargs):
+        if path.name == MARK and path.exists():
+            taken_away.append(audio_files_here())
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(load_api, "save", watched)
+    monkeypatch.setattr(Path, "unlink", watched_unlink)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert seen == [(name, True, names[:number]) for number, name in enumerate(names)]
+    # The mark is taken away once, and not between two files: a top-up killed there would
+    # leave a fragment with no mark on it.
+    assert taken_away == [names]
+    # Whole, it carries no mark, and nothing but its files is left in its folder.
+    assert sorted(path.name for path in mark_of().parent.iterdir()) == names
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+
+
+def test_only_the_delivery_being_copied_is_marked_and_each_mark_goes_when_its_copy_is_whole(
+    bucket, monkeypatch, capsys
+):
+    # Two deliveries, neither here. The older is whole before the newer is begun.
+    objects = {**in_the_bucket(OLDER, FILES[:2]), **in_the_bucket(DELIVERED, FILES[1:3])}
+    seen = []
+    save = load_api.save
+
+    def watched(path, data):
+        seen.append((path.parent.name, mark_of(OLDER).is_file(), mark_of().is_file()))
+        save(path, data)
+
+    monkeypatch.setattr(load_api, "save", watched)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    older, newer = mark_of(OLDER).parent.name, mark_of().parent.name
+    assert seen == [(older, True, False)] * 2 + [(newer, False, True)] * 2
+    assert not list(Path("data").rglob(MARK))
+
+
+def test_a_delivery_already_whole_here_is_never_marked(bucket, capsys):
+    land(REAL_RAW_ROOT)
+    delivery = mark_of().parent
+    before = (files_under(REAL_RAW_ROOT), delivery.stat().st_mtime_ns)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, in_the_bucket(), fetched=[])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    # A file made in the folder and taken away again would still change the folder's time.
+    assert (files_under(REAL_RAW_ROOT), delivery.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("how", ["OFFLINE=1", "no bucket set"])
+def test_a_new_file_in_the_bucket_for_a_delivery_already_here_marks_it_until_it_is_fetched(
+    bucket, monkeypatch, capsys, how
+):
+    # The delivery is here but for its last file, and loaded: whole, as far as a load knows.
+    land(REAL_RAW_ROOT, files=FILES[:-1])
+    objects = in_the_bucket()
+    *already, new = list(objects)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, {key: objects[key] for key in already}, fetched=[])
+    assert load(capsys)[0] == 0
+    before = three_tables(REAL_WAREHOUSE)
+    assert not mark_of().exists()
+    # The bucket lists one more file for it now, and the download fails.
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[])
+    bucket.refuses("get_object", "AccessDenied")
+    a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+    assert mark_of().is_file()
+
+    with monkeypatch.context() as for_this_load:
+        first_line = without_the_bucket(for_this_load, how)
+        assert a_load_failure(*load(capsys), said=(first_line,)) == incomplete_line()
+    assert three_tables(REAL_WAREHOUSE) == before
+
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[new])
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert not mark_of().exists()
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+
+
+def test_a_mark_left_on_a_copy_that_is_whole_is_cleared_by_the_next_top_up(
+    bucket, monkeypatch, capsys
+):
+    # A top-up killed after its last file was saved and before the mark was taken away.
+    land(REAL_RAW_ROOT)
+    mark_of().touch()
+    with monkeypatch.context() as for_this_load:
+        for_this_load.setenv("OFFLINE", "1")
+        assert a_load_failure(*load(capsys), said=(OFFLINE,)) == incomplete_line()
+    assert no_tables(REAL_WAREHOUSE)
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, in_the_bucket(), fetched=[])
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    assert not mark_of().exists()
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+
+
+def test_a_mark_on_a_delivery_that_is_not_the_newest_does_not_stop_the_load(real_zone, capsys):
+    # Only the newest delivery is read, so only its mark is looked for.
+    land(REAL_RAW_ROOT, OLDER, FILES[:1])
+    mark_of(OLDER).touch()
+    land(REAL_RAW_ROOT)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
+    assert mark_of(OLDER).is_file()
+
+
+def test_a_mark_that_cannot_be_written_stops_the_top_up_before_the_deliverys_first_download(
+    bucket, monkeypatch, capsys
+):
+    tries = never_opened(monkeypatch)
+    # A file stands where the folder of deliveries should be, so no mark can be made.
+    (REAL_RAW_ROOT / EXPORT_DIR).parent.mkdir(parents=True)
+    (REAL_RAW_ROOT / EXPORT_DIR).write_text("not a folder")
+    bucket.api_is_up_to_date()
+    bucket.lists(EXPORT_PREFIX, [(key, len(data)) for key, data in in_the_bucket().items()])
+
+    result = load(capsys)
+
+    err = a_load_failure(*result, said=(API_UP_TO_DATE,))
+    assert err == "Load failed: Could not mark a copy as incomplete (NotADirectoryError).\n"
+    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    assert tries == []
+
+
+def test_the_apis_top_up_is_as_it_was_the_same_calls_lines_and_files_and_no_mark(
+    bucket, monkeypatch, capsys
+):
+    staged = Path("staged")
+    fake_api.write_responses(staged / S3_ROOT, WEEK[30:32])
+    new = {
+        path.relative_to(staged).as_posix(): path.read_bytes()
+        for path in sorted(staged.rglob("*.json"))
+    }
+    assert len(new) == 2
+    objects = in_the_bucket()
+    before = set(files_under(REAL_RAW_ROOT))
+    marks_at_each_save = []
+    save = load_api.save
+
+    def watched(path, data):
+        marks_at_each_save.append([each.as_posix() for each in REAL_RAW_ROOT.rglob(MARK)])
+        save(path, data)
+
+    monkeypatch.setattr(load_api, "save", watched)
+    bucket.holds(API_PREFIX, {**api_already_here(), **new}, fetched=list(new))
+    bucket.holds(EXPORT_PREFIX, objects)
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    # The API's part first: its listing, then its two new files. Then the export's.
+    assert bucket.calls == [
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": API_PREFIX}),
+        *[("GetObject", {"Bucket": BUCKET, "Key": key}) for key in new],
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX}),
+        *[("GetObject", {"Bucket": BUCKET, "Key": key}) for key in objects],
+    ]
+    assert out.splitlines()[:2] == [
+        "Top-up: 32 files in the bucket, 30 already here, 2 fetched.",
+        f"Export top-up: {len(FILES)} files in the bucket, 0 already here, {len(FILES)} fetched.",
+    ]
+    # No mark while the API's files were saved, and one, the delivery's, for the export's.
+    assert marks_at_each_save == [[]] * 2 + [[mark_of().as_posix()]] * len(FILES)
+    # What was written: the files the bucket listed, each in its place, and nothing else.
+    assert set(files_under(REAL_RAW_ROOT)) == before | {
+        here(key).as_posix() for key in [*new, *objects]
+    }
+    assert all(here(key).read_bytes() == data for key, data in {**new, **objects}.items())
+
+
 # AC4: the three tables are replaced in one transaction.
 
 
@@ -1251,6 +1779,8 @@ def with_a_field(records: list[dict], field: str, value="192.0.2.1") -> bytes:
         with_a_field(FILES[1][1], "Ip_Addr", None),
         as_text(minus_ip(FILES[1][1])).replace(b'"platform"', b'"ip\\u005faddr"', 1),
         with_a_field(FILES[1][1], "note", "the ip_addr was here"),
+        b'["ip_addr"]',
+        b'[{"ts": "2030-01-01T00:00:00Z"}, ["IP_Addr"]]',
     ],
     ids=[
         "every record, as downloaded",
@@ -1259,6 +1789,8 @@ def with_a_field(records: list[dict], field: str, value="192.0.2.1") -> bytes:
         "in mixed case, and null",
         "written with an escape",
         "inside a value",
+        "in an array that holds no object",
+        "in an item that is not an object",
     ],
 )
 def test_a_record_holding_ip_addr_stops_the_load_and_all_three_tables_are_what_they_were(
@@ -1343,6 +1875,26 @@ def test_a_file_that_is_not_a_json_array_of_objects_stops_the_load_the_same_way(
     assert three_tables(REAL_WAREHOUSE) == before
 
 
+def test_the_first_file_that_fails_a_check_stops_the_load_whatever_a_later_one_holds(
+    real_zone, capsys
+):
+    # The files are read one at a time, in the order of their names, and never all at
+    # once: the first one a check refuses is the one named.
+    before = loaded_once(capsys)
+    one_more_api_file()
+    names = sorted(name for name, _ in FILES)
+    first = rewrite(names[0], with_a_field(dict(FILES)[names[0]], "ip_addr"))
+    rewrite(names[-1], b"[{")
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {first} holds ip_addr. A raw zone never holds it, so nothing was "
+        "loaded.\n"
+    )
+    assert three_tables(REAL_WAREHOUSE) == before
+
+
 def test_a_file_that_is_not_text_stops_the_load_and_names_only_the_kind_of_error(
     real_zone, capsys
 ):
@@ -1356,6 +1908,27 @@ def test_a_file_that_is_not_text_stops_the_load_and_names_only_the_kind_of_error
     assert err == "Load failed: DuckDB stopped with InvalidInputException.\n"
     assert "SECRET-PLAY" not in err and name not in err
     assert three_tables(REAL_WAREHOUSE) == before
+
+
+@pytest.mark.parametrize(
+    "pattern", ["Streaming_History_Audio_203*.json", "Streaming_History_Audio_203?.json"]
+)
+def test_a_path_duckdb_reads_as_a_glob_stops_the_load_and_no_other_file_is_read(folder, pattern):
+    # No name `find` gives has a glob character, and RAW_ROOT's are caught at the API's
+    # files first. The check is made on the export's all the same, as the API's loader
+    # makes it on its own: one path, one file, and that file.
+    Path("Streaming_History_Audio_2030.json").write_bytes(as_text(minus_ip(RECORDS[:3])))
+    if "*" in pattern:
+        Path("Streaming_History_Audio_2031.json").write_bytes(as_text(minus_ip(RECORDS[3:6])))
+    asked_for = load_export.ExportFile(Path(pattern), "a file of the export")
+
+    with duckdb.connect() as con, pytest.raises(load_api.LoadError) as stopped:
+        load_export.check_file(con, asked_for)
+
+    assert str(stopped.value) == (
+        "DuckDB read other files than the ones found: a file went missing during the load, "
+        "or RAW_ROOT has a glob character such as * or ?."
+    )
 
 
 def test_a_file_with_no_records_is_an_array_of_objects_and_loads_no_rows(real_zone, capsys):
@@ -1543,6 +2116,7 @@ def test_the_profile_of_an_invented_delivery_line_for_line(real_zone, capsys):
         "spotify_episode_uri": None,
         "audiobook_uri": None,
         "audiobook_chapter_uri": None,
+        "platform": "ios",
     }
     podcast = {
         **track,
@@ -1550,20 +2124,50 @@ def test_the_profile_of_an_invented_delivery_line_for_line(real_zone, capsys):
         "spotify_track_uri": None,
         "spotify_episode_uri": "spotify:episode:bbbbbbbbbbbbbbbbbbbbbb",
     }
+    # An audiobook chapter is known by either of its two URIs: one record has only the
+    # chapter's, the next only the book's.
     audiobook = {
         **track,
         "ts": "2030-05-03T10:00:00Z",
         "spotify_track_uri": None,
         "audiobook_chapter_uri": "spotify:episode:cccccccccccccccccccccc",
     }
+    whole_book = {
+        **track,
+        "ts": "2030-05-04T10:00:00Z",
+        "spotify_track_uri": None,
+        "audiobook_uri": "spotify:show:dddddddddddddddddddddd",
+    }
+    # A record with the URIs of two kinds is none of the three: it counts as other.
+    track_and_episode = {
+        **track,
+        "ts": "2030-05-05T10:00:00Z",
+        "spotify_episode_uri": podcast["spotify_episode_uri"],
+    }
+    episode_and_book = {
+        **podcast,
+        "ts": "2030-05-06T10:00:00Z",
+        "audiobook_uri": whole_book["audiobook_uri"],
+    }
+    track_and_book = {
+        **track,
+        "ts": "2030-05-08T10:00:00Z",
+        "audiobook_chapter_uri": audiobook["audiobook_chapter_uri"],
+    }
     nothing = {**track, "ts": None, "ms_played": None, "spotify_track_uri": None}
     # The same play of the same track at the same moment, with another length: it repeats
     # a ts and a track URI, and is not an exact duplicate.
     same_moment = {**track, "ms_played": 2000}
+    # Two records the same in ts, track URI and length, and different in one other field:
+    # they repeat a ts and a track URI too, and are not exact duplicates either.
+    once = {**track, "ts": "2030-05-07T10:00:00Z"}
+    again = {**once, "platform": "osx"}
     # A record with a field the others lack, and without one they have.
     odd = {"ts": "2029-12-31T23:59:59Z", "spotify_track_uri": track["spotify_track_uri"], "x": 1}
-    first = [track, podcast, podcast, audiobook]
-    second = [nothing, same_moment, track, odd]
+    # Exact duplicates: the podcast written twice, and the track in both files. The two
+    # podcast records share a ts and have no track URI, so they repeat no ts and track URI.
+    first = [track, podcast, podcast, audiobook, whole_book, track_and_episode, track_and_book]
+    second = [nothing, same_moment, track, odd, episode_and_book, once, again]
     land(
         REAL_RAW_ROOT,
         files=[
@@ -1577,21 +2181,108 @@ def test_the_profile_of_an_invented_delivery_line_for_line(real_zone, capsys):
     assert (code, err) == (0, "")
     assert export_lines(out) == [
         "Export files read: 2, delivered 2031-02-03",
-        "Rows in raw.plays_export: 8",
-        "Export date range (UTC): 2029-12-31T23:59:59Z to 2030-05-03T10:00:00Z",
+        "Rows in raw.plays_export: 14",
+        "Export date range (UTC): 2029-12-31T23:59:59Z to 2030-05-08T10:00:00Z",
         "Export rows with no ts: 1",
-        "Export rows by kind: 4 tracks, 2 podcast episodes, 1 audiobook chapters, 1 other",
-        "Export podcast share: 25.0%",
+        "Export rows by kind: 6 tracks, 2 podcast episodes, 2 audiobook chapters, 4 other",
+        "Export podcast share: 14.3%",
         "Export exact duplicates: 2",
         "Export rows repeating a ts and track URI: 3",
-        "Export nulls by field: 7 fields",
+        "Export nulls by field: 8 fields",
         "  ts: 1",
         "  ms_played: 2",
-        "  spotify_track_uri: 4",
-        "  spotify_episode_uri: 6",
-        "  audiobook_uri: 8",
-        "  audiobook_chapter_uri: 7",
-        "  x: 7",
+        "  spotify_track_uri: 6",
+        "  spotify_episode_uri: 10",
+        "  audiobook_uri: 12",
+        "  audiobook_chapter_uri: 12",
+        "  platform: 1",
+        "  x: 13",
+    ]
+
+
+def test_only_rows_with_both_a_ts_and_a_track_uri_can_repeat_one(real_zone, capsys):
+    track = {
+        "ts": "2030-05-01T10:00:00Z",
+        "ms_played": 1000,
+        "spotify_track_uri": "spotify:track:aaaaaaaaaaaaaaaaaaaaaa",
+        "spotify_episode_uri": None,
+    }
+    # Two different podcast episodes in the same second: neither has a track URI.
+    episode = {
+        **track,
+        "ts": "2030-05-02T10:00:00Z",
+        "spotify_track_uri": None,
+        "spotify_episode_uri": "spotify:episode:bbbbbbbbbbbbbbbbbbbbbb",
+    }
+    another = {**episode, "spotify_episode_uri": "spotify:episode:cccccccccccccccccccccc"}
+    # Two records of one track with no ts, and one whose ts can't be read: no moment to repeat.
+    no_ts = {**track, "ts": None}
+    no_ts_either = {**no_ts, "ms_played": 2000}
+    unreadable = {**track, "ts": "not a time", "ms_played": 3000}
+    # The one repeat: the same track at the same moment, with another length.
+    same_moment = {**track, "ms_played": 4000}
+    land(
+        REAL_RAW_ROOT,
+        files=[
+            (
+                "Streaming_History_Audio_2030.json",
+                [track, episode, another, no_ts, no_ts_either, unreadable, same_moment],
+            )
+        ],
+    )
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    printed = said(out)
+    assert printed["Rows in raw.plays_export"] == "7"
+    assert printed["Export rows with no ts"] == "3"
+    assert printed["Export exact duplicates"] == "0"
+    assert printed["Export rows repeating a ts and track URI"] == "1"
+
+
+def test_nulls_by_field_are_counted_across_files_in_the_order_the_fields_are_first_met(
+    real_zone, capsys
+):
+    # `b` is first met in the first file's second record, and `c` in the second file's
+    # first record, before the fields that record shares with the first file. `e` is null
+    # in one file and missing in the other. `d` is first met last of all.
+    first = [
+        {"ts": "2030-05-01T10:00:00Z", "a": 1},
+        {"ts": "2030-05-02T10:00:00Z", "a": None, "b": None, "e": None},
+        {"ts": "2030-05-03T10:00:00Z", "a": 2, "b": 5},
+    ]
+    second = [
+        {"c": "x", "ts": "2030-05-04T10:00:00Z", "a": 3},
+        {"d": 1, "c": None, "ts": None, "a": 4},
+    ]
+    land(
+        REAL_RAW_ROOT,
+        files=[
+            ("Streaming_History_Audio_2029.json", first),
+            ("Streaming_History_Audio_2030.json", second),
+        ],
+    )
+
+    code, out, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert export_lines(out) == [
+        "Export files read: 2, delivered 2031-02-03",
+        "Rows in raw.plays_export: 5",
+        "Export date range (UTC): 2030-05-01T10:00:00Z to 2030-05-04T10:00:00Z",
+        "Export rows with no ts: 1",
+        "Export rows by kind: 0 tracks, 0 podcast episodes, 0 audiobook chapters, 5 other",
+        "Export podcast share: 0.0%",
+        "Export exact duplicates: 0",
+        "Export rows repeating a ts and track URI: 0",
+        "Export nulls by field: 6 fields",
+        "  ts: 1",
+        "  a: 1",
+        "  b: 4",
+        "  e: 5",
+        "  c: 4",
+        "  d: 4",
     ]
 
 

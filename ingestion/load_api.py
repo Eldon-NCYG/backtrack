@@ -30,7 +30,9 @@ first:
   copy already here is loaded, and the first line printed says so.
 
 Both top-ups run before the warehouse is opened, so one that fails leaves the tables as
-they were. Files it had already fetched stay, and the next run finds them here.
+they were. Files it had already fetched stay, and the next run finds them here. A
+delivery of the export that was only part copied is marked, and no load reads it until
+a top-up has finished it (ingestion/load_export.py).
 
 Python finds the files and reads their names. DuckDB reads the files and unpacks them, in
 the same JSON SQL that staging uses. All three tables are replaced in one transaction, so
@@ -45,10 +47,12 @@ import functools
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import duckdb
 from botocore.exceptions import (
@@ -72,6 +76,11 @@ from ingestion.sync_recently_played import (
     s3_client,
     short,
 )
+
+if TYPE_CHECKING:
+    # For the annotations only. At run time the export's loader imports this file, so
+    # this file imports it inside the functions that call it.
+    from ingestion.load_export import Profile
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
 MAX_USER_ID = 2**31 - 1
@@ -120,6 +129,13 @@ OR_OFFLINE = ", or run `make load OFFLINE=1` to load the copy already here."
 # What S3 and STS each call a sign-in that has run out.
 EXPIRED_CODES = ("ExpiredToken", "ExpiredTokenException")
 
+# Two of the load's own failures, which the export's loader gives in the same words.
+OTHER_FILES = (
+    "DuckDB read other files than the ones found: a file went missing during the load, or "
+    "RAW_ROOT has a glob character such as * or ?."
+)
+NOT_JSON = "is not valid JSON."
+
 
 class LoadError(Exception):
     """A failed load, with a reason short enough to print on one line."""
@@ -157,6 +173,10 @@ class Part:
     max_bytes: int  # the most one file may be
     too_big: str  # the line for a file over that
     line: str  # what it prints when it has finished, with its three counts
+    # The file that marks a folder's copy as incomplete while one of its files, at this
+    # place here, is still to come. None for a file whose folder is never marked, and
+    # None for a part that marks nothing: the API's.
+    mark: Callable[[Path, Path], Path | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -432,12 +452,40 @@ def fetch(client, bucket: str, wanted: Listed) -> None:
     save(wanted.path, data)
 
 
+def set_mark(mark: Path) -> None:
+    """Leave the file that says a folder's copy is incomplete, making the folder if need be."""
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+    except OSError as problem:
+        raise LoadError(
+            f"Could not mark a copy as incomplete ({type(problem).__name__})."
+        ) from None
+
+
+def clear_mark(mark: Path) -> None:
+    """Take the mark off a folder whose copy is whole. No mark there is no failure."""
+    try:
+        mark.unlink(missing_ok=True)
+    except OSError as problem:
+        raise LoadError(
+            f"Could not take the mark off a copy that is whole ({type(problem).__name__})."
+        ) from None
+
+
 def copy_down(client, bucket: str, raw_root: Path, part: Part) -> str:
     """Fetch one part's files that aren't in RAW_ROOT yet. Returns the line to print.
 
     A file here with the listed size is left alone. One that is missing, or here with
     another size, is fetched: the bucket is write-once (ADR 0012), so its copy is the true
-    one. Nothing here is ever deleted, and a file the bucket doesn't list isn't touched.
+    one. Nothing of the bucket's here is ever deleted, and a file the bucket doesn't list
+    isn't touched.
+
+    A part may mark a folder while files of it are still to come: the export's marks a
+    delivery, whose files are no use until all of them are here. The mark is a file in
+    that folder. It is there before the first of the folder's files is fetched and goes
+    once the last one is here, so a top-up that stops in between leaves it behind, and
+    the load refuses the folder. The API's part marks nothing.
     """
     listed = list_bucket(client, bucket, raw_root, part)
     missing = [
@@ -445,8 +493,22 @@ def copy_down(client, bucket: str, raw_root: Path, part: Part) -> str:
         for each in listed
         if not (each.path.is_file() and each.path.stat().st_size == each.size)
     ]
+    marks = {each.key: part.mark(raw_root, each.path) for each in listed} if part.mark else {}
+    # How many files each mark is still waiting for.
+    waiting = Counter(marks[each.key] for each in missing if marks.get(each.key))
+    # A copy that is whole carries no mark, whatever an earlier run left on it.
+    for mark in dict.fromkeys(marks.values()):
+        if mark is not None and mark not in waiting:
+            clear_mark(mark)
     for each in missing:
+        mark = marks.get(each.key)
+        if mark is not None:
+            set_mark(mark)
         fetch(client, bucket, each)
+        if mark is not None:
+            waiting[mark] -= 1
+            if not waiting[mark]:
+                clear_mark(mark)
     return part.line.format(len(listed), len(listed) - len(missing), len(missing))
 
 
@@ -582,10 +644,7 @@ def read_files(con: duckdb.DuckDBPyConnection, files: list[RawFile], table: str)
     (delivered,) = con.execute("select count(*) from delivered").fetchone()
     (matched,) = con.execute(f"select count(*) from {table}").fetchone()
     if delivered != len(files) or matched != len(files):
-        raise LoadError(
-            "DuckDB read other files than the ones found: a file went missing during the "
-            "load, or RAW_ROOT has a glob character such as * or ?."
-        )
+        raise LoadError(OTHER_FILES)
 
 
 def first_file_where(con: duckdb.DuckDBPyConnection, table: str, condition: str) -> str | None:
@@ -599,7 +658,7 @@ def check_json(con: duckdb.DuckDBPyConnection, table: str, shape: str, problem: 
     """Stop at the first file that isn't valid JSON, or isn't the shape it should be."""
     bad = first_file_where(con, table, "not json_valid(content)")
     if bad:
-        raise LoadError(f"{bad} is not valid JSON.")
+        raise LoadError(f"{bad} {NOT_JSON}")
     bad = first_file_where(con, table, f"({shape}) is distinct from true")
     if bad:
         raise LoadError(f"{bad} {problem}")
@@ -789,7 +848,7 @@ def summarise(con: duckdb.DuckDBPyConnection, files: int) -> Summary:
     )
 
 
-def load(zone: Zone) -> tuple:
+def load(zone: Zone) -> "tuple[Summary, Profile]":
     """Rebuild the three raw tables from the zone's files, in one transaction.
 
     Returns the API's summary and the export's profile.
