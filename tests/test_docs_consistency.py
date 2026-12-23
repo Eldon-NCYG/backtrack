@@ -8082,7 +8082,7 @@ def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_
     assert (ROOT / "ingestion" / "load_export.py").is_file()
     loaded = re.compile(
         r"(?:\breal export,? (?:is|was|has been) (?:now |already )?loaded\b"
-        r"|first load,? (?:is|was|has been) (?:now |already )?(?:done|run)\b"
+        r"|first (?:real )?load,? (?:is|was|has been) (?:now |already )?(?:done|run)\b"
         r"|\bloaded the real export\b)",
         re.IGNORECASE,
     )
@@ -8090,6 +8090,8 @@ def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_
         "The real export is loaded.",
         "The real export has been loaded into the warehouse.",
         "The real export's first load is done.",
+        "The first real load is done.",
+        "The first load has been run.",
         "I loaded the real export on that day.",
     ):
         assert loaded.search(said), said
