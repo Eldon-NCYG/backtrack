@@ -36,7 +36,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 | `fct_sessions` | One listening session | Phase 2, step 4 |
 | `dim_date` | One NZ calendar day | Phase 2, step 4 |
 | `mart_monthly_top` | One track per user per NZ month, ranked | Phase 2, step 4 |
-| `raw.plays_export` | One row per play in the export | Phase 3, step 5 |
+| `raw.plays_export` | One record in the newest delivery of the export: a track, a podcast episode or an audiobook chapter | Phase 3, step 5 |
 | `raw.tracks` | One lookup answer per track that only the export has | Phase 3, step 7 |
 
 `make load` builds the two API raw tables and the export's. `raw.plays_api` keeps every copy of a play: the sync keeps no cursor, so a play is in each response until 50 newer plays push it out, and `stg_plays` removes the repeats on `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Each row says where it came from: `source_file` (the file's path in the raw zone), `fetched_at` and `position` (0 is the first item, the newest play). Beside those are `user_id`, `played_at`, `track_id`, the whole play as JSON in `item`, and `loaded_at`. `raw.playlists_api` has one row per answer file: `user_id`, `fetched_at`, `playlist_id`, the answer as JSON in `answer`, `source_file` and `loaded_at`.

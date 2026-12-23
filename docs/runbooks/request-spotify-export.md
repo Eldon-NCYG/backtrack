@@ -35,7 +35,7 @@ It needs the upload permission to be applied first (phase 3, step 2), and its pr
 
 Keep the download until the export has been loaded and its row count and date range match the dry run's (phase 3, step 5). It still holds `ip_addr`, so it is deleted after that, by hand.
 
-`make load` is that load. With the read-only profile it tops up the local copy of the raw zone with the export's files, then builds `raw.plays_export` from the newest delivery and prints its row count, its date range and a profile of it: the podcast share, the nulls by field and the exact duplicates. `make load OFFLINE=1` skips the top-up and loads the copy that is already here.
+`make load` is that load. With the read-only profile it tops up the local copy of the raw zone with the export's files, then builds `raw.plays_export` from the newest delivery and prints its row count, its date range and a profile of it: the podcast share, the nulls by field and the exact duplicates. `make load OFFLINE=1` skips the top-up and loads the copy that is already here. If a top-up stops part-way through a delivery, the copy here is marked as incomplete (a file named `incomplete.mark` in the delivery's folder) and no load reads it: run `make load` again without `OFFLINE=1`, and the top-up finishes the copy and takes the mark away.
 
 To try any of this without real plays, add `FAKE=1`: `make upload FAKE=1`, `make upload FAKE=1 CONFIRM=1` and `make upload FAKE=1 CHECK=1` work on the fake export `make fake` wrote and the fake raw zone, and never reach AWS.
 
