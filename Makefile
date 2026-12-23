@@ -13,7 +13,7 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
 	ingestion/raw_zone.py ingestion/sync_recently_played.py
 
-.PHONY: setup auth fake sync package load build all test lint
+.PHONY: setup auth fake sync package upload load build all test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -50,6 +50,16 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 	TZ=UTC find build/package -exec touch -t 200001010000 {} +
 	cd build/package && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q ../sync.zip -@
 	shasum -a 256 build/sync.zip
+
+# The export's audio files into the raw zone, with ip_addr dropped (phase 3). Never part of
+# the Lambda zip. A dry run unless told otherwise: it cleans every file, proves the
+# cleaning, prints the counts, size and cost, and sends nothing. `make upload CONFIRM=1`
+# uploads, with UPLOAD_PROFILE's sign-in. `make upload CHECK=1` reads the delivery's folder
+# back and compares it, with the read sign-in. A real run needs EXPORT_DELIVERED, the day
+# Spotify delivered the export. With FAKE=1 each of the three works on the fake export and
+# the fake raw zone, and never reaches AWS.
+upload: ## dry run of the export's upload: what would go up, its size and cost (CONFIRM=1 uploads, CHECK=1 checks)
+	$(PY) -m ingestion.upload_export
 
 # Fake data with no .env (no RAW_ROOT), or with `make load FAKE=1`. Real plays otherwise.
 # A real load first tops up RAW_ROOT from the bucket when RAW_BUCKET is set: it downloads

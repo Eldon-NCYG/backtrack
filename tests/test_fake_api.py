@@ -296,6 +296,8 @@ def test_separate_processes_write_identical_files(tmp_path):
     assert outputs[0]
     for written_to in ("raw", "export"):
         assert [path for path, _ in outputs[0] if path.parts[:3] == ("data", "fake", written_to)]
+    # The cleaned export in the fake raw zone is among them.
+    assert [path for path, _ in outputs[0] if path.parts[2:4] == ("raw", "spotify_export")]
     assert outputs[0] == outputs[1]
 
 
@@ -827,9 +829,10 @@ def test_main_writes_the_playlist_answers_beside_the_plays(tmp_path, monkeypatch
         for fetched_at, playlist_id, _ in build_playlist_answers(SEED, DAYS)
     }
     assert playlists
-    # The fake raw zone holds these and nothing else. The fake export is written beside
-    # it, not in it (tests/test_fake_export.py holds what it is and that nothing else is).
-    in_the_raw_zone = (tmp_path / fake_root).rglob("*.json")
+    # The API's part of the fake raw zone holds these and nothing else. The fake download
+    # is written beside the zone, and its cleaned copy lands in a folder of its own inside
+    # it (tests/test_fake_export.py holds what both are, and that nothing else is there).
+    in_the_raw_zone = (tmp_path / fake_root / "spotify_api").rglob("*.json")
     assert {path.relative_to(tmp_path) for path in in_the_raw_zone} == plays | playlists
     for path in playlists:
         assert path.parts[:5] == ("data", "fake", "raw", "spotify_api", "playlists")
@@ -933,11 +936,12 @@ def test_running_again_leaves_no_file_from_the_earlier_run(tmp_path, monkeypatch
         playlist_path(fake_root, fetched_at, playlist_id)
         for fetched_at, playlist_id, _ in build_playlist_answers(1, 1)
     }
-    # The fake raw zone's files. The export's are checked in tests/test_fake_export.py.
-    in_the_raw_zone = (tmp_path / fake_root).rglob("*.json")
-    assert {path.relative_to(tmp_path) for path in in_the_raw_zone} == expected
+    # The API's files in the fake raw zone. The export's are checked in
+    # tests/test_fake_export.py.
+    api = tmp_path / fake_root / "spotify_api"
+    assert {path.relative_to(tmp_path) for path in api.rglob("*.json")} == expected
     # Checked a second way, from the files themselves: nine playlist files, each beside
     # a plays file that holds that playlist.
-    on_disk = {path.relative_to(tmp_path) for path in (tmp_path / fake_root).rglob("*_*.json")}
+    on_disk = {path.relative_to(tmp_path) for path in api.rglob("*_*.json")}
     assert len(on_disk) == 9
     assert on_disk == _playlist_files_the_plays_on_disk_call_for(fake_root)

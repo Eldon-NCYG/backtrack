@@ -111,6 +111,7 @@ make auth      # one-off: authorise the Spotify app and get a refresh token
 make fake      # generate fake API responses for local development and CI (kept apart from real data)
 make sync      # what the function's handler runs: pull recent plays from the Spotify API into the raw zone
 make package   # build build/sync.zip: the sync and the two packages it needs, zipped for a Lambda function (needs the network)
+make upload    # dry run of the export's upload, with `ip_addr` dropped; `CONFIRM=1` uploads, `CHECK=1` checks, `FAKE=1` uses the fake export
 make load      # load the raw zone (S3 for real plays) into the warehouse (safe to re-run)
 make build     # dbt build: run and test every model
 make test      # pytest

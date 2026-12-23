@@ -14,6 +14,10 @@ and a raw zone never holds one:
 
     data/fake/export/Streaming_History_Audio_<year>.json
 
+Then it lands the cleaned copy of that export in the fake raw zone, in the folder of the
+generator's fixed delivery date, with `ip_addr` dropped. The export's uploader does the
+cleaning and the landing (see upload_export.py): this file only calls it.
+
 Everything comes from a seeded random generator and a fixed start date, so the same
 seed always gives the same files. The export draws from a generator of its own, so it
 can't move the API's files. Nothing here reads RAW_ROOT or touches real plays.
@@ -37,7 +41,7 @@ from pathlib import Path
 
 from ingestion import fake_export
 from ingestion.fake_export import FAKE_EXPORT_DIR
-from ingestion.raw_zone import PLAYLIST_DIR, SOURCE_DIR, playlist_path, raw_path
+from ingestion.raw_zone import EXPORT_DIR, PLAYLIST_DIR, SOURCE_DIR, playlist_path, raw_path
 
 # Fake data always lands here. There is no flag to point it anywhere else.
 FAKE_RAW_ROOT = Path("data/fake/raw")
@@ -438,25 +442,45 @@ def main() -> None:
     # Built from the finished responses, so the export holds the same plays the API returned.
     export = fake_export.build_export(args.seed, responses)
 
-    # The clean-up below deletes three folders. If any folder on the way to them were a
+    # The clean-up below deletes four folders. If any folder on the way to them were a
     # symlink, the delete would follow it out of the fake data, possibly into real plays
     # or the real download.
     target = FAKE_RAW_ROOT / SOURCE_DIR
     playlist_target = FAKE_RAW_ROOT / PLAYLIST_DIR
-    on_the_way = (FAKE_RAW_ROOT.parent, FAKE_RAW_ROOT, target.parent, playlist_target.parent)
-    # The export's folder sits in data/fake too, which on_the_way already covers.
-    for folder in (*on_the_way, target, playlist_target, FAKE_EXPORT_DIR):
+    # Where the cleaned fake export lands in the fake raw zone: every delivery's folder.
+    export_target = FAKE_RAW_ROOT / EXPORT_DIR
+    on_the_way = (
+        FAKE_RAW_ROOT.parent,
+        FAKE_RAW_ROOT,
+        target.parent,
+        playlist_target.parent,
+        export_target.parent,
+    )
+    # The download's folder sits in data/fake too, which on_the_way already covers.
+    for folder in (*on_the_way, target, playlist_target, export_target, FAKE_EXPORT_DIR):
         if folder.is_symlink():
             sys.exit(f"Refusing to run: {folder} is a symlink. Fake data needs a real folder.")
 
-    # Start clean, so files from an earlier run with other settings don't linger.
-    for folder in (target, playlist_target, FAKE_EXPORT_DIR):
+    # Start clean, so files from an earlier run with other settings don't linger. The
+    # fake raw zone is write-once to the uploader, so a cleaned file left from an earlier
+    # run would be kept as "already there": clearing the folder is what makes two runs
+    # give the same files.
+    for folder in (target, playlist_target, export_target, FAKE_EXPORT_DIR):
         if folder.exists():
             shutil.rmtree(folder)
     write_responses(FAKE_RAW_ROOT, responses)
     write_playlist_answers(FAKE_RAW_ROOT, answers)
     # The fake download goes beside the fake raw zone, never in it: it holds `ip_addr`.
     fake_export.write_export(FAKE_EXPORT_DIR, export)
+    # The fake raw zone gets the cleaned copy, landed by the uploader's own functions:
+    # the same cleaning, proof and landing `make upload FAKE=1 CONFIRM=1` does. Imported
+    # here, not at the top: the uploader reads this file's FAKE_RAW_ROOT.
+    from ingestion import upload_export
+
+    try:
+        landed_in, landed, _ = upload_export.land_fake()
+    except upload_export.UploadError as problem:
+        sys.exit(f"Could not land the cleaned fake export: {problem}")
 
     items = [item for _, response in responses for item in response["items"]]
     distinct = {(item["played_at"], item["track"]["id"]) for item in items}
@@ -483,6 +507,7 @@ def main() -> None:
     print(f"Wrote {len(export)} fake export files to {FAKE_EXPORT_DIR}")
     print(f"Export records: {len(records)}, of which {also_in_api} are the API's plays too")
     print(f"Export date range: {records[0]['ts']} to {records[-1]['ts']}")
+    print(f"Landed {landed} cleaned fake export files, with ip_addr dropped, in {landed_in}")
 
 
 if __name__ == "__main__":
