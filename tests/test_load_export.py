@@ -594,6 +594,46 @@ def test_the_exports_folder_being_a_link_stops_the_load(real_zone, capsys, depth
     assert no_tables(REAL_WAREHOUSE)
 
 
+@pytest.mark.parametrize("depth", [2, 1], ids=["the folder of deliveries", "the folder above it"])
+def test_the_exports_folder_being_a_link_to_nothing_stops_the_load_too(real_zone, capsys, depth):
+    # A link whose target is gone is still a link. Read as "no export here", it would
+    # replace the table with an empty one.
+    land(REAL_RAW_ROOT)
+    assert load(capsys)[0] == 0
+    before = three_tables(REAL_WAREHOUSE)
+    linked = REAL_RAW_ROOT.joinpath(*EXPORT_DIR.parts[:depth])
+    linked.rename(Path("moved"))
+    linked.symlink_to(Path("gone").resolve(), target_is_directory=True)
+    assert linked.is_symlink() and not linked.exists()
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {linked.relative_to(REAL_RAW_ROOT).as_posix()} is a link. The "
+        "export is read from the raw zone's own folders and files only.\n"
+    )
+    assert three_tables(REAL_WAREHOUSE) == before
+
+
+def test_an_older_delivery_that_is_a_link_stops_the_load_though_it_is_never_read(
+    real_zone, capsys
+):
+    # The newest delivery is a folder of the raw zone, and whole. The older one is a link.
+    land(REAL_RAW_ROOT)
+    kept = Path("kept")
+    land(kept, OLDER)
+    older = export_path(REAL_RAW_ROOT, OLDER, "x").parent
+    older.symlink_to(export_path(kept, OLDER, "x").parent.resolve(), target_is_directory=True)
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {older.relative_to(REAL_RAW_ROOT).as_posix()} is a link. The "
+        "export is read from the raw zone's own folders and files only.\n"
+    )
+    assert no_tables(REAL_WAREHOUSE)
+
+
 @pytest.mark.parametrize("target", ["a file", "nothing"])
 def test_an_audio_file_that_is_a_link_stops_the_load(real_zone, capsys, target):
     land(REAL_RAW_ROOT)
@@ -1507,6 +1547,64 @@ def test_a_top_up_that_stops_part_way_through_a_delivery_marks_it_and_it_is_not_
 
 
 @pytest.mark.parametrize("how", ["OFFLINE=1", "no bucket set"])
+def test_a_file_here_with_another_size_whose_download_fails_marks_its_delivery_too(
+    bucket, monkeypatch, capsys, how
+):
+    # The delivery is here whole, and loaded. One of its files then has another size than
+    # the bucket lists, so it is fetched again, and that download fails.
+    land(REAL_RAW_ROOT)
+    objects = in_the_bucket()
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[])
+    assert load(capsys)[0] == 0
+    before = three_tables(REAL_WAREHOUSE)
+    first = list(objects)[0]
+    here(first).write_bytes(b"[]")
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[])
+    bucket.refuses("get_object", "AccessDenied")
+
+    err = a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+
+    assert err == "Load failed: Could not read the bucket (AccessDenied).\n"
+    assert here(first).read_bytes() == b"[]"
+    assert mark_of().is_file()
+
+    # Every file of the delivery is here, and one is not the bucket's. It is not loaded.
+    first_line = without_the_bucket(monkeypatch, how)
+    result = load(capsys)
+
+    assert a_load_failure(*result, said=(first_line,)) == incomplete_line()
+    assert three_tables(REAL_WAREHOUSE) == before
+
+
+@pytest.mark.parametrize("kind", ["a folder", "a link to nothing"])
+def test_a_mark_that_is_not_a_plain_file_still_stops_the_load(real_zone, capsys, kind):
+    land(REAL_RAW_ROOT)
+    if kind == "a folder":
+        mark_of().mkdir()
+    else:
+        mark_of().symlink_to(Path("gone").resolve())
+
+    assert a_load_failure(*load(capsys), said=(NO_BUCKET,)) == incomplete_line()
+    assert no_tables(REAL_WAREHOUSE)
+
+
+def test_the_mark_of_a_file_is_its_deliverys_however_deep_or_in_whatever_letter_case():
+    delivery = export_path(REAL_RAW_ROOT, DELIVERED, "x").parent
+    # A file further down a delivery's folder marks the delivery: the bucket lists it there.
+    assert load_export.mark(REAL_RAW_ROOT, delivery / AUDIO) == delivery / MARK
+    assert load_export.mark(REAL_RAW_ROOT, delivery / "deeper" / "x.json") == delivery / MARK
+    # The export's folder in another letter case is the same folder on this laptop's disk.
+    cased = REAL_RAW_ROOT.joinpath(*[part.upper() for part in EXPORT_DIR.parts], delivery.name)
+    assert load_export.mark(REAL_RAW_ROOT, cased / AUDIO) == cased / MARK
+    # A file in no delivery's folder has no mark.
+    assert load_export.mark(REAL_RAW_ROOT, delivery.parent / "notes.json") is None
+    assert load_export.mark(REAL_RAW_ROOT, delivery.parent / "delivered=x" / AUDIO) is None
+    assert load_export.mark(REAL_RAW_ROOT, REAL_RAW_ROOT / "elsewhere" / "a" / "b.json") is None
+
+
+@pytest.mark.parametrize("how", ["OFFLINE=1", "no bucket set"])
 def test_a_top_up_that_stops_in_an_older_delivery_has_already_marked_a_newer_one_part_here(
     bucket, monkeypatch, capsys, how
 ):
@@ -1847,6 +1945,7 @@ def with_a_field(records: list[dict], field: str, value="192.0.2.1") -> bytes:
         with_a_field(FILES[1][1], "IP_ADDR"),
         with_a_field(FILES[1][1], "Ip_Addr", None),
         as_text(minus_ip(FILES[1][1])).replace(b'"platform"', b'"ip\\u005faddr"', 1),
+        as_text(minus_ip(FILES[1][1])).replace(b'"platform"', b'"IP\\u005fADDR"', 1),
         with_a_field(FILES[1][1], "note", "the ip_addr was here"),
         b'["ip_addr"]',
         b'[{"ts": "2030-01-01T00:00:00Z"}, ["IP_Addr"]]',
@@ -1857,6 +1956,7 @@ def with_a_field(records: list[dict], field: str, value="192.0.2.1") -> bytes:
         "in capitals",
         "in mixed case, and null",
         "written with an escape",
+        "written with an escape, in capitals",
         "inside a value",
         "in an array that holds no object",
         "in an item that is not an object",
