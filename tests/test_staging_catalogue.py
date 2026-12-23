@@ -1439,7 +1439,7 @@ def test_the_columns_have_the_types_the_marts_will_read(built):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api"}
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 
