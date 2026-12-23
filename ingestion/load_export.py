@@ -145,8 +145,9 @@ def place(raw_root: Path, key: str) -> Path | None:
     of it, a key that `find` would refuse once it was here stops the load: a folder named
     like a delivery that isn't one, a .json file named like a delivery where only its
     folder may be, or a .json file in a delivery's folder that isn't named as an audio
-    file. Fetched, it would stop every later load until it was deleted by hand. The key
-    is never printed.
+    file. Fetched, it would stop every later load until it was deleted by hand. A hidden
+    file in a delivery's folder is passed over, as `find` passes one over. The key is
+    never printed.
     """
     path = load_api.inside(raw_root, key, EXPORT_PREFIX)
     if path is None:
@@ -163,6 +164,9 @@ def place(raw_root: Path, key: str) -> Path | None:
     if beside_the_deliveries or delivery_named(parts[depth]) is None:
         raise load_api.LoadError(NOT_AN_AUDIO_FILE)
     directly_inside = len(parts) == depth + 2
+    # A hidden file is passed over here as `find` passes one over: it is not fetched.
+    if directly_inside and parts[-1].startswith("."):
+        return None
     if directly_inside and not upload_export.AUDIO_NAME.fullmatch(parts[-1]):
         raise load_api.LoadError(NOT_AN_AUDIO_FILE)
     return path
