@@ -7691,6 +7691,19 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
     ):
         assert piece in runbook, piece
 
+    # ADR 0022 says the top-up never deletes a file. Its header says what the mark is, so
+    # the ADR and the code don't disagree without a word.
+    (note,) = [line for line in _header(ADR_0022) if line.startswith("- **Note:**")]
+    for piece in (
+        "the export's top-up leaves a mark of its own on a delivery it is still copying",
+        f"`{mark}`",
+        "takes it away once the copy is whole",
+        "The mark is not a file of the bucket's",
+        "never deletes a file stands for every file of the raw zone",
+    ):
+        assert piece in note, piece
+    assert "It never deletes a file" in _section(_read(f"docs/adr/{ADR_0022}"), "## Decision")
+
 
 def test_the_data_model_gives_plays_exports_grain_as_a_record_not_a_play():
     # A record of the export is a track, a podcast episode or an audiobook chapter, and

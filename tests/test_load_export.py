@@ -575,6 +575,25 @@ def test_a_delivery_folder_that_is_a_link_stops_the_load(real_zone, capsys):
     assert no_tables(REAL_WAREHOUSE)
 
 
+@pytest.mark.parametrize("depth", [2, 1], ids=["the folder of deliveries", "the folder above it"])
+def test_the_exports_folder_being_a_link_stops_the_load(real_zone, capsys, depth):
+    # The same rule one level up: a link to a whole folder of deliveries somewhere else
+    # is no part of the raw zone either, however good the deliveries it leads to.
+    kept = Path("kept")
+    land(kept)
+    linked = REAL_RAW_ROOT.joinpath(*EXPORT_DIR.parts[:depth])
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    linked.symlink_to(kept.joinpath(*EXPORT_DIR.parts[:depth]).resolve(), target_is_directory=True)
+
+    err = a_load_failure(*load(capsys), said=(NO_BUCKET,))
+
+    assert err == (
+        f"Load failed: {linked.relative_to(REAL_RAW_ROOT).as_posix()} is a link. The "
+        "export is read from the raw zone's own folders and files only.\n"
+    )
+    assert no_tables(REAL_WAREHOUSE)
+
+
 @pytest.mark.parametrize("target", ["a file", "nothing"])
 def test_an_audio_file_that_is_a_link_stops_the_load(real_zone, capsys, target):
     land(REAL_RAW_ROOT)
