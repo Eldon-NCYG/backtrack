@@ -3486,7 +3486,8 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "the union in `stg_plays` (phase 3)",
         ),
         "docs/data-model.md": (
-            "| `raw.plays_export` | One row per play in the export | Phase 3, step 5 |",
+            "| `raw.plays_export` | One record in the newest delivery of the export: a track, "
+            "a podcast episode or an audiobook chapter | Phase 3, step 5 |",
             "| `raw.tracks` | One lookup answer per track that only the export has "
             "| Phase 3, step 7 |",
             "| `dim_track` | One track | Phase 2, step 4 |",
@@ -7656,3 +7657,47 @@ def test_env_example_names_the_upload_profile_and_says_never_to_sign_in_with_it(
     for banned in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "arn:aws", "backtrack-raw-"):
         assert banned not in template, banned
     assert not re.search(r"\d{12}", template)
+
+
+def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_loaded():
+    # The export's top-up marks a delivery while it copies it down, and a load refuses a
+    # newest delivery that still carries the mark. Both docs that describe the top-up say
+    # so, name the file the code names, and say what to run.
+    loader = _read("ingestion/load_export.py")
+    (mark,) = re.findall(r'^INCOMPLETE = "([^"]+)"$', loader, re.MULTILINE)
+    assert not mark.endswith(".json")
+    assert "Run `make load` again without OFFLINE=1." in loader
+
+    architecture = _read("docs/architecture.md")
+    loading = _section(architecture, "## From the bucket to the warehouse")
+    steps = [line for line in loading.splitlines() if re.match(r"\d\. ", line)]
+    for piece in (
+        "A delivery of the export that a top-up left part copied is marked",
+        f"`{mark}`",
+        "is never loaded",
+        "run `make load` again without `OFFLINE=1`",
+        "takes the mark away",
+        # The mark is the top-up's own file: the copy of the bucket's files is only added to.
+        "never deletes a file of the raw zone",
+    ):
+        assert piece in steps[1], piece
+
+    runbook = " ".join(_read("docs/runbooks/request-spotify-export.md").split())
+    for piece in (
+        "If a top-up stops part-way through a delivery, the copy here is marked as incomplete",
+        f"`{mark}`",
+        "no load reads it",
+        "run `make load` again without `OFFLINE=1`",
+    ):
+        assert piece in runbook, piece
+
+
+def test_the_data_model_gives_plays_exports_grain_as_a_record_not_a_play():
+    # A record of the export is a track, a podcast episode or an audiobook chapter, and
+    # each gets a row: staging filters, the loader doesn't.
+    grain = _table_row(_read("docs/data-model.md"), "`raw.plays_export`")[1]
+    assert grain == (
+        "One record in the newest delivery of the export: a track, a podcast episode or an "
+        "audiobook chapter"
+    )
+    assert "One row per play in the export" not in _read("docs/data-model.md")
