@@ -215,14 +215,17 @@ def find(raw_root: Path) -> Delivery | None:
     leaves out too. A Mac writes `._<name>` beside a file it copies to some disks.
 
     The API's loader has no rule for a link it finds in a raw zone. This one refuses a
-    delivery or an audio file that is a link: the export is read from the zone itself.
+    delivery or an audio file that is a link, and the export's folder or the one above it
+    being a link: the export is read from the zone itself.
     """
     folder = raw_root
     for part in EXPORT_DIR.parts:
         folder = folder / part
+        if folder.is_symlink():
+            raise load_api.LoadError(f"{folder.relative_to(raw_root).as_posix()} {A_LINK}")
         if folder.is_dir():
             continue
-        if folder.is_symlink() or folder.exists():
+        if folder.exists():
             raise load_api.LoadError(f"{folder.relative_to(raw_root).as_posix()} {NOT_A_FOLDER}")
         return None
     deliveries = {}
