@@ -6456,8 +6456,11 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
 
     # The phase was not called finished until the real marts had been built. They have been,
     # so the README's status line has moved on: phase 2 is built and phase 3 is in progress.
-    assert "> Status: **Phase 3 (export backfill)** in progress." in _read("README.md")
-    assert "Phase 2 (DuckDB and dbt)** in progress" not in _read("README.md")
+    readme = _read("README.md")
+    assert "> Status: **Phase 3 (export backfill)** in progress." in readme
+    # However it is worded, no sentence of the README names phase 2 as the one in progress.
+    for sentence in re.split(r"(?<=[.!?])\s+", readme):
+        assert not re.search(r"(?i)phase 2\b.*\bin progress", sentence), sentence
 
 
 def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_it():
