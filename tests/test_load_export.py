@@ -1485,6 +1485,33 @@ def test_a_top_up_that_stops_part_way_through_a_delivery_marks_it_and_it_is_not_
     assert mark_of().is_file()
 
 
+@pytest.mark.parametrize("how", ["OFFLINE=1", "no bucket set"])
+def test_a_top_up_that_stops_in_an_older_delivery_has_already_marked_a_newer_one_part_here(
+    bucket, monkeypatch, capsys, how
+):
+    # Both deliveries are part here and neither is marked: each was copied while its
+    # upload was unfinished. The older one's missing file is asked for first, and fails.
+    land(REAL_RAW_ROOT, OLDER, files=FILES[:1])
+    land(REAL_RAW_ROOT, files=FILES[:1])
+    objects = {**in_the_bucket(OLDER, FILES[:2]), **in_the_bucket(DELIVERED, FILES[:2])}
+    bucket.api_is_up_to_date()
+    bucket.holds(EXPORT_PREFIX, objects, fetched=[])
+    bucket.refuses("get_object", "AccessDenied")
+
+    err = a_load_failure(*load(capsys), said=(API_UP_TO_DATE,))
+
+    assert err == "Load failed: Could not read the bucket (AccessDenied).\n"
+    # The newer one was never reached, and is marked all the same.
+    assert mark_of().is_file()
+    assert mark_of(OLDER).is_file()
+
+    first_line = without_the_bucket(monkeypatch, how)
+    result = load(capsys)
+
+    assert a_load_failure(*result, said=(first_line,)) == incomplete_line()
+    assert no_tables(REAL_WAREHOUSE)
+
+
 @pytest.mark.parametrize("fails", ["the download", "the save"])
 def test_a_top_up_that_fails_on_a_deliverys_first_file_marks_it_too(
     bucket, monkeypatch, capsys, fails
@@ -1586,10 +1613,12 @@ def test_a_delivery_is_marked_from_before_its_first_file_is_saved_until_its_last
     assert export_rows(REAL_WAREHOUSE) == expected_rows(DELIVERED, FILES)
 
 
-def test_only_the_delivery_being_copied_is_marked_and_each_mark_goes_when_its_copy_is_whole(
+def test_every_delivery_with_a_file_to_come_is_marked_first_and_unmarked_once_whole(
     bucket, monkeypatch, capsys
 ):
-    # Two deliveries, neither here. The older is whole before the newer is begun.
+    # Two deliveries, neither here. Both are marked before the first download, so a
+    # top-up that stops in the older one leaves the newer one marked too. The older is
+    # whole before the newer is begun, and its mark goes then.
     objects = {**in_the_bucket(OLDER, FILES[:2]), **in_the_bucket(DELIVERED, FILES[1:3])}
     seen = []
     save = load_api.save
@@ -1606,7 +1635,7 @@ def test_only_the_delivery_being_copied_is_marked_and_each_mark_goes_when_its_co
 
     assert (code, err) == (0, "")
     older, newer = mark_of(OLDER).parent.name, mark_of().parent.name
-    assert seen == [(older, True, False)] * 2 + [(newer, False, True)] * 2
+    assert seen == [(older, True, True)] * 2 + [(newer, False, True)] * 2
     assert not list(Path("data").rglob(MARK))
 
 

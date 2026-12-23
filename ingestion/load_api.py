@@ -483,9 +483,10 @@ def copy_down(client, bucket: str, raw_root: Path, part: Part) -> str:
 
     A part may mark a folder while files of it are still to come: the export's marks a
     delivery, whose files are no use until all of them are here. The mark is a file in
-    that folder. It is there before the first of the folder's files is fetched and goes
-    once the last one is here, so a top-up that stops in between leaves it behind, and
-    the load refuses the folder. The API's part marks nothing.
+    that folder. Every folder with a file to come is marked before anything is fetched,
+    and a mark goes once the last of its folder's files is here, so a top-up that stops
+    in between leaves it behind, and the load refuses the folder. The API's part marks
+    nothing.
     """
     listed = list_bucket(client, bucket, raw_root, part)
     missing = [
@@ -500,11 +501,13 @@ def copy_down(client, bucket: str, raw_root: Path, part: Part) -> str:
     for mark in dict.fromkeys(marks.values()):
         if mark is not None and mark not in waiting:
             clear_mark(mark)
+    # Every folder with a file still to come is marked before the first download, so a
+    # top-up that stops anywhere leaves none of them looking whole.
+    for mark in waiting:
+        set_mark(mark)
     for each in missing:
-        mark = marks.get(each.key)
-        if mark is not None:
-            set_mark(mark)
         fetch(client, bucket, each)
+        mark = marks.get(each.key)
         if mark is not None:
             waiting[mark] -= 1
             if not waiting[mark]:

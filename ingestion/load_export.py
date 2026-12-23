@@ -323,7 +323,8 @@ def read(con: duckdb.DuckDBPyConnection, delivery: Delivery) -> None:
     which undoes a name written with an escape.
 
     One file at a time, in the order of their names, so the first file that fails a
-    check stops the load. And no file's text is put in a table. An export is hundreds of
+    check of the whole file stops the load. The checks of the records come after every
+    file is unpacked. And no file's text is put in a table. An export is hundreds of
     megabytes of text, and a table made inside a transaction is held until the commit
     even once it is dropped or replaced: read into tables as the API's files are, every
     file's text was held twice over, and checking them in one statement took gigabytes.

@@ -7677,8 +7677,8 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
         "is never loaded",
         "run `make load` again without `OFFLINE=1`",
         "takes the mark away",
-        # The mark is the top-up's own file: the copy of the bucket's files is only added to.
-        "never deletes a file of the raw zone",
+        # The mark is the top-up's own file, and the one thing it deletes.
+        "it never deletes a file, apart from a mark of its own (below), and never writes",
     ):
         assert piece in steps[1], piece
 
@@ -7698,8 +7698,8 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
         "the export's top-up leaves a mark of its own on a delivery it is still copying",
         f"`{mark}`",
         "takes it away once the copy is whole",
-        "The mark is not a file of the bucket's",
-        "never deletes a file stands for every file of the raw zone",
+        "The mark is the top-up's own file and the only one it ever deletes",
+        "it still never deletes a file it copied from the bucket, or one that is only on my",
     ):
         assert piece in note, piece
     assert "It never deletes a file" in _section(_read(f"docs/adr/{ADR_0022}"), "## Decision")
