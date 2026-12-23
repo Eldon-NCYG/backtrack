@@ -4974,17 +4974,24 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         assert piece in warehouse, piece
     loading = _section(architecture, "## From the bucket to the warehouse").splitlines()
     steps = [line for line in loading if re.match(r"\d\. ", line)]
-    # Five steps since ADR 0022, which put the top-up second.
+    # Five steps since ADR 0022, which put the top-up second. The last saved two tables
+    # until the export's part of the load was built (phase 3, step 5), and saves three now.
     assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
         "Signs in",
         "Tops up the local copy.",
         "Reads the files",
         "Turns them into rows.",
-        "Saves two tables.",
+        "Saves three tables.",
     ]
+    assert "Saves two tables." not in architecture
     assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[3]
     assert "open question" not in steps[3]
-    for piece in ("`raw.plays_api`", "`raw.playlists_api`", "one transaction"):
+    for piece in (
+        "`raw.plays_api`",
+        "`raw.playlists_api`",
+        "`raw.plays_export`",
+        "one transaction",
+    ):
         assert piece in steps[4], piece
     assert "`make load FAKE=1`" in "\n".join(loading)
 
@@ -5158,8 +5165,10 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
     # command line, so it has no line of its own.
     template = _read(".env.example")
     comments = _unwrapped(template)
+    # The copy held the API's files only until the export's part of the load was built.
+    assert "the local copy of the bucket's API files" not in comments
     for piece in (
-        "the local copy of the bucket's API files",
+        "the local copy of the bucket's files, the API's and the export's",
         "`make load` uses the three settings below to top up RAW_ROOT from the bucket.",
         "`make load OFFLINE=1` skips the top-up.",
         "OFFLINE is a flag on the command line, not a setting",
@@ -5461,6 +5470,14 @@ DIM_PLAYLIST_DRAWN = [
     "string image_url",
     "timestamptz last_fetched_at",
 ]
+# What the architecture and the README say is still to come of phase 3, word for word.
+# `raw.plays_export` was the last of the three until the export's part of the load was
+# built (phase 3, step 5). The union is the next step, so it took that place.
+STILL_TO_COME_IN_PHASE_3 = (
+    "Applying the upload permission, the real upload and the union of the two sources in "
+    "`stg_plays` are still to come"
+)
+
 # The models phase 2 has not built yet, which each doc listed after "Still to come" until
 # the last three were built. None is left, and no doc has such a list.
 STILL_TO_COME = []
@@ -5641,14 +5658,16 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # Nothing names a model that isn't built as built: every model in the data model's
     # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
     # four staging models and its five marts, dim_date, the sessions and the two facts, and
-    # the last three. Phase 2 has no model still to come, so what is left is phase 3's two
-    # raw tables.
+    # the last three. Phase 2 has no model still to come, so what was left was phase 3's
+    # two raw tables. The export's is built now (phase 3, step 5), which leaves the
+    # lookups' table.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
     built = {
         "raw.plays_api",
         "raw.playlists_api",
+        "raw.plays_export",
         "stg_plays",
         *CATALOGUE_STAGING,
         *CATALOGUE_MARTS,
@@ -5658,8 +5677,9 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     }
     assert built < set(models)
     not_built = [model for model in models if model not in built]
-    assert sorted(not_built) == sorted([*STILL_TO_COME, "raw.plays_export", "raw.tracks"])
-    assert not_built == ["raw.plays_export", "raw.tracks"]
+    assert sorted(not_built) == sorted([*STILL_TO_COME, "raw.tracks"])
+    assert not_built == ["raw.tracks"]
+    assert _said_to_be_built(data_model, "raw.plays_export")
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for model in not_built:
@@ -6810,10 +6830,12 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 
     # The architecture gives the export's layout beside the API's, and says what of
     # phase 3 is built. First that was the fake export and nothing after it. Then the
-    # upload permission was written and not applied (ADR 0028), and now the uploader is
-    # built too. So the sentence is pinned in parts: what `make fake` writes and the
-    # upload permission, here, and what is built and what is still to come, word for
-    # word, in the test of the uploader's docs below.
+    # upload permission was written and not applied (ADR 0028), then the uploader was
+    # built, and now the export's part of the load is: `raw.plays_export` left the list
+    # of what is still to come, and the union took its place. So the sentence is pinned
+    # in parts: what `make fake` writes and the upload permission, here, and what is
+    # built and what is still to come, word for word, in the test of the uploader's
+    # docs below.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
     assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
@@ -6825,12 +6847,14 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     )
     assert built in load_step
     assert "The upload permission is written and not yet applied" in load_step
-    assert load_step.endswith(
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come."
-    )
+    assert load_step.endswith(STILL_TO_COME_IN_PHASE_3 + ".")
+    assert (
+        "The export's part of the load is built too: `make load` builds `raw.plays_export` "
+        "from the newest delivery in the raw zone, fake or real, as a full refresh."
+    ) in load_step
 
-    # The README says what `make fake` writes, and that nothing loads the export yet.
+    # The README says what `make fake` writes, and that `make load` loads the export.
+    # Until the export's part of the load was built it said nothing loads it.
     readme = _read("README.md")
     run_it = _section(readme, "## Run it")
     assert (
@@ -6842,32 +6866,57 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "`make fake` also writes a fake export to `data/fake/export/`, beside the fake raw "
         "zone: a fake download, with a made-up `ip_addr` in every record."
     )
-    assert "Nothing loads the export yet." in fake_line
+    assert (
+        "`make load` loads the newest delivery of the export in the raw zone, fake or "
+        "real, into `raw.plays_export`, and prints its row count, its date range and a "
+        "profile of it."
+    ) in fake_line
     assert (
         "The upload permission is written in `infra/` and not yet applied "
         f"([ADR 0028](docs/adr/{ADR_0028}))."
     ) in fake_line
-    assert fake_line.endswith(
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come (phase 3)."
-    )
-    # Neither still lists the uploader, or the upload permission itself, among what is
-    # to come: the one is built and the other is written.
+    assert fake_line.endswith(STILL_TO_COME_IN_PHASE_3 + " (phase 3).")
+    # Neither still lists the uploader, the upload permission itself or the export's
+    # table among what is to come: the first and the last are built, and the permission
+    # is written. Neither says nothing loads the export.
     for text in (load_step, fake_line):
         assert "The upload permission, the uploader" not in text
         assert "The uploader and `raw.plays_export` are still to come" not in text
+        assert "`raw.plays_export` are still to come" not in text
+        assert "`raw.plays_export` is still to come" not in text
+    for path in _non_adr_docs():
+        assert "Nothing loads the export yet" not in path.read_text(encoding="utf-8"), path.name
 
     # No doc that describes the plan says the fake export sits in the fake raw zone, or
     # that a later piece of phase 3 is built. The uploader was one of these pieces until
-    # it was built. The ones still to come are held here: the upload permission, as
-    # before, and the export's table and its loader.
+    # it was built, and the export's table and its loader until they were. The ones still
+    # to come are held here: the upload permission, as before, the union and the lookups.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
-        for piece in ("upload permission", r"`raw\.plays_export`", "export loader"):
+        for piece in ("upload permission", "union", r"`raw\.tracks`", "track lookups"):
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
+    # The export's table is said to be built where the model is described, and every doc
+    # that says so still has the union to come.
+    data_model = " ".join(_read("docs/data-model.md").split())
+    assert "`raw.plays_export` is built: `make load` builds it as a full refresh" in data_model
+    assert (
+        "No model reads it yet: the union with the API's plays in `stg_plays` is still to "
+        "come (phase 3, step 6)."
+    ) in data_model
+    assert (ROOT / "ingestion" / "load_export.py").is_file()
+    # And no model does read it: nothing dbt is given names the table.
+    read_by_dbt = [
+        path
+        for folder in ("models", "macros", "tests")
+        for path in (ROOT / "transform" / folder).rglob("*")
+        if path.is_file() and path.suffix in (".sql", ".yml")
+    ]
+    assert len(read_by_dbt) > 20
+    for path in read_by_dbt:
+        assert "plays_export" not in path.read_text(encoding="utf-8"), path.name
     # Nor do the README or the architecture say the export itself is up or loaded.
     for path in ("README.md", "docs/architecture.md"):
         done = r"export (?:is|was|has been) (?:now |already )?(?:uploaded|loaded)\b"
@@ -6887,8 +6936,7 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
         "and `make upload CHECK=1` reads the delivery's folder back and compares it.",
         "With `FAKE=1` it works on the fake export and never reaches AWS.",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come.",
+        STILL_TO_COME_IN_PHASE_3 + ".",
     ):
         assert phrase in load_step, phrase
     run_it = _section(_read("README.md"), "## Run it")
@@ -6899,8 +6947,7 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "and compares it.",
         "Add `FAKE=1` and each works on the fake export and the fake raw zone, and never "
         "reaches AWS.",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come (phase 3).",
+        STILL_TO_COME_IN_PHASE_3 + " (phase 3).",
     ):
         assert phrase in run_it, phrase
     assert (
@@ -7409,15 +7456,13 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
         "`backtrack-upload`, that my laptop switches into only for the upload",
         f"can add objects under {EXPORT_PREFIX} and do nothing else",
         f"([ADR 0028](adr/{ADR_0028})).",
-        "Applying the upload permission, the real upload and `raw.plays_export` are still "
-        "to come.",
+        STILL_TO_COME_IN_PHASE_3 + ".",
     ):
         assert phrase in load_step, phrase
     run_it = _section(_read("README.md"), "## Run it")
     assert (
         "The upload permission is written in `infra/` and not yet applied "
-        f"([ADR 0028](docs/adr/{ADR_0028})). Applying the upload permission, the real upload "
-        "and `raw.plays_export` are still to come (phase 3)."
+        f"([ADR 0028](docs/adr/{ADR_0028})). {STILL_TO_COME_IN_PHASE_3} (phase 3)."
     ) in run_it
 
     # No doc that describes the plan says the role is in AWS already.
