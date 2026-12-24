@@ -33,7 +33,7 @@ from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
 from ingestion import fake_api, fake_export, load_api, raw_zone, upload_export
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1423,7 +1423,7 @@ def test_the_syncs_own_upload_still_fails_on_a_first_try_412(stubbed):
     imported = [
         alias.name
         for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.ImportFrom) and node.module == "ingestion.sync_recently_played"
+        if isinstance(node, ast.ImportFrom) and node.module == "ingestion.api.sync_recently_played"
         for alias in node.names
     ]
     assert "upload" not in imported and "uploader" not in imported
@@ -2243,10 +2243,11 @@ def test_the_uploader_is_not_in_the_lambda_zip_and_nothing_in_it_imports_the_upl
 
     assert sources.replace("\\\n", " ").split() == [
         "ingestion/__init__.py",
-        "ingestion/auth.py",
-        "ingestion/lambda_handler.py",
         "ingestion/raw_zone.py",
-        "ingestion/sync_recently_played.py",
+        "ingestion/api/__init__.py",
+        "ingestion/api/auth.py",
+        "ingestion/api/lambda_handler.py",
+        "ingestion/api/sync_recently_played.py",
     ]
     for name in sources.replace("\\\n", " ").split():
         assert "upload_export" not in (ROOT / name).read_text(encoding="utf-8"), name

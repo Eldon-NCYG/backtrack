@@ -9,9 +9,10 @@ DBT := .venv/bin/dbt
 # Python 3.12 on arm64 Linux, so its packages are fetched for that, not for this machine.
 LAMBDA_PYTHON := 3.12
 LAMBDA_PLATFORM := aarch64-manylinux2014
-# The files of ingestion/ the function runs. fake_api.py stays out: only `make fake` uses it.
-LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
-	ingestion/raw_zone.py ingestion/sync_recently_played.py
+# The files of ingestion/ the function runs: the sync's folder, api/, and the two files of
+# the root it needs. fake_api.py stays out: only `make fake` uses it.
+LAMBDA_SOURCES := ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__init__.py \
+	ingestion/api/auth.py ingestion/api/lambda_handler.py ingestion/api/sync_recently_played.py
 
 .PHONY: setup auth fake sync package upload enrich load build all compare test lint
 
@@ -19,13 +20,13 @@ setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
 
 auth:   ## one-off: authorise the Spotify app and save a refresh token to .env
-	$(PY) -m ingestion.auth
+	$(PY) -m ingestion.api.auth
 
 fake:   ## generate fake API responses, a fake export and fake track answers under data/fake/ (never touches real plays)
 	$(PY) -m ingestion.fake_api
 
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
-	$(PY) -m ingestion.sync_recently_played
+	$(PY) -m ingestion.api.sync_recently_played
 
 # On one machine the same inputs give the same bytes, so the zip's hash only changes when
 # the code or uv.lock does. (Another machine's zip may compress differently: checked on
@@ -33,7 +34,7 @@ sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
 # 1. the lambda group's packages, at the versions and hashes in uv.lock, as ready-built
 #    wheels for the function's platform
 # 2. minus what the installer leaves behind that names this machine (bin/, RECORD)
-# 3. plus the sync's own files
+# 3. plus the sync's own files, each in the folder it has here
 # 4. zipped in sorted order, with one fixed time on every file and no extra fields
 package: ## build build/sync.zip, the code the Lambda function runs (needs the network)
 	rm -rf build
@@ -45,7 +46,10 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 		--only-binary :all: --no-installer-metadata
 	rm -rf build/package/bin build/package/.lock
 	find build/package -name RECORD -delete
-	cp $(LAMBDA_SOURCES) build/package/ingestion/
+	for file in $(LAMBDA_SOURCES); do \
+		mkdir -p build/package/$$(dirname $$file) && \
+		cp $$file build/package/$$file || exit 1; \
+	done
 	chmod -R u=rwX,go=rX build/package
 	TZ=UTC find build/package -exec touch -t 200001010000 {} +
 	cd build/package && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q ../sync.zip -@

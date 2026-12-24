@@ -68,9 +68,7 @@ from botocore.exceptions import (
     ProfileNotFound,
 )
 
-from ingestion.fake_api import FAKE_RAW_ROOT
-from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, TRACK_DIR
-from ingestion.sync_recently_played import (
+from ingestion.api.sync_recently_played import (
     DATA_ZONE,
     FAKE_ZONE,
     MAX_BYTES,
@@ -79,6 +77,8 @@ from ingestion.sync_recently_played import (
     s3_client,
     short,
 )
+from ingestion.fake_api import FAKE_RAW_ROOT
+from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, TRACK_DIR
 
 if TYPE_CHECKING:
     # For the annotations only. At run time the export's loader and the lookups' import

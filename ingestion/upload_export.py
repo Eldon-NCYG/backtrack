@@ -66,9 +66,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from ingestion import fake_export, load_api
-from ingestion.fake_api import FAKE_RAW_ROOT
-from ingestion.raw_zone import S3_ROOT, export_path
-from ingestion.sync_recently_played import (
+from ingestion.api.sync_recently_played import (
     DATA_ZONE,
     FAKE_ZONE,
     NOT_MY_LAPTOP,
@@ -77,6 +75,8 @@ from ingestion.sync_recently_played import (
     S3_READ_SECONDS,
     show_where_on_my_laptop,
 )
+from ingestion.fake_api import FAKE_RAW_ROOT
+from ingestion.raw_zone import S3_ROOT, export_path
 
 # The one field that never leaves the laptop.
 DROPPED = "ip_addr"
