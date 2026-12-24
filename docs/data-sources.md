@@ -60,6 +60,7 @@ Checked against Spotify's developer docs on 2026-11-25. Spotify tightened develo
 - A loopback redirect URI must use `http://127.0.0.1:<port>`. `localhost` is rejected.
 - Development mode no longer returns track `popularity`, or artist `popularity` and `followers`. `external_ids` (ISRC) is still returned.
 - The batch endpoints (`GET /tracks?ids=`, `GET /artists?ids=`) are gone. Lookups are one request per item.
+- Checked again on 2026-12-24 for the track lookups: [what the docs say](#what-the-docs-say).
 
 ## Spotify Web API: playlist details (phase 1)
 
@@ -154,12 +155,61 @@ A cleaned file, fake or real, is written as compact JSON: the same records and f
 It holds what the uploader, the loader and the union must cope with:
 
 - Plays from long before the fake API's week, some of tracks the fake API never returned, with names that aren't ASCII.
-- The fake API week's own plays, with the same track URIs, so the union can later prove the export wins where the two overlap.
+- The fake API week's own plays, with the same track URIs, so the union can prove the export wins where the two overlap. Each ran 30 seconds or more and was not skipped, as a play the API lists did.
 - A podcast episode and an audiobook chapter.
 - An offline play with an `offline_timestamp`, a skipped play, a play under 30 seconds and a play in incognito mode.
 - One pair of exact duplicates: a record written twice.
 
-The `ts` of a play the fake API also returned comes from one function, `overlap_ts`: the API's `played_at`, read as the play's end and cut to whole seconds. That is an assumption, and the union has to revisit it ([open questions](#open-questions)).
+The overlap follows what the real one showed ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)):
+
+- The fake export stops before the fake API's week does, so the week's last plays are the API's alone.
+- Inside the week it holds a skipped play and a play under 30 seconds that the fake API never returned, and whole plays from a gap in the fake sync.
+- One play of the week is recorded twice at the same `ts`, with two listen times, and the longer one is the one to keep.
+- One pair of older records shares a `ts` and a track and is tied on `ms_played`, so only the file name and the position can pick between them.
+
+The `ts` of a play the fake API also returned comes from one function, `overlap_ts`: the API's `played_at`, read as the play's end and cut to whole seconds. Both mark the end of a play, so the `ts` is at or just before the `played_at`, less than a second apart. That was an assumption when the fake export was first built, and the real overlap confirmed it.
+
+## Spotify Web API: track lookups (phase 3)
+
+The export names a track by its URI and three names. It has no ISRC, no album ID and no artist IDs. `make enrich` asks Spotify for each track that only the export has ([ADR 0031](adr/0031-track-lookups-land-on-the-laptop-only.md)).
+
+- `GET /v1/tracks/{id}` ("Get Track"): "Get Spotify catalog information for a single track identified by its unique Spotify ID."
+- One request per track. The batch endpoints ("Get Several ...") were removed in February 2026.
+- The lookups send no `market`. Spotify's docs: "If a valid user access token is specified in the request header, the country associated with the user account will take priority over this parameter."
+- Scopes: none. An app-only token (client credentials) "can only call endpoints that don't access user information, such as search and artist, album and track metadata", so it would work too. This project reuses the user token the sync already has.
+
+### What the docs say
+
+Checked against Spotify's developer docs on 2026-12-24.
+
+- The response lists `album` (`id`, `name`, `album_type`, `total_tracks`, `images`, `release_date`, `artists`), `artists` (`id`, `name`), `duration_ms`, `external_ids` (`isrc`, `ean`, `upc`), `is_playable` and `restrictions`.
+- The reference marks `external_ids` and `available_markets` as Deprecated.
+- The February 2026 changelog removed `available_markets`, `linked_from` and `popularity` from the Track object. It removed `external_ids` too, and that was reverted in March 2026. So an answer can still carry the ISRC.
+- Relinking applies when a market is in play, and the user's country is. So the `id` in an answer can differ from the ID that was asked for, and without `linked_from` the answer no longer says which track it was relinked from. That is why each answer is saved under the ID that was asked for.
+- A rate limit and a quota error both return HTTP 429 with a `Retry-After` header. A quota error's body holds `"reason": "QUOTA_EXCEEDED"`. A rate limit's has no `reason`.
+- "Personal apps are subject to a quota system that limits the total number of requests made across all apps belonging to a single developer account."
+- On a quota error: "stop sending requests to the affected endpoints and don't retry automatically. Wait until the time specified in the Retry-After header has passed, which can be much longer than for a rate limit."
+- The quota's size is not published, and the lookups share it with the sync. That is why a run is slow and stops at the first quota error.
+
+### What my own responses showed
+
+Checked on 2026-12-24 against the project's recent recently-played responses, as a yes-or-no check of field names only.
+
+- A track in them still carries `external_ids.isrc`, `album.id` and `artists`.
+- None carries `linked_from`.
+
+### How the lookups use it
+
+- A 200 is saved as delivered, in `spotify_api/tracks/found/<track id>.json` in the raw zone on my laptop.
+- A 404 is an answer too: the track is gone from Spotify. Its error body is saved as delivered in `spotify_api/tracks/not_found/<track id>.json`, so it is not asked for again.
+- A 429 with no `reason` is waited for as `Retry-After` says, or 30 seconds when the header is missing or isn't a whole number of seconds. The wait is never shorter than the 2 second pause. The third in a row stops the run.
+- A 429 with `QUOTA_EXCEEDED`, or with any other `reason`, stops the run at once with no retry. So does one that asks for a wait of more than 300 seconds. Each of these stops says how long Spotify asked for, when it said.
+- A 401 gets one new access token, and the same track is asked for again. A second 401 for that track stops the run. An access token lasts an hour, and a laptop that slept can be past it without knowing.
+- An answer is saved only if it is one JSON object in UTF-8, which is what the load can read. Anything else stops the run and is not saved.
+- Any other status, and a request that gets no answer, stops the run. It prints the status or the kind of error, never the body.
+- It pauses 2 seconds between requests.
+
+`make fake` writes fake answers with the same fields as a track in a fake plays response, for the tracks only the fake export has. One of them is not found, one is not looked up yet, and one found answer carries another `id` than the one asked for, like a relinked track.
 
 ## What each source gives
 
@@ -167,7 +217,7 @@ The `ts` of a play the fake API also returned comes from one function, `overlap_
 |---|---|---|
 | Reach | Last 50 plays | Account lifetime |
 | Arrives | On request | Up to 30 days after asking |
-| Play time | `played_at` | `ts` (stream end) |
+| Play time | `played_at` (the play's end, to the millisecond) | `ts` (the play's end, to the second) |
 | How long I listened | No, only the track's `duration_ms` | `ms_played` |
 | Skips, shuffle, start and end reasons | No | Yes |
 | Track, artist and album IDs, ISRC | Yes | Track URI and names only |
@@ -175,5 +225,5 @@ The `ts` of a play the fake API also returned comes from one function, `overlap_
 
 ## Open questions
 
-- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the union in `stg_plays` (phase 3), compare plays that appear in both sources and record the answer in an ADR.
-- Does the API leave out very short plays that the export keeps? Check the same way.
+- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the union in `stg_plays` (phase 3), compare plays that appear in both sources and record the answer in an ADR. **Answered:** the end. I compared the plays both sources have on 2026-12-24, and `played_at` lines up with the export's `ts`, not with `ts` minus `ms_played`. It is most often at or just after `ts`: the API keeps milliseconds and the export whole seconds. So the union matches an API play to an export record of the same track within 1 second ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
+- Does the API leave out very short plays that the export keeps? Check the same way. **Answered:** yes, and skipped plays too, however long they ran. The API lists a play when 30 seconds or more were played and it was not skipped: of the rules I tried, that one agrees best with what the API listed. So a counted play is 30 seconds or more and not skipped, and every other music record stays in `fct_plays` uncounted ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).

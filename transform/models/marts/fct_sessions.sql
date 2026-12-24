@@ -4,52 +4,32 @@
 -- a session: a run of one user's plays with no gap of more than 30 minutes (ADR 0026).
 -- "Sessions per day" and "tracks per session" are counted from this table.
 --
--- int_sessions has already put every play in its session, so there is no rule left to
--- apply: this model groups the plays by session and keeps what describes each group.
+-- int_sessions has already put every play in its session, and fct_plays carries that
+-- session on each play, so there is no rule left to apply: this model groups the plays of
+-- fct_plays by session and keeps what describes each group.
 --
--- There is no duration column. A session's length depends on whether played_at is the
--- start or the end of a play, which is still open (docs/data-sources.md), so the table
--- says when the first and the last play were and leaves the sum to phase 3.
+-- A session is made of every play, counted or not, so each play in fct_plays has its
+-- session here. tracks_played counts the counted plays only (ADR 0032), and a session
+-- whose plays were all skipped has a row with 0.
+--
+-- There is no duration column. played_at is the end of a play (ADR 0032), so a session's
+-- length is from the start of its first play to ended_at, and only the export says how
+-- long a play ran. The table says when the first and the last play ended.
 --
 -- Nothing here reads the clock or the session's time zone.
 
 with plays as (
 
-    -- The play's New Zealand day, worked out once, in staging, with the zone named.
+    -- One row per play, with its session, its New Zealand day and its two flags. The day
+    -- was worked out once, in staging, with the zone named.
     select
+        session_id,
         user_id,
         played_at,
-        track_id,
-        date_nz
-    from {{ ref('stg_plays') }}
-
-),
-
-sessions as (
-
-    select
-        user_id,
-        played_at,
-        track_id,
-        session_id
-    from {{ ref('int_sessions') }}
-
-),
-
-plays_in_sessions as (
-
-    -- Each play beside its session. Both sides have one row per play, so joining on the
-    -- play's whole key gives one row per play.
-    select
-        sessions.session_id,
-        plays.user_id,
-        plays.played_at,
-        plays.date_nz
-    from plays
-    inner join sessions
-        on plays.user_id = sessions.user_id
-        and plays.played_at = sessions.played_at
-        and plays.track_id = sessions.track_id
+        date_nz,
+        skipped,
+        is_counted
+    from {{ ref('fct_plays') }}
 
 )
 
@@ -65,9 +45,16 @@ select
     -- to the day it began on. The day is taken from the play, not worked out again from
     -- started_at, so the session and its first play can't land on different days.
     arg_min(date_nz, played_at) as date_nz,
-    -- count(*) is a bigint, and a session never needs one.
-    cast(count(*) as integer) as tracks_played
-from plays_in_sessions
+    -- The session's counted plays. `filter (where ...)` makes an aggregate look at some
+    -- of the group's rows only. count(*) is a bigint, and a session never needs one.
+    cast(count(*) filter (where is_counted) as integer) as tracks_played,
+    -- The plays the export says were skipped. count(skipped) counts the rows where
+    -- skipped is not null. When it is 0, no play of the session says either way (the API
+    -- never does), so the answer is null and not 0.
+    case
+        when count(skipped) > 0 then cast(count(*) filter (where skipped) as integer)
+    end as skips
+from plays
 group by
     session_id,
     user_id

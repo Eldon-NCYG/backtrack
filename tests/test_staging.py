@@ -4,10 +4,16 @@ catalogue's four staging models have their own file, test_staging_catalogue.py, 
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
-- the fake week (`built`, from conftest.py): fake API responses, the loader, then dbt.
+- the fake week (`built`, from conftest.py): fake API responses and a fake export, the
+  loader, then dbt. Its stg_plays holds the two sources together (ADR 0032).
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied
   and filled with a few invented rows, one for each edge the fake week doesn't have. The
-  fake week is all November 2026, so the December and daylight-saving plays are here.
+  fake week is all November 2026, so the December and daylight-saving plays are here. Its
+  raw.plays_export is emptied, so it says what the API's plays alone give: a play only
+  the API has is as it was before the export joined in.
+
+The edges of the union itself, with hand-made rows in both raw tables, are in
+test_staging_union.py.
 
 Timestamps are read as microseconds since 1970 and dates as text, so nothing a test
 compares depends on the time zone of the machine running it.
@@ -32,10 +38,13 @@ from dbt_runs import (
     run_make,
     statuses,
 )
+from fake_union import expected_plays
 
 from ingestion import fake_api
 
 MODEL = "model.backtrack.stg_plays"
+# The three columns the export brings (ms_played, skipped, is_stream) joined the eleven
+# with the union (ADR 0032).
 COLUMNS = [
     "user_id",
     "played_at",
@@ -46,6 +55,9 @@ COLUMNS = [
     "context_uri",
     "playlist_id",
     "source",
+    "ms_played",
+    "skipped",
+    "is_stream",
     "fetched_at",
     "source_file",
 ]
@@ -75,6 +87,9 @@ def staged(warehouse, time_zone="UTC"):
             context_uri,
             playlist_id,
             source,
+            ms_played,
+            skipped,
+            is_stream,
             epoch_us(fetched_at),
             source_file
         from staging.stg_plays
@@ -311,9 +326,15 @@ CRAFTED_KEYS = sorted(
 
 
 def replace_plays(warehouse, rows):
-    """Empty raw.plays_api and fill it with crafted rows, built the way the loader builds them."""
+    """Empty raw.plays_api and fill it with crafted rows, built the way the loader builds them.
+
+    The crafted rows are the API's alone. The fake export the copy came with is emptied
+    too, so stg_plays holds these plays and no others: tests/test_staging_union.py has the
+    two sources together.
+    """
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    con.execute("delete from raw.plays_export")
     add_plays(con, rows)
     con.close()
 
@@ -391,6 +412,9 @@ def failed_tests(target):
 
 
 def test_stg_plays_has_one_row_for_each_readable_key_in_the_fake_warehouse(built):
+    # Until the union the keys were the readable keys of raw.plays_api. They are now the
+    # plays of the two sources together (ADR 0032), which fake_union.py works out in
+    # Python from the generators: a play both have is there once, under the export's time.
     assert built["result"].returncode == 0, built["result"].stdout
     readable = query(
         built["warehouse"],
@@ -399,12 +423,43 @@ def test_stg_plays_has_one_row_for_each_readable_key_in_the_fake_warehouse(built
     )
     copies = query(built["warehouse"], "select count(*) from raw.plays_api")[0][0]
     found = [(r["user_id"], r["played_at"], r["track_id"]) for r in staged(built["warehouse"])]
+    expected = [(p["user_id"], p["played_at"], p["track_id"]) for p in expected_plays()]
 
     assert found
     assert len(found) == len(set(found))
-    assert sorted(found) == sorted(readable)
+    assert sorted(found) == sorted(expected)
+    # A play only the API has keeps the key raw.plays_api gives it, and there are some:
+    # the fake export stops before the fake week does.
+    only_api = [p for p in expected_plays() if p["source"] == "api"]
+    assert only_api
+    assert {(p["user_id"], p["played_at"], p["track_id"]) for p in only_api} < set(readable)
     # The fake week really has repeats to remove: far more copies than plays.
-    assert copies > 10 * len(found)
+    assert copies > 10 * len(readable)
+
+
+def test_the_fake_warehouses_rows_are_the_ones_python_works_out_from_the_two_sources(built):
+    # AC1 on the fake data: the source, the three export columns, the album, the context
+    # and the fetch time of every play, beside what Python makes of the generators.
+    columns = (
+        "user_id",
+        "played_at",
+        "track_id",
+        "album_id",
+        "context_type",
+        "context_uri",
+        "source",
+        "ms_played",
+        "skipped",
+        "is_stream",
+        "fetched_at",
+    )
+    found = [tuple(row[column] for column in columns) for row in staged(built["warehouse"])]
+    expected = [tuple(play[column] for column in columns) for play in expected_plays()]
+
+    assert found == expected
+    # All three kinds of play are there: both sources, the export only, the API only.
+    kinds = {(play["source"], play["fetched_at"] is not None) for play in expected_plays()}
+    assert kinds == {("export", True), ("export", False), ("api", True)}
 
 
 def test_stg_plays_has_exactly_the_readable_keys_of_the_crafted_rows(crafted):
@@ -501,6 +556,12 @@ def test_copies_in_one_file_keep_the_one_at_the_highest_position(crafted):
 
 
 def test_every_fake_play_carries_the_fetch_time_and_file_of_its_last_response(built):
+    # Until the union this was every row. It is now every play only the API has: a play
+    # the export has too carries the export's time and file, and has a test of its own
+    # below.
+    assert query(built["warehouse"], "select count(*) from staging.stg_plays where source = 'api'")[
+        0
+    ][0] > 10
     wrong = query(
         built["warehouse"],
         """
@@ -523,11 +584,34 @@ def test_every_fake_play_carries_the_fetch_time_and_file_of_its_last_response(bu
             on plays.user_id = last_response.user_id
             and plays.played_at = last_response.played_at
             and plays.track_id = last_response.track_id
-        where plays.fetched_at is distinct from last_response.fetched_at
-            or plays.source_file is distinct from last_response.source_file
+        where plays.source = 'api'
+            and (
+                plays.fetched_at is distinct from last_response.fetched_at
+                or plays.source_file is distinct from last_response.source_file
+            )
         """,
     )
     assert wrong == [(0,)]
+
+
+def test_a_fake_play_the_export_has_carries_the_exports_file_and_the_apis_fetch_time(built):
+    rows = [row for row in staged(built["warehouse"]) if row["source"] == "export"]
+    expected = {
+        (play["played_at"], play["track_id"]): play["fetched_at"]
+        for play in expected_plays()
+        if play["source"] == "export"
+    }
+
+    assert rows
+    # The fetch time of the API's copy, or none when only the export has the play.
+    assert {(row["played_at"], row["track_id"]): row["fetched_at"] for row in rows} == expected
+    assert None in expected.values() and any(expected.values())
+    # The file is one of the export's, in the delivery's folder of the fake raw zone.
+    files = {row["source_file"] for row in rows}
+    assert files == {
+        row[0] for row in query(built["warehouse"], "select source_file from raw.plays_export")
+    }
+    assert all("spotify_export/streaming_history/delivered=" in name for name in files)
 
 
 def test_building_twice_gives_the_same_rows(crafted):
@@ -606,15 +690,35 @@ def test_played_at_is_the_same_instant_as_in_raw_to_the_millisecond(crafted):
 
 
 def test_every_fake_played_at_is_an_instant_raw_holds_for_that_track(built):
-    in_raw = set(
-        query(
-            built["warehouse"],
-            "select distinct track_id, epoch_us(played_at) from raw.plays_api "
-            "where played_at is not null and track_id is not null",
-        )
-    )
-    found = {(r["track_id"], r["played_at"]) for r in staged(built["warehouse"])}
-    assert found == in_raw
+    # Until the union every instant was one raw.plays_api holds. A play the export has
+    # now carries the export's `ts`, so the instant is one its own source's raw table
+    # holds for that track: the API's for an 'api' row, the export's for an 'export' row.
+    in_raw = {
+        "api": set(
+            query(
+                built["warehouse"],
+                "select distinct track_id, epoch_us(played_at) from raw.plays_api "
+                "where played_at is not null and track_id is not null",
+            )
+        ),
+        "export": set(
+            query(
+                built["warehouse"],
+                "select distinct replace(track_uri, 'spotify:track:', ''), epoch_us(ts) "
+                "from raw.plays_export where ts is not null and track_uri is not null",
+            )
+        ),
+    }
+    rows = staged(built["warehouse"])
+
+    for source, instants in in_raw.items():
+        found = {(r["track_id"], r["played_at"]) for r in rows if r["source"] == source}
+        assert found
+        assert found <= instants, source
+    # Every music record's instant is in stg_plays: the export's time always wins.
+    assert {(r["track_id"], r["played_at"]) for r in rows if r["source"] == "export"} == in_raw[
+        "export"
+    ]
 
 
 # Criterion 8: the context columns, and the playlist_id rule.
@@ -702,9 +806,26 @@ def test_the_playlist_id_test_returns_both_ways_of_breaking_the_rule():
 # Criterion 9: source, and the accepted values.
 
 
-def test_source_is_api_on_every_row(built, crafted):
-    for rows in (staged(built["warehouse"]), crafted["rows_first"]):
-        assert {r["source"] for r in rows} == {"api"}
+def test_source_is_api_on_every_row_only_the_api_has_and_export_on_the_rest(built, crafted):
+    # Until the union every row said 'api'. The crafted warehouse has no export, so it
+    # still does. The fake week has both, and a row says 'export' whenever the export has
+    # the play (ADR 0032).
+    assert {r["source"] for r in crafted["rows_first"]} == {"api"}
+    rows = staged(built["warehouse"])
+    assert {r["source"] for r in rows} == {"api", "export"}
+    assert [r["source"] for r in rows] == [play["source"] for play in expected_plays()]
+    # The three export columns are filled on exactly the rows that say 'export'.
+    for row in rows:
+        from_the_export = row["source"] == "export"
+        assert (row["ms_played"] is not None) == from_the_export
+        assert (row["skipped"] is not None) == from_the_export
+        assert (row["is_stream"] is not None) == from_the_export
+
+
+def test_a_play_only_the_api_has_has_null_in_the_three_export_columns(crafted):
+    assert crafted["rows_first"]
+    for row in crafted["rows_first"]:
+        assert (row["ms_played"], row["skipped"], row["is_stream"]) == (None, None, None)
 
 
 def accepted_values(target, column):
@@ -719,8 +840,23 @@ def accepted_values(target, column):
     return values
 
 
-def test_source_has_an_accepted_values_test_that_allows_only_api(built):
-    assert accepted_values(built["target"], "source") == ["api"]
+def test_source_has_an_accepted_values_test_that_allows_only_api_and_export(built):
+    # It allowed only 'api' until the export joined in (ADR 0032).
+    assert accepted_values(built["target"], "source") == ["api", "export"]
+
+
+@pytest.mark.parametrize("column", ["skipped", "is_stream"])
+def test_each_flag_has_an_accepted_values_test_for_true_and_false(built, column):
+    assert accepted_values(built["target"], column) == [True, False]
+    (quote,) = [
+        node["test_metadata"]["kwargs"].get("quote")
+        for node in manifest(built["target"])["nodes"].values()
+        if node.get("test_metadata", {}).get("name") == "accepted_values"
+        and node["test_metadata"]["kwargs"].get("column_name") == column
+        and node["depends_on"]["nodes"] == [MODEL]
+    ]
+    # Compared as the values true and false, not as the texts 'true' and 'false'.
+    assert quote is False
 
 
 def test_context_type_has_an_accepted_values_test_for_the_three_known_types(built):
@@ -866,6 +1002,8 @@ def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
         ("raw", "plays_api", "BASE TABLE"),
         # The loader's, since phase 3, step 5. The build makes nothing from it yet.
         ("raw", "plays_export", "BASE TABLE"),
+        # The loader's too, since phase 3, step 7. The build makes nothing from it yet.
+        ("raw", "tracks", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
         ("staging", "stg_albums", "VIEW"),
         ("staging", "stg_playlists", "VIEW"),
@@ -877,8 +1015,9 @@ def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(built, crafted):
     for case in (built, crafted):
-        # The export's raw table is the third since phase 3, step 5. No model reads it yet.
-        assert set(case["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
+        # The export's raw table is the third since phase 3, step 5, and the track
+        # lookups' the fourth since step 7. No model reads either yet.
+        assert set(case["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
         assert raw_snapshot(case["warehouse"]) == case["raw_before"]
 
 

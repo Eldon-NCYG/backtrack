@@ -299,6 +299,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     # The copy came with the fake week's playlists. Without them, a build that fails to make
     # the table leaves none, not the fake week's.
@@ -729,11 +733,14 @@ def test_a_playlist_id_on_the_fact_that_the_dimension_lacks_fails_the_relationsh
 
 def test_fct_plays_still_has_exactly_the_rows_of_stg_plays(built, crafted):
     # Nothing joins the dimension into the fact: fct_plays doesn't read dim_playlist, and it
-    # has one row for each play, with the play's own playlist_id.
+    # has one row for each play, with the play's own playlist_id. It reads stg_tracks since
+    # the lookups were read, for the album of a play only the export has (ADR 0033), and
+    # still no playlist.
     fact = manifest(built["target"])["nodes"][FACT_ID]
     assert sorted(fact["depends_on"]["nodes"]) == [
         "model.backtrack.int_sessions",
         "model.backtrack.stg_plays",
+        "model.backtrack.stg_tracks",
     ]
     columns = "user_id, epoch_us(played_at), track_id, playlist_id"
     for warehouse in (built["warehouse"], crafted["warehouse"]):
@@ -835,7 +842,7 @@ def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
     assert crafted["raw_before"]["plays_api"][1] == len(CRAFTED_PLAYS)
     assert crafted["raw_before"]["playlists_api"][1] == len(CRAFTED_ANSWERS)
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]

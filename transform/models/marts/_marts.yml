@@ -18,6 +18,11 @@
 # facts, not_null also covers what the session rule and staging always fill. On the
 # summary every column is tested: each is a key or a count.
 #
+# An `accepted_values` test fails for any value that isn't in its list. The play fact has
+# one on `source` and one on each of its three flags. A flag's list is true and false,
+# with `quote: false` so dbt compares the values and not the texts 'true' and 'false'.
+# The test skips nulls, so a flag that is null for a play only the API has still passes.
+#
 # Five more tests live in transform/tests/, where dbt finds them by itself:
 # assert_dim_track_has_exactly_one_position_0_artist,
 # assert_dim_album_has_exactly_one_position_0_artist,
@@ -32,7 +37,11 @@ models:
       Grain: one row per track. A track is one `track_id`. It has the rows of
       `stg_tracks`, which keeps the copy of each track that was fetched last, and the
       columns the dashboard reads. The track's artists are in `bridge_track_artist`, and
-      its album's details in `dim_album`.
+      its album's details in `dim_album`. A track only the export has is here too, so
+      every play finds its track (ADR 0032). With a found lookup answer it has
+      everything a track the API returned has. With no answer, or a not-found one, it has
+      its URI and the name the export gives it, and no ISRC, no album, no length and no
+      artists in the bridge (ADR 0033).
     columns:
       - name: track_id
         description: The track's Spotify ID.
@@ -46,13 +55,18 @@ models:
       - name: isrc
         description: >
           The recording's International Standard Recording Code, which stays the same
-          across releases of one recording.
+          across releases of one recording. Null for a track only the export has that
+          no lookup has answered.
       - name: track_name
-        description: The track's name.
+        description: >
+          The track's name. For a track only the export has that no lookup has
+          answered, the name its newest record gives, and so too when the answer's name
+          is blank. Null when neither names the track.
       - name: album_id
         description: >
-          The Spotify ID of the album the track is on. Null when the track has no album.
-          It is here to list an album's tracks: a play carries its own album ID.
+          The Spotify ID of the album the track is on. Null when the track has no album,
+          and for a track only the export has that no lookup has answered. It is here to
+          list an album's tracks: a play carries its own album ID.
         data_tests:
           # Every album a track names is in dim_album. A null is skipped.
           - relationships:
@@ -60,7 +74,9 @@ models:
                 to: ref('dim_album')
                 field: album_id
       - name: duration_ms
-        description: The track's length in milliseconds. Not how long it was played for.
+        description: >
+          The track's length in milliseconds. Not how long it was played for. Null for a
+          track only the export has that no lookup has answered.
 
   - name: dim_album
     description: >
@@ -94,7 +110,9 @@ models:
       Grain: one row per artist. An artist is one `artist_id`: everyone credited on a
       track (`stg_track_artists`) or on an album (`stg_album_artists`), once. An artist
       who is only an album's artist, such as a compilation's "Various Artists", is here
-      too. The name is the one on the credit fetched last. Credits often tie on that,
+      too. The name is the one on the credit fetched last. A credit read from a lookup's
+      answer has no fetch time and comes after every credit that has one (ADR 0033).
+      Credits often tie on the fetch time,
       because one play credits an artist on the track and on its album at the same
       instant, so ties are broken in a fixed order: a track's credit before an album's,
       then the credit on the highest track or album ID, then the highest name. The row
@@ -183,8 +201,10 @@ models:
     description: >
       Grain: one row per New Zealand calendar day. A day is one `date_day`. The days are
       counted, not read off the plays. It starts on the day of the first play (the
-      earliest `date_nz` in `stg_plays`) and ends on the day of the last sync that was
-      loaded (the newest `fetched_at` in `stg_plays`, as a New Zealand day). So a day with
+      earliest `date_nz` in `stg_plays`, which is the export's first play once the export
+      is loaded) and ends on the day of the last sync that was
+      loaded (the newest `fetched_at` in `stg_plays`, as a New Zealand day: a play only
+      the export has carries none, so it never moves the last day, ADR 0032). So a day with
       no plays has a row and shows as zero, and the quiet days after the last play are
       there too. That zero is true as long as the sync kept up: a response holds the last
       50 plays, so more than 50 plays between two syncs loses some. It has no rows when
@@ -264,9 +284,12 @@ models:
       Grain: one row per listening session. A session is one `session_id`: a run of one
       user's plays in which no play is more than 30 minutes after the one before. A gap of
       exactly 30 minutes doesn't end it. The plays are grouped in `int_sessions`, and this
-      table has one row for each group. It has no length in minutes: whether `played_at`
-      is the start or the end of a play is still open, so the table says when the first
-      and the last play were. One track longer than 30 minutes splits a session in two.
+      table has one row for each group. A session is made of every play in `fct_plays`,
+      counted or not, so every play has its session here, and a session whose plays were
+      all skipped still has a row. It has no length in minutes: `played_at` is the end of
+      a play (ADR 0032), and only the export says how long a play ran, so the table says
+      when the first and the last play ended. One track longer than 30 minutes splits a
+      session in two.
     columns:
       - name: session_id
         description: >
@@ -306,10 +329,17 @@ models:
                 field: date_day
       - name: tracks_played
         description: >
-          How many plays the session has. A track played twice counts twice. Across all
-          sessions these add up to the rows of `fct_plays`.
+          How many counted plays the session has: its rows in `fct_plays` where
+          `is_counted` is true (ADR 0032). A track played twice counts twice. 0 when no
+          play of the session is counted. Across all sessions these add up to the counted
+          rows of `fct_plays`.
         data_tests:
           - not_null
+      - name: skips
+        description: >
+          How many of the session's plays the export says were skipped. Null when no play
+          of the session says either way, as in a session of plays only the API has: the
+          API never says.
 
   - name: fct_plays
     description: >
@@ -317,8 +347,11 @@ models:
       different tracks can carry the same `played_at`. It has exactly the plays of
       `stg_plays`, each with the session `int_sessions` puts it in. The row holds IDs, and
       the names are in the tables they point at: `dim_track`, `dim_album`, `dim_date`,
-      `dim_playlist` and `fct_sessions`. The dashboard counts plays from this table. It has
-      no listen time: the API doesn't report one.
+      `dim_playlist` and `fct_sessions`. The dashboard counts plays from this table: the
+      rows where `is_counted` is true (ADR 0032). The export's skipped and short plays
+      are rows too, and are in no count. `ms_played`, `skipped` and `is_stream` come from
+      the export and are null for a play only the API has: the API reports no listen
+      time.
     data_tests:
       # The key is three columns, and the built-in unique test takes one. So it is given
       # one expression that joins the three, as on stg_plays: epoch_us is the instant as a
@@ -334,9 +367,9 @@ models:
           - not_null
       - name: played_at
         description: >
-          When the track was played, as the API reports it: an instant, stored in UTC.
-          Whether that is the start or the end of the play is still open: see
-          docs/data-sources.md.
+          When the play ended: an instant, stored in UTC (ADR 0032). The export's time, to
+          the second, for a play the export has, and the API's, to the millisecond, for a
+          play only the API has.
         data_tests:
           - not_null
       - name: date_nz
@@ -359,9 +392,12 @@ models:
                 field: track_id
       - name: album_id
         description: >
-          The Spotify ID of the album the play was on, as the play itself says. An
-          `album_id` in `dim_album`, joined straight from here and not through
-          `dim_track`. Null when the track has no album.
+          The Spotify ID of the album the play was on. An `album_id` in `dim_album`,
+          joined straight from here and not through `dim_track`. A play the API has
+          carries the album the play itself says. The export names an album and gives no
+          ID, so a play only the export has carries the album of its track, the one
+          `dim_track` holds (ADR 0033). Null when the track has no album: for a play only
+          the export has, that is a track no lookup has answered.
         data_tests:
           # A null is skipped, so a play with no album passes.
           - relationships:
@@ -381,7 +417,8 @@ models:
       - name: context_type
         description: >
           What the play was started from: `playlist`, `album` or `artist`. Null when the
-          API gives no context. The test that allows only these three is on `stg_plays`.
+          API gives no context, and for a play only the export has. The test that allows
+          only these three is on `stg_plays`.
       - name: context_uri
         description: The Spotify URI of what the play was started from. Null with no context.
       - name: playlist_id
@@ -397,17 +434,62 @@ models:
                 to: ref('dim_playlist')
                 field: playlist_id
       - name: source
-        description: Which source the play came from. Always `api` until the export joins in.
+        description: >
+          Which source the row's time is from: `export` for every play the export has,
+          whether or not the API has it too, and `api` for a play only the API has.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["api", "export"]
+      - name: ms_played
+        description: >
+          How long the track played, in milliseconds, as the export says. Null for a play
+          only the API has. It is not added up into listening time (ADR 0011).
+      - name: skipped
+        description: >
+          Whether the export says the play was skipped. Null for a play only the API has,
+          and for a record that doesn't say.
+        data_tests:
+          # A null passes. `quote: false` compares with the values true and false, not
+          # with the texts.
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
+      - name: is_stream
+        description: >
+          The 30-second flag: true when `ms_played` is 30,000 or more, false when it is
+          less, null for a play only the API has.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
+      - name: is_counted
+        description: >
+          Whether the play is counted (ADR 0032). True for a play the export has when it
+          ran for 30 seconds or more and was not skipped, which is the API's own rule for
+          listing a play, and for every play only the API has. False otherwise. Every
+          count of plays, here and on the dashboard, is a count of the rows where this
+          is true.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
 
   - name: mart_monthly_top
     description: >
       Grain: one row per track per user per New Zealand month. A row is one `user_id`,
-      `year_month` and `track_id`: every track the user played in the month, not only the
-      top few. It is a summary of the star, counted ahead of time for the dashboard's
-      monthly page: `plays` is counted from `fct_plays`, and the month is `dim_date`'s
+      `year_month` and `track_id`: every track the user has a counted play of in the
+      month, not only the top few. It is a summary of the star, counted ahead of time for
+      the dashboard's monthly page: `plays` is counted from `fct_plays`, over its counted
+      plays only (ADR 0032), and the month is `dim_date`'s
       `year_month`, reached through the play's `date_nz`. So it is the New Zealand month
-      the daily charts use, whatever time zone the build runs in. A month with no plays
-      has no rows.
+      the daily charts use, whatever time zone the build runs in. A month with no counted
+      plays has no rows.
     data_tests:
       # One expression for the three-column key, as on fct_plays. user_id is a number, so
       # it is cast to text. year_month is text already.
@@ -435,9 +517,10 @@ models:
                 field: track_id
       - name: plays
         description: >
-          How many times the user played the track in the month: its rows in `fct_plays`.
-          Across a user's months and tracks these add up to the user's rows in
-          `fct_plays`. A test checks that, so on a build that passes the totals hold. It
+          How many counted plays the user has of the track in the month: its rows in
+          `fct_plays` where `is_counted` is true. Across a user's months and tracks these
+          add up to the user's counted rows in `fct_plays`. A test checks that, so on a
+          build that passes the totals hold. It
           guards this table's own query. A play whose day is missing from `dim_date`, or
           a day that is there twice, fails a test on `fct_plays` or `dim_date` first, and
           dbt then skips this table and its tests.

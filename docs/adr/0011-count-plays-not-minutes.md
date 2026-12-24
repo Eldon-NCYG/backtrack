@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-03
 - **Changed by:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md). The export is loaded and the overlap compared in phase 3, and the check against stats.fm is at the end of phase 4.
+- **Changed by:** [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md). The overlap was compared: the API lists a play when 30 seconds or more were played and it was not skipped. So a number counts the counted rows of `fct_plays` (`is_counted`), not every row, and a skipped or a short play stays in `fct_plays` uncounted. Plays are still counted, not minutes.
 
 ## Context
 

@@ -6,8 +6,11 @@
 -- month?", and holds the answer already counted and ranked. Nothing new is stored here:
 -- every number can be counted again from fct_plays.
 --
--- Every track played in a month has a row, not only the top few. The dashboard picks how
--- many to show with a filter on rank.
+-- Only counted plays are counted: a play of 30 seconds or more that was not skipped, or
+-- any play only the API has (ADR 0032, fct_plays.is_counted). Every track with a counted
+-- play in a month has a row, not only the top few, and a track whose plays that month
+-- were all skipped or short has none. The dashboard picks how many to show with a filter
+-- on rank.
 --
 -- The month is dim_date's year_month, reached through the play's date_nz. So it is the
 -- New Zealand month, the one the daily charts use, and it is never worked out from
@@ -20,11 +23,14 @@
 
 with fact_plays as (
 
+    -- The counted plays. The filter is here, before anything is counted, so every number
+    -- below is a number of counted plays.
     select
         user_id,
         date_nz,
         track_id
     from {{ ref('fct_plays') }}
+    where is_counted
 
 ),
 
@@ -39,7 +45,7 @@ calendar as (
 
 counted as (
 
-    -- One row per user, month and track, with how many plays it stands for.
+    -- One row per user, month and track, with how many counted plays it stands for.
     --
     -- The join gives each play its month. It is an inner join, which keeps a play only
     -- when its day is in the calendar. dim_date has every day from the first play to the
@@ -48,9 +54,9 @@ counted as (
     -- play that has no day.
     --
     -- A test of its own, assert_mart_monthly_top_plays_add_up_to_fct_plays, adds the
-    -- counts back up. It guards this query. If a change here lost or repeated a play,
-    -- with a different join or a filter, no test on this table's own columns would
-    -- notice, and that one would.
+    -- counts back up to the counted plays of fct_plays. It guards this query. If a change
+    -- here lost or repeated a play, with a different join or another filter, no test on
+    -- this table's own columns would notice, and that one would.
     select
         fact_plays.user_id,
         calendar.year_month,
