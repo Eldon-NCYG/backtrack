@@ -237,12 +237,10 @@ def checked(body: bytes) -> bytes:
         limit_kb = MAX_ANSWER_BYTES // 1024
         raise Stopped(f"A track answer is over {limit_kb} KB. Not saving it. {RESUME}")
     try:
-        # The bytes are read as the load reads them: as UTF-8, and nothing else. Python's
-        # JSON reader would take UTF-16 or a byte order mark if it were handed the bytes.
-        text = body.decode("utf-8")
-        parsed = None if text.startswith("\ufeff") else json.loads(
-            text, parse_constant=not_a_number
-        )
+        # The bytes are read as the load reads them: as UTF-8, and nothing else. Handed
+        # the bytes, Python's JSON reader would take UTF-16 or a byte order mark. Handed
+        # text, it refuses a byte order mark itself.
+        parsed = json.loads(body.decode("utf-8"), parse_constant=not_a_number)
         # Half a pair of surrogates, written as an escape, reads here and not in DuckDB.
         # It is text that can't be written back as UTF-8, so that is the check.
         json.dumps(parsed, ensure_ascii=False).encode("utf-8")
