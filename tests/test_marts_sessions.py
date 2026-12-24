@@ -1693,7 +1693,13 @@ def test_fct_sessions_session_id_has_unique_and_not_null(built, crafted):
 def test_the_album_test_reads_fct_plays_and_dim_track_and_passes(built, crafted):
     node = manifest(built["target"])["nodes"][f"test.backtrack.{ALBUM_TEST}"]
     assert "test_metadata" not in node  # a singular test: a .sql file, not a generic test
-    assert sorted(node["depends_on"]["nodes"]) == [model_id("dim_track"), model_id(PLAYS)]
+    # It reads stg_plays too since the union (ADR 0032): only there does fetched_at say
+    # which plays only the export has, the ones the test leaves out.
+    assert sorted(node["depends_on"]["nodes"]) == [
+        model_id("dim_track"),
+        model_id(PLAYS),
+        model_id("stg_plays"),
+    ]
     assert node["config"]["severity"].lower() == "error"
     for target in (built["target"], *(b["target"] for b in crafted["builds"].values())):
         assert statuses(target)[f"test.backtrack.{ALBUM_TEST}"] == "pass"
@@ -1744,13 +1750,21 @@ def test_a_track_whose_play_and_dim_track_row_disagree_on_album_fails_the_album_
 def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else():
     returned = run_singular_test(
         ALBUM_TEST,
-        {PLAYS: "fact_stand_in", "dim_track": "track_stand_in"},
+        {PLAYS: "fact_stand_in", "dim_track": "track_stand_in", "stg_plays": "staged_stand_in"},
         [
-            # The test reads `source` since the union (ADR 0032). Every row here was the
-            # API's before it, and still is: the export's rows are the last four.
+            # Since the union (ADR 0032) the test reads stg_plays for which plays only the
+            # export has: `source` is 'export' and there is no fetch time. Every row of
+            # the first insert was the API's before the union, and still is: the export's
+            # rows are the last ones.
             "create table fact_stand_in (user_id integer, played_at timestamptz, "
             "track_id varchar, album_id varchar, source varchar default 'api')",
             "create table track_stand_in (track_id varchar, album_id varchar)",
+            # stg_plays, as far as the test reads it: the same plays, with the fetch time
+            # of each one the API has. Users 1 and 2 are the API's alone, user 4's plays
+            # are the export's alone, and users 5 and 6 have plays both sources have.
+            "create view staged_stand_in as select user_id, played_at, track_id, source, "
+            "case when user_id <> 4 then timestamptz '2027-01-02T00:00:00Z' end as fetched_at "
+            "from fact_stand_in",
             """
             insert into track_stand_in values
                 ('track_same', 'album_x'),
@@ -1771,14 +1785,29 @@ def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else()
                 (1, '2027-01-01T00:25:00Z', 'track_album_only_on_play', 'album_x')
             """,
             # A play only the export has carries no album, whatever its track's is: left
-            # out. A play the export has with an album got it from the API's copy, and is
-            # held to the rule like any other.
+            # out. One with an album that differs is still returned: only the empty
+            # album is excused.
             """
             insert into fact_stand_in values
                 (4, '2027-01-01T00:30:00Z', 'track_same', null, 'export'),
                 (4, '2027-01-01T00:35:00Z', 'track_export_only', null, 'export'),
-                (4, '2027-01-01T00:40:00Z', 'track_same', 'album_x', 'export'),
                 (4, '2027-01-01T00:45:00Z', 'track_other_album', 'album_y', 'export')
+            """,
+            # A play both sources have is an 'export' row with the API's fetch time and the
+            # API's album, and is held to the rule like any other. One that lost its album,
+            # on a track that has one, is returned: `source` being 'export' excuses nothing.
+            """
+            insert into fact_stand_in values
+                (5, '2027-01-01T00:40:00Z', 'track_same', 'album_x', 'export'),
+                (5, '2027-01-01T00:45:00Z', 'track_other_album', 'album_y', 'export'),
+                (5, '2027-01-01T00:50:00Z', 'track_same', null, 'export'),
+                (5, '2027-01-01T00:55:00Z', 'track_no_album_anywhere', null, 'export')
+            """,
+            # Only the play's own key excuses it: user 6's play both sources have is at the
+            # time, and of the track, of a play only the export has that is user 4's.
+            """
+            insert into fact_stand_in values
+                (6, '2027-01-01T00:30:00Z', 'track_same', null, 'export')
             """,
         ],
     )
@@ -1792,6 +1821,9 @@ def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else()
         (1, "track_album_only_on_track", None, "album_x"),
         (1, "track_other_album", "album_y", "album_x"),
         (4, "track_other_album", "album_y", "album_x"),
+        (5, "track_other_album", "album_y", "album_x"),
+        (5, "track_same", None, "album_x"),
+        (6, "track_same", None, "album_x"),
     ]
 
 
