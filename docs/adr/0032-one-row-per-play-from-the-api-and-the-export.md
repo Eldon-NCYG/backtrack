@@ -3,7 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-24
 - **Changes:** [ADR 0011](0011-count-plays-not-minutes.md), [ADR 0021](0021-staging-removes-the-repeats.md) and [ADR 0024](0024-staging-holds-the-play-only.md). A count is the counted rows of `fct_plays`, not every row. `stg_plays` reads the export as well as the API, so `source` is `api` or `export`, it has three more columns, and it removes the export's repeats too. Plays are still counted and not minutes, raw still keeps every copy, and `stg_plays` still holds the play only, on the same key.
-- **Changed by:** [ADR 0033](0033-the-catalogue-reads-the-track-lookups.md). A track only the export has is no longer always a name: with a found lookup answer it has its ISRC, its length, its album and its artists, and its rows in the bridges. `stg_tracks.source` is `api`, `lookup` or `export`. The union, its key and the rule for a counted play stand.
+- **Changed by:** [ADR 0033](0033-the-catalogue-reads-the-track-lookups.md). A track only the export has is no longer always a name: with a found lookup answer it has its ISRC, its length, its album and its artists, and its rows in the bridges. `stg_tracks.source` is `api`, `lookup` or `export`. A play only the export has carries the album of its track in `fct_plays`, and the test that a play's album matches its track's leaves no play out. The union, its key and the rule for a counted play stand.
 
 ## Context
 
@@ -55,7 +55,7 @@ Every count leaves out the rest: `fct_sessions.tracks_played` and `mart_monthly_
 - `ms_played`, `skipped` and `is_stream` (`ms_played` is 30,000 or more) are new columns of `stg_plays` and `fct_plays`, null for a play only the API has. The export's other fields stay in raw.
 - `fetched_at` is the API's fetch time whenever the API has the play, and null for a play only the export has. `source_file` is the export's file for a play the export has, and the response's for a play only the API has.
 - A track only the export has is a row of `stg_tracks` and `dim_track` with its URI and the name on its newest record. It has no ISRC, no album and no length, and no rows in the bridges. `stg_tracks.source` says which tracks those are.
-- A play only the export has carries no `album_id`, whatever its track's album is. The test that a play's album matches its track's leaves those plays out, and the test that a track has one primary artist leaves out a track only the export has while the bridge holds nothing for it.
+- A play only the export has carries no `album_id`, whatever its track's album is. The test that a play's album matches its track's leaves those plays out, and the test that a track has one primary artist leaves out a track only the export has while the bridge holds nothing for it. Changed by [ADR 0033](0033-the-catalogue-reads-the-track-lookups.md): that play now carries the album of its track in `fct_plays`, and the album test leaves no play out.
 - `dim_date` has no new rule. It starts on the export's first day, and it still ends on the day of the last sync.
 - The session rule is unchanged: a new session still starts after more than 30 minutes without a play, and every play is in one, counted or not.
 
@@ -86,7 +86,7 @@ I picked all three on 2026-12-24, the recommended option each time, and gave no 
 - The open questions on what `played_at` marks, on duplicates in the export and on whether the API lists a skipped track are answered.
 - A session has no length in minutes yet. `ms_played` and the play's end would give one, and nothing builds it: plays are counted, not minutes.
 - One track longer than 30 minutes still splits a session in two. `played_at` is the play's end, so the play's start could now be worked out from `ms_played`, and nothing does.
-- A play only the export has has no `album_id`, and its track has no artists, until the track lookups are read into the catalogue (phase 3, step 8). Until then a count by album or by artist is short for the years before the sync.
+- A play only the export has has no `album_id`, and its track has no artists, until the track lookups are read into the catalogue (phase 3, step 8). Until then a count by album or by artist is short for the years before the sync. The models read them now ([ADR 0033](0033-the-catalogue-reads-the-track-lookups.md)), and the first real lookups are not loaded yet.
 - A warehouse with export plays and no API play at all has no last day in `dim_date`, and so no calendar. It can't happen in this project, where the sync was running before the export was asked for.
 - `dim_date` ends on the day of the last sync that was loaded. An export play on a later day than that would have no calendar day, and the build would fail, loudly, on the `relationships` test from `fct_plays.date_nz` to `dim_date`. It can't happen while the sync is loaded up to a later day than the export's last play.
 - If two API plays of one track are both within 1 second of one record, the nearer one matches and the other stays as a play of its own. The measurements found no such record.
