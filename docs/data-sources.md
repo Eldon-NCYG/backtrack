@@ -195,8 +195,10 @@ Checked on 2026-12-24 against the project's recent recently-played responses, as
 
 - A 200 is saved as delivered, in `spotify_api/tracks/found/<track id>.json` in the raw zone on my laptop.
 - A 404 is an answer too: the track is gone from Spotify. Its error body is saved as delivered in `spotify_api/tracks/not_found/<track id>.json`, so it is not asked for again.
-- A 429 with no `reason` is waited for as `Retry-After` says, or 30 seconds when the header is missing or isn't a whole number of seconds. The third in a row stops the run.
-- A 429 with `QUOTA_EXCEEDED`, or with any other `reason`, stops the run at once with no retry. So does one that asks for a wait of more than 300 seconds.
+- A 429 with no `reason` is waited for as `Retry-After` says, or 30 seconds when the header is missing or isn't a whole number of seconds. The wait is never shorter than the 2 second pause. The third in a row stops the run.
+- A 429 with `QUOTA_EXCEEDED`, or with any other `reason`, stops the run at once with no retry. So does one that asks for a wait of more than 300 seconds. Each of these stops says how long Spotify asked for, when it said.
+- A 401 gets one new access token, and the same track is asked for again. A second 401 for that track stops the run. An access token lasts an hour, and a laptop that slept can be past it without knowing.
+- An answer is saved only if it is one JSON object in UTF-8, which is what the load can read. Anything else stops the run and is not saved.
 - Any other status, and a request that gets no answer, stops the run. It prints the status or the kind of error, never the body.
 - It pauses 2 seconds between requests.
 
