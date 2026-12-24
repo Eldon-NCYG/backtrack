@@ -41,6 +41,7 @@ ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
 ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
 ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
+ADR_0034 = "0034-ingestion-has-one-folder-per-source.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -8929,14 +8930,16 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
     # The index lists it. It was the last line until ADR 0032 was written, which follows
-    # it, and ADR 0033 after that: so it is the third line from the end now. ADR 0032's
-    # test reads the line after it, and ADR 0033's the last.
+    # it, then ADR 0033 and ADR 0034 after that: so it is the fourth line from the end
+    # now. ADR 0032's test reads the line after it, ADR 0033's the next and ADR 0034's
+    # the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-2].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-3].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-2].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-3].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-4].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-3], piece
+        assert piece in index[-4], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9497,9 +9500,9 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert ADR_0026 not in pointed
 
     # The index lists it with the three picks. It was the last line until ADR 0033 was
-    # written, which follows it and whose test reads the last.
+    # written, which follows it, and ADR 0034 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2] == (
+    assert index[-3] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -9932,9 +9935,10 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         assert said in union_adr, said
     assert "the first real lookups are not loaded yet" not in union_adr
 
-    # The index lists it, last.
+    # The index lists it. It was the last line until ADR 0034 was written, which follows
+    # it and whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1] == (
+    assert index[-2] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10058,3 +10062,181 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # phase. It has run, so the line has moved to 4.
     assert "**Current phase: 4 (dashboard).**" in _read("CLAUDE.md")
     assert "**Current phase: 3 (export backfill).**" not in _read("CLAUDE.md")
+
+
+# ADR 0034: ingestion/ has one folder per source, and what they share stays in the root.
+
+INGESTION_LAYOUT = {
+    "": ["__init__.py", "raw_zone.py", "load_api.py", "warehouse_path.py", "fake_api.py"]
+    + ["compare_sources.py"],
+    "api": ["__init__.py", "auth.py", "sync_recently_played.py", "lambda_handler.py"],
+    "export": ["__init__.py", "fake_export.py", "upload_export.py", "load_export.py"],
+    "lookups": ["__init__.py", "enrich_tracks.py", "load_tracks.py", "fake_tracks.py"],
+}
+
+
+def _ingestion_files() -> list[str]:
+    """Every Python file the layout names, as a path from the repo's root, sorted."""
+    return sorted(
+        "/".join(part for part in ("ingestion", folder, name) if part)
+        for folder, names in INGESTION_LAYOUT.items()
+        for name in names
+    )
+
+
+def test_ingestion_has_one_folder_per_source_and_no_other_python_file():
+    # On disk: every .py file under ingestion/, at any depth, so a stray file that git
+    # doesn't track yet is seen too. Sorted, because a folder's order differs by machine.
+    folder = ROOT / "ingestion"
+    on_disk = sorted(path.relative_to(ROOT).as_posix() for path in folder.rglob("*.py"))
+    assert on_disk == _ingestion_files()
+    assert len(on_disk) == 18
+
+    # In git: the same files and no other, of any kind.
+    listed = subprocess.run(
+        ["git", "ls-files", "ingestion"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    assert sorted(listed.stdout.split()) == _ingestion_files()
+
+    # Three folders and no more, and no folder inside a folder.
+    folders = sorted(
+        path.relative_to(folder).as_posix()
+        for path in folder.rglob("*")
+        if path.is_dir() and path.name != "__pycache__"
+    )
+    assert folders == ["api", "export", "lookups"]
+
+
+def test_each_folder_of_ingestion_is_a_package_that_holds_a_docstring_and_no_code():
+    import ast
+    import importlib
+
+    for source in ("api", "export", "lookups"):
+        tree = ast.parse(_read(f"ingestion/{source}/__init__.py"))
+        assert len(tree.body) == 1 and ast.get_docstring(tree), source
+    # A moved file is imported under its folder's name, and says so itself.
+    for path in _ingestion_files():
+        dotted = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        assert importlib.import_module(dotted).__name__ == dotted
+
+
+def test_no_tracked_file_names_a_moved_file_by_its_old_path():
+    # The nine files that moved, as they were named in the flat folder: `ingestion.<name>`
+    # in an import or a command, `ingestion/<name>.py` as a file. The names are put
+    # together here, so this file doesn't spell an old path either.
+    moved = [
+        name.removesuffix(".py")
+        for folder, names in INGESTION_LAYOUT.items()
+        if folder
+        for name in names
+        if name != "__init__.py"
+    ]
+    assert len(moved) == 9
+    old_path = re.compile(r"\bingestion[./](" + "|".join(moved) + r")\b")
+    # The check can tell an old path from a new one and from a file that stayed.
+    for old in (".auth", "/load_export.py", ".enrich_tracks", ".lambda_handler.handler"):
+        assert old_path.search("ingestion" + old), old
+    for kept in ("ingestion.api.auth", "ingestion/export/load_export.py", "ingestion.load_api"):
+        assert not old_path.search(kept), kept
+
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\n")
+    read = 0
+    for name in sorted(filter(None, tracked)):
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        read += 1
+        found = old_path.search(text)
+        assert not found, f"{name}: {found.group(0)}"
+    assert read > 100
+
+
+def test_adr_0034_records_the_layout_and_the_docs_describe_it():
+    adr = _read(f"docs/adr/{ADR_0034}")
+    assert adr.startswith(
+        "# 0034: `ingestion/` has one folder per source, and what they share stays in the root\n"
+    )
+    assert "- **Status:** accepted" in _header(ADR_0034)
+    for heading in ("## Context", "## Decision", "## Alternatives considered", "## Consequences"):
+        assert f"\n{heading}\n" in adr, heading
+
+    # The layout it draws is the one on disk, file for file.
+    drawn = adr.split("```\n", 1)[1].split("```", 1)[0].splitlines()
+    assert drawn[0] == "ingestion/"
+    layout = {}
+    for line in drawn[1:]:
+        # A line of the root's files, or a folder's name and then its files.
+        first, *rest = line.split()
+        if first.endswith("/"):
+            layout[first.removesuffix("/")] = rest
+        else:
+            layout[""] = [first, *rest]
+    assert layout == INGESTION_LAYOUT
+
+    decision = _section(adr, "## Decision")
+    for piece in (
+        "**One folder per source, and what all three share stays in the root.**",
+        "No file is renamed, no file is split",
+        "`tests/` keeps its flat layout.",
+    ):
+        assert piece in decision, piece
+    alternatives = _section(adr, "## Alternatives considered")
+    for piece in (
+        "with the sync's files left in the root.",
+        "no `terraform apply` would be needed",
+        "**Leave it flat.**",
+    ):
+        assert piece in alternatives, piece
+    consequences = _section(adr, "## Consequences")
+    for piece in (
+        "one `terraform apply`, which is to follow the merge.",
+        "destroys nothing",
+        "is caught up by the next one: every run saves the last 50 plays "
+        "([ADR 0006](0006-sync-keeps-no-cursor.md)).",
+        "Every `make` target keeps its name, its flags and its output.",
+        "`load_api.py` runs the whole of `make load`",
+        "`fake_api.py` runs the whole of `make fake`",
+        "The next pull request splits each one",
+    ):
+        assert piece in consequences, piece
+    # It doesn't say the apply has happened: that is a later, live step.
+    assert not re.search(r"\b(was|is|has been) applied\b", adr)
+
+    # The handler it names is the one Terraform sets and the module's real name.
+    from ingestion.api import lambda_handler
+
+    entry = f"{lambda_handler.__name__}.{lambda_handler.handler.__name__}"
+    assert f"`{entry}`" in consequences
+    assert f'handler = "{entry}"' in _read("infra/modules/sync/sync_function.tf")
+
+    # The index lists it, last, and the three docs that draw the repo's folders say the
+    # same.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-1] == (
+        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync, "
+        "`export/` and `lookups/`, and what all three share stays in the root. A move only: "
+        "the Lambda function's handler path gains `api`, and every `make` target is as it was."
+    )
+    map_line = (
+        "ingestion/     Python loaders, one folder per source (api/, export/, lookups/), "
+        "with what they share in the root"
+    )
+    assert map_line in _section(_read("CLAUDE.md"), "## Folder map").splitlines()
+    assert map_line in _section(_read("README.md"), "## Repo layout").splitlines()
+    architecture = _read("docs/architecture.md")
+    (paragraph,) = [
+        line for line in architecture.splitlines() if line.startswith("The loaders are in")
+    ]
+    assert f"one folder per source ([ADR 0034](adr/{ADR_0034}))" in paragraph
+    for piece in (
+        "`api/` is the sync",
+        "`export/` is the fake export, the uploader and the export's part of the load.",
+        "`lookups/` is the track lookups, their part of the load and their fake answers.",
+        "What all three share stays in the root",
+    ):
+        assert piece in paragraph, piece
+    for name in INGESTION_LAYOUT[""][1:]:
+        assert f"`{name}`" in paragraph, name
