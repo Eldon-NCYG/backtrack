@@ -9,6 +9,12 @@
 --
 -- `is distinct from` is `<>` that treats null as a value: a play with no album on a track
 -- with no album passes, and a null on one side only fails.
+--
+-- One kind of play is left out: a play only the export has. The export names the album
+-- and gives no ID, so that play carries no album_id, whatever dim_track knows of its
+-- track (ADR 0032). There is nothing on the play to compare. Such a play is told by its
+-- source, 'export', and its empty album_id: a play the API has too keeps the API's
+-- album_id and is still checked.
 select
     plays.user_id,
     plays.played_at,
@@ -19,3 +25,4 @@ from {{ ref('fct_plays') }} as plays
 inner join {{ ref('dim_track') }} as tracks
     on plays.track_id = tracks.track_id
 where plays.album_id is distinct from tracks.album_id
+    and not (plays.source = 'export' and plays.album_id is null)
