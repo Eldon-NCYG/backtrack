@@ -286,8 +286,8 @@ def build_plays(
 ) -> list[dict]:
     """Invent the listening: one to three sessions a day, tracks played back to back.
 
-    Returns the plays oldest first. played_at is set to when each track stopped.
-    Whether Spotify means the start or the end is still an open question.
+    Returns the plays oldest first. played_at is set to when each track stopped,
+    which is what Spotify's played_at marks: the end of the play (ADR 0032).
     """
     plays = []
     session_number = 0
@@ -525,10 +525,13 @@ def main() -> None:
     )
 
     records = [record for _, file_records in export for record in file_records]
-    in_the_week = {fake_export.overlap_ts(played_at) for played_at, _ in distinct}
-    also_in_api = sum(1 for record in records if record["ts"] in in_the_week)
+    # The export stops before the week does, so it holds most of the API's plays, not all.
+    also_in_api = fake_export.shared_plays(export, responses)
     print(f"Wrote {len(export)} fake export files to {FAKE_EXPORT_DIR}")
-    print(f"Export records: {len(records)}, of which {also_in_api} are the API's plays too")
+    print(
+        f"Export records: {len(records)}, "
+        f"holding {also_in_api} of the API's {len(distinct)} plays too"
+    )
     print(f"Export date range: {records[0]['ts']} to {records[-1]['ts']}")
     print(f"Landed {landed} cleaned fake export files, with ip_addr dropped, in {landed_in}")
 
