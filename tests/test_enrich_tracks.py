@@ -57,6 +57,7 @@ NEVER_PRINTED = (
     "spotify:track",
 )
 
+NOT_AN_OBJECT = "A track answer is not one JSON object in UTF-8. Not saving it."
 DRY = "Dry run: no request was made. `make enrich CONFIRM=1` looks them up."
 NOTHING = "Nothing to look up."
 RESUME = "Run `make enrich CONFIRM=1` again to carry on: a saved answer is not asked for again."
@@ -119,14 +120,14 @@ def rate_limited(retry_after: str | None = "7") -> FakeResponse:
     return FakeResponse(429, {"error": {"status": 429, "message": BODY_TEXT}}, headers)
 
 
-def quota_exceeded(nested: bool = False) -> FakeResponse:
+def quota_exceeded(nested: bool = False, retry_after: str | None = "86400") -> FakeResponse:
     """A 429 as a used-up quota sends it: the body says QUOTA_EXCEEDED."""
     error = {"status": 429, "message": BODY_TEXT}
     body = {"error": {**error, "reason": "QUOTA_EXCEEDED"}} if nested else {
         "error": error,
         "reason": "QUOTA_EXCEEDED",
     }
-    return FakeResponse(429, body, {"Retry-After": "86400"})
+    return FakeResponse(429, body, {} if retry_after is None else {"Retry-After": retry_after})
 
 
 class Waits(list):
@@ -718,6 +719,62 @@ def test_an_answer_is_written_under_another_name_first_and_never_as_a_half_json(
     assert load_tracks.track_named(seen[0][0]) is None
 
 
+def test_an_answer_is_flushed_to_disk_before_it_gets_its_name(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    # A power cut after the name is given must not leave an empty .json: it would count
+    # as answered, and stop every load.
+    events = []
+    real_fsync, real_link = os.fsync, os.link
+
+    def fsync(fd):
+        about = os.fstat(fd)
+        here = sorted(path.name for path in (REAL_RAW_ROOT / TRACK_DIR).rglob("*.json"))
+        events.append(("fsync", about.st_ino, about.st_size, here))
+        return real_fsync(fd)
+
+    def link(source, target):
+        assert Path(source).name.endswith(".partial")
+        events.append(("link", os.stat(source).st_ino, Path(target).name))
+        return real_link(source, target)
+
+    monkeypatch.setattr(enrich.os, "fsync", fsync)
+    monkeypatch.setattr(enrich.os, "link", link)
+
+    assert confirmed(monkeypatch, capsys)[0] == 0
+
+    assert [event[0] for event in events] == ["fsync", "link"] * 3
+    for (_, flushed, size, here), (_, linked, name) in zip(events[::2], events[1::2], strict=True):
+        # The file flushed is the one that then gets the name, whole, before it has it.
+        assert flushed == linked
+        assert size == len(as_delivered(a_track(name.removesuffix(".json"))))
+        assert name not in here
+
+
+def test_a_flush_that_fails_is_a_failed_save_and_leaves_no_answer(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    real_fsync = os.fsync
+    calls = []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError(f"I/O error flushing {B}")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(enrich.os, "fsync", fsync)
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert stopped(code, err) == f"Could not save an answer (OSError). {RESUME}"
+    assert answers_here() == {A: True}
+    left = [path.name for path in (REAL_RAW_ROOT / TRACK_DIR).rglob("*") if path.is_file()]
+    assert left == [f"{A}.json"]
+    assert spotify.asked == [A, B]
+    nothing_about_tracks_or_credentials(out, err)
+
+
 def test_an_answer_already_there_is_never_overwritten(
     zone, spotify, credentials, monkeypatch, capsys
 ):
@@ -814,6 +871,45 @@ def test_a_missing_or_unreadable_retry_after_falls_back_to_a_fixed_wait(
     assert spotify.asked == [A, A, B, C]
 
 
+@pytest.mark.parametrize("header", ["0", "1", "2"])
+def test_the_wait_after_a_429_is_never_shorter_than_the_pause(
+    zone, spotify, credentials, monkeypatch, capsys, waits, header
+):
+    spotify.answers[A] = [rate_limited(header), rate_limited(header), found(A)]
+
+    assert confirmed(monkeypatch, capsys)[0] == 0
+
+    # Two requests are never back to back, whatever Spotify says.
+    assert waits == [2, 2, 2, 2]
+    assert min(waits) >= enrich.PAUSE_SECONDS
+    assert spotify.asked == [A, A, A, B, C]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"<html><body>Too Many Requests</body></html>",
+        b'"reason"',
+        b"[1, 2]",
+        b'{"error": {"status": 429, "reason": null}}',
+        # Nested too deeply for Python to read: no reason can be seen in it.
+        b"[" * 100_000 + b"]" * 100_000,
+    ],
+)
+def test_a_429_whose_body_holds_no_reason_it_can_read_is_a_rate_limit(
+    zone, spotify, credentials, monkeypatch, capsys, waits, body
+):
+    spotify.answers[A] = [FakeResponse(429, body, {"Retry-After": "7"}), found(A)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert (code, err) == (0, "")
+    assert waits == [7, 2, 2]
+    assert spotify.asked == [A, A, B, C]
+    assert answers_here() == {A: True, B: True, C: True}
+
+
 def test_after_the_limit_of_429s_in_a_row_it_stops_and_what_it_saved_stays(
     zone, spotify, credentials, monkeypatch, capsys, waits
 ):
@@ -838,13 +934,13 @@ def test_the_429s_are_counted_in_a_row_so_an_answer_between_them_starts_the_coun
     # Two 429s, an answer, two more, an answer, two more, an answer: six in all, never three
     # in a row.
     for track_id in (A, B, C):
-        spotify.answers[track_id] = [rate_limited("1"), rate_limited("1"), found(track_id)]
+        spotify.answers[track_id] = [rate_limited("4"), rate_limited("4"), found(track_id)]
 
     code, out, err = confirmed(monkeypatch, capsys)
 
     assert (code, err) == (0, "")
     assert spotify.asked == [A, A, A, B, B, B, C, C, C]
-    assert waits == [1, 1, 2, 1, 1, 2, 1, 1]
+    assert waits == [4, 4, 2, 4, 4, 2, 4, 4]
     assert answers_here() == {A: True, B: True, C: True}
 
 
@@ -858,7 +954,8 @@ def test_a_429_that_says_quota_exceeded_stops_the_run_at_once_with_no_retry(
 
     assert stopped(code, err) == (
         "Spotify says the developer account's quota is used up (HTTP 429, QUOTA_EXCEEDED). "
-        f"Nothing was asked again. {enrich.LATER}"
+        "Nothing was asked again. Spotify said to wait 86400 seconds (about 24 h). "
+        f"{enrich.LATER}"
     )
     # Asked once and not again, and no wait for it: only the pause after A.
     assert spotify.asked == [A, B]
@@ -877,15 +974,96 @@ def test_a_429_with_a_reason_it_does_not_know_stops_at_once_too(
 
     assert stopped(code, err) == (
         "Spotify answered HTTP 429 with a reason that is not a rate limit. "
-        f"Nothing was asked again. {enrich.LATER}"
+        f"Nothing was asked again. Spotify said to wait 1 second. {enrich.LATER}"
     )
     assert (spotify.asked, waits) == ([A], [])
     assert answers_here() == {}
 
 
-@pytest.mark.parametrize("asked", ["301", "3600", "86400", "99999999999999999999"])
+@pytest.mark.parametrize("header", [None, "", "soon", "Wed, 21 Oct 2026 07:28:00 GMT", "-5"])
+@pytest.mark.parametrize("kind", ["quota", "another reason"])
+def test_a_stop_on_a_429_with_no_readable_retry_after_gives_no_wait(
+    zone, spotify, credentials, monkeypatch, capsys, waits, header, kind
+):
+    if kind == "quota":
+        spotify.answers[A] = [quota_exceeded(retry_after=header)]
+        said = (
+            "Spotify says the developer account's quota is used up "
+            "(HTTP 429, QUOTA_EXCEEDED). Nothing was asked again."
+        )
+    else:
+        body = {"error": {"status": 429, "reason": "SOMETHING_NEW"}}
+        spotify.answers[A] = [FakeResponse(429, body, {"Retry-After": header} if header else {})]
+        said = (
+            "Spotify answered HTTP 429 with a reason that is not a rate limit. "
+            "Nothing was asked again."
+        )
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert stopped(code, err) == f"{said} {enrich.LATER}"
+    assert (spotify.asked, waits) == ([A], [])
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ("0", "0 seconds"),
+        ("39600", "39600 seconds (about 11 h)"),
+        ("999999", "999999 seconds (about 12 days)"),
+        ("1000000", "more than 11 days"),
+        ("99999999999999999999", "more than 11 days"),
+    ],
+)
+def test_a_quota_stop_says_the_wait_spotify_asked_for(
+    zone, spotify, credentials, monkeypatch, capsys, waits, asked, said
+):
+    spotify.answers[A] = [quota_exceeded(retry_after=asked)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert stopped(code, err) == (
+        "Spotify says the developer account's quota is used up (HTTP 429, QUOTA_EXCEEDED). "
+        f"Nothing was asked again. Spotify said to wait {said}. {enrich.LATER}"
+    )
+    assert (spotify.asked, waits) == ([A], [])
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (0, "0 seconds"),
+        (1, "1 second"),
+        (2, "2 seconds"),
+        (119, "119 seconds"),
+        (120, "120 seconds (about 2 min)"),
+        (301, "301 seconds (about 5 min)"),
+        (3599, "3599 seconds (about 60 min)"),
+        (3600, "3600 seconds (about 1 h)"),
+        (39600, "39600 seconds (about 11 h)"),
+        (86400, "86400 seconds (about 24 h)"),
+        (172799, "172799 seconds (about 48 h)"),
+        (172800, "172800 seconds (about 2 days)"),
+        (999999, "999999 seconds (about 12 days)"),
+        (1000000, "more than 11 days"),
+        (10**30, "more than 11 days"),
+    ],
+)
+def test_a_wait_in_words_is_its_seconds_and_a_rounded_length(seconds, words):
+    assert enrich.wait_in_words(seconds) == words
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ("301", "301 seconds (about 5 min)"),
+        ("3600", "3600 seconds (about 1 h)"),
+        ("86400", "86400 seconds (about 24 h)"),
+        ("99999999999999999999", "more than 11 days"),
+    ],
+)
 def test_a_429_asking_for_a_longer_wait_than_the_cap_stops_at_once(
-    zone, spotify, credentials, monkeypatch, capsys, waits, asked
+    zone, spotify, credentials, monkeypatch, capsys, waits, asked, said
 ):
     spotify.answers[A] = [rate_limited(asked), found(A)]
 
@@ -893,7 +1071,8 @@ def test_a_429_asking_for_a_longer_wait_than_the_cap_stops_at_once(
 
     assert enrich.MAX_RETRY_AFTER == 300
     assert stopped(code, err) == (
-        f"Spotify said to wait more than 300 seconds (HTTP 429). {enrich.LATER}"
+        f"Spotify said to wait {said}: longer than the 300 seconds this run waits for "
+        f"(HTTP 429). {enrich.LATER}"
     )
     assert (spotify.asked, waits) == ([A], [])
 
@@ -933,7 +1112,90 @@ def test_a_404_is_saved_as_an_answer_and_not_asked_for_again(
     ]
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 500, 502, 503])
+def test_a_401_gets_a_new_token_once_and_the_same_track_is_asked_again(
+    zone, spotify, credentials, monkeypatch, capsys, waits
+):
+    # A laptop that slept past the hour: the token ran out while the clock stood still.
+    spotify.token = [
+        FakeResponse(200, {"access_token": SECRETS["access_token"]}),
+        FakeResponse(200, {"access_token": SECRETS["second_token"]}),
+    ]
+    refused = FakeResponse(401, {"error": {"status": 401, "message": BODY_TEXT}})
+    spotify.answers[B] = [refused, found(B)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert (code, err) == (0, "")
+    assert spotify.asked == [A, B, B, C]
+    assert spotify.tokens == [SECRETS["access_token"]] * 2 + [SECRETS["second_token"]] * 2
+    assert len(spotify.posts) == 2
+    # The usual pause before B, before B again, and before C.
+    assert waits == [2, 2, 2]
+    assert answers_here() == {A: True, B: True, C: True}
+    assert out.splitlines()[-1] == "Looked up 3 of 3: 3 found, 0 not found."
+
+
+def test_a_second_401_for_the_same_track_stops_the_run_with_the_status_only(
+    zone, spotify, credentials, monkeypatch, capsys, waits
+):
+    refused = {"error": {"status": 401, "message": BODY_TEXT}}
+    spotify.token = [
+        FakeResponse(200, {"access_token": SECRETS["access_token"]}),
+        FakeResponse(200, {"access_token": SECRETS["second_token"]}),
+        FakeResponse(200, {"access_token": "fake-third-access-token"}),
+    ]
+    spotify.answers[B] = [FakeResponse(401, refused), FakeResponse(401, refused), found(B)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert stopped(code, err) == f"A track request failed: HTTP 401. {RESUME}"
+    assert spotify.asked == [A, B, B]
+    # One new token, and no third.
+    assert len(spotify.posts) == 2
+    assert waits == [2, 2]
+    assert answers_here() == {A: True}
+    nothing_about_tracks_or_credentials(out, err)
+    assert "fake-third-access-token" not in out + err
+
+
+def test_each_track_that_meets_a_401_gets_one_new_token(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    refused = {"error": {"status": 401}}
+    spotify.token = [
+        FakeResponse(200, {"access_token": name})
+        for name in (SECRETS["access_token"], SECRETS["second_token"], "fake-third-access-token")
+    ]
+    spotify.answers[A] = [FakeResponse(401, refused), found(A)]
+    spotify.answers[C] = [FakeResponse(401, refused), found(C)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert (code, err) == (0, "")
+    assert spotify.asked == [A, A, B, C, C]
+    assert len(spotify.posts) == 3
+    assert spotify.tokens[-1] == "fake-third-access-token"
+
+
+def test_a_new_token_that_cannot_be_had_after_a_401_stops_the_run(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    spotify.token = [
+        FakeResponse(200, {"access_token": SECRETS["access_token"]}),
+        FakeResponse(400, {"error": "invalid_grant", "error_description": BODY_TEXT}),
+    ]
+    spotify.answers[B] = [FakeResponse(401, {"error": {"status": 401}}), found(B)]
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert stopped(code, err) == (
+        "Spotify refused the refresh token (invalid_grant). Run `make auth`."
+    )
+    assert spotify.asked == [A, B]
+    assert answers_here() == {A: True}
+
+
+@pytest.mark.parametrize("status", [400, 403, 500, 502, 503])
 def test_any_other_status_stops_the_run_with_the_status_only(
     zone, spotify, credentials, monkeypatch, capsys, waits, status
 ):
@@ -976,16 +1238,35 @@ def test_a_network_failure_stops_the_run_with_the_kind_of_error_only(
 @pytest.mark.parametrize(
     ("status", "body", "said"),
     [
-        (200, b"<html>not json</html>", "A track answer is not a JSON object. Not saving it."),
-        (200, b'[{"id": "in a list"}]', "A track answer is not a JSON object. Not saving it."),
-        (200, b'{"id": NaN}', "A track answer is not a JSON object. Not saving it."),
-        (200, b'{"id": "\xff"}', "A track answer is not a JSON object. Not saving it."),
-        (200, b"", "A track answer is not a JSON object. Not saving it."),
-        (404, b"<html>gateway</html>", "A track answer is not a JSON object. Not saving it."),
-        (404, b"", "A track answer is not a JSON object. Not saving it."),
+        (200, b"<html>not json</html>", NOT_AN_OBJECT),
+        (200, b'[{"id": "in a list"}]', NOT_AN_OBJECT),
+        (200, b'{"id": NaN}', NOT_AN_OBJECT),
+        (200, b'{"id": "\xff"}', NOT_AN_OBJECT),
+        (200, b"", NOT_AN_OBJECT),
+        (404, b"<html>gateway</html>", NOT_AN_OBJECT),
+        (404, b"", NOT_AN_OBJECT),
+        # What Python's JSON reader takes and the load's doesn't: a byte order mark, two
+        # bytes a letter, and half a pair of surrogates. Saved, each would stop every load.
+        (200, b'\xef\xbb\xbf{"id": "after a byte order mark"}', NOT_AN_OBJECT),
+        (200, '{"id": "two bytes a letter"}'.encode("utf-16"), NOT_AN_OBJECT),
+        (200, '{"id": "two bytes a letter"}'.encode("utf-16-le"), NOT_AN_OBJECT),
+        (200, '{"id": "four bytes a letter"}'.encode("utf-32"), NOT_AN_OBJECT),
+        (200, b'{"id": "half a pair \\ud83c"}', NOT_AN_OBJECT),
+        (200, b'{"id": "the other half \\udfb5"}', NOT_AN_OBJECT),
+        (200, b'{"id": {"deep": ["\\ud800 in a list"]}}', NOT_AN_OBJECT),
+        (200, b'{"\\udc00 in a key": 1}', NOT_AN_OBJECT),
+        (404, b'\xef\xbb\xbf{"error": {"status": 404}}', NOT_AN_OBJECT),
+        # Nested too deeply for Python to read, and under the size cap.
+        (200, b'{"a":' + b"[" * 100_000 + b"]" * 100_000 + b"}", NOT_AN_OBJECT),
         (
             200,
             b'{"id": "' + b"x" * (256 * 1024) + b'"}',
+            "A track answer is over 256 KB. Not saving it.",
+        ),
+        # One byte over the cap.
+        (
+            200,
+            b'{"id": "' + b"x" * (256 * 1024 + 1 - 10) + b'"}',
             "A track answer is over 256 KB. Not saving it.",
         ),
     ],
@@ -1000,6 +1281,91 @@ def test_an_answer_the_load_could_not_read_is_never_saved(
     assert stopped(code, err) == f"{said} {RESUME}"
     assert answers_here() == {A: True}
     assert spotify.asked == [A, B]
+
+
+def test_an_answer_of_exactly_the_size_cap_is_saved(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    body = b'{"id": "' + b"x" * (256 * 1024 - 10) + b'"}'
+    assert len(body) == enrich.MAX_ANSWER_BYTES == 256 * 1024
+    spotify.answers[B] = FakeResponse(200, body)
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert (code, err) == (0, "")
+    assert track_path(REAL_RAW_ROOT, B, found=True).read_bytes() == body
+
+
+def test_an_awkward_but_legal_answer_is_saved_and_the_load_reads_it(
+    zone, spotify, credentials, monkeypatch, capsys
+):
+    # What the load's JSON reader takes: text that isn't ASCII, an escaped pair of
+    # surrogates, an escaped NUL and a key written twice.
+    bodies = {
+        A: '{"id": "x", "name": "Invénted 五 🎧"}'.encode(),
+        B: b'{"id": "x", "name": "a pair \\ud83c\\udfb5"}',
+        C: b'{"id": "x", "name": "nul \\u0000", "id": "y"}',
+    }
+    for track_id, body in bodies.items():
+        spotify.answers[track_id] = FakeResponse(200, body)
+
+    assert confirmed(monkeypatch, capsys)[0] == 0
+    for track_id, body in bodies.items():
+        assert track_path(REAL_RAW_ROOT, track_id, found=True).read_bytes() == body
+    load_api.main()
+    out, err = capsys.readouterr()
+
+    assert err == ""
+    assert out.splitlines()[-1] == "Rows in raw.tracks: 3 (3 found, 0 not found)"
+    with duckdb.connect(str(REAL_WAREHOUSE), read_only=True) as con:
+        names = con.execute(
+            "select answer ->> '$.name' from raw.tracks order by track_id"
+        ).fetchall()
+    assert names[:2] == [("Invénted 五 🎧",), ("a pair 🎵",)]
+
+
+def test_every_answer_it_refuses_is_one_the_load_would_stop_on(folder):
+    # The two readers are held to each other: whatever `checked` lets through, DuckDB
+    # reads as one JSON object, so a saved answer never stops a load. And each of these
+    # it turns away is one DuckDB can't read.
+    refused = [
+        b'\xef\xbb\xbf{"id": "x"}',
+        '{"id": "x"}'.encode("utf-16"),
+        '{"id": "x"}'.encode("utf-16-le"),
+        b'{"id": "\xff"}',
+        b'{"id": "\\ud800"}',
+        b"[]",
+        b"",
+    ]
+    # Stricter here than the load: DuckDB reads NaN, which is not JSON, and this doesn't.
+    stricter = [b'{"id": NaN}', b'{"id": -Infinity}']
+    taken = [
+        b'{"id": "x"}',
+        '{"id": "é 五 🎧"}'.encode(),
+        b'{"id": "\\ud83c\\udfb5"}',
+        b'{"id": "\\u0000"}',
+        b' {\n"id" : 1.50,\t"id": 2 }\n\n',
+    ]
+    con = duckdb.connect()
+    for number, body in enumerate(refused + stricter + taken):
+        path = folder / f"{number}.json"
+        path.write_bytes(body)
+        try:
+            (read,) = con.execute(
+                "select json_valid(content) and json_type(content) = 'OBJECT' "
+                "from read_text(?)",
+                [str(path)],
+            ).fetchone()
+        except duckdb.Error:
+            read = False
+        try:
+            enrich.checked(body)
+            accepted = True
+        except enrich.Stopped:
+            accepted = False
+        assert accepted == (body in taken), number
+        assert read == (body not in refused), number
+        assert read or not accepted, number
 
 
 @pytest.mark.parametrize(
@@ -1165,6 +1531,30 @@ def test_progress_is_a_count_every_hundred_lookups(
     nothing_about_tracks_or_credentials(out)
 
 
+@pytest.mark.parametrize(
+    ("total", "progress"),
+    [
+        (99, []),
+        (100, []),
+        (101, ["Looked up 100 of 101 so far."]),
+        (200, ["Looked up 100 of 200 so far."]),
+    ],
+)
+def test_a_run_of_a_round_hundred_ends_on_the_done_line_alone(
+    folder, spotify, credentials, monkeypatch, capsys, total, progress
+):
+    tracks = [invented(number) for number in range(1, total + 1)]
+    build_zone(monkeypatch, capsys, dict.fromkeys(tracks, 1))
+
+    code, out, err = confirmed(monkeypatch, capsys)
+
+    assert (code, err) == (0, "")
+    assert out.splitlines()[4:] == [
+        *progress,
+        f"Looked up {total} of {total}: {total} found, 0 not found.",
+    ]
+
+
 def test_a_bug_prints_the_kind_of_error_only(zone, spotify, credentials, monkeypatch, capsys):
     def broken(*args, **kwargs):
         raise RuntimeError(f"{A} {NAME} {SECRETS['access_token']}")
@@ -1274,6 +1664,32 @@ def test_a_warehouse_open_in_another_program_says_to_close_it(zone, spotify, mon
         "The warehouse is open in another program. Close it, then run `make enrich` again."
     )
     assert "listening.duckdb" not in err
+
+
+@pytest.mark.parametrize(
+    ("problem", "said"),
+    [
+        (duckdb.IOException, "Could not open the warehouse (IOException)."),
+        (duckdb.SerializationException, "DuckDB stopped with SerializationException."),
+        (duckdb.InternalException, "DuckDB stopped with InternalException."),
+    ],
+)
+def test_a_warehouse_that_cannot_be_opened_says_the_kind_of_error_only(
+    zone, spotify, monkeypatch, capsys, problem, said
+):
+    def refused(*args, **kwargs):
+        # DuckDB's own text names the file, and could quote what is in it.
+        raise problem(f'Cannot open file "{REAL_WAREHOUSE.resolve()}": denied near {NAME} {A}')
+
+    monkeypatch.setattr(duckdb, "connect", refused)
+
+    code, out, err = run(capsys)
+
+    assert stopped(code, err) == said
+    assert "listening.duckdb" not in err and "denied" not in err
+    assert "another program" not in err
+    assert (out, spotify.gets, spotify.posts) == ("", [], [])
+    nothing_about_tracks_or_credentials(out, err)
 
 
 def test_it_picks_the_warehouse_by_the_loaders_one_rule(zone, spotify, monkeypatch, capsys):

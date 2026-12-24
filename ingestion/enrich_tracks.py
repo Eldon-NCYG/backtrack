@@ -32,10 +32,15 @@ fixed pause between requests. And it stops itself:
 
 - A 429 with no `reason` in its body is a rate limit. It waits as long as `Retry-After`
   says, or a fixed time when the header is missing or isn't a whole number, and asks
-  again. After MAX_429S of them in a row it stops.
+  again. The wait is never shorter than the pause. After MAX_429S of them in a row it
+  stops.
 - A 429 whose body says `"reason": "QUOTA_EXCEEDED"` is the quota. It stops at once and
   never asks again by itself: Spotify's docs say not to. So does a 429 with any other
-  reason, and one that asks for a longer wait than MAX_RETRY_AFTER.
+  reason, and one that asks for a longer wait than MAX_RETRY_AFTER. Each of these says
+  how long Spotify asked for, when it said.
+- A 401 gets one new token, and the same track is asked for again: an access token
+  lasts an hour, and a laptop that slept can be past it without knowing. A second 401
+  for that track stops the run.
 - Any other answer than 200 or 404, and a request that gets no answer, stops it too.
 
 Whatever stopped it, what was saved stays saved, the exit code is not 0, and running it
@@ -80,6 +85,7 @@ TRACK_URI = re.compile(rf"spotify:track:({load_tracks.TRACK_ID.pattern})")
 PAUSE_SECONDS = 2  # between two requests, so the run is slow on purpose
 DEFAULT_WAIT = 30  # after a 429 whose Retry-After is missing or isn't a whole number
 MAX_RETRY_AFTER = 300  # a 429 asking for a longer wait than this stops the run
+LONGEST_WAIT_SAID = 1_000_000  # seconds, over 11 days: a wait this long or longer gets no figure
 MAX_429S = 3  # this many 429s in a row stop the run
 TOKEN_SECONDS = 45 * 60  # an access token lasts an hour, so a new one is fetched before then
 MAX_ANSWER_BYTES = 256 * 1024  # a real answer is a few kilobytes
@@ -223,18 +229,39 @@ def checked(body: bytes) -> bytes:
     """An answer's bytes, once they are something the load can read: one JSON object.
 
     Checked before the answer becomes a file, as the sync checks a response: a file
-    that isn't one JSON object would stop every load after it.
+    that isn't one JSON object would stop every load after it. The load reads a file
+    with DuckDB, which is stricter than Python: strict UTF-8, no byte order mark, and no
+    half of a surrogate pair. So this takes only what DuckDB takes.
     """
     if len(body) > MAX_ANSWER_BYTES:
         limit_kb = MAX_ANSWER_BYTES // 1024
         raise Stopped(f"A track answer is over {limit_kb} KB. Not saving it. {RESUME}")
     try:
-        parsed = json.loads(body, parse_constant=not_a_number)
+        # The bytes are read as the load reads them: as UTF-8, and nothing else. Python's
+        # JSON reader would take UTF-16 or a byte order mark if it were handed the bytes.
+        text = body.decode("utf-8")
+        parsed = None if text.startswith("\ufeff") else json.loads(
+            text, parse_constant=not_a_number
+        )
+        # Half a pair of surrogates, written as an escape, reads here and not in DuckDB.
+        # It is text that can't be written back as UTF-8, so that is the check.
+        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError):
+        # ValueError covers bytes that aren't UTF-8, text that isn't JSON and text that
+        # can't be encoded. RecursionError is an answer nested too deeply to read.
         parsed = None
     if not isinstance(parsed, dict):
-        raise Stopped(f"A track answer is not a JSON object. Not saving it. {RESUME}")
+        raise Stopped(f"A track answer is not one JSON object in UTF-8. Not saving it. {RESUME}")
     return body
+
+
+def flush(path: Path) -> None:
+    """Make the operating system write a file's bytes to the disk now (fsync)."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def save_answer(raw_root: Path, track_id: str, found: bool, body: bytes) -> None:
@@ -249,6 +276,10 @@ def save_answer(raw_root: Path, track_id: str, found: bool, body: bytes) -> None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         partial.write_bytes(body)
+        # Flushed to the disk before it gets its name. Without this a power cut could
+        # leave the name on an empty file, which would count as answered and stop every
+        # load. A flush that fails is a failed save.
+        flush(partial)
         # A hard link, not a rename: a rename replaces a file of the same name without a
         # word, and a link refuses to.
         os.link(partial, path)
@@ -283,9 +314,26 @@ def retry_after(response: requests.Response) -> int | None:
     if not (asked.isascii() and asked.isdigit()):
         # Missing, or a date. Dates aren't parsed: the fixed wait is used.
         return None
-    if len(asked) > 6:
-        return MAX_RETRY_AFTER + 1  # far too long, and too big to be worth turning into a number
+    if len(asked.lstrip("0")) > 6:
+        return LONGEST_WAIT_SAID  # far too long, and too big to be worth turning into a number
     return int(asked)
+
+
+def wait_in_words(seconds: int) -> str:
+    """A wait Spotify asked for, to print: its seconds, and a rounded length once it is long.
+
+    A number of seconds says nothing about a track, so it is safe to print.
+    """
+    if seconds >= LONGEST_WAIT_SAID:
+        return f"more than {LONGEST_WAIT_SAID // 86400} days"
+    words = f"{seconds} second" if seconds == 1 else f"{seconds} seconds"
+    if seconds < 120:
+        return words
+    if seconds < 3600:
+        return f"{words} (about {round(seconds / 60)} min)"
+    if seconds < 2 * 86400:
+        return f"{words} (about {round(seconds / 3600)} h)"
+    return f"{words} (about {round(seconds / 86400)} days)"
 
 
 def wait_after_429(response: requests.Response, in_a_row: int) -> int:
@@ -298,27 +346,32 @@ def wait_after_429(response: requests.Response, in_a_row: int) -> int:
     try:
         reason = reason_in(json.loads(response.content))
     except (ValueError, RecursionError):
+        # No JSON, or JSON nested too deeply to read: no reason can be seen in it.
         reason = None
+    asked = retry_after(response)
+    # A stop says how long Spotify asked for, when it said: that is when to run again.
+    said = "" if asked is None else f" Spotify said to wait {wait_in_words(asked)}."
     if reason == QUOTA_EXCEEDED:
         raise Stopped(
             "Spotify says the developer account's quota is used up "
-            f"(HTTP 429, {QUOTA_EXCEEDED}). Nothing was asked again. {LATER}"
+            f"(HTTP 429, {QUOTA_EXCEEDED}). Nothing was asked again.{said} {LATER}"
         )
     if reason is not None:
         raise Stopped(
             "Spotify answered HTTP 429 with a reason that is not a rate limit. "
-            f"Nothing was asked again. {LATER}"
+            f"Nothing was asked again.{said} {LATER}"
         )
     if in_a_row >= MAX_429S:
         raise Stopped(f"Spotify answered HTTP 429 {in_a_row} times in a row. {LATER}")
-    asked = retry_after(response)
     if asked is None:
         return DEFAULT_WAIT
     if asked > MAX_RETRY_AFTER:
         raise Stopped(
-            f"Spotify said to wait more than {MAX_RETRY_AFTER} seconds (HTTP 429). {LATER}"
+            f"Spotify said to wait {wait_in_words(asked)}: longer than the "
+            f"{MAX_RETRY_AFTER} seconds this run waits for (HTTP 429). {LATER}"
         )
-    return asked
+    # Never shorter than the pause: `Retry-After: 0` must not put two requests back to back.
+    return max(asked, PAUSE_SECONDS)
 
 
 def ask(track_id: str, access_token: str) -> requests.Response:
@@ -350,6 +403,7 @@ def ask_each(
     for number, track_id in enumerate(track_ids):
         if number:
             wait(PAUSE_SECONDS)
+        renewed = False  # whether a 401 has already got this track a new token
         while True:
             if access_token is None or monotonic() - fetched_at >= TOKEN_SECONDS:
                 try:
@@ -359,11 +413,21 @@ def ask_each(
                     raise Stopped(str(problem)) from None
                 fetched_at = monotonic()
             response = ask(track_id, access_token)
-            if response.status_code != 429:
-                in_a_row = 0
-                break
-            in_a_row += 1
-            wait(wait_after_429(response, in_a_row))
+            if response.status_code == 429:
+                in_a_row += 1
+                wait(wait_after_429(response, in_a_row))
+                continue
+            in_a_row = 0
+            if response.status_code == 401 and not renewed:
+                # The token ran out early. The renewal above counts on a clock that
+                # stands still while a laptop sleeps, so a run that slept past the hour
+                # lands here. One new token, the usual pause, and the same track again.
+                # A second 401 for it is not the token's age, and stops the run below.
+                renewed = True
+                access_token = None
+                wait(PAUSE_SECONDS)
+                continue
+            break
         if response.status_code not in (200, 404):
             # The status only. Spotify's message could name the track.
             raise Stopped(f"A track request failed: HTTP {response.status_code}. {RESUME}")
