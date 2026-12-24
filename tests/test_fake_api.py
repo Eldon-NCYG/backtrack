@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from ingestion import fake_api, raw_zone
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
 from ingestion.fake_api import (
     build_playlist_answers,
     build_responses,

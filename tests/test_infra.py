@@ -29,7 +29,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ingestion import lambda_handler, raw_zone, sync_recently_played
+from ingestion import raw_zone
+from ingestion.api import lambda_handler, sync_recently_played
 
 ROOT = Path(__file__).resolve().parents[1]
 INFRA = ROOT / "infra"
@@ -1559,7 +1560,7 @@ def test_function_runs_the_handler_from_the_zip_that_make_package_builds():
     assert re.search(r"^\s*role\s*=\s*aws_iam_role\.sync_function\.arn$", function, re.MULTILINE)
     # The entry point, spelled the way Lambda wants it: module path, then the function.
     entry = f"{lambda_handler.__name__}.{lambda_handler.handler.__name__}"
-    assert entry == "ingestion.lambda_handler.handler"
+    assert entry == "ingestion.api.lambda_handler.handler"
     assert re.search(rf'^\s*handler\s*=\s*"{re.escape(entry)}"$', function, re.MULTILINE)
 
     # The Python and the chip `make package` fetches the packages for.

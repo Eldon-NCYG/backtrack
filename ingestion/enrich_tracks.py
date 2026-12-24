@@ -74,8 +74,8 @@ import duckdb
 import requests
 
 from ingestion import load_api, load_tracks, warehouse_path
+from ingestion.api.sync_recently_played import TIMEOUT_SECONDS, SyncError, get_access_token
 from ingestion.raw_zone import track_path
-from ingestion.sync_recently_played import TIMEOUT_SECONDS, SyncError, get_access_token
 
 TRACK_URL = "https://api.spotify.com/v1/tracks/"  # the track's ID goes on the end
 # A track's URI in an export record. The ID goes into a URL and a file's name, so only

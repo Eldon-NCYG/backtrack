@@ -26,7 +26,7 @@ import requests
 
 from ingestion import enrich_tracks as enrich
 from ingestion import fake_api, fake_tracks, load_api, load_tracks, upload_export
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
 from ingestion.raw_zone import TRACK_DIR, export_path, raw_path, track_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1792,7 +1792,7 @@ def lambda_sources(folder: Path) -> list[str]:
 def test_the_lambda_zip_never_takes_the_lookups_and_nothing_in_it_imports_them(tmp_path):
     sources = lambda_sources(tmp_path)
 
-    assert len(sources) == 5
+    assert len(sources) == 6
     for module in ("enrich_tracks", "load_tracks", "fake_tracks"):
         assert f"ingestion/{module}.py" not in sources
     # Nothing the function runs imports the lookups, their loader or their fake answers.
@@ -1805,7 +1805,7 @@ def test_the_lambda_zip_never_takes_the_lookups_and_nothing_in_it_imports_them(t
 def test_the_sync_never_asks_for_a_track(monkeypatch):
     # The sync's own code names two endpoints and the token's, and Get Track is none of them.
     for name in ("sync_recently_played.py", "lambda_handler.py", "auth.py"):
-        code = (ROOT / "ingestion" / name).read_text(encoding="utf-8")
+        code = (ROOT / "ingestion" / "api" / name).read_text(encoding="utf-8")
         assert "/v1/tracks" not in code, name
         assert "enrich" not in code, name
     assert enrich.TRACK_URL == TRACK_URL

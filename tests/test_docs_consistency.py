@@ -792,7 +792,7 @@ def test_adr_0012_records_how_the_sync_uploads_and_the_docs_agree():
     # The switch is in the env template, empty, so a laptop never uploads by accident.
     assert re.search(r"^SYNC_TARGET=$", _read(".env.example"), re.MULTILINE)
     # And the code reads the settings the docs name.
-    sync = _read("ingestion/sync_recently_played.py")
+    sync = _read("ingestion/api/sync_recently_played.py")
     for setting in ('"SYNC_TARGET"', '"RAW_BUCKET"', '"AWS_REGION"'):
         assert setting in sync
 
@@ -813,7 +813,7 @@ def test_no_doc_still_names_a_dropped_artist_or_local_time_column():
 
 
 def test_the_docs_and_the_code_name_the_same_spotify_scopes():
-    from ingestion.auth import SCOPE
+    from ingestion.api.auth import SCOPE
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
     sources = _read("docs/data-sources.md")
@@ -938,7 +938,7 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
 
 
 def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameters():
-    from ingestion.lambda_handler import PARAMETERS
+    from ingestion.api.lambda_handler import PARAMETERS
 
     runbook = _read("docs/runbooks/aws-setup.md")
     # The function has its own pull request, after the others, and the count in words is
@@ -1073,7 +1073,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     ):
         assert phrase in after, phrase
     # The line the runbook quotes is the one the sync prints.
-    assert "Sync ok: saved 1 response." in _read("ingestion/sync_recently_played.py")
+    assert "Sync ok: saved 1 response." in _read("ingestion/api/sync_recently_played.py")
 
     plan_again = bullet(order[3])
     assert "A second `terraform plan` must show no changes" in plan_again
@@ -1830,7 +1830,8 @@ def test_env_example_says_the_local_raw_zone_must_be_inside_data():
     assert "Must be a folder inside data/, which git ignores." in template
     assert re.search(r"^RAW_ROOT=data/raw$", template, re.MULTILINE)
     # The same rule, in the words the sync fails with.
-    assert "RAW_ROOT must be a folder inside data/." in _read("ingestion/sync_recently_played.py")
+    sync = _read("ingestion/api/sync_recently_played.py")
+    assert "RAW_ROOT must be a folder inside data/." in sync
 
 
 def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
@@ -2005,7 +2006,7 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         *_non_adr_docs(),
         *workflows,
         ROOT / ".env.example",
-        ROOT / "ingestion" / "sync_recently_played.py",
+        ROOT / "ingestion" / "api" / "sync_recently_played.py",
     ]
     for path in checked:
         found = stale.search(path.read_text(encoding="utf-8"))
@@ -2139,7 +2140,7 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     # Why Lambda need not retry: the sync's own retries, worked out from its settings the
     # way the infra test does. A 429 that names a longer wait is not counted, which is
     # what "at the usual waits" says.
-    from ingestion import sync_recently_played as sync
+    from ingestion.api import sync_recently_played as sync
 
     one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
     one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
@@ -4486,7 +4487,7 @@ def test_env_example_says_only_the_function_uploads_to_s3():
 
 
 def test_spotify_runbook_keeps_the_credentials_in_two_places_and_a_new_token_in_its_parameter():
-    from ingestion.lambda_handler import SPOTIFY_SETTINGS
+    from ingestion.api.lambda_handler import SPOTIFY_SETTINGS
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
 
@@ -4570,7 +4571,7 @@ def test_spotify_runbook_keeps_the_credentials_in_two_places_and_a_new_token_in_
 
 
 def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
-    from ingestion import lambda_handler
+    from ingestion.api import lambda_handler
 
     runbook = _read("docs/runbooks/heartbeat-setup.md")
     aws = _read(AWS_RUNBOOK)
@@ -4655,7 +4656,7 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         "the URL in its parameter is wrong",
     ):
         assert phrase in failed, phrase
-    handler = _read("ingestion/lambda_handler.py")
+    handler = _read("ingestion/api/lambda_handler.py")
     assert "Could not read the parameters" in handler
     assert "Missing or empty in Parameter Store" in handler
     assert "The plays are saved, but the heartbeat ping failed" in handler

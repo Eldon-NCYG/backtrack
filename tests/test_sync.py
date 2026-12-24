@@ -33,9 +33,9 @@ from botocore.exceptions import EndpointConnectionError, NoCredentialsError
 from botocore.stub import Stubber
 
 from ingestion import fake_api, raw_zone
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
+from ingestion.api.sync_recently_played import SyncError
 from ingestion.raw_zone import raw_path
-from ingestion.sync_recently_played import SyncError
 
 SECRETS = {
     "client_secret": "fake-client-secret",
@@ -1491,7 +1491,7 @@ def test_run_as_a_program_it_does_the_sync_not_nothing():
     root = Path(__file__).resolve().parents[1]
 
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.sync_recently_played"],
+        [sys.executable, "-m", "ingestion.api.sync_recently_played"],
         cwd=root,
         env={"PATH": "/usr/bin:/bin"},
         capture_output=True,
@@ -1516,7 +1516,7 @@ def test_the_make_target_runs_the_sync(tmp_path):
         check=True,
     )
 
-    assert result.stdout.strip() == "python -m ingestion.sync_recently_played"
+    assert result.stdout.strip() == "python -m ingestion.api.sync_recently_played"
 
 
 # Part 3: the S3 target.
@@ -2045,21 +2045,37 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # that described it. It changed nothing the sync does, and the function was not
     # redeployed. Each fingerprint is of the file on `main` before the clean-up, taken on
     # Python 3.12. A later change to what a file does changes its fingerprint on purpose.
+    # The sync's three files are in ingestion/api/ since ADR 0034: a move, with the
+    # fingerprints kept.
     before_the_clean_up = {
         "__init__.py": "d74ff0ee8da3b9806b18c877dbf29bbde50b5bd8e4dad7a3a725000feb82e8f1",
-        "auth.py": "f282cc9ddf734f91b0fb42f9325cef3b7aa4bf3aebe07c55178564195066e7e6",
-        "lambda_handler.py": "2488a012ae3e5a696d2380dfe1d10f1841f8b67813184a756d8fa115b6970042",
+        "api/auth.py": "f282cc9ddf734f91b0fb42f9325cef3b7aa4bf3aebe07c55178564195066e7e6",
+        "api/lambda_handler.py": (
+            "2488a012ae3e5a696d2380dfe1d10f1841f8b67813184a756d8fa115b6970042"
+        ),
         "raw_zone.py": "f691d932bcbc39d2136ae214bbe6330f767482559fea776de6fb3aeae147814b",
-        "sync_recently_played.py": (
+        "api/sync_recently_played.py": (
             "4fbcd70c42b1d9375dd4245372dfc6f40ad2c23f06fe7d6d1f0c5485eb81e88e"
         ),
+    }
+    # What the move changed in those files, and nothing else: where an import finds a
+    # module, and how many folders up from the sync's file the repo is. Each line is
+    # put back as it was before a file is fingerprinted, so a pin that still holds
+    # says the move changed only these lines.
+    changed_by_the_move = {
+        "api/lambda_handler.py": ["from ingestion.api import sync_recently_played as sync"],
+        "api/sync_recently_played.py": [
+            "from ingestion.api.auth import PLAYLIST_URL,",
+            'REPO_FAKE_ZONE = Path(__file__).resolve().parents[2] / "data" / "fake"',
+        ],
     }
     # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2),
     # the path printer dbt's build uses (phase 2, step 1), the fake export (phase 3,
     # step 1), the export's uploader (phase 3, step 3), the export's part of the load
     # (phase 3, step 5), the track lookups, their part of the load and their fake
     # answers (phase 3, step 7), and the comparison of the two sources (phase 3, step 8).
-    # None is in the function's zip.
+    # None is in the function's zip. The last is the sync's folder's own `__init__.py`
+    # (ADR 0034), one docstring and no code, and it is in the zip.
     added_since = [
         "load_api.py",
         "warehouse_path.py",
@@ -2070,17 +2086,26 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
         "load_tracks.py",
         "fake_tracks.py",
         "compare_sources.py",
+        "api/__init__.py",
     ]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
     # its own tests pin what it writes.
     changed_since = ["fake_api.py"]
     folder = Path(__file__).resolve().parents[1] / "ingestion"
-    assert sorted(path.name for path in folder.glob("*.py")) == sorted(
-        [*before_the_clean_up, *added_since, *changed_since]
+    assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.py")) == (
+        sorted([*before_the_clean_up, *added_since, *changed_since])
     )
+    assert (folder / "api" / "__init__.py").read_text(encoding="utf-8").count("\n") == 1
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
+        for line in changed_by_the_move.get(name, []):
+            assert source.count(line) == 1, (name, line)
+            # As it read in the flat folder: no `api` in the import's path, and one
+            # folder fewer between the file and the repo.
+            before = line.replace("ingestion.api", "ingestion").replace("parents[2]", "parents[1]")
+            assert before != line
+            source = source.replace(line, before)
         if name == "raw_zone.py":
             # It gained the export's place in a raw zone (ADR 0027) and the track lookups'
             # (ADR 0031), on purpose. With both taken out again, it is still the file the

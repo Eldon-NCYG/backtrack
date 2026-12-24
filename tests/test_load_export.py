@@ -29,8 +29,8 @@ from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
 from ingestion import fake_api, fake_export, load_api, load_export, upload_export
+from ingestion.api.sync_recently_played import MAX_BYTES
 from ingestion.raw_zone import EXPORT_DIR, S3_ROOT, export_path, playlist_path
-from ingestion.sync_recently_played import MAX_BYTES
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_WAREHOUSE = Path("data/fake/listening.duckdb")
@@ -2534,10 +2534,11 @@ def test_the_exports_loader_is_not_in_the_lambda_zip_and_nothing_in_it_imports_i
 
     assert sources.replace("\\\n", " ").split() == [
         "ingestion/__init__.py",
-        "ingestion/auth.py",
-        "ingestion/lambda_handler.py",
         "ingestion/raw_zone.py",
-        "ingestion/sync_recently_played.py",
+        "ingestion/api/__init__.py",
+        "ingestion/api/auth.py",
+        "ingestion/api/lambda_handler.py",
+        "ingestion/api/sync_recently_played.py",
     ]
     for name in sources.replace("\\\n", " ").split():
         text = (ROOT / name).read_text(encoding="utf-8")

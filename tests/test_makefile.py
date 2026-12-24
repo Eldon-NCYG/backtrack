@@ -97,7 +97,7 @@ def test_the_load_targets_comment_says_what_a_real_load_fetches_and_how_to_skip_
     assert makefile[target + 1] == "\t$(PY) -m ingestion.load_api"
 
 
-def test_the_lambda_zip_takes_the_syncs_five_files_and_never_the_loader(tmp_path):
+def test_the_lambda_zip_takes_the_syncs_six_files_and_never_the_loader(tmp_path):
     # The function runs the sync and nothing else: `make load` stays on my laptop.
     probe = "\nprobe-sources:\n\t@echo $(LAMBDA_SOURCES)\n"
     (tmp_path / "Makefile").write_text((ROOT / "Makefile").read_text() + probe)
@@ -112,10 +112,11 @@ def test_the_lambda_zip_takes_the_syncs_five_files_and_never_the_loader(tmp_path
 
     assert result.stdout.split() == [
         "ingestion/__init__.py",
-        "ingestion/auth.py",
-        "ingestion/lambda_handler.py",
         "ingestion/raw_zone.py",
-        "ingestion/sync_recently_played.py",
+        "ingestion/api/__init__.py",
+        "ingestion/api/auth.py",
+        "ingestion/api/lambda_handler.py",
+        "ingestion/api/sync_recently_played.py",
     ]
 
 
