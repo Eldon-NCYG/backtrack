@@ -1,15 +1,22 @@
 """The catalogue's staging models: `stg_tracks`, `stg_albums`, `stg_track_artists` and
 `stg_album_artists`. A track, an album and an artist credit are read out of the plays in
-raw.plays_api, and each model keeps the newest copy of its own thing.
+raw.plays_api, and each model keeps the newest copy of its own thing. All four read the
+found answers of the track lookups too, in raw.tracks, for a track the API never returned
+(ADR 0033). `stg_tracks` also reads raw.plays_export, for the name of a track only the
+export has (ADR 0032).
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
 - the fake week (`built`, from conftest.py). Every copy of a fake track is the same, so it
   shows what the models read and not which copy they keep. What they should hold is worked
-  out from the generator's own track objects, not from the warehouse.
+  out from the generator's own track objects, not from the warehouse. It has a fake export
+  too, with a few tracks the fake API never returned, and fake answers for most of those.
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied
   and filled with invented rows, one for each case the fake week doesn't have: a track or
   an album whose details differ between copies, ties, missing lists, a month-only date.
+  Its raw.tracks is emptied and filled the same way, with a lookup answer for each case
+  the fake answers don't have. Its raw.plays_export is emptied, so every track in it is
+  one the API returned or one a lookup answer describes.
 
 Timestamps are read as microseconds since 1970, so nothing a test compares depends on the
 time zone of the machine running it.
@@ -23,9 +30,10 @@ import duckdb
 import pytest
 from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
-from ingestion import fake_api
+from ingestion import fake_api, fake_export, fake_tracks
 
-# The four models, each with exactly the columns it should have, in order.
+# The four models, each with exactly the columns it should have, in order. stg_tracks
+# gained `source` with the union (ADR 0032): it says which tracks only the export has.
 COLUMNS = {
     "stg_tracks": [
         "track_id",
@@ -34,6 +42,7 @@ COLUMNS = {
         "isrc",
         "duration_ms",
         "album_id",
+        "source",
         "fetched_at",
         "source_file",
     ],
@@ -490,6 +499,114 @@ def crafted_rows():
     return rows
 
 
+# The crafted lookup answers: what `make enrich` would have saved, as raw.tracks holds it.
+# An answer is a track as the API sends one, so track() and album() above build it.
+
+
+def lookup_file(track_id, found=True):
+    """Where an answer's file would be in the raw zone: named for the ID that was asked for."""
+    return f"crafted/spotify_api/tracks/{'found' if found else 'not_found'}/{track_id}.json"
+
+
+NOT_FOUND = {"error": {"status": 404, "message": "Resource not found"}}
+
+
+def crafted_lookups():
+    """The answers as (the track ID asked for, whether it was found, the answer)."""
+    return [
+        # One plain answer, to read every column of: a track the API never returned, on an
+        # album no play carries, with two artists of its own and another on the album.
+        (
+            "lookup_plain",
+            True,
+            track(
+                "lookup_plain",
+                album("album_lookup_plain", artists=[artist("lookup_album_singer")]),
+                artists=[artist("lookup_singer"), artist("lookup_guest")],
+                duration_ms=234_567,
+                external_ids={"isrc": "ZZINV2600077"},
+            ),
+        ),
+        # A relinked track: Spotify answered with another ID than the one asked for. The
+        # track is still the one asked for, and no row may carry the answer's own ID.
+        (
+            "lookup_asked_for",
+            True,
+            track(
+                "lookup_answered_as",
+                album("album_lookup_relinked"),
+                name="Name of the relinked track",
+            ),
+        ),
+        # A track the API returned too. The API wins: nothing below is kept, of the track,
+        # of its credits, of the album (album_plain is the API's too) or of its credits.
+        (
+            "track_plain",
+            True,
+            track(
+                "track_plain",
+                album(
+                    "album_plain",
+                    name="Title a lookup gave",
+                    artists=[artist("only_on_a_lookups_album")],
+                ),
+                name="Name a lookup gave",
+                artists=[artist("only_on_a_lookup")],
+                duration_ms=1,
+                external_ids={"isrc": "ZZINV2600099"},
+            ),
+        ),
+        # A track only a lookup describes, on an album the API describes too: the track is
+        # the lookup's, and the album and its credits stay the API's.
+        (
+            "lookup_on_api_album",
+            True,
+            track(
+                "lookup_on_api_album",
+                album(
+                    "album_plain",
+                    name="Another title a lookup gave",
+                    artists=[artist("only_on_a_lookups_album")],
+                ),
+            ),
+        ),
+        # One album in three answers, each with a title and an artist of its own. No fetch
+        # time tells them apart, so the file name does, as it does for the API's ties: the
+        # answer whose file sorts last, which is the one for the highest track ID. It is
+        # neither the first nor the last of the three here.
+        *(
+            (
+                f"lookup_on_shared_{letter}",
+                True,
+                track(
+                    f"lookup_on_shared_{letter}",
+                    album(
+                        "album_lookup_shared",
+                        name=f"Title in the answer for {letter}",
+                        artists=[artist(f"shared_album_in_{letter}")],
+                    ),
+                ),
+            )
+            for letter in ("b", "c", "a")
+        ),
+        # A found answer with no album: a track row, and no album row.
+        ("lookup_no_album", True, track("lookup_no_album", album=None)),
+        # Not found: Spotify's error object. No row of any model comes from it.
+        ("lookup_not_found", False, dict(NOT_FOUND)),
+        # Not found, with a whole track for a body: only the folder says whether a track
+        # was found, so nothing of this body may be read.
+        (
+            "lookup_not_found_with_a_body",
+            False,
+            track(
+                "lookup_not_found_with_a_body",
+                album("album_only_in_a_not_found", artists=[artist("only_on_not_found_album")]),
+                artists=[artist("only_on_not_found")],
+            ),
+        ),
+    ]
+
+
 # (case, release_date as the API gives it, release_date_precision), and below the year each
 # should give. A date that doesn't start with a year gives none.
 RELEASE_DATES = [
@@ -501,9 +618,20 @@ RELEASE_DATES = [
 RELEASE_YEARS = {"year_only": 1999, "month": 2003, "no_date": None, "empty_date": None}
 
 # The track IDs and album IDs the models should hold for the crafted rows: every one in a
-# readable row, once. Written out by hand, not worked out from crafted_rows().
+# readable row or in a found answer, once. Written out by hand, not worked out from
+# crafted_rows() or crafted_lookups().
+LOOKUP_ONLY_TRACKS = [
+    "lookup_plain",
+    "lookup_asked_for",
+    "lookup_on_api_album",
+    "lookup_on_shared_a",
+    "lookup_on_shared_b",
+    "lookup_on_shared_c",
+    "lookup_no_album",
+]
 CRAFTED_TRACKS = sorted(
     [
+        *LOOKUP_ONLY_TRACKS,
         "track_plain",
         "track_two_users",
         "track_renamed",
@@ -545,6 +673,9 @@ CRAFTED_TRACKS = sorted(
 )
 CRAFTED_ALBUMS = sorted(
     [
+        "album_lookup_plain",
+        "album_lookup_relinked",
+        "album_lookup_shared",
         "album_plain",
         "album_moved_from",
         "album_moved_to",
@@ -592,6 +723,23 @@ def add_plays(con, rows):
         )
 
 
+def add_lookups(con, lookups):
+    """Insert crafted answers into raw.tracks, with the columns the loader gives it."""
+    for track_id, found, answer in lookups:
+        con.execute(
+            """
+            insert into raw.tracks
+            select
+                ? as track_id,
+                cast(? as boolean) as found,
+                cast(? as json) as answer,
+                ? as source_file,
+                now() as loaded_at
+            """,
+            [track_id, found, json.dumps(answer), lookup_file(track_id, found)],
+        )
+
+
 @pytest.fixture(scope="module")
 def crafted(built, tmp_path_factory):
     """The crafted warehouse, built twice: under UTC, then under Los Angeles time."""
@@ -600,7 +748,14 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted plays are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
+    # The fake answers the copy came with go too, for the crafted ones.
+    con.execute("delete from raw.tracks")
+    add_lookups(con, crafted_lookups())
     con.close()
     raw_before = raw_snapshot(warehouse)
 
@@ -684,10 +839,16 @@ def extra_play(position, body):
 
 @pytest.fixture(scope="module")
 def fake_week():
-    """Each fake track as the API "sent" it, by ID, and when each track and album was last seen."""
+    """Each fake track as the API "sent" it, by ID, and when each track and album was last seen.
+
+    `named_only` is the tracks only the fake export has, by ID, each with the name its
+    newest record gives it. `looked_up` is the found answers to the lookups of those
+    tracks, by the ID that was asked for, and `lookup_albums` the albums in them, by ID.
+    """
     tracks = {}
     last_seen = {}
-    for fetched_at, response in fake_api.build_responses(seed=1, days=7):
+    responses = fake_api.build_responses(seed=1, days=7)
+    for fetched_at, response in responses:
         moment = (fetched_at - EPOCH) // timedelta(microseconds=1)
         for item in response["items"]:
             body = item["track"]
@@ -698,7 +859,37 @@ def fake_week():
             last_seen[body["album"]["id"]] = moment
     albums = {body["album"]["id"]: body["album"] for body in tracks.values()}
     assert len(tracks) > 20 and len(albums) > 10
-    return {"tracks": tracks, "albums": albums, "last_seen": last_seen}
+
+    named_only = {}
+    export = fake_export.build_export(1, responses)
+    # The files come oldest first, and so do their records, so the last name wins.
+    for _, records in export:
+        for record in records:
+            uri = record["spotify_track_uri"]
+            if uri is not None and uri.removeprefix("spotify:track:") not in tracks:
+                named_only[uri.removeprefix("spotify:track:")] = record[
+                    "master_metadata_track_name"
+                ]
+    assert len(named_only) == 6
+
+    answers = fake_tracks.build_answers(1, export, responses)
+    looked_up = {answer.track_id: answer.answer for answer in answers if answer.found}
+    # Four of the six have a found answer, one of them under another ID than was asked
+    # for. One of the other two was not found and one has no answer yet.
+    assert len(looked_up) == 4 and set(looked_up) < set(named_only)
+    assert len([asked for asked, body in looked_up.items() if body["id"] != asked]) == 1
+    assert len([answer for answer in answers if not answer.found]) == 1
+    lookup_albums = {body["album"]["id"]: body["album"] for body in looked_up.values()}
+    # No lookup's album is one the fake API gave, so each album has one source here.
+    assert lookup_albums and not set(lookup_albums) & set(albums)
+    return {
+        "tracks": tracks,
+        "albums": albums,
+        "last_seen": last_seen,
+        "named_only": named_only,
+        "looked_up": looked_up,
+        "lookup_albums": lookup_albums,
+    }
 
 
 def source_files(warehouse):
@@ -725,9 +916,108 @@ def test_stg_tracks_has_one_row_for_each_track_in_the_fake_weeks_readable_rows(b
 
     assert found
     assert len(found) == len(set(found))
-    assert sorted(found) == sorted(row[0] for row in readable) == sorted(fake_week["tracks"])
+    # Until the union the tracks were the API's alone. A track only the export has now
+    # has a row too (ADR 0032), so every play in stg_plays finds its track.
+    assert sorted(row[0] for row in readable) == sorted(fake_week["tracks"])
+    assert sorted(found) == sorted([*fake_week["tracks"], *fake_week["named_only"]])
     # The fake week really has repeats to remove: far more copies than tracks.
     assert copies > 10 * len(found)
+
+
+def test_a_fake_track_with_no_found_answer_is_a_row_with_its_uri_and_name_and_nothing_else(
+    built, fake_week
+):
+    # Until the lookups were read, every track only the export has was such a row (ADR
+    # 0032). Now 'export' means a name and nothing else: the track Spotify didn't have
+    # and the track not looked up yet (ADR 0033).
+    rows = [r for r in staged(built["warehouse"], "stg_tracks") if r["source"] == "export"]
+    export_files = {
+        row[0] for row in query(built["warehouse"], "select source_file from raw.plays_export")
+    }
+    name_only = {
+        track_id: name
+        for track_id, name in fake_week["named_only"].items()
+        if track_id not in fake_week["looked_up"]
+    }
+
+    assert len(name_only) == 2
+    assert {r["track_id"]: r["track_name"] for r in rows} == name_only
+    for row in rows:
+        assert row["track_uri"] == f"spotify:track:{row['track_id']}"
+        assert (row["isrc"], row["duration_ms"], row["album_id"]) == (None, None, None)
+        # No sync fetched it, and the file is the export's.
+        assert row["fetched_at"] is None
+        assert row["source_file"] in export_files
+    # Neither has a credit: the export has no artist IDs.
+    credited = {r["track_id"] for r in staged(built["warehouse"], "stg_track_artists")}
+    assert not credited & set(name_only)
+    # Every other track says 'api' or 'lookup'.
+    others = [r for r in staged(built["warehouse"], "stg_tracks") if r["source"] != "export"]
+    assert {r["source"] for r in others} == {"api", "lookup"}
+    assert sorted(r["track_id"] for r in others if r["source"] == "api") == sorted(
+        fake_week["tracks"]
+    )
+
+
+def test_a_fake_track_with_a_found_answer_holds_what_the_answer_says_under_the_id_asked_for(
+    built, fake_week
+):
+    staged_tracks = staged(built["warehouse"], "stg_tracks")
+    rows = {r["track_id"]: r for r in staged_tracks if r["source"] == "lookup"}
+    answer_files = dict(
+        query(built["warehouse"], "select track_id, source_file from raw.tracks where found")
+    )
+
+    assert sorted(rows) == sorted(fake_week["looked_up"])
+    for asked, body in fake_week["looked_up"].items():
+        assert rows[asked] == {
+            "track_id": asked,
+            # The URI the plays carry: the ID asked for, whatever the answer's own is.
+            "track_uri": f"spotify:track:{asked}",
+            "track_name": body["name"],
+            "isrc": body["external_ids"]["isrc"],
+            "duration_ms": body["duration_ms"],
+            "album_id": body["album"]["id"],
+            "source": "lookup",
+            # An answer carries no fetch time, and the file is the answer's own.
+            "fetched_at": None,
+            "source_file": answer_files[asked],
+        }
+
+
+def test_no_row_of_the_fake_catalogue_is_keyed_on_a_relinked_answers_own_id(built, fake_week):
+    (asked, body) = next(
+        (asked, body) for asked, body in fake_week["looked_up"].items() if body["id"] != asked
+    )
+    everything = staged_all(built["warehouse"])
+    values = {value for rows in everything.values() for row in rows for value in row.values()}
+
+    # The track is there under the ID asked for, with its credits.
+    assert only(everything["stg_tracks"], track_id=asked)["track_name"] == body["name"]
+    assert credits(everything["stg_track_artists"], track_id=asked) == [
+        (credited["id"], credited["name"], position)
+        for position, credited in enumerate(body["artists"])
+    ]
+    # The answer's own ID is in no column of any of the four models, and neither is its URI.
+    assert body["id"] not in values
+    assert body["uri"] not in values
+
+
+def test_a_track_both_sources_have_is_one_row_and_keeps_what_the_api_says(built, fake_week):
+    # The fake export plays the fake API's tracks too, and names each as the API does.
+    in_both = query(
+        built["warehouse"],
+        "select count(distinct track_uri) from raw.plays_export "
+        "where replace(track_uri, 'spotify:track:', '') in "
+        "(select track_id from raw.plays_api)",
+    )[0][0]
+    assert in_both > 20
+
+    rows = {r["track_id"]: r for r in staged(built["warehouse"], "stg_tracks")}
+
+    for track_id, body in fake_week["tracks"].items():
+        assert rows[track_id]["source"] == "api"
+        assert rows[track_id]["isrc"] == body["external_ids"]["isrc"]
 
 
 def test_stg_albums_has_one_row_for_each_album_in_the_fake_weeks_readable_rows(built, fake_week):
@@ -735,7 +1025,8 @@ def test_stg_albums_has_one_row_for_each_album_in_the_fake_weeks_readable_rows(b
 
     assert found
     assert len(found) == len(set(found))
-    assert sorted(found) == sorted(fake_week["albums"])
+    # The albums in the plays, and the albums in the lookups' found answers (ADR 0033).
+    assert sorted(found) == sorted([*fake_week["albums"], *fake_week["lookup_albums"]])
     # Fewer albums than tracks: an album is kept once, not once per track on it.
     assert len(found) < len(fake_week["tracks"])
 
@@ -866,6 +1157,7 @@ def test_a_track_seen_with_different_details_holds_the_details_fetched_last(craf
         "isrc": "ZZINV2600002",
         "duration_ms": 222_000,
         "album_id": "album_moved_to",
+        "source": "api",
         "fetched_at": microseconds(FETCHED_AT[LAST_FETCH_EARLIEST_NAME]),
         "source_file": LAST_FETCH_EARLIEST_NAME,
     }
@@ -919,8 +1211,10 @@ def test_every_fake_track_and_album_carries_the_fetch_time_and_file_of_its_last_
 ):
     files = source_files(built["warehouse"])
     for model, key in (("stg_tracks", "track_id"), ("stg_albums", "album_id")):
-        rows = staged(built["warehouse"], model)
-        assert rows
+        # A track only the export has was in no response, and neither was a track or an
+        # album read from a lookup's answer: each has a test of its own.
+        rows = [r for r in staged(built["warehouse"], model) if r[key] in fake_week["last_seen"]]
+        assert len(rows) == len(fake_week["tracks" if model == "stg_tracks" else "albums"])
         for row in rows:
             last = fake_week["last_seen"][row[key]]
             assert row["fetched_at"] == last, row[key]
@@ -930,19 +1224,45 @@ def test_every_fake_track_and_album_carries_the_fetch_time_and_file_of_its_last_
 
 
 def test_every_staging_model_keeps_its_newest_copy_with_the_one_shared_macro(built):
-    # The rule for which copy is kept is written once, in macros/keep_newest_copy.sql, and
-    # every model that removes repeats calls it: stg_plays and the four here.
+    # The rule for which copy of the API's is kept is written once, in
+    # macros/keep_newest_copy.sql, and every model that removes repeats calls it:
+    # stg_plays and the four here.
+    #
+    # Until the union no model had a window of its own. Two now do, for the export's
+    # records and for nothing else (ADR 0032): stg_plays keeps one record of each play,
+    # the one that played longest, and stg_tracks keeps the newest record of each track
+    # and then one row per track. Neither is the API's rule written again: neither
+    # orders by fetched_at.
+    #
+    # The lookups' answers added no window (ADR 0033). The four catalogue models hand the
+    # macro one more thing to order by, ahead of the fetch time: source_rank, which puts
+    # a copy from the API before a lookup's answer. So the pick between the two is
+    # written once too, and a track and its credits still come from one copy.
+    own_windows = {"stg_plays": 1, "stg_tracks": 2}
     nodes = manifest(built["target"])["nodes"]
     for model in ("stg_plays", *COLUMNS):
         assert "macro.backtrack.keep_newest_copy" in nodes[model_id(model)]["depends_on"]["macros"]
         text = (TRANSFORM / "models" / "staging" / f"{model}.sql").read_text()
         code = "\n".join(line.split("--")[0] for line in text.splitlines())
         assert code.count("{{ keep_newest_copy(") == 1, model
-        for own_rule in ("row_number", "qualify", "desc"):
-            assert own_rule not in code, f"{model}: {own_rule}"
+        assert code.count("qualify") == code.count("row_number") == own_windows.get(model, 0)
+        assert "fetched_at desc" not in code, model
+        if model not in own_windows:
+            assert "desc" not in code, model
+        # The catalogue's four put the API first, each with the same words. stg_plays reads
+        # no lookup, so it names no rank.
+        key = KEYS[model][0] if model in COLUMNS else None
+        if model in COLUMNS:
+            assert f"keep_newest_copy(per=['{key}'], first=['source_rank'])" in code, model
+            assert code.count("1 as source_rank") == code.count("2 as source_rank") == 1, model
+        else:
+            assert "source_rank" not in code
     macro = (TRANSFORM / "macros" / "keep_newest_copy.sql").read_text()
     order = [macro.index(part) for part in ("fetched_at desc", "source_file desc", "position desc")]
     assert order == sorted(order)
+    # What a model puts first is written out ahead of the fetch time.
+    written = macro.split("{% macro", 1)[1]
+    assert written.index("for column in first") < written.index("fetched_at desc")
 
 
 # AC3: one row per credit, in Spotify's order, with position 0 first.
@@ -975,9 +1295,10 @@ def test_a_crafted_compilations_album_artist_is_on_the_album_and_on_no_track(cra
 
 
 def test_every_fake_tracks_credits_are_its_artists_in_order_from_position_0(built, fake_week):
+    # A looked-up track's credits are under the ID asked for, like its row.
     expected = sorted(
         (track_id, credited["id"], credited["name"], position)
-        for track_id, body in fake_week["tracks"].items()
+        for track_id, body in [*fake_week["tracks"].items(), *fake_week["looked_up"].items()]
         for position, credited in enumerate(body["artists"])
     )
     found = sorted(
@@ -993,7 +1314,7 @@ def test_every_fake_tracks_credits_are_its_artists_in_order_from_position_0(buil
 def test_every_fake_albums_credits_are_its_own_artists_in_order_from_position_0(built, fake_week):
     expected = sorted(
         (album_id, credited["id"], credited["name"], position)
-        for album_id, body in fake_week["albums"].items()
+        for album_id, body in [*fake_week["albums"].items(), *fake_week["lookup_albums"].items()]
         for position, credited in enumerate(body["artists"])
     )
     found = sorted(
@@ -1201,7 +1522,7 @@ def test_every_fake_album_holds_what_the_generator_gave_it(built, fake_week):
             "total_tracks": body["total_tracks"],
             "album_image_url": body["images"][0]["url"] if body["images"] else None,
         }
-        for album_id, body in fake_week["albums"].items()
+        for album_id, body in [*fake_week["albums"].items(), *fake_week["lookup_albums"].items()]
     }
     found = {
         r["album_id"]: {name: r[name] for name in COLUMNS["stg_albums"][:8]}
@@ -1214,6 +1535,14 @@ def test_every_fake_album_holds_what_the_generator_gave_it(built, fake_week):
     assert 1990 <= year_only["release_year"] <= 2025
     (no_images,) = [a for a in found.values() if a["album_image_url"] is None]
     assert fake_week["albums"][no_images["album_id"]]["images"] == []
+    # An album read from a lookup's answer has no fetch time, and its file is the answer's.
+    answer_files = {
+        row[0] for row in query(built["warehouse"], "select source_file from raw.tracks")
+    }
+    for row in staged(built["warehouse"], "stg_albums"):
+        if row["album_id"] in fake_week["lookup_albums"]:
+            assert row["fetched_at"] is None
+            assert row["source_file"] in answer_files
     assert [a for a in found.values() if a["album_type"] == "compilation"]
     with_images = [a for a in found.values() if a["album_image_url"]]
     assert all(a["album_image_url"].endswith("-640.jpg") for a in with_images)
@@ -1231,9 +1560,12 @@ def test_every_fake_track_holds_what_the_generator_gave_it(built, fake_week):
         }
         for track_id, body in fake_week["tracks"].items()
     }
+    # The tracks the generator's API gave. A track only the fake export has was never
+    # given one of these, and has its own test above.
     found = {
         r["track_id"]: {name: r[name] for name in COLUMNS["stg_tracks"][:6]}
         for r in staged(built["warehouse"], "stg_tracks")
+        if r["source"] == "api"
     }
     assert found == expected
 
@@ -1246,6 +1578,7 @@ def test_the_plain_crafted_track_reads_every_column(crafted):
         "isrc": "ZZINV2600042",
         "duration_ms": 187_654,
         "album_id": "album_plain",
+        "source": "api",
         "fetched_at": microseconds(FETCHED_AT[FIRST_FILE]),
         "source_file": FIRST_FILE,
     }
@@ -1259,10 +1592,193 @@ def test_every_tracks_album_is_in_stg_albums(built, crafted):
 
 
 def test_the_catalogue_is_read_from_the_same_rows_as_the_plays(built, crafted):
-    # Every track in stg_tracks is one a play points at, and every play's track is there.
-    for warehouse in (built["warehouse"], crafted["warehouse"]):
-        played = {row[0] for row in query(warehouse, "select track_id from staging.stg_plays")}
-        assert played == {r["track_id"] for r in staged(warehouse, "stg_tracks")}
+    # Every play's track is in stg_tracks. In the fake week every track there is one a
+    # play points at too: the lookups only ever ask about a track the export plays.
+    played = {row[0] for row in query(built["warehouse"], "select track_id from staging.stg_plays")}
+    assert played == {r["track_id"] for r in staged(built["warehouse"], "stg_tracks")}
+    # The crafted warehouse has no export, so no play points at a track only a lookup
+    # describes. A found answer is a track all the same (ADR 0033): those are the only
+    # tracks with no play.
+    played = {
+        row[0] for row in query(crafted["warehouse"], "select track_id from staging.stg_plays")
+    }
+    assert {r["track_id"] for r in crafted["stg_tracks"]} - played == set(LOOKUP_ONLY_TRACKS)
+    assert played <= {r["track_id"] for r in crafted["stg_tracks"]}
+
+
+# The lookups' answers (ADR 0033): a found answer in raw.tracks is a track as the API sends
+# one. It is read under the ID that was asked for, and the API's copy wins over it.
+
+
+def test_a_track_only_a_lookup_describes_reads_every_column_from_its_answer(crafted):
+    assert only(crafted["stg_tracks"], track_id="lookup_plain") == {
+        "track_id": "lookup_plain",
+        "track_uri": "spotify:track:lookup_plain",
+        "track_name": "Invented lookup_plain",
+        "isrc": "ZZINV2600077",
+        "duration_ms": 234_567,
+        "album_id": "album_lookup_plain",
+        "source": "lookup",
+        # An answer carries no fetch time. The file is the answer's own.
+        "fetched_at": None,
+        "source_file": lookup_file("lookup_plain"),
+    }
+    assert credits(crafted["stg_track_artists"], track_id="lookup_plain") == [
+        ("artist_lookup_singer", "Invented artist lookup_singer", 0),
+        ("artist_lookup_guest", "Invented artist lookup_guest", 1),
+    ]
+    fetched = [
+        r["fetched_at"] for r in crafted["stg_track_artists"] if r["track_id"] == "lookup_plain"
+    ]
+    assert fetched == [None, None]
+
+
+def test_an_album_only_a_lookup_describes_reads_every_column_from_the_answers_album(crafted):
+    assert only(crafted["stg_albums"], album_id="album_lookup_plain") == {
+        "album_id": "album_lookup_plain",
+        "album_name": "Invented album_lookup_plain",
+        "album_type": "album",
+        "release_date": "2020-05-17",
+        "release_date_precision": "day",
+        "release_year": 2020,
+        "total_tracks": 10,
+        "album_image_url": "https://images.example/album_lookup_plain-m-640.jpg",
+        "fetched_at": None,
+        "source_file": lookup_file("lookup_plain"),
+    }
+    # The album's own list, not the track's.
+    assert credits(crafted["stg_album_artists"], album_id="album_lookup_plain") == [
+        ("artist_lookup_album_singer", "Invented artist lookup_album_singer", 0)
+    ]
+
+
+def test_a_relinked_answer_describes_the_track_that_was_asked_for(crafted):
+    in_raw = query(
+        crafted["warehouse"],
+        "select answer ->> 'id' from raw.tracks where track_id = 'lookup_asked_for'",
+    )
+    assert in_raw == [("lookup_answered_as",)]
+
+    row = only(crafted["stg_tracks"], track_id="lookup_asked_for")
+
+    assert row["track_name"] == "Name of the relinked track"
+    assert row["track_uri"] == "spotify:track:lookup_asked_for"
+    assert row["album_id"] == "album_lookup_relinked"
+    assert credits(crafted["stg_track_artists"], track_id="lookup_asked_for") == [
+        ("artist_plain_singer", "Invented artist plain_singer", 0)
+    ]
+    # No row of any of the four models is keyed on the answer's own ID, or holds it at all.
+    values = {
+        value for model in COLUMNS for row in crafted[model] for value in row.values()
+    }
+    assert "lookup_answered_as" not in values
+    assert "spotify:track:lookup_answered_as" not in values
+
+
+def test_a_track_the_api_and_a_lookup_both_describe_keeps_what_the_api_says(crafted):
+    in_raw = query(
+        crafted["warehouse"],
+        "select found, answer ->> 'name' from raw.tracks where track_id = 'track_plain'",
+    )
+    assert in_raw == [(True, "Name a lookup gave")]
+
+    # The row test_the_plain_crafted_track_reads_every_column holds whole: the API's.
+    row = only(crafted["stg_tracks"], track_id="track_plain")
+    assert (row["source"], row["track_name"], row["isrc"], row["duration_ms"]) == (
+        "api",
+        "Invented track_plain",
+        "ZZINV2600042",
+        187_654,
+    )
+    assert row["source_file"] == FIRST_FILE
+    # Its credits are from the same copy: the API's artist, and not the lookup's.
+    assert credits(crafted["stg_track_artists"], track_id="track_plain") == [
+        ("artist_plain_singer", "Invented artist plain_singer", 0)
+    ]
+    assert "artist_only_on_a_lookup" not in everything_named(crafted)
+
+
+def test_an_album_the_api_and_a_lookup_both_describe_is_one_row_and_keeps_what_the_api_says(
+    crafted,
+):
+    # Two answers carry album_plain, each with a title of its own, and so do the API's plays.
+    in_raw = query(
+        crafted["warehouse"],
+        "select count(*) from raw.tracks "
+        "where found and answer -> 'album' ->> 'id' = 'album_plain'",
+    )
+    assert in_raw == [(2,)]
+
+    row = only(crafted["stg_albums"], album_id="album_plain")
+
+    assert row["album_name"] == "Invented album_plain"
+    # The newest of the API's copies, from one of the crafted responses: it has a fetch
+    # time, which no answer has.
+    assert row["fetched_at"] in {microseconds(moment) for moment in FETCHED_AT.values()}
+    assert row["source_file"] in FETCHED_AT
+    # Its credits come from the copy its row came from: the API's.
+    assert credits(crafted["stg_album_artists"], album_id="album_plain") == [
+        ("artist_plain_singer", "Invented artist plain_singer", 0)
+    ]
+    assert "artist_only_on_a_lookups_album" not in everything_named(crafted)
+    # The track only the lookup describes is the lookup's all the same, on that album.
+    track_row = only(crafted["stg_tracks"], track_id="lookup_on_api_album")
+    assert (track_row["source"], track_row["album_id"]) == ("lookup", "album_plain")
+
+
+def test_an_album_in_several_answers_is_one_row_from_the_answer_whose_file_sorts_last(crafted):
+    row = only(crafted["stg_albums"], album_id="album_lookup_shared")
+
+    assert row["album_name"] == "Title in the answer for c"
+    assert row["source_file"] == lookup_file("lookup_on_shared_c")
+    # The credits come from the same answer, and from no other.
+    assert credits(crafted["stg_album_artists"], album_id="album_lookup_shared") == [
+        ("artist_shared_album_in_c", "Invented artist shared_album_in_c", 0)
+    ]
+    named = everything_named(crafted)
+    assert "artist_shared_album_in_a" not in named and "artist_shared_album_in_b" not in named
+    # Each of the three tracks is a row of its own, on the one album.
+    for letter in ("a", "b", "c"):
+        on = only(crafted["stg_tracks"], track_id=f"lookup_on_shared_{letter}")
+        assert on["album_id"] == "album_lookup_shared"
+
+
+def test_a_found_answer_with_no_album_is_a_track_with_no_album_id(crafted):
+    row = only(crafted["stg_tracks"], track_id="lookup_no_album")
+    assert (row["source"], row["album_id"]) == ("lookup", None)
+
+
+def test_a_not_found_answer_adds_no_track_album_or_credit(crafted):
+    in_raw = query(crafted["warehouse"], "select track_id from raw.tracks where not found")
+    assert sorted(in_raw) == [("lookup_not_found",), ("lookup_not_found_with_a_body",)]
+    named = everything_named(crafted)
+    # Only the `found` column says whether Spotify had the track: a body that looks like
+    # a track is not read when it says no.
+    for unread in (
+        "lookup_not_found",
+        "lookup_not_found_with_a_body",
+        "album_only_in_a_not_found",
+        "artist_only_on_not_found",
+        "artist_only_on_not_found_album",
+    ):
+        assert unread not in named, unread
+
+
+def test_the_catalogue_reads_the_lookups_with_a_union_and_has_no_join():
+    # Staging has no joins (the data model). Each of the four stacks the API's copies and
+    # the lookups' answers with `union all` and reads raw.tracks itself.
+    for model in COLUMNS:
+        text = (TRANSFORM / "models" / "staging" / f"{model}.sql").read_text(encoding="utf-8")
+        code = " ".join(line.partition("--")[0] for line in text.splitlines()).lower()
+        assert "join" not in code.replace("| join(", ""), model
+        assert code.count("union all") >= 1, model
+        assert "source('raw', 'plays_api')" in code, model
+        assert "source('raw', 'tracks')" in code, model
+        assert "ref(" not in code, model
+        # A lookup's row is keyed on the ID that was asked for: the answer's own `id` and
+        # `uri` are never read.
+        assert "answer ->> 'id'" not in code and "answer ->> 'uri'" not in code, model
+        assert "where found" in code, model
 
 
 # AC6: the tests on the models, as the manifest shows them, and that they bite.
@@ -1282,7 +1798,12 @@ def generic_tests(target, model, name):
 @pytest.mark.parametrize(("model", "key"), [("stg_tracks", "track_id"), ("stg_albums", "album_id")])
 def test_a_one_column_key_has_unique_and_not_null(built, model, key):
     (unique,) = generic_tests(built["target"], model, "unique")
-    (not_null,) = generic_tests(built["target"], model, "not_null")
+    # stg_tracks has a second not_null, on `source`: the one on the key is the one meant.
+    (not_null,) = [
+        test
+        for test in generic_tests(built["target"], model, "not_null")
+        if test["column_name"] != "source"
+    ]
     for test in (unique, not_null):
         assert test["column_name"] == key
         assert test["test_metadata"]["kwargs"]["column_name"] == key
@@ -1338,6 +1859,8 @@ def test_album_type_has_an_accepted_values_test_for_the_three_known_types(built)
 
 def test_the_catalogue_models_have_these_tests_and_no_others(built):
     # not_null is on the keys only: nothing else is promised until the real data proves it.
+    # The one exception came with the union (ADR 0032): stg_tracks.source, which the model
+    # writes itself, has not_null and its accepted values. So stg_tracks has 4 tests, not 2.
     attached = {
         model: sorted(
             (node["test_metadata"]["name"], node["test_metadata"]["kwargs"].get("column_name"))
@@ -1347,12 +1870,20 @@ def test_the_catalogue_models_have_these_tests_and_no_others(built):
         for model in COLUMNS
     }
     assert {model: len(tests) for model, tests in attached.items()} == {
-        "stg_tracks": 2,
+        "stg_tracks": 4,
         "stg_albums": 3,
         "stg_track_artists": 3,
         "stg_album_artists": 3,
     }
-    assert attached["stg_tracks"] == [("not_null", "track_id"), ("unique", "track_id")]
+    assert attached["stg_tracks"] == [
+        ("accepted_values", "source"),
+        ("not_null", "source"),
+        ("not_null", "track_id"),
+        ("unique", "track_id"),
+    ]
+    (accepted,) = generic_tests(built["target"], "stg_tracks", "accepted_values")
+    # 'lookup' came when the catalogue began to read the lookups' answers (ADR 0033).
+    assert accepted["test_metadata"]["kwargs"]["values"] == ["api", "lookup", "export"]
     assert attached["stg_albums"] == [
         ("accepted_values", "album_type"),
         ("not_null", "album_id"),
@@ -1439,7 +1970,7 @@ def test_the_columns_have_the_types_the_marts_will_read(built):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 

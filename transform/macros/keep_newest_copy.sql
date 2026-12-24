@@ -22,16 +22,27 @@
     Two copies can share a fetched_at, so the file's name and then the place in the file
     break the tie. Without them the kept copy could change from run to run.
 
+    `first` is a list of columns to sort on before the fetch time. Most models give none.
+    The catalogue's four give ['source_rank'], a number they write beside each row: 1 for
+    a copy from the API's plays and 2 for a track lookup's answer (ADR 0033). The lowest
+    number comes first, so any copy from the API is kept before any answer, and "API over
+    lookup" is written once, here, like the rest of the rule. A lookup's answer has no
+    fetch time and no place in a file, so among answers the file's name alone decides:
+    the answer whose file sorts last, and an answer's file is named for its track's ID.
+
     The select it ends must read rows that still have fetched_at, source_file and
-    position.
+    position, and every column named in `first`.
 
     Docs: https://docs.getdbt.com/docs/build/jinja-macros
 #}
-{% macro keep_newest_copy(per) -%}
+{% macro keep_newest_copy(per, first=[]) -%}
     qualify row_number() over (
         partition by
             {{ per | join(',\n            ') }}
         order by
+            {%- for column in first %}
+            {{ column }},
+            {%- endfor %}
             fetched_at desc,
             source_file desc,
             position desc

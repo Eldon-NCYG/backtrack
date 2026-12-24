@@ -9,13 +9,33 @@
 --
 -- `is distinct from` is `<>` that treats null as a value: a play with no album on a track
 -- with no album passes, and a null on one side only fails.
+--
+-- No play is left out. Until the track lookups were read into the catalogue, a play only
+-- the export has carried no album_id whatever its track's album was, and this test let
+-- every such play pass (ADR 0032). fct_plays now gives that play the album of its track
+-- (ADR 0033), so it is held to the rule like any other: a play of a track that has an
+-- album must carry it, and only a play of a track with no album may have none. That is a
+-- track with no lookup answer yet, or a not-found one.
+
+with compared as (
+
+    select
+        plays.user_id,
+        plays.played_at,
+        plays.track_id,
+        plays.album_id,
+        tracks.album_id as dim_track_album_id
+    from {{ ref('fct_plays') }} as plays
+    inner join {{ ref('dim_track') }} as tracks
+        on plays.track_id = tracks.track_id
+
+)
+
 select
-    plays.user_id,
-    plays.played_at,
-    plays.track_id,
-    plays.album_id,
-    tracks.album_id as dim_track_album_id
-from {{ ref('fct_plays') }} as plays
-inner join {{ ref('dim_track') }} as tracks
-    on plays.track_id = tracks.track_id
-where plays.album_id is distinct from tracks.album_id
+    user_id,
+    played_at,
+    track_id,
+    album_id,
+    dim_track_album_id
+from compared
+where album_id is distinct from dim_track_album_id

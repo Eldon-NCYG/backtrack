@@ -18,9 +18,17 @@ Then it lands the cleaned copy of that export in the fake raw zone, in the folde
 generator's fixed delivery date, with `ip_addr` dropped. The export's uploader does the
 cleaning and the landing (see upload_export.py): this file only calls it.
 
+Last it writes fake answers to the track lookups, for the fake export's own tracks, into
+the fake raw zone's folder for them (see fake_tracks.py): most found, one not found, and
+one track left with no answer, as if not looked up yet:
+
+    data/fake/raw/spotify_api/tracks/found/<track id>.json
+    data/fake/raw/spotify_api/tracks/not_found/<track id>.json
+
 Everything comes from a seeded random generator and a fixed start date, so the same
-seed always gives the same files. The export draws from a generator of its own, so it
-can't move the API's files. Nothing here reads RAW_ROOT or touches real plays.
+seed always gives the same files. The export and the answers each draw from a generator
+of their own, so neither can move the API's files. Nothing here reads RAW_ROOT or
+touches real plays.
 
 The path is relative, like every path the Makefile uses: run it from the repo root.
 With the default week, the data is sure to include the awkward cases a real response
@@ -39,9 +47,16 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from ingestion import fake_export
+from ingestion import fake_export, fake_tracks
 from ingestion.fake_export import FAKE_EXPORT_DIR
-from ingestion.raw_zone import EXPORT_DIR, PLAYLIST_DIR, SOURCE_DIR, playlist_path, raw_path
+from ingestion.raw_zone import (
+    EXPORT_DIR,
+    PLAYLIST_DIR,
+    SOURCE_DIR,
+    TRACK_DIR,
+    playlist_path,
+    raw_path,
+)
 
 # Fake data always lands here. There is no flag to point it anywhere else.
 FAKE_RAW_ROOT = Path("data/fake/raw")
@@ -271,8 +286,8 @@ def build_plays(
 ) -> list[dict]:
     """Invent the listening: one to three sessions a day, tracks played back to back.
 
-    Returns the plays oldest first. played_at is set to when each track stopped.
-    Whether Spotify means the start or the end is still an open question.
+    Returns the plays oldest first. played_at is set to when each track stopped,
+    which is what Spotify's played_at marks: the end of the play (ADR 0032).
     """
     plays = []
     session_number = 0
@@ -441,23 +456,29 @@ def main() -> None:
     answers = build_playlist_answers(args.seed, args.days)
     # Built from the finished responses, so the export holds the same plays the API returned.
     export = fake_export.build_export(args.seed, responses)
+    # Built from the finished export and responses, with a generator of their own.
+    lookups = fake_tracks.build_answers(args.seed, export, responses)
 
-    # The clean-up below deletes four folders. If any folder on the way to them were a
+    # The clean-up below deletes five folders. If any folder on the way to them were a
     # symlink, the delete would follow it out of the fake data, possibly into real plays
     # or the real download.
     target = FAKE_RAW_ROOT / SOURCE_DIR
     playlist_target = FAKE_RAW_ROOT / PLAYLIST_DIR
     # Where the cleaned fake export lands in the fake raw zone: every delivery's folder.
     export_target = FAKE_RAW_ROOT / EXPORT_DIR
+    # Where the fake answers to the track lookups land: beside the plays and the playlists.
+    track_target = FAKE_RAW_ROOT / TRACK_DIR
     on_the_way = (
         FAKE_RAW_ROOT.parent,
         FAKE_RAW_ROOT,
         target.parent,
         playlist_target.parent,
         export_target.parent,
+        track_target.parent,
     )
     # The download's folder sits in data/fake too, which on_the_way already covers.
-    for folder in (*on_the_way, target, playlist_target, export_target, FAKE_EXPORT_DIR):
+    cleared = (target, playlist_target, export_target, track_target, FAKE_EXPORT_DIR)
+    for folder in (*on_the_way, *cleared):
         if folder.is_symlink():
             sys.exit(f"Refusing to run: {folder} is a symlink. Fake data needs a real folder.")
 
@@ -465,7 +486,7 @@ def main() -> None:
     # fake raw zone is write-once to the uploader, so a cleaned file left from an earlier
     # run would be kept as "already there": clearing the folder is what makes two runs
     # give the same files.
-    for folder in (target, playlist_target, export_target, FAKE_EXPORT_DIR):
+    for folder in cleared:
         if folder.exists():
             shutil.rmtree(folder)
     write_responses(FAKE_RAW_ROOT, responses)
@@ -481,6 +502,8 @@ def main() -> None:
         landed_in, landed, _ = upload_export.land_fake()
     except upload_export.UploadError as problem:
         sys.exit(f"Could not land the cleaned fake export: {problem}")
+    # The fake answers to the track lookups, as `make enrich` would have saved them.
+    fake_tracks.write_answers(FAKE_RAW_ROOT, lookups)
 
     items = [item for _, response in responses for item in response["items"]]
     distinct = {(item["played_at"], item["track"]["id"]) for item in items}
@@ -502,12 +525,26 @@ def main() -> None:
     )
 
     records = [record for _, file_records in export for record in file_records]
-    in_the_week = {fake_export.overlap_ts(played_at) for played_at, _ in distinct}
-    also_in_api = sum(1 for record in records if record["ts"] in in_the_week)
+    # The export stops before the week does, so it holds most of the API's plays, not all.
+    also_in_api = fake_export.shared_plays(export, responses)
     print(f"Wrote {len(export)} fake export files to {FAKE_EXPORT_DIR}")
-    print(f"Export records: {len(records)}, of which {also_in_api} are the API's plays too")
+    print(
+        f"Export records: {len(records)}, "
+        f"holding {also_in_api} of the API's {len(distinct)} plays too"
+    )
     print(f"Export date range: {records[0]['ts']} to {records[-1]['ts']}")
     print(f"Landed {landed} cleaned fake export files, with ip_addr dropped, in {landed_in}")
+
+    own = fake_tracks.own_tracks(export, responses)
+    found = sum(1 for lookup in lookups if lookup.found)
+    print(
+        f"Wrote {len(lookups)} fake track answers to {track_target}: "
+        f"{found} found, {len(lookups) - found} not found"
+    )
+    print(
+        f"  {len(own)} tracks only the fake export has, "
+        f"{len(own) - len(lookups)} not looked up yet"
+    )
 
 
 if __name__ == "__main__":

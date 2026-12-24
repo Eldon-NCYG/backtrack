@@ -3,7 +3,8 @@
 #
 # An intermediate model sits between staging and the marts. It holds one piece of logic
 # that more than one mart needs, so the logic is written once. So far there is one:
-# int_sessions, the session rule, which both facts read.
+# int_sessions, the session rule, which both facts lean on: fct_plays reads it, and
+# fct_sessions is made from fct_plays.
 version: 2
 
 models:
@@ -15,8 +16,9 @@ models:
       more than 30 minutes separate its `played_at` from the play before: exactly 30
       minutes is the same session. Plays are put in order by `played_at` and then
       `track_id`, within one user, so two tracks with the same `played_at` are in one
-      session and two users never share one. `fct_plays` and `fct_sessions` both read the
-      rule from here.
+      session and two users never share one. Every play is in a session, whether or not
+      it counts as a play (ADR 0032). `fct_plays` reads the rule from here, and
+      `fct_sessions` is made from `fct_plays`, so both facts have the one rule.
     data_tests:
       # The key is three columns, and the built-in unique test takes one. So it is given
       # one expression that joins the three, as on stg_plays: epoch_us is the instant as a
@@ -31,7 +33,9 @@ models:
         data_tests:
           - not_null
       - name: played_at
-        description: When the track was played, as the API reports it. An instant, stored in UTC.
+        description: >
+          When the play ended, as in `stg_plays`: the export's time when the export has
+          the play, the API's otherwise. An instant, stored in UTC.
         data_tests:
           - not_null
       - name: track_id

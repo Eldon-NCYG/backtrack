@@ -71,7 +71,7 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 3 (export backfill).** Phases 1 and 2 are built. Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). **The project ends at the dashboard on my whole listening history.** Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and phase 5 are parked: don't build or plan them unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 4 (dashboard).** Phases 1, 2 and 3 are built. Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). **The project ends at the dashboard on my whole listening history.** Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and phase 5 are parked: don't build or plan them unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.
@@ -112,6 +112,8 @@ make fake      # generate fake API responses for local development and CI (kept 
 make sync      # what the function's handler runs: pull recent plays from the Spotify API into the raw zone
 make package   # build build/sync.zip: the sync and the two packages it needs, zipped for a Lambda function (needs the network)
 make upload    # dry run of the export's upload, with `ip_addr` dropped; `CONFIRM=1` uploads, `CHECK=1` checks, `FAKE=1` uses the fake export
+make enrich    # dry run of the track lookups: how many tracks only the export has still have no answer; `CONFIRM=1` looks them up
+make compare   # how the two sources compare where they overlap: plays both have, only the API has, only the export has; counts only, writes nothing
 make load      # load the raw zone (S3 for real plays) into the warehouse (safe to re-run)
 make build     # dbt build: run and test every model
 make test      # pytest
