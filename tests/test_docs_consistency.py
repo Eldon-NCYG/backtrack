@@ -5519,17 +5519,51 @@ DIM_PLAYLIST_DRAWN = [
     "string image_url",
     "timestamptz last_fetched_at",
 ]
-# What the architecture and the README say is still to come of phase 3, word for word.
+# What the architecture and the README said was still to come of phase 3, word for word.
 # `raw.plays_export` was the last of the three until the export's part of the load was
 # built (phase 3, step 5). The union is the next step, so it took that place. The real
 # export's first load stood beside it until the load was run: that is done, the docs say
 # so in the sentence above this one (REAL_EXPORT_LOADED), and the track lookups' first
 # real run took its place (phase 3, step 7). The union is built now (phase 3, step 6, ADR
-# 0032), on fake data, so what took its place is its first real build: no real `make all`
-# has run on the two sources together.
+# 0032), on fake data, so what took its place was its first real build: no real `make all`
+# had run on the two sources together. Both have happened since, so nothing of phase 3 is
+# still to come, and no doc holds the sentence.
 STILL_TO_COME_IN_PHASE_3 = (
     "The track lookups' first real run and the first real build of the two sources together "
     "are still to come"
+)
+# What the same two docs say in its place, word for word: the last two things of phase 3
+# have happened. What each one gave is in the tests of the lookups' and the union's docs.
+HAPPENED_IN_PHASE_3 = (
+    "The track lookups' first real run and the first real build of the two sources together "
+    "have both happened"
+)
+# What the README and the architecture say of the lookups' first real run, word for word,
+# where each said "The first real run is still to come: no track of mine has been looked
+# up, and my `raw.tracks` is empty." It says how the run ended and what follows it, and
+# gives no count of tracks, no day and no length of the run.
+LOOKUPS_FIRST_REAL_RUN = (
+    "The first real run has happened. It stopped by design when Spotify answered that the "
+    "app's quota was used up (a 429 with `QUOTA_EXCEEDED`). The answers it saved are kept, "
+    "and `make load` has loaded them into my `raw.tracks`. The rest are looked up in later "
+    "runs of `make enrich CONFIRM=1`, one after each wait Spotify asks for, and each run "
+    "picks up where the last stopped. Until then a track not looked up yet stays a name-only "
+    "row (`stg_tracks.source` is `export`)."
+)
+LOOKUPS_FIRST_REAL_RUN_TO_COME = (
+    "The first real run is still to come: no track of mine has been looked up, and my "
+    "`raw.tracks` is empty."
+)
+# How step 7's cell in the phase's spec ends, word for word: the same account, after the
+# mark. The cell ended "**Next:** the first real run of `make enrich CONFIRM=1`, which is
+# still to come: no track of mine has been looked up." until the run was made.
+LOOKUPS_STEP_DONE = (
+    "**Done:** the first real run of `make enrich CONFIRM=1` happened. It stopped by design "
+    "when Spotify answered that the app's quota was used up (a 429 with `QUOTA_EXCEEDED`). "
+    "The answers it saved are kept, and `make load` has loaded them into `raw.tracks`. The "
+    "rest are looked up in later runs of `make enrich CONFIRM=1`, one after each wait "
+    "Spotify asks for, and each run picks up where the last stopped. Until then a track not "
+    "looked up yet stays a name-only row."
 )
 # What the same two docs say of the real export's load, word for word, just before it.
 REAL_EXPORT_LOADED = (
@@ -6993,10 +7027,10 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # built, then the permission was applied and the real export went up, and now the
     # export's part of the load is built: `raw.plays_export` left the list of what is
     # still to come, and the real export's first load and the union took its place. The
-    # first load is done since, and the track lookups' first real run stands there. So
-    # the sentence is pinned in parts: what `make fake` writes and the upload permission,
-    # here, and what is built and what is still to come, word for word, in the test of
-    # the uploader's docs below.
+    # first load is done since, and the track lookups' first real run stood there until
+    # it happened. So the sentence is pinned in parts: what `make fake` writes and the
+    # upload permission, here, and what is built and what has happened, word for word, in
+    # the test of the uploader's docs below.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
     assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
@@ -7008,7 +7042,8 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     )
     assert built in load_step
     assert "The upload permission is applied: a role of its own" in load_step
-    assert load_step.endswith(STILL_TO_COME_IN_PHASE_3 + ".")
+    assert load_step.endswith(HAPPENED_IN_PHASE_3 + ".")
+    assert STILL_TO_COME_IN_PHASE_3 not in load_step
     assert (
         "The export's part of the load is built too: `make load` builds `raw.plays_export` "
         "from the newest delivery in the raw zone, fake or real, as a full refresh."
@@ -7034,11 +7069,13 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "profile of it."
     ) in fake_line
     assert f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028}))" in fake_line
-    assert fake_line.endswith(STILL_TO_COME_IN_PHASE_3 + " (phase 3).")
+    assert fake_line.endswith(HAPPENED_IN_PHASE_3 + " (phase 3).")
     # Neither still lists the uploader, the upload permission, the real upload or the
     # export's table among what is to come: the first and the last are built, the
-    # permission is applied and the upload is done. Neither says nothing loads the export.
+    # permission is applied and the upload is done. Neither says nothing loads the export,
+    # and neither says the lookups' first real run or the first real build is to come.
     for text in (load_step, fake_line):
+        assert STILL_TO_COME_IN_PHASE_3 not in text
         assert "The upload permission, the uploader" not in text
         assert "The uploader and `raw.plays_export` are still to come" not in text
         assert "the real upload and `raw.plays_export` are still to come" not in text
@@ -7112,8 +7149,10 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come():
     from ingestion import upload_export
 
-    # The architecture and the README: built, how it runs, and the one thing left. There
-    # were three until the upload permission was applied and the real export uploaded.
+    # The architecture and the README: built, how it runs, and what was left. There were
+    # three things left until the upload permission was applied and the real export
+    # uploaded, then the lookups' first real run and the first real build, and now none:
+    # both have happened, and each doc says so where it said they were still to come.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     for phrase in (
@@ -7123,9 +7162,10 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
         "and `make upload CHECK=1` reads the delivery's folder back and compares it.",
         "With `FAKE=1` it works on the fake export and never reaches AWS.",
-        STILL_TO_COME_IN_PHASE_3 + ".",
+        HAPPENED_IN_PHASE_3 + ".",
     ):
         assert phrase in load_step, phrase
+    assert STILL_TO_COME_IN_PHASE_3 not in load_step
     run_it = _section(_read("README.md"), "## Run it")
     for phrase in (
         "It then lands the cleaned copy in the fake raw zone, with `ip_addr` dropped.",
@@ -7134,9 +7174,10 @@ def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come
         "and compares it.",
         "Add `FAKE=1` and each works on the fake export and the fake raw zone, and never "
         "reaches AWS.",
-        STILL_TO_COME_IN_PHASE_3 + " (phase 3).",
+        HAPPENED_IN_PHASE_3 + " (phase 3).",
     ):
         assert phrase in run_it, phrase
+    assert STILL_TO_COME_IN_PHASE_3 not in run_it
     assert (
         "make upload FAKE=1  # dry run of the export's uploader on the fake export (not "
         "needed to try the project)"
@@ -7716,9 +7757,11 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     assert EXPORT_PREFIX in asked
     assert asked.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
 
-    # The architecture and the README: applied, and what is still to come. The uploader
+    # The architecture and the README: applied, and what was still to come. The uploader
     # was in that list until it was built, and applying the permission until it was
-    # applied. The export's table and its loader are what is left of it.
+    # applied. The export's table and its loader were what was left of it, then the
+    # lookups' first real run and the first real build. Both have happened, so the step
+    # ends by saying so.
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     for phrase in (
@@ -7726,9 +7769,10 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
         "`backtrack-upload`, that my laptop switches into only for the upload",
         f"can add objects under {EXPORT_PREFIX} and do nothing else",
         f"([ADR 0028](adr/{ADR_0028})).",
-        STILL_TO_COME_IN_PHASE_3 + ".",
+        HAPPENED_IN_PHASE_3 + ".",
     ):
         assert phrase in load_step, phrase
+    assert STILL_TO_COME_IN_PHASE_3 not in load_step
     run_it = _section(_read("README.md"), "## Run it")
     assert (
         f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028})), and the real "
@@ -8226,27 +8270,31 @@ def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
 def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_is_to_come():
     # The real export went up on the day the role was applied, and its check passed. It
     # is loaded since: the row count and date range equalled the dry run's, and the
-    # download is deleted. The README, the architecture and the phase's spec say so, and
-    # say what is left: the track lookups' first real run, and the union.
+    # download is deleted. The README, the architecture and the phase's spec say so. They
+    # said what was left too, the track lookups' first real run and the first real build of
+    # the union, until both happened: now they say that, and this test's name is the older.
     up = (
         f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
         "and checked with `make upload CHECK=1`."
     )
     run_it = _section(_read("README.md"), "## Run it").splitlines()
     (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
-    assert f", and the {up} {REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3} (phase 3)." in (
+    assert f", and the {up} {REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3} (phase 3)." in (
         fake_line
     )
-    assert fake_line.endswith(f"{REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3} (phase 3).")
+    assert fake_line.endswith(f"{REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3} (phase 3).")
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     assert load_step.endswith(
         f"The {up} The export's part of the load is built too: `make load` builds "
         "`raw.plays_export` from the newest delivery in the raw zone, fake or real, as a full "
-        f"refresh. {REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3}."
+        f"refresh. {REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3}."
     )
-    # What was still to come before the upload, and before the load, is in neither.
+    # What was still to come before the upload, before the load, and before the lookups'
+    # first real run and the first real build, is in neither.
     for text in (fake_line, load_step):
+        assert STILL_TO_COME_IN_PHASE_3 not in text
+        assert "still to come" not in text
         assert "the real upload" not in text
         assert "not yet applied" not in text
         assert "The real export's first load" not in text
@@ -8254,10 +8302,11 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
 
     # The phase's table: steps 2 and 4 are done, step 3 is built as before, and step 5,
     # the load, is built and done: its first run on the real export was the next thing
-    # until it was run. Step 7 is built and its first real run is the next thing. Step 6,
-    # the union, is built since (ADR 0032), and its first real build is the next thing:
-    # its own test reads the rest of its cell. So step 5's cell, which ended "The union
-    # (step 6) follows.", now says the union is built on the table.
+    # until it was run. Step 7 is built and its first real run was the next thing until it
+    # was made: it is marked done. Step 6, the union, is built since (ADR 0032), and its
+    # first real build was the next thing until it ran: its own test reads the rest of its
+    # cell. So step 5's cell, which ended "The union (step 6) follows.", now says the union
+    # is built on the table, and no cell has a "Next" left.
     scope = _section(_read(PHASE_3), "## Scope")
     cells = {n: _table_row(scope, str(n))[2] for n in range(1, 9)}
     assert cells[2].endswith(
@@ -8275,19 +8324,22 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
     )
     assert "The union (step 6) follows." not in cells[5]
     assert "**Next:**" not in cells[5]
-    assert cells[7].endswith(
-        "Tested on fake data, with Spotify stubbed. **Next:** the first real run of "
-        "`make enrich CONFIRM=1`, which is still to come: no track of mine has been looked up."
-    )
+    assert cells[7].endswith(f"Tested on fake data, with Spotify stubbed. {LOOKUPS_STEP_DONE}")
+    assert "no track of mine has been looked up" not in cells[7]
     marks = {n: re.findall(r"\*\*(Built|Done|Next):\*\*", cell) for n, cell in cells.items()}
     # Step 7, the track lookups, is built since: its own test reads the rest of its cell.
     # So is step 6, which had no mark until the union was built, and step 8, which had
     # none until the catalogue read the lookups (ADR 0033): ADR 0033's test reads its cell.
+    # Each of the three ended on a "Next" until the real run and the real build: each ends
+    # on a "Done" now.
     assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Built", "Done"]} | {
-        6: ["Built", "Next"],
-        7: ["Built", "Next"],
-        8: ["Built", "Next"],
+        6: ["Built", "Done"],
+        7: ["Built", "Done"],
+        8: ["Built", "Done"],
     }
+    for n, cell in cells.items():
+        assert "**Next:**" not in cell, n
+        assert "still to come" not in cell, n
     # What the step asks of the upload is as it was, ahead of the mark.
     for phrase in (
         "The real export, uploaded once after a dry run.",
@@ -8367,11 +8419,13 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert not still_to_load.search(text), path.relative_to(ROOT)
 
-    # What is not done is the track lookups' first real run, and no doc says it is: none
-    # says a real track has been looked up, or that `raw.tracks` holds a real answer.
-    # When the run is made, these sentences are no longer true and move with it.
+    # The track lookups' first real run has been made, and every doc that tells the
+    # lookups' story says so. Until it was made this same check held that no doc said so:
+    # none said a real track had been looked up, or that `raw.tracks` held a real answer.
+    # The run was made, so those sentences moved with it and the check is turned round.
     looked_up = re.compile(
-        r"(?:first real run,? (?:is|was|has been) (?:now |already )?(?:done|made|run)\b"
+        r"(?:first real run(?: of `make enrich(?: CONFIRM=1)?`)?,? "
+        r"(?:(?:is|was|has been) (?:now |already )?(?:done|made|run)|(?:has )?happened)\b"
         r"|\b(?:made|ran|did) the first real run\b"
         r"|\breal tracks? (?:is|are|was|were|has been|have been) (?:now |already )?looked up\b"
         r"|\blooked up (?:my|the|every|each) (?:real )?tracks?\b"
@@ -8390,29 +8444,85 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
         "`raw.tracks` now holds the answers for my tracks.",
         "The track lookups have been run.",
         "The lookups were run overnight.",
+        "The first real run has happened.",
+        "The first real run of `make enrich CONFIRM=1` happened.",
+        "The first real run of `make enrich CONFIRM=1` has happened and stopped on the quota.",
     ):
         assert looked_up.search(said), said
-    for path in _non_adr_docs():
+    lookups_docs = (
+        "README.md",
+        "docs/architecture.md",
+        PHASE_3,
+        "docs/data-model.md",
+        f"docs/adr/{ADR_0031}",
+    )
+    for rel in lookups_docs:
+        assert looked_up.search(" ".join(_read(rel).split())), rel
+    # No doc still says the run is to come, that no track of mine has been looked up, or
+    # that my `raw.tracks` is empty. The three ADRs of phase 3's last steps are read too.
+    still_to_look_up = re.compile(
+        r"(?:first real run(?: of `make enrich(?: CONFIRM=1)?`)?,? (?:which )?(?:is|are) "
+        r"still to come"
+        r"|first real run and the first real build\b[^.]*\bare still to come"
+        r"|\bno track of mine has been looked up\b"
+        r"|\bfirst real lookups,? (?:which )?(?:is|are) (?:not loaded yet|still to come)"
+        r"|\bload of the first real lookups\b[^.]*\bstill to come"
+        r"|\bmy `raw\.tracks` is empty\b"
+        r"|\bon my real warehouse the table is empty\b"
+        r"|`raw\.tracks` holds no answer\b)",
+        re.IGNORECASE,
+    )
+    for said in (
+        "The first real run is still to come.",
+        "The first real run of `make enrich` is still to come, so on my real warehouse the "
+        "table is empty.",
+        "**Next:** the first real run of `make enrich CONFIRM=1`, which is still to come: no "
+        "track of mine has been looked up.",
+        "No track of mine has been looked up yet.",
+        "The first real lookups are not loaded yet.",
+        "On my real warehouse `raw.tracks` holds no answer.",
+        "The first real build of the whole history and the load of the first real lookups "
+        "are still to come.",
+        STILL_TO_COME_IN_PHASE_3 + ".",
+        LOOKUPS_FIRST_REAL_RUN_TO_COME,
+    ):
+        assert still_to_look_up.search(said), said
+    last_steps_adrs = [ROOT / "docs" / "adr" / name for name in (ADR_0031, ADR_0032, ADR_0033)]
+    for path in [*_non_adr_docs(), *last_steps_adrs]:
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert not looked_up.search(text), path.relative_to(ROOT)
-    assert not looked_up.search(" ".join(_read(f"docs/adr/{ADR_0031}").split()))
-    # Each doc that says the lookups are built says their first real run is still to come.
-    to_come = "first real run is still to come"
-    for rel in ("README.md", "docs/architecture.md", f"docs/adr/{ADR_0031}"):
-        assert to_come in " ".join(_read(rel).split()), rel
-    assert "The first real run of `make enrich` is still to come" in _read("docs/data-model.md")
-    assert "no track of mine has been looked up" in _read("README.md")
+        assert not still_to_look_up.search(text), path.relative_to(ROOT)
+    # Each doc that says the lookups are built says how their first real run ended: on
+    # Spotify's quota, by design, with the answers it saved kept and loaded and the rest
+    # left to later runs. The README and the architecture say it in the same words.
+    for rel in ("README.md", "docs/architecture.md"):
+        said = " ".join(_read(rel).split())
+        assert LOOKUPS_FIRST_REAL_RUN in said, rel
+        assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in said, rel
+    for rel in lookups_docs:
+        said = " ".join(_read(rel).split())
+        assert "`QUOTA_EXCEEDED`" in said or "Spotify's quota" in said, rel
+        assert "first real run is still to come" not in said, rel
+    assert (
+        "The first real run of `make enrich CONFIRM=1` has happened and stopped on Spotify's "
+        "quota, so on my real warehouse the table holds the answers saved so far."
+    ) in _read("docs/data-model.md")
+    assert "The first real run of `make enrich` is still to come" not in _read(
+        "docs/data-model.md"
+    )
+    assert "no track of mine has been looked up" not in _read("README.md")
 
     # Until the union was built (phase 3, step 6, ADR 0032) no doc said it was, or that
     # `stg_plays` reads the export, and the README and the architecture each said "the
-    # union of the two sources in `stg_plays` are still to come". It is built now, on fake
-    # data only, so what no doc may say has moved on with it: that the first real build
-    # of the two sources together has run. When it is run, these sentences are no longer
-    # true and move with it.
+    # union of the two sources in `stg_plays` are still to come". It was built on fake data
+    # first, and until the first real build of the two sources together had run this same
+    # check held that no doc said it had. It has run, so those sentences moved with it and
+    # the check is turned round: every doc that tells the union's story says so.
     real_build = re.compile(
-        r"(?:first real build,? (?:is|was|has been) (?:now |already )?(?:done|made|run)\b"
+        r"(?:first real build(?: of the whole history)?,? "
+        r"(?:(?:is|was|has been) (?:now |already )?(?:done|made|run)|has run|ran)\b"
         r"|\b(?:made|ran|did) the first real build\b"
-        r"|(?<!no )real `make all` (?:has|have) (?:now |already )?(?:been )?(?:run|passed)\b"
+        r"|(?<!no )real `make all` "
+        r"(?:(?:has|have) (?:now |already )?(?:been )?(?:run|passed)|passed)\b"
         r"|\bwhole history (?:is|was|has been) (?:now |already )?(?:built|loaded)\b"
         r"|\bunion (?:is|was|has been) (?:now |already )?(?:built|run) on (?:my|the) real\b"
         r"|\b(?:my|the real) export(?:'s)? plays are (?:now )?in `(?:stg|fct)_plays`)",
@@ -8426,22 +8536,55 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
         "The whole history is built.",
         "The union is built on my real plays.",
         "My export's plays are now in `fct_plays`.",
+        "The first real build of the whole history has run.",
+        "The first real build of the whole history ran.",
+        "A real `make all` passed on it.",
     ):
         assert real_build.search(said), said
-    for path in _non_adr_docs():
+    assert not real_build.search("No real `make all` has run on it.")
+    for rel in (
+        "README.md",
+        "docs/architecture.md",
+        "docs/data-model.md",
+        PHASE_3,
+        f"docs/adr/{ADR_0032}",
+        f"docs/adr/{ADR_0033}",
+    ):
+        assert real_build.search(" ".join(_read(rel).split())), rel
+    # No doc still says the build is to come, or that no real `make all` has run.
+    still_to_build = re.compile(
+        r"(?:first real build\b[^.]*\bstill to come|\bno real `make all` has run\b)",
+        re.IGNORECASE,
+    )
+    for said in (
+        "The first real build of the whole history is still to come: no real `make all` has "
+        "run on it.",
+        "**Next:** the first real build of the whole history, which is still to come.",
+        "The first real build of the whole history and the load of the first real lookups "
+        "are still to come.",
+        STILL_TO_COME_IN_PHASE_3 + ".",
+        "No real `make all` has run on it.",
+    ):
+        assert still_to_build.search(said), said
+    for path in [*_non_adr_docs(), *last_steps_adrs]:
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert not real_build.search(text), path.relative_to(ROOT)
-    assert not real_build.search(" ".join(_read(f"docs/adr/{ADR_0032}").split()))
+        assert not still_to_build.search(text), path.relative_to(ROOT)
     # Each doc that says the union is built says, in the same words, that its first real
-    # build is still to come.
+    # build has run and passed. Each said, in the same words, that it was still to come.
+    ran = (
+        "first real build of the whole history has run: a real `make all` passed on it, every "
+        "model and every test."
+    )
     to_come = "first real build of the whole history is still to come: no real `make all` has run"
     for rel in ("README.md", "docs/architecture.md", "docs/data-model.md", f"docs/adr/{ADR_0032}"):
         said = " ".join(_read(rel).split())
         assert re.search(r"\bunion\b[^.]* is built\b", said), rel
-        assert to_come in said, rel
+        assert ran in said, rel
+        assert to_come not in said, rel
     for rel in ("README.md", "docs/architecture.md"):
         assert "the union of the two sources in `stg_plays` are still to come" not in _read(rel)
-        assert STILL_TO_COME_IN_PHASE_3 in _read(rel), rel
+        assert HAPPENED_IN_PHASE_3 in _read(rel), rel
+        assert STILL_TO_COME_IN_PHASE_3 not in _read(rel), rel
 
 
 
@@ -8463,6 +8606,13 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     )[0]
     (plan_step,) = [line for line in steps.splitlines() if line.startswith("3. ")]
     (after_pr_7,) = [line for line in runbook.splitlines() if line.startswith("After PR 7,")]
+    # The two paragraphs that say how the lookups' first real run ended.
+    (lookups_paragraph,) = [line for line in run_it if line.startswith("The track lookups are")]
+    (lookups_line,) = [
+        line
+        for line in _section(_read("docs/architecture.md"), "## The track lookups").splitlines()
+        if line.startswith("`make fake` writes fake answers")
+    ]
     the_day = ("23", "2026")
     passages = {
         "the README": (
@@ -8480,6 +8630,23 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         "phase 3, step 5": (
             _from(_table_row(scope, "5")[2], "**Done:**"),
             ["6"],  # "the union (step 6)"
+        ),
+        # Steps 6, 7 and 8 each ended on a "**Next:**" until the lookups' first real run and
+        # the first real build. Each is done, and its passage holds no number of the run or
+        # of the build: no count of tracks or of plays, no day and no length of the run.
+        "phase 3, step 6": (_from(_table_row(scope, "6")[2], "**Done:**"), []),
+        "phase 3, step 7": (
+            _from(_table_row(scope, "7")[2], "**Done:**"),
+            ["429"],  # "a 429 with `QUOTA_EXCEEDED`", the status Spotify answered
+        ),
+        "phase 3, step 8": (_from(_table_row(scope, "8")[2], "**Done:**"), []),
+        "the README, the lookups' first real run": (
+            _from(lookups_paragraph, "The first real run has happened."),
+            ["429"],
+        ),
+        "the architecture, the lookups' first real run": (
+            _from(lookups_line, "The first real run has happened."),
+            ["429", "3", "8"],  # "(phase 3, step 8", where the catalogue reads the answers
         ),
         "the AWS runbook, applied": (
             _bullet(_upload_role_section(runbook), "Applied."),
@@ -8609,6 +8776,22 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "An answer carries no fetch time",
     ):
         assert piece in consequences, piece
+    # The first real run: "No track of mine has been looked up yet. The first real run is
+    # still to come." until it was made. The bullet says how it ended, with no count of
+    # tracks, no day and no length of the run. The one after it says the little that was
+    # seen of the sync after the stop, and what was not checked.
+    for bullet in (
+        "- The first real run has happened. It stopped by design when Spotify answered that "
+        "the app's quota was used up (a 429 with `QUOTA_EXCEEDED`), and the answers it saved "
+        "are kept. The rest are looked up in later runs, each picking up where the last "
+        "stopped.",
+        "- The sync's first run after that stop was not refused, going by the function's "
+        "invocation and error counts alone. Whether its playlist lookups were refused was "
+        "not checked.",
+    ):
+        assert bullet in consequences.splitlines(), bullet
+    assert "No track of mine has been looked up yet." not in adr
+    assert "The first real run is still to come." not in adr
     # Nothing real in it: no bucket's name, account, ARN or track.
     for banned in ("arn:aws", "backtrack-raw-", "s3://", "spotify:track:", "\u2014"):
         assert banned not in adr, banned
@@ -8645,10 +8828,12 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "Tested on fake data, with Spotify stubbed.",
     ):
         assert piece in step[2], piece
-    assert step[2].endswith(
-        "**Next:** the first real run of `make enrich CONFIRM=1`, which is still to come: "
-        "no track of mine has been looked up."
-    )
+    # The cell ended on a "Next", the first real run, until the run was made. It ends on
+    # what happened: the run stopped on Spotify's quota, and later runs look up the rest.
+    assert step[2].endswith(LOOKUPS_STEP_DONE)
+    assert "**Next:**" not in step[2]
+    assert "still to come" not in step[2]
+    assert "no track of mine has been looked up" not in step[2]
     assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
     assert (ROOT / "ingestion" / "load_tracks.py").is_file()
     questions = [
@@ -8898,10 +9083,15 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "`make load` reads the answers into `raw.tracks`",
         "It prints counts only: no track name, track ID or ISRC.",
         "`make fake` writes fake answers for the fake export's own tracks",
-        "The first real run is still to come: no track of mine has been looked up, and my "
-        "`raw.tracks` is empty.",
+        LOOKUPS_FIRST_REAL_RUN,
     ):
         assert piece in paragraph, piece
+    # The paragraph ended "The first real run is still to come ..." until the run was made,
+    # and so did the architecture's section on the lookups.
+    assert paragraph.endswith(LOOKUPS_FIRST_REAL_RUN)
+    assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in readme
+    assert LOOKUPS_FIRST_REAL_RUN in section
+    assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in architecture
     assert (
         "The track lookups' answers stay on my laptop and never reach the bucket "
         f"([ADR 0031](docs/adr/{ADR_0031}))."
@@ -8941,11 +9131,17 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
             assert wrong not in text, f"{path.relative_to(ROOT)}: {wrong}"
 
 
-# What every doc that says the union is built says beside it, word for word: it has only
-# run on fake data so far.
+# What every doc that says the union is built said beside it, word for word, while it had
+# only run on fake data. The first real build has run since, so no doc holds the sentence.
 UNION_ON_FAKE_DATA = (
     "The first real build of the whole history is still to come: no real `make all` has run "
     "on it."
+)
+# What each of them says in its place, word for word: the build ran on my real warehouse
+# and passed. No count of plays, no day and no year is in it.
+UNION_ON_REAL_DATA = (
+    "The first real build of the whole history has run: a real `make all` passed on it, every "
+    "model and every test."
 )
 
 
@@ -9062,10 +9258,12 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "Count 30 seconds or more, skipped or not:",
     ]
 
-    # What follows, starting with what has not been done.
+    # What follows, starting with what had not been done when the ADR was written, the
+    # first real build, and has been done since.
     consequences = _section(adr, "## Consequences")
     first = next(line for line in consequences.splitlines() if line.startswith("- "))
-    assert first == f"- The union is built and tested on fake data. {UNION_ON_FAKE_DATA}"
+    assert first == f"- The union is built and tested on fake data. {UNION_ON_REAL_DATA}"
+    assert UNION_ON_FAKE_DATA not in adr
     for fact in (
         "`played_at` of a play both sources have moves to the export's second, so its key in "
         "`stg_plays` and `fct_plays` changes on the first build after the export is loaded.",
@@ -9082,15 +9280,19 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "When an API play has two records of the same track within 1 second of it, at "
         "different seconds, the nearer record takes its context, even when that record is a "
         "skip and the other one is the counted play.",
+        # "It is to be checked on the real data at the first real build." until that build
+        # ran. The finding is a yes, with no number of plays, and what to do about it is
+        # not decided.
         "The count is right either way, and the playlist may sit on the wrong one of the two "
-        "rows. Nothing handles this. It is to be checked on the real data at the first real "
-        "build.",
+        "rows. Nothing handles this. It does occur in my real history. A play could be made "
+        "to prefer a counted record, and that is not decided.",
         "The match is one round of nearest picks. In a chain, two plays and two records of "
         "one track inside two seconds, a play and a record can each pick a row that picked "
         "another, and both are then left unmatched",
         "A test pins what a chain gives, so a change to it is seen.",
     ):
         assert fact in consequences, fact
+    assert "It is to be checked on the real data at the first real build." not in adr
     # The test the ADR means is there, by name.
     assert (
         "def test_one_round_of_nearest_picks_leaves_a_chain_of_two_plays_and_two_records_as_"
@@ -9155,7 +9357,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "and a counted play is 30 seconds or more and not skipped."
     )
 
-    # The phase 3 spec: step 6 is built, on fake data, and its first real build is next.
+    # The phase 3 spec: step 6 is built, on fake data, and its first real build, which was
+    # next, has run.
     phase_3 = _read(PHASE_3)
     step = _table_row(_section(phase_3, "## Scope"), "6")
     assert step[1] == "The union"
@@ -9183,9 +9386,12 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         assert piece in step[2], piece
     assert "passes 129" not in phase_3
     assert step[2].endswith(
-        "**Next:** the first real build of the whole history, which is still to come: no "
-        "real `make all` has run on it."
+        "**Done:** the first real build of the whole history ran: a real `make all` passed on "
+        "it, every model and every test."
     )
+    assert "**Next:**" not in step[2]
+    assert "still to come" not in step[2]
+    assert "no real `make all` has run" not in step[2]
     # Its three open questions are answered where they were asked, each still ahead of its
     # answer, and each answer ends on the ADR.
     questions = [
@@ -9281,16 +9487,18 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "music play.",
         "The match has no join: the two sources are put one under the other and window "
         "functions look along each user's plays of one track, in time order. The union is "
-        f"built and tested on fake data. {UNION_ON_FAKE_DATA}",
+        f"built and tested on fake data. {UNION_ON_REAL_DATA}",
         "`stg_plays` reads it: its music records join the API's plays there (phase 3, step "
         f"6, [ADR 0032](adr/{ADR_0032})).",
         "`stg_tracks` reads `raw.plays_export` too, for the tracks only the export has "
         f"([ADR 0032](adr/{ADR_0032})).",
         "Every model above reads the union now: the calendar, the sessions, the facts and "
         "the monthly top tracks cover both sources.",
-        # The match's two known limits and the calendar's, in the ADR's words.
-        f"Two known limits of the match ([ADR 0032](adr/{ADR_0032})), both to be checked on "
-        "the real data at that build:",
+        # The match's two known limits and the calendar's, in the ADR's words. The line
+        # ahead of the two said "both to be checked on the real data at that build" until
+        # the build ran: it gives the first one's finding now, as a yes with no number.
+        f"Two known limits of the match ([ADR 0032](adr/{ADR_0032})). The first one does "
+        "occur in my real history:",
         "- When an API play has two records of the same track within 1 second of it, at "
         "different seconds, the nearer record takes its context, even when that record is a "
         "skip and the other one is the counted play. The count is right either way, and the "
@@ -9303,6 +9511,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "build.",
     ):
         assert said in data_model, said
+    assert UNION_ON_FAKE_DATA not in data_model
+    assert "both to be checked on the real data at that build" not in data_model
     # The model's own columns are the ones the doc lists for it, in order.
     (holds,) = [line for line in data_model.splitlines() if line.startswith("`stg_plays` is built")]
     listed = holds.partition("It holds the play only: ")[2].partition(". ")[0]
@@ -9320,8 +9530,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
-    # The README and the architecture: built, how, and what is still to come, in the same
-    # words as the ADR.
+    # The README and the architecture: built, how, and that the first real build has run,
+    # in the same words as the ADR. Each said, in the ADR's words, that it was still to come.
     run_it = _section(_read("README.md"), "## Run it")
     (union,) = [line for line in run_it.splitlines() if line.startswith("The union of the two")]
     assert union.startswith(
@@ -9336,7 +9546,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "short play stays in `fct_plays`, and no count includes it.",
     ):
         assert piece in union, piece
-    assert union.endswith(f"It is built and tested on fake data. {UNION_ON_FAKE_DATA}")
+    assert union.endswith(f"It is built and tested on fake data. {UNION_ON_REAL_DATA}")
+    assert UNION_ON_FAKE_DATA not in run_it
     # 129 checks and 112 tests until the lookups' answers were read: the fourth raw table
     # brought six tests of its own (ADR 0033), and it is named with the other three.
     assert (
@@ -9359,16 +9570,27 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "The match is a union and window functions, with no join, so staging's rule stands.",
         "Every model after `stg_plays` covers both sources.",
         "The union is built and tested on fake data, and the first real build of the whole "
-        "history is still to come: no real `make all` has run on it.",
+        "history has run: a real `make all` passed on it, every model and every test.",
     ):
         assert piece in transform, piece
+    assert (
+        "the first real build of the whole history is still to come: no real `make all` has "
+        "run on it."
+    ) not in transform
 
 
-# What every doc that says phase 3's models are built says beside it, word for word: on
-# fake data only so far.
+# What every doc that says phase 3's models are built said beside it, word for word, while
+# they had run on fake data only. Both things have happened since, so no doc holds it.
 PHASE_3_ON_FAKE_DATA = (
     "The first real build of the whole history and the load of the first real lookups are "
     "still to come."
+)
+# What each of them says in its place, word for word. The lookups are not all made, so the
+# build is said to have passed on the answers saved so far, with no count of them.
+PHASE_3_ON_REAL_DATA = (
+    "The first real build of the whole history and the load of the first real lookups have "
+    "both happened: a real `make all` passed, every model and every test, on the answers "
+    "saved so far."
 )
 
 
@@ -9478,15 +9700,24 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "Leave out a found answer no play points at.",
     ]
 
-    # What follows, starting with what has not been done.
+    # What follows, starting with what had not been done when the ADR was written and has
+    # been since: the first real lookups are loaded, and the first real build has run.
     consequences = _section(adr, "## Consequences")
     first = next(line for line in consequences.splitlines() if line.startswith("- "))
     assert first == (
-        "- The catalogue is built and tested on fake data. The first real lookups are not "
-        "loaded yet, so on my real warehouse `raw.tracks` holds no answer and every track "
-        "only the export has is still a name. The first real build of the whole history is "
-        "still to come."
+        "- The catalogue is built and tested on fake data. The first real lookups are "
+        "loaded, so on my real warehouse `raw.tracks` holds the answers saved so far, and a "
+        "track not looked up yet is still a name. The first real build of the whole history "
+        "has run: a real `make all` passed, every model and every test, on those answers."
     )
+    for stale in (
+        "The first real lookups are not loaded yet",
+        "`raw.tracks` holds no answer",
+        "every track only the export has is still a name",
+        "The first real build of the whole history is still to come.",
+        "Whether Spotify sends either is not known, and the first real build will show.",
+    ):
+        assert stale not in adr, stale
     for fact in (
         "`stg_tracks.source` has a third value, `lookup`.",
         "A relinked track is one track here, under the old ID.",
@@ -9498,7 +9729,12 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "The first fails the test that a track has one primary artist, and the second the "
         "bridge's key test.",
         "The same shape from the API always would have.",
-        "Whether Spotify sends either is not known, and the first real build will show.",
+        # "Whether Spotify sends either is not known, and the first real build will show."
+        # until that build ran. What it showed is said of the answers saved so far, with
+        # no number of them, and the limit is left standing for the rest.
+        "The first real build passed its tests on the answers saved so far, and none of "
+        "those answers has an empty artist list or a blank track name.",
+        "The limit stands for the answers not fetched yet.",
         "`dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, "
         "`PASS=135`.",
     ):
@@ -9540,10 +9776,12 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     for said in (
         f"Changed by [ADR 0033]({ADR_0033}): that play now carries the album of its track in "
         "`fct_plays`, and the album test leaves no play out.",
+        # "and the first real lookups are not loaded yet." until they were.
         f"The models read them now ([ADR 0033]({ADR_0033})), and the first real lookups are "
-        "not loaded yet.",
+        "loaded. A track not looked up yet still has no album and no artists.",
     ):
         assert said in union_adr, said
+    assert "the first real lookups are not loaded yet" not in union_adr
 
     # The index lists it, last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
@@ -9553,7 +9791,8 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "name, and a lookup's row is keyed on the ID that was asked for."
     )
 
-    # The phase 3 spec: step 8 is built, on fake data, and its first real build is next.
+    # The phase 3 spec: step 8 is built, on fake data, and its first real build, which was
+    # next, has run, on the first real lookups.
     step = _table_row(_section(_read(PHASE_3), "## Scope"), "8")
     assert step[1] == "Marts rebuilt"
     assert step[2].startswith("The marts from phase 2, rebuilt on the whole history:")
@@ -9574,9 +9813,13 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     ):
         assert piece in step[2], piece
     assert step[2].endswith(
-        "**Next:** the first real build of the whole history and the load of the first real "
-        "lookups, which are still to come: no real `make all` has run on it."
+        "**Done:** the first real lookups are loaded, and the first real build of the whole "
+        "history ran: a real `make all` passed, every model and every test, on the answers "
+        "saved so far. The real marts reach back to the export's first play."
     )
+    assert "**Next:**" not in step[2]
+    assert "still to come" not in step[2]
+    assert "no real `make all` has run" not in step[2]
     assert (ROOT / "ingestion" / "compare_sources.py").is_file()
 
     # The data model: the rules, the three sources of a track, and the album on the fact.
@@ -9597,12 +9840,20 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "pulled, the track takes the name its newest export record gives it, if the export "
         "names it, and has no name otherwise.",
         "That is every model of phase 3, built and tested on fake data. "
-        f"{PHASE_3_ON_FAKE_DATA}",
+        f"{PHASE_3_ON_REAL_DATA}",
+        # "The first real lookups are not loaded yet, so on my real warehouse every track
+        # only the export has is still a name." until they were loaded.
+        "This is built and tested on fake data. The first real lookups are loaded: on my "
+        "real warehouse a track only the export has that has a found answer is read from "
+        "it, and one not looked up yet is still a name (`stg_tracks.source` is `export`).",
     ):
         assert said in data_model, said
+    assert PHASE_3_ON_FAKE_DATA not in data_model
+    assert "The first real lookups are not loaded yet" not in data_model
 
     # The README and the architecture: built, on fake data, with `make compare`, and what
-    # is still to come in the same words.
+    # has happened on real data since, in the same words. Each said, in the same words, that
+    # it was still to come.
     run_it = _section(_read("README.md"), "## Run it")
     (rebuilt,) = [line for line in run_it.splitlines() if line.startswith("The marts are rebuilt")]
     for piece in (
@@ -9616,8 +9867,9 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     ):
         assert piece in rebuilt, piece
     assert rebuilt.endswith(
-        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_FAKE_DATA}"
+        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_REAL_DATA}"
     )
+    assert PHASE_3_ON_FAKE_DATA not in run_it
     assert (
         "make compare    # how the two sources compare where they overlap, in counts and "
         "shares (reads the warehouse `make build` built, writes nothing)"
@@ -9637,9 +9889,10 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "has",
         "opened read-only, and prints counts and shares only.",
         COMPARE_STOPS_ON_STALE_MARTS,
-        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_FAKE_DATA}",
+        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_REAL_DATA}",
     ):
         assert piece in transform, piece
+    assert PHASE_3_ON_FAKE_DATA not in transform
     # The stop the docs describe is the one the command makes, in its own words.
     from ingestion import compare_sources
 
