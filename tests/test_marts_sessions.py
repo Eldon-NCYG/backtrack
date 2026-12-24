@@ -100,11 +100,16 @@ GRAINS = {
 }
 # The models each one reads, all with ref(). fct_sessions read int_sessions and stg_plays
 # until the union. It now reads fct_plays alone (ADR 0032): a session is built over every
-# row of the play fact, which is where a play says whether it counts.
+# row of the play fact, which is where a play says whether it counts. fct_plays read
+# int_sessions and stg_plays until the lookups were read: it reads stg_tracks too, for the
+# album of a play only the export has (ADR 0033). Not dim_track, which has the same rows:
+# the album test compares fct_plays with dim_track, and while fct_plays is not built from
+# dim_track, a failure of that test skips no model
+# (test_a_track_whose_play_and_dim_track_row_disagree_on_album_fails_the_album_test).
 READS = {
     INT: ["stg_plays"],
     SESSIONS: ["fct_plays"],
-    PLAYS: ["int_sessions", "stg_plays"],
+    PLAYS: ["int_sessions", "stg_plays", "stg_tracks"],
 }
 # The one expression each three-column key is tested with, the same as stg_plays's.
 KEY_EXPRESSION = (
@@ -1289,9 +1294,23 @@ def test_fct_plays_has_exactly_the_rows_of_stg_plays(built, crafted):
             # Nulls can't be sorted in Python: the key is enough, and it is there once.
             key=lambda row: (row[0], row[1], row[3]),
         )
-        assert without_session == sorted(
-            staged_plays(warehouse), key=lambda row: (row[0], row[1], row[3])
+        # But for one column of one kind of play: a play only the export has has no album
+        # in stg_plays, and in fct_plays it has its track's (ADR 0033).
+        album_of = dict(query(warehouse, "select track_id, album_id from marts.dim_track"))
+        only_the_exports = set(
+            query(
+                warehouse,
+                "select user_id, epoch_us(played_at), track_id from staging.stg_plays "
+                "where source = 'export' and fetched_at is null",
+            )
         )
+        expected = [
+            row[:4] + (album_of[row[3]],) + row[5:]
+            if (row[0], row[1], row[3]) in only_the_exports
+            else row
+            for row in staged_plays(warehouse)
+        ]
+        assert without_session == sorted(expected, key=lambda row: (row[0], row[1], row[3]))
         assert len(fact) > 10
         # One row for each play, and each has a session.
         keys = [(row[0], row[1], row[3]) for row in fact]
@@ -1693,16 +1712,47 @@ def test_fct_sessions_session_id_has_unique_and_not_null(built, crafted):
 def test_the_album_test_reads_fct_plays_and_dim_track_and_passes(built, crafted):
     node = manifest(built["target"])["nodes"][f"test.backtrack.{ALBUM_TEST}"]
     assert "test_metadata" not in node  # a singular test: a .sql file, not a generic test
-    # It reads stg_plays too since the union (ADR 0032): only there does fetched_at say
-    # which plays only the export has, the ones the test leaves out.
+    # It read stg_plays too from the union (ADR 0032) until the lookups were read (ADR
+    # 0033): fetched_at there said which plays only the export has, and the test left
+    # those out. It leaves no play out now, so it reads the two tables it compares.
     assert sorted(node["depends_on"]["nodes"]) == [
         model_id("dim_track"),
         model_id(PLAYS),
-        model_id("stg_plays"),
     ]
     assert node["config"]["severity"].lower() == "error"
     for target in (built["target"], *(b["target"] for b in crafted["builds"].values())):
         assert statuses(target)[f"test.backtrack.{ALBUM_TEST}"] == "pass"
+
+
+def add_export_record(con, ts, track_id, ms_played=200_000):
+    """Insert one music record into raw.plays_export, built the way the loader builds it."""
+    record = {
+        "ts": ts,
+        "ms_played": ms_played,
+        "master_metadata_track_name": f"Invented export name of {track_id}",
+        "master_metadata_album_artist_name": "Invented export artist",
+        "master_metadata_album_album_name": "Invented export album",
+        "spotify_track_uri": f"spotify:track:{track_id}",
+        "reason_start": "trackdone",
+        "reason_end": "trackdone",
+        "skipped": False,
+    }
+    text = json.dumps(record)
+    con.execute(
+        """
+        insert into raw.plays_export
+        select
+            1 as user_id,
+            cast('2027-02-01' as date) as delivery_date,
+            0 as position,
+            try_cast(cast(? as json) ->> 'ts' as timestamptz) as ts,
+            cast(? as json) ->> 'spotify_track_uri' as track_uri,
+            cast(? as json) as record,
+            'crafted/delivered=2027-02-01/Streaming_History_Audio_2027.json' as source_file,
+            now() as loaded_at
+        """,
+        [text, text, text],
+    )
 
 
 def test_a_track_whose_play_and_dim_track_row_disagree_on_album_fails_the_album_test(
@@ -1722,49 +1772,100 @@ def test_a_track_whose_play_and_dim_track_row_disagree_on_album_fails_the_album_
         "played_at": "2027-01-05T00:00:00.000Z",
         "context": None,
     }
+    # A second track, played twice too. The older play's copy of it has no album at all,
+    # and the newer play's has one, so dim_track has an album for it.
+    no_album_yet = {
+        "track": {**track_body("track_gained", "album_gained"), "album": None},
+        "played_at": "2027-01-04T00:10:00.000Z",
+        "context": None,
+    }
+    with_album = {
+        "track": track_body("track_gained", "album_gained"),
+        "played_at": "2027-01-05T00:10:00.000Z",
+        "context": None,
+    }
     con = duckdb.connect(str(warehouse))
     add_plays(
         con,
         [
             (1, "crafted/dt=2027-01-04/010000_moved.json", "2027-01-04T01:00:00Z", 0, older),
+            (1, "crafted/dt=2027-01-04/010000_moved.json", "2027-01-04T01:00:00Z", 1, no_album_yet),
             (1, "crafted/dt=2027-01-05/010000_moved.json", "2027-01-05T01:00:00Z", 0, newer),
+            (1, "crafted/dt=2027-01-05/010000_moved.json", "2027-01-05T01:00:00Z", 1, with_album),
         ],
     )
+    # The export has a record of the older play of track_moved, at the same second: that
+    # play is one both sources have, an 'export' row that keeps the API's fetch time.
+    add_export_record(con, "2027-01-04T00:00:00Z", "track_moved")
     con.close()
 
     result, target = run_dbt(tmp_path, warehouse, "moved", time_zone="UTC")
 
     assert result.returncode != 0
-    # Only this test: both albums are in dim_album, so every foreign key still holds.
+    # Only this test: every album is in dim_album, so every foreign key still holds.
     assert not_passed(target) == {f"test.backtrack.{ALBUM_TEST}": "fail"}
-    assert f"FAIL 1 {ALBUM_TEST}" in result.stdout
+    # Two plays: one until the second track was added here. Each is a play the API has
+    # whose own album is not its track's newest one.
+    assert f"FAIL 2 {ALBUM_TEST}" in result.stdout
     assert query(
-        warehouse, "select album_id from marts.dim_track where track_id = 'track_moved'"
-    ) == [("album_after",)]
+        warehouse,
+        "select track_id, album_id from marts.dim_track "
+        "where track_id in ('track_moved', 'track_gained') order by track_id",
+    ) == [("track_gained", "album_gained"), ("track_moved", "album_after")]
     assert query(
         warehouse,
         "select album_id from marts.fct_plays where track_id = 'track_moved' order by played_at",
     ) == [("album_before",), ("album_after",)]
 
+    # A play both sources have keeps the album its own row says, whatever its track's is
+    # now (ADR 0033). Only a play with no API copy takes its track's album: an 'export'
+    # row alone is not that. The older play of track_moved is an 'export' row with the
+    # API's fetch time, and its album is still the one it was played on.
+    staged = query(
+        warehouse,
+        "select source, fetched_at is not null, ms_played, album_id from staging.stg_plays "
+        "where track_id = 'track_moved' order by played_at",
+    )
+    assert staged == [("export", True, 200_000, "album_before"), ("api", True, None, "album_after")]
+    assert query(
+        warehouse,
+        "select source, album_id from marts.fct_plays "
+        "where track_id = 'track_moved' order by played_at",
+    ) == [("export", "album_before"), ("api", "album_after")]
+    # A play the API has whose own copy has no album has none in fct_plays either, though
+    # its track has one: the track's album fills in for no play the API has.
+    assert query(
+        warehouse,
+        "select source, album_id from marts.fct_plays "
+        "where track_id = 'track_gained' order by played_at",
+    ) == [("api", None), ("api", "album_gained")]
+    # And those two are the plays the album test returns, each with both albums.
+    compiled = manifest(target)["nodes"][f"test.backtrack.{ALBUM_TEST}"]["compiled_code"]
+    returned = query(
+        warehouse,
+        f"select track_id, album_id, dim_track_album_id from ({compiled}) order by track_id",
+    )
+    assert returned == [
+        ("track_gained", None, "album_gained"),
+        ("track_moved", "album_before", "album_after"),
+    ]
+
 
 def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else():
     returned = run_singular_test(
         ALBUM_TEST,
-        {PLAYS: "fact_stand_in", "dim_track": "track_stand_in", "stg_plays": "staged_stand_in"},
+        {PLAYS: "fact_stand_in", "dim_track": "track_stand_in"},
         [
-            # Since the union (ADR 0032) the test reads stg_plays for which plays only the
-            # export has: `source` is 'export' and there is no fetch time. Every row of
-            # the first insert was the API's before the union, and still is: the export's
-            # rows are the last ones.
+            # From the union (ADR 0032) until the lookups were read (ADR 0033) the test
+            # read stg_plays too, for which plays only the export has, and left those out
+            # when they had no album. It reads the fact and the track alone now, and
+            # leaves no play out. Every row of the first insert is the API's: the
+            # export's rows are the last ones. Users 1 and 2 are the API's alone, user
+            # 4's plays are the export's alone, and users 5 and 6 have plays both sources
+            # have.
             "create table fact_stand_in (user_id integer, played_at timestamptz, "
             "track_id varchar, album_id varchar, source varchar default 'api')",
             "create table track_stand_in (track_id varchar, album_id varchar)",
-            # stg_plays, as far as the test reads it: the same plays, with the fetch time
-            # of each one the API has. Users 1 and 2 are the API's alone, user 4's plays
-            # are the export's alone, and users 5 and 6 have plays both sources have.
-            "create view staged_stand_in as select user_id, played_at, track_id, source, "
-            "case when user_id <> 4 then timestamptz '2027-01-02T00:00:00Z' end as fetched_at "
-            "from fact_stand_in",
             """
             insert into track_stand_in values
                 ('track_same', 'album_x'),
@@ -1784,9 +1885,9 @@ def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else()
                 (1, '2027-01-01T00:20:00Z', 'track_album_only_on_track', null),
                 (1, '2027-01-01T00:25:00Z', 'track_album_only_on_play', 'album_x')
             """,
-            # A play only the export has carries no album, whatever its track's is: left
-            # out. One with an album that differs is still returned: only the empty
-            # album is excused.
+            # A play only the export has, with no album, on a track that has one: it was
+            # left out, and is returned now. On a track with no album it passes, as any
+            # play does. One with another album than its track's is returned as before.
             """
             insert into fact_stand_in values
                 (4, '2027-01-01T00:30:00Z', 'track_same', null, 'export'),
@@ -1803,8 +1904,8 @@ def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else()
                 (5, '2027-01-01T00:50:00Z', 'track_same', null, 'export'),
                 (5, '2027-01-01T00:55:00Z', 'track_no_album_anywhere', null, 'export')
             """,
-            # Only the play's own key excuses it: user 6's play both sources have is at the
-            # time, and of the track, of a play only the export has that is user 4's.
+            # User 6's play both sources have is at the time, and of the track, of user
+            # 4's play only the export has. Neither is excused.
             """
             insert into fact_stand_in values
                 (6, '2027-01-01T00:30:00Z', 'track_same', null, 'export')
@@ -1821,30 +1922,49 @@ def test_the_album_test_returns_each_play_whose_album_differs_and_nothing_else()
         (1, "track_album_only_on_track", None, "album_x"),
         (1, "track_other_album", "album_y", "album_x"),
         (4, "track_other_album", "album_y", "album_x"),
+        (4, "track_same", None, "album_x"),
         (5, "track_other_album", "album_y", "album_x"),
         (5, "track_same", None, "album_x"),
         (6, "track_same", None, "album_x"),
     ]
 
 
-def test_a_fake_play_only_the_export_has_has_no_album_and_passes_the_album_test(built):
-    # The fake export plays the fake API's tracks at times the API never returned, so
-    # dim_track has an album for the track and the play has none.
-    (without,) = query(
+def test_a_fake_play_only_the_export_has_carries_its_tracks_album_and_passes_the_album_test(
+    built,
+):
+    # The plays only the export has, each with what its own row says in stg_plays and in
+    # fct_plays, what dim_track says of its track, and where the track's row came from.
+    plays = query(
         built["warehouse"],
-        "select count(*) from marts.fct_plays as plays "
-        "join marts.dim_track as tracks on plays.track_id = tracks.track_id "
-        "where plays.source = 'export' and plays.album_id is null "
-        "and tracks.album_id is not null",
-    )[0]
-    assert without > 0
+        "select staged.album_id, fact.album_id, tracks.album_id, catalogue.source "
+        "from staging.stg_plays as staged "
+        "join marts.fct_plays as fact on staged.user_id = fact.user_id "
+        "and staged.played_at = fact.played_at and staged.track_id = fact.track_id "
+        "join marts.dim_track as tracks on staged.track_id = tracks.track_id "
+        "join staging.stg_tracks as catalogue on staged.track_id = catalogue.track_id "
+        "where staged.source = 'export' and staged.fetched_at is null",
+    )
+    # The export gives no album ID, and the fact has the track's album, whatever it is.
+    assert all(staged is None for staged, _fact, _track, _source in plays)
+    assert all(fact == track for _staged, fact, track, _source in plays)
+    # The fake export plays the fake API's tracks at times the API never returned: those
+    # plays have the API's album. A track a fake lookup answered gives its plays the
+    # answer's album. A track with no answer, or a not-found one, gives none.
+    by_source = {}
+    for _staged, fact, _track, source in plays:
+        by_source.setdefault(source, set()).add(fact is not None)
+    assert by_source == {"api": {True}, "lookup": {True}, "export": {False}}
     assert statuses(built["target"])[f"test.backtrack.{ALBUM_TEST}"] == "pass"
     # A play both sources have carries the album the API gave it.
-    (matched,) = query(
+    matched = query(
         built["warehouse"],
-        "select count(*) from marts.fct_plays where source = 'export' and album_id is not null",
-    )[0]
-    assert matched > 100
+        "select fact.album_id, staged.album_id from marts.fct_plays as fact "
+        "join staging.stg_plays as staged on staged.user_id = fact.user_id "
+        "and staged.played_at = fact.played_at and staged.track_id = fact.track_id "
+        "where staged.source = 'export' and staged.fetched_at is not null",
+    )
+    assert len(matched) > 100
+    assert all(fact == staged and fact is not None for fact, staged in matched)
 
 
 # AC8: int_sessions is a view in `intermediate`, and the two facts are tables in `marts`.
