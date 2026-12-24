@@ -1,15 +1,18 @@
 """The catalogue's staging models: `stg_tracks`, `stg_albums`, `stg_track_artists` and
 `stg_album_artists`. A track, an album and an artist credit are read out of the plays in
-raw.plays_api, and each model keeps the newest copy of its own thing.
+raw.plays_api, and each model keeps the newest copy of its own thing. `stg_tracks` also
+reads raw.plays_export, for the name of a track only the export has (ADR 0032).
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
 - the fake week (`built`, from conftest.py). Every copy of a fake track is the same, so it
   shows what the models read and not which copy they keep. What they should hold is worked
-  out from the generator's own track objects, not from the warehouse.
+  out from the generator's own track objects, not from the warehouse. It has a fake export
+  too, with a few tracks the fake API never returned.
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied
   and filled with invented rows, one for each case the fake week doesn't have: a track or
   an album whose details differ between copies, ties, missing lists, a month-only date.
+  Its raw.plays_export is emptied, so every track in it is one the API returned.
 
 Timestamps are read as microseconds since 1970, so nothing a test compares depends on the
 time zone of the machine running it.
@@ -23,9 +26,10 @@ import duckdb
 import pytest
 from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
-from ingestion import fake_api
+from ingestion import fake_api, fake_export
 
-# The four models, each with exactly the columns it should have, in order.
+# The four models, each with exactly the columns it should have, in order. stg_tracks
+# gained `source` with the union (ADR 0032): it says which tracks only the export has.
 COLUMNS = {
     "stg_tracks": [
         "track_id",
@@ -34,6 +38,7 @@ COLUMNS = {
         "isrc",
         "duration_ms",
         "album_id",
+        "source",
         "fetched_at",
         "source_file",
     ],
@@ -600,6 +605,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     con.close()
     raw_before = raw_snapshot(warehouse)
@@ -684,10 +693,15 @@ def extra_play(position, body):
 
 @pytest.fixture(scope="module")
 def fake_week():
-    """Each fake track as the API "sent" it, by ID, and when each track and album was last seen."""
+    """Each fake track as the API "sent" it, by ID, and when each track and album was last seen.
+
+    `named_only` is the tracks only the fake export has, by ID, each with the name its
+    newest record gives it.
+    """
     tracks = {}
     last_seen = {}
-    for fetched_at, response in fake_api.build_responses(seed=1, days=7):
+    responses = fake_api.build_responses(seed=1, days=7)
+    for fetched_at, response in responses:
         moment = (fetched_at - EPOCH) // timedelta(microseconds=1)
         for item in response["items"]:
             body = item["track"]
@@ -698,7 +712,18 @@ def fake_week():
             last_seen[body["album"]["id"]] = moment
     albums = {body["album"]["id"]: body["album"] for body in tracks.values()}
     assert len(tracks) > 20 and len(albums) > 10
-    return {"tracks": tracks, "albums": albums, "last_seen": last_seen}
+
+    named_only = {}
+    # The files come oldest first, and so do their records, so the last name wins.
+    for _, records in fake_export.build_export(1, responses):
+        for record in records:
+            uri = record["spotify_track_uri"]
+            if uri is not None and uri.removeprefix("spotify:track:") not in tracks:
+                named_only[uri.removeprefix("spotify:track:")] = record[
+                    "master_metadata_track_name"
+                ]
+    assert len(named_only) == 6
+    return {"tracks": tracks, "albums": albums, "last_seen": last_seen, "named_only": named_only}
 
 
 def source_files(warehouse):
@@ -725,9 +750,50 @@ def test_stg_tracks_has_one_row_for_each_track_in_the_fake_weeks_readable_rows(b
 
     assert found
     assert len(found) == len(set(found))
-    assert sorted(found) == sorted(row[0] for row in readable) == sorted(fake_week["tracks"])
+    # Until the union the tracks were the API's alone. A track only the export has now
+    # has a row too (ADR 0032), so every play in stg_plays finds its track.
+    assert sorted(row[0] for row in readable) == sorted(fake_week["tracks"])
+    assert sorted(found) == sorted([*fake_week["tracks"], *fake_week["named_only"]])
     # The fake week really has repeats to remove: far more copies than tracks.
     assert copies > 10 * len(found)
+
+
+def test_a_fake_track_only_the_export_has_is_a_row_with_its_uri_and_name_and_nothing_else(
+    built, fake_week
+):
+    rows = [r for r in staged(built["warehouse"], "stg_tracks") if r["source"] == "export"]
+    export_files = {
+        row[0] for row in query(built["warehouse"], "select source_file from raw.plays_export")
+    }
+
+    assert {r["track_id"]: r["track_name"] for r in rows} == fake_week["named_only"]
+    for row in rows:
+        assert row["track_uri"] == f"spotify:track:{row['track_id']}"
+        assert (row["isrc"], row["duration_ms"], row["album_id"]) == (None, None, None)
+        # No sync fetched it, and the file is the export's.
+        assert row["fetched_at"] is None
+        assert row["source_file"] in export_files
+    # Every other track says 'api', and keeps what the API said of it.
+    others = [r for r in staged(built["warehouse"], "stg_tracks") if r["source"] != "export"]
+    assert {r["source"] for r in others} == {"api"}
+    assert sorted(r["track_id"] for r in others) == sorted(fake_week["tracks"])
+
+
+def test_a_track_both_sources_have_is_one_row_and_keeps_what_the_api_says(built, fake_week):
+    # The fake export plays the fake API's tracks too, and names each as the API does.
+    in_both = query(
+        built["warehouse"],
+        "select count(distinct track_uri) from raw.plays_export "
+        "where replace(track_uri, 'spotify:track:', '') in "
+        "(select track_id from raw.plays_api)",
+    )[0][0]
+    assert in_both > 20
+
+    rows = {r["track_id"]: r for r in staged(built["warehouse"], "stg_tracks")}
+
+    for track_id, body in fake_week["tracks"].items():
+        assert rows[track_id]["source"] == "api"
+        assert rows[track_id]["isrc"] == body["external_ids"]["isrc"]
 
 
 def test_stg_albums_has_one_row_for_each_album_in_the_fake_weeks_readable_rows(built, fake_week):
@@ -866,6 +932,7 @@ def test_a_track_seen_with_different_details_holds_the_details_fetched_last(craf
         "isrc": "ZZINV2600002",
         "duration_ms": 222_000,
         "album_id": "album_moved_to",
+        "source": "api",
         "fetched_at": microseconds(FETCHED_AT[LAST_FETCH_EARLIEST_NAME]),
         "source_file": LAST_FETCH_EARLIEST_NAME,
     }
@@ -919,7 +986,8 @@ def test_every_fake_track_and_album_carries_the_fetch_time_and_file_of_its_last_
 ):
     files = source_files(built["warehouse"])
     for model, key in (("stg_tracks", "track_id"), ("stg_albums", "album_id")):
-        rows = staged(built["warehouse"], model)
+        # A track only the export has was in no response: it has a test of its own above.
+        rows = [r for r in staged(built["warehouse"], model) if r.get("source") != "export"]
         assert rows
         for row in rows:
             last = fake_week["last_seen"][row[key]]
@@ -930,16 +998,26 @@ def test_every_fake_track_and_album_carries_the_fetch_time_and_file_of_its_last_
 
 
 def test_every_staging_model_keeps_its_newest_copy_with_the_one_shared_macro(built):
-    # The rule for which copy is kept is written once, in macros/keep_newest_copy.sql, and
-    # every model that removes repeats calls it: stg_plays and the four here.
+    # The rule for which copy of the API's is kept is written once, in
+    # macros/keep_newest_copy.sql, and every model that removes repeats calls it:
+    # stg_plays and the four here.
+    #
+    # Until the union no model had a window of its own. Two now do, for the export's
+    # records and for nothing else (ADR 0032): stg_plays keeps one record of each play,
+    # the one that played longest, and stg_tracks keeps the newest record of each track
+    # and then one row per track. Neither is the API's rule written again: neither
+    # orders by fetched_at.
+    own_windows = {"stg_plays": 1, "stg_tracks": 2}
     nodes = manifest(built["target"])["nodes"]
     for model in ("stg_plays", *COLUMNS):
         assert "macro.backtrack.keep_newest_copy" in nodes[model_id(model)]["depends_on"]["macros"]
         text = (TRANSFORM / "models" / "staging" / f"{model}.sql").read_text()
         code = "\n".join(line.split("--")[0] for line in text.splitlines())
         assert code.count("{{ keep_newest_copy(") == 1, model
-        for own_rule in ("row_number", "qualify", "desc"):
-            assert own_rule not in code, f"{model}: {own_rule}"
+        assert code.count("qualify") == code.count("row_number") == own_windows.get(model, 0)
+        assert "fetched_at desc" not in code, model
+        if model not in own_windows:
+            assert "desc" not in code, model
     macro = (TRANSFORM / "macros" / "keep_newest_copy.sql").read_text()
     order = [macro.index(part) for part in ("fetched_at desc", "source_file desc", "position desc")]
     assert order == sorted(order)
@@ -1231,9 +1309,12 @@ def test_every_fake_track_holds_what_the_generator_gave_it(built, fake_week):
         }
         for track_id, body in fake_week["tracks"].items()
     }
+    # The tracks the generator's API gave. A track only the fake export has was never
+    # given one of these, and has its own test above.
     found = {
         r["track_id"]: {name: r[name] for name in COLUMNS["stg_tracks"][:6]}
         for r in staged(built["warehouse"], "stg_tracks")
+        if r["source"] == "api"
     }
     assert found == expected
 
@@ -1246,6 +1327,7 @@ def test_the_plain_crafted_track_reads_every_column(crafted):
         "isrc": "ZZINV2600042",
         "duration_ms": 187_654,
         "album_id": "album_plain",
+        "source": "api",
         "fetched_at": microseconds(FETCHED_AT[FIRST_FILE]),
         "source_file": FIRST_FILE,
     }
@@ -1282,7 +1364,12 @@ def generic_tests(target, model, name):
 @pytest.mark.parametrize(("model", "key"), [("stg_tracks", "track_id"), ("stg_albums", "album_id")])
 def test_a_one_column_key_has_unique_and_not_null(built, model, key):
     (unique,) = generic_tests(built["target"], model, "unique")
-    (not_null,) = generic_tests(built["target"], model, "not_null")
+    # stg_tracks has a second not_null, on `source`: the one on the key is the one meant.
+    (not_null,) = [
+        test
+        for test in generic_tests(built["target"], model, "not_null")
+        if test["column_name"] != "source"
+    ]
     for test in (unique, not_null):
         assert test["column_name"] == key
         assert test["test_metadata"]["kwargs"]["column_name"] == key
@@ -1338,6 +1425,8 @@ def test_album_type_has_an_accepted_values_test_for_the_three_known_types(built)
 
 def test_the_catalogue_models_have_these_tests_and_no_others(built):
     # not_null is on the keys only: nothing else is promised until the real data proves it.
+    # The one exception came with the union (ADR 0032): stg_tracks.source, which the model
+    # writes itself, has not_null and its accepted values. So stg_tracks has 4 tests, not 2.
     attached = {
         model: sorted(
             (node["test_metadata"]["name"], node["test_metadata"]["kwargs"].get("column_name"))
@@ -1347,12 +1436,19 @@ def test_the_catalogue_models_have_these_tests_and_no_others(built):
         for model in COLUMNS
     }
     assert {model: len(tests) for model, tests in attached.items()} == {
-        "stg_tracks": 2,
+        "stg_tracks": 4,
         "stg_albums": 3,
         "stg_track_artists": 3,
         "stg_album_artists": 3,
     }
-    assert attached["stg_tracks"] == [("not_null", "track_id"), ("unique", "track_id")]
+    assert attached["stg_tracks"] == [
+        ("accepted_values", "source"),
+        ("not_null", "source"),
+        ("not_null", "track_id"),
+        ("unique", "track_id"),
+    ]
+    (accepted,) = generic_tests(built["target"], "stg_tracks", "accepted_values")
+    assert accepted["test_metadata"]["kwargs"]["values"] == ["api", "export"]
     assert attached["stg_albums"] == [
         ("accepted_values", "album_type"),
         ("not_null", "album_id"),

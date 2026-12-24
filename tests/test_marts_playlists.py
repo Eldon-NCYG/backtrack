@@ -299,6 +299,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     # The copy came with the fake week's playlists. Without them, a build that fails to make
     # the table leaves none, not the fake week's.

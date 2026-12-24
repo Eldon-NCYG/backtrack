@@ -4,15 +4,15 @@ of the first play and ends on the day of the last sync that was loaded.
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
-- the fake week (`built`, from conftest.py). Every day of it has plays, and its last sync is
-  on the day of its last play, so it can't show where the table ends or that a quiet day has
-  a row.
+- the fake data (`built`, from conftest.py): the fake API's week and, since the union
+  (ADR 0032), the fake export, which starts years before it. Its last sync is on the day
+  of its last play, so it can't show where the table ends.
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied and
   filled with invented rows, built under three session time zones. Its first play is in the
   New Zealand morning, two days in the middle have no plays, its last sync is a week after
   its last play and also in the New Zealand morning, and the stretch runs over a year end.
   It has two users: the first play is one's, the last sync is the other's, and one day is
-  in neither's own stretch.
+  in neither's own stretch. Its raw.plays_export is emptied.
 
 What a day's week, month and weekday should be is worked out here with Python's datetime,
 never with the model's own SQL.
@@ -38,9 +38,16 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api
+from ingestion import fake_api, fake_export
 
 MODEL = "model.backtrack.dim_date"
+# The fake calendar's two ends, as New Zealand saw them. The last day is the fake week's
+# last sync, as it was before the union. The first day was 2 November 2026, the fake week's
+# Monday, until the fake export joined in (ADR 0032): it is now the day of the fake
+# export's first music record.
+FAKE_FIRST_DAY = date(2019, 3, 11)
+FAKE_WEEK_FIRST_DAY = date(2026, 11, 2)
+FAKE_LAST_DAY = date(2026, 11, 8)
 # The table's columns, in order, each with the type DuckDB should give it.
 TYPES = {
     "date_day": "DATE",
@@ -279,6 +286,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     # The copy came with the fake week's calendar. Without it, a build that fails to make
     # the table leaves none, not November's.
@@ -306,13 +317,24 @@ def crafted(built, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def fake_week():
-    """When the fake week's plays and fetches were, as the generator made them."""
+    """When the fake week's plays and fetches were, as the generator made them.
+
+    `recorded` is when the fake export's music records say a play ended, oldest first.
+    """
     responses = fake_api.build_responses(seed=1, days=7)
     played = sorted({instant(item["played_at"]) for _, r in responses for item in r["items"]})
     # Only a response with a play in it reaches stg_plays.
     fetched = sorted(fetched_at for fetched_at, r in responses if r["items"])
     assert len(played) > 50 and len(fetched) > 50
-    return {"played": played, "fetched": fetched}
+    recorded = sorted(
+        fake_export.parse_ts(record["ts"])
+        for _, records in fake_export.build_export(1, responses)
+        for record in records
+        # A podcast or an audiobook has no track URI and is in no model.
+        if record["spotify_track_uri"] is not None
+    )
+    assert len(recorded) > 50
+    return {"played": played, "fetched": fetched, "recorded": recorded}
 
 
 def staged_days(warehouse):
@@ -327,18 +349,56 @@ def staged_days(warehouse):
 def test_the_fake_calendar_is_exactly_the_days_from_the_first_play_to_the_last_sync(
     built, fake_week
 ):
-    first = nz_day(fake_week["played"][0])
+    # The first play is the first of either source. Until the union it was the fake week's
+    # own, on Monday 2 November 2026, and the calendar was that week's 7 days. The fake
+    # export's first music record is years earlier, so the calendar starts there now.
+    first = nz_day(min(fake_week["played"][0], fake_week["recorded"][0]))
     last = nz_day(fake_week["fetched"][-1])
-    # Monday 2 to Sunday 8 November 2026: the generator's week, as New Zealand saw it. In
-    # UTC it starts and ends a day earlier.
-    assert (first, last) == (date(2026, 11, 2), date(2026, 11, 8))
+    # The generator's week is Monday 2 to Sunday 8 November 2026, as New Zealand saw it.
+    # In UTC it starts and ends a day earlier.
+    assert nz_day(fake_week["played"][0]) == FAKE_WEEK_FIRST_DAY
+    assert (first, last) == (FAKE_FIRST_DAY, FAKE_LAST_DAY)
     assert utc_day(fake_week["played"][0]) == date(2026, 11, 1)
     assert utc_day(fake_week["fetched"][-1]) == date(2026, 11, 7)
 
     days = [row[0] for row in calendar(built["warehouse"])]
 
     assert days == days_from(first, last)
-    assert len(days) == 7
+    # 2,800 days, from 11 March 2019 to 8 November 2026, and the week is the last 7.
+    assert len(days) == 2800
+    assert days[-7:] == days_from(FAKE_WEEK_FIRST_DAY, FAKE_LAST_DAY)
+
+
+def test_the_fake_calendar_starts_on_the_fake_exports_first_day_and_ends_where_it_did(
+    built, fake_week
+):
+    # AC7. No new rule in the model: the first day is still the first play's, and the fake
+    # export's first record is now the first play.
+    days = [row[0] for row in calendar(built["warehouse"])]
+    first_record = fake_week["recorded"][0]
+
+    assert first_record < fake_week["played"][0]
+    assert days[0] == nz_day(first_record) == FAKE_FIRST_DAY
+    # That record ends after midnight in New Zealand: read in UTC its day is the day before.
+    assert utc_day(first_record) == date(2019, 3, 10)
+    # The last day is what it was: the day of the last sync, which only the API has. The
+    # fake export stops before the fake week does, and no record of it has a fetch time.
+    assert days[-1] == nz_day(fake_week["fetched"][-1]) == FAKE_LAST_DAY
+    assert fake_week["recorded"][-1] < fake_week["played"][-1]
+    assert query(
+        built["warehouse"],
+        "select count(*) from staging.stg_plays where fetched_at is null and source = 'api'",
+    ) == [(0,)]
+    assert (
+        query(
+            built["warehouse"],
+            "select count(*) from staging.stg_plays where fetched_at is null",
+        )[0][0]
+        > 0
+    )
+    # The years between hold days with no play at all, and each still has its row.
+    assert len(staged_days(built["warehouse"])) < len(days)
+    assert staged_days(built["warehouse"]) <= set(days)
 
 
 def test_the_crafted_calendar_is_exactly_the_days_from_first_play_to_last_sync_once_each(
@@ -491,6 +551,10 @@ def test_with_no_plays_at_all_the_build_passes_and_dim_date_is_empty(built, tmp_
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     con.close()
 
     result, target = run_dbt(tmp_path, warehouse, "no-plays", time_zone="UTC")
@@ -518,6 +582,10 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     item = {"track": track_body(), "played_at": "2027-01-20T00:00:00.000Z", "context": None}
     add_plays(con, [(1, FIRST_SYNC, 0, item)])
     con.close()
@@ -548,12 +616,15 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
 
 def test_every_fake_day_has_the_week_month_and_weekday_pythons_datetime_gives(built):
     rows = calendar(built["warehouse"])
-    assert len(rows) == 7
+    # 7 until the union: the fake export moved the first day back to 11 March 2019.
+    assert len(rows) == 2800
     assert rows == [expected_row(row[0]) for row in rows]
-    # The fake week is one whole week: it starts on its own Monday and ends on its Sunday.
-    assert {row[1] for row in rows} == {date(2026, 11, 2)}
-    assert [row[5] for row in rows] == [1, 2, 3, 4, 5, 6, 7]
-    assert [row[6] for row in rows] == DAY_NAMES
+    # The fake week is one whole week, and the calendar's last: it starts on its own
+    # Monday and ends on its Sunday.
+    week = rows[-7:]
+    assert {row[1] for row in week} == {date(2026, 11, 2)}
+    assert [row[5] for row in week] == [1, 2, 3, 4, 5, 6, 7]
+    assert [row[6] for row in week] == DAY_NAMES
 
 
 def test_year_month_is_2026_11_for_a_november_day(built):
@@ -834,7 +905,10 @@ def test_the_model_names_the_zone_and_never_asks_what_day_it_is():
     assert "dbt_utils" not in code
 
 
-def test_the_model_says_what_its_last_day_leans_on_and_that_phase_3_revisits_it():
+def test_the_model_says_what_its_last_day_leans_on_and_what_the_export_changed():
+    # Until the union the model said "Phase 3 has to revisit this" and "export plays have
+    # no fetch time". Phase 3 did (ADR 0032), so it now says what was found: the rule
+    # stands, why it stands, and the one limit that comes with it.
     _, comments = model_sql()
     for said in (
         "the newest play's kept copy comes from the newest response",
@@ -842,10 +916,13 @@ def test_the_model_says_what_its_last_day_leans_on_and_that_phase_3_revisits_it(
         # The one case that fact leaves out, which the crafted unreadable file is.
         "a last response with no readable play",
         "the table ends at the sync before it",
-        "Phase 3 has to revisit this",
-        "export plays have no fetch time",
+        "The export joined in phase 3 (ADR 0032) and the rule stayed as it was",
+        "A play only the export has carries no fetch time",
+        "A play both sources have keeps the API's fetch time in stg_plays",
+        "a warehouse with export plays and no API play at all has no last day",
     ):
         assert said in comments, said
+    assert "has to revisit" not in comments
 
 
 def test_the_model_and_its_description_say_when_a_days_zero_can_be_trusted(built):
@@ -1013,7 +1090,9 @@ def test_make_all_twice_passes_and_dim_date_runs_on_to_the_second_loads_last_syn
         assert result.returncode == 0, result.stdout + result.stderr
     warehouse = tmp_path / "data" / "fake" / "listening.duckdb"
     first = calendar(warehouse)
-    assert [row[0] for row in first] == days_from(date(2026, 11, 2), date(2026, 11, 8))
+    # The first day was 2 November 2026 until the union: `make fake` writes a fake export
+    # too, and the calendar now starts on its first day (ADR 0032).
+    assert [row[0] for row in first] == days_from(FAKE_FIRST_DAY, FAKE_LAST_DAY)
 
     # The same again: the load replaces the raw tables while the table exists, and the same
     # raw rows give the same table.
@@ -1043,9 +1122,12 @@ def test_make_all_twice_passes_and_dim_date_runs_on_to_the_second_loads_last_syn
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert statuses(tmp_path / "transform" / "target")[MODEL] == "success"
     second = calendar(warehouse)
-    assert [row[0] for row in second] == days_from(date(2026, 11, 2), date(2026, 12, 1))
-    assert len(second) == 30
+    assert [row[0] for row in second] == days_from(FAKE_FIRST_DAY, date(2026, 12, 1))
+    # 30 days from 2 November until the union. From the fake export's first day it is
+    # 2,823: the 2,800 there were and the 23 days the new sync adds.
+    assert len(second) == 2823
+    assert [row[0] for row in second[-30:]] == days_from(date(2026, 11, 2), date(2026, 12, 1))
     assert second == [expected_row(row[0]) for row in second]
     # Nothing the first load built is gone or changed.
-    assert second[:7] == first
+    assert second[: len(first)] == first
     assert duckdb_files_under(tmp_path) == {warehouse}
