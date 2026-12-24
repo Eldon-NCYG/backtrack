@@ -80,13 +80,13 @@ I picked all three on 2026-12-24, the recommended option each time, and gave no 
 
 ## Consequences
 
-- The union is built and tested on fake data. The first real build of the whole history is still to come: no real `make all` has run on it.
+- The union is built and tested on fake data. The first real build of the whole history has run: a real `make all` passed on it, every model and every test.
 - `played_at` of a play both sources have moves to the export's second, so its key in `stg_plays` and `fct_plays` changes on the first build after the export is loaded. A session's ID changes with it when that play is the session's first, because the ID is made from that play's time. The marts are made again whole on every build, so nothing keeps an old key.
 - `played_at` is to the millisecond for a play only the API has and to the second for a play the export has. Both are instants in UTC.
 - The open questions on what `played_at` marks, on duplicates in the export and on whether the API lists a skipped track are answered.
 - A session has no length in minutes yet. `ms_played` and the play's end would give one, and nothing builds it: plays are counted, not minutes.
 - One track longer than 30 minutes still splits a session in two. `played_at` is the play's end, so the play's start could now be worked out from `ms_played`, and nothing does.
-- A play only the export has has no `album_id`, and its track has no artists, until the track lookups are read into the catalogue (phase 3, step 8). Until then a count by album or by artist is short for the years before the sync. The models read them now ([ADR 0033](0033-the-catalogue-reads-the-track-lookups.md)), and the first real lookups are not loaded yet.
+- A play only the export has has no `album_id`, and its track has no artists, until the track lookups are read into the catalogue (phase 3, step 8). Until then a count by album or by artist is short for the years before the sync. The models read them now ([ADR 0033](0033-the-catalogue-reads-the-track-lookups.md)), and the first real lookups are loaded. A track not looked up yet still has no album and no artists.
 - A warehouse with export plays and no API play at all has no last day in `dim_date`, and so no calendar. It can't happen in this project, where the sync was running before the export was asked for.
 - `dim_date` ends on the day of the last sync that was loaded. An export play on a later day than that would have no calendar day, and the build would fail, loudly, on the `relationships` test from `fct_plays.date_nz` to `dim_date`. It can't happen while the sync is loaded up to a later day than the export's last play.
 - If two API plays of one track are both within 1 second of one record, the nearer one matches and the other stays as a play of its own. The measurements found no such record.
