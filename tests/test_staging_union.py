@@ -193,6 +193,8 @@ EXPORT_NAMES = {
     (at("16:40:00"), "t_same_ts_names", 210_000): "Invented name in the earlier file",
     (at("16:40:00"), "t_same_ts_names", 211_000): "Invented name earlier in the later file",
     (at("16:40:00"), "t_same_ts_names", 212_000): "Invented name later in the later file",
+    # A record with a track URI and no track name: the export has no name to give.
+    (at("16:01:00"), "t_under_thirty", 29_999): None,
 }
 PODCAST_AT = at("14:20:00")
 AUDIOBOOK_AT = at("14:30:00")
@@ -267,9 +269,21 @@ def lookup_answer(track_id, album_id="album_looked_up"):
     }
 
 
+def blank_answer(track_id, name):
+    """A found answer with a blank name and no length: Spotify still answers for a track
+    it has pulled, with some of its fields empty."""
+    return {**lookup_answer(track_id), "name": name, "duration_ms": 0}
+
+
 # The lookups' answers: (the track ID asked for, whether Spotify had it, the answer).
-# t_export_only, and every other track only the export has, has not been looked up.
+# t_export_only, and every other track only the export has that is not listed here, has
+# not been looked up.
 LOOKUPS = [
+    # Three found answers with no name in them. The export names the first two tracks,
+    # and has no name for the third.
+    ("t_thirty_seconds", True, blank_answer("t_thirty_seconds", "")),
+    ("t_skip_unknown", True, blank_answer("t_skip_unknown", None)),
+    ("t_under_thirty", True, blank_answer("t_under_thirty", "")),
     ("t_looked_up", True, lookup_answer("t_looked_up")),
     # Relinked: the answer carries another ID than the one asked for.
     ("t_relinked", True, lookup_answer("t_relinked_answered_as")),
@@ -1279,6 +1293,79 @@ def test_a_track_the_api_and_a_lookup_both_describe_keeps_what_the_api_says_and_
         union["warehouse"], "select source from staging.stg_tracks where track_id = 't_both'"
     )
     assert staged == [{"source": "api"}]
+
+
+def staged_tracks(union):
+    rows = read(
+        union["warehouse"],
+        "select track_id, track_name, source, duration_ms, source_file from staging.stg_tracks",
+    )
+    return {row["track_id"]: row for row in rows}
+
+
+@pytest.mark.parametrize("track_id", ["t_thirty_seconds", "t_skip_unknown"])
+def test_a_found_answer_with_a_blank_name_leaves_the_track_the_name_the_export_gives_it(
+    union, track_id
+):
+    # The answer's name is empty for the first track and null for the second.
+    answers = {asked: answer for asked, _found, answer in LOOKUPS}
+    assert [answers[name]["name"] for name in ("t_thirty_seconds", "t_skip_unknown")] == ["", None]
+
+    row = tracks(union)[track_id]
+
+    # The name is the export's. Everything else is still the answer's: the row is a
+    # lookup's, with its ISRC and its album, and its credits are on the bridge.
+    assert row == {
+        "track_id": track_id,
+        "track_uri": f"spotify:track:{track_id}",
+        "isrc": "ZZINV3100002",
+        "track_name": f"Invented export name of {track_id}",
+        "album_id": "album_looked_up",
+        # A length of 0 is no length.
+        "duration_ms": None,
+    }
+    staged = staged_tracks(union)[track_id]
+    assert staged["source"] == "lookup"
+    assert staged["source_file"] == f"crafted/spotify_api/tracks/found/{track_id}.json"
+    assert (track_id, "artist_looked_up", 0) in catalogue(union)["on_tracks"]
+    # And its play, which only the export has, has the answer's album.
+    assert only(union["fact"], track_id)["album_id"] == "album_looked_up"
+
+
+def test_a_found_answer_with_a_name_still_names_the_track_over_the_export(union):
+    # The export names both tracks too, and the answer's name is the one kept.
+    for track_id, name in (
+        ("t_looked_up", "Invented lookup name of t_looked_up"),
+        ("t_relinked", "Invented lookup name of t_relinked_answered_as"),
+    ):
+        assert tracks(union)[track_id]["track_name"] == name
+        assert staged_tracks(union)[track_id]["duration_ms"] == 222_000
+    # And so is the API's, for a track the API has returned.
+    assert tracks(union)["t_both"]["track_name"] == "Invented API name of t_both"
+
+
+def test_a_blank_name_answer_for_a_track_the_export_does_not_name_has_no_name_and_fails_no_test(
+    union,
+):
+    # The track's one record has a track URI and no track name.
+    names = read(
+        union["warehouse"],
+        "select record ->> 'master_metadata_track_name' as name from raw.plays_export "
+        "where track_uri = 'spotify:track:t_under_thirty'",
+    )
+    assert names == [{"name": None}]
+
+    row = tracks(union)["t_under_thirty"]
+
+    # No name from either: null, not an empty text. The rest is the answer's.
+    assert row["track_name"] is None
+    assert (row["isrc"], row["album_id"], row["duration_ms"]) == (
+        "ZZINV3100002",
+        "album_looked_up",
+        None,
+    )
+    assert staged_tracks(union)["t_under_thirty"]["source"] == "lookup"
+    assert not_passed(union["target"]) == {}
 
 
 def test_a_track_with_a_not_found_answer_or_none_stays_a_name_with_no_bridge_rows(union):

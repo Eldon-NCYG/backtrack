@@ -9424,6 +9424,11 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "`raw.tracks` is declared as a dbt source, the fourth.",
         "A row read from an answer has no `fetched_at`, in all four models.",
         "so the API's name for an artist wins over a lookup's",
+        "A blank name falls back to the export's.",
+        "When the kept copy's name is null or blank, the track takes the name its newest "
+        "export record gives it, when the export names it, and has no name otherwise.",
+        "Every other column stays the kept copy's, and `source` still says whose row it is.",
+        "A length of 0 is read as no length.",
         "A found answer is a track whether or not a play points at it.",
     ):
         assert fact in decision, fact
@@ -9557,6 +9562,9 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "lookup's answer and `export` for a track known only by the name the export gives it.",
         "`album_id` is the play's own for a play the API has, and its track's for a play only "
         "the export has, since the export gives no album ID",
+        "When the kept copy's name is null or blank, as in an answer for a track Spotify has "
+        "pulled, the track takes the name its newest export record gives it, if the export "
+        "names it, and has no name otherwise.",
         "That is every model of phase 3, built and tested on fake data. "
         f"{PHASE_3_ON_FAKE_DATA}",
     ):
