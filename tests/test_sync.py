@@ -2082,12 +2082,13 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
         "export/fake_export.py",
         "export/upload_export.py",
         "export/load_export.py",
-        "enrich_tracks.py",
-        "load_tracks.py",
-        "fake_tracks.py",
+        "lookups/enrich_tracks.py",
+        "lookups/load_tracks.py",
+        "lookups/fake_tracks.py",
         "compare_sources.py",
         "api/__init__.py",
         "export/__init__.py",
+        "lookups/__init__.py",
     ]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
@@ -2097,7 +2098,7 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.py")) == (
         sorted([*before_the_clean_up, *added_since, *changed_since])
     )
-    for source in ("api", "export"):
+    for source in ("api", "export", "lookups"):
         assert (folder / source / "__init__.py").read_text(encoding="utf-8").count("\n") == 1
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")

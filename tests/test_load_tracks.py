@@ -20,8 +20,9 @@ import duckdb
 import pytest
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api, load_tracks, raw_zone
+from ingestion import fake_api, load_api, raw_zone
 from ingestion.export import fake_export, upload_export
+from ingestion.lookups import load_tracks
 from ingestion.raw_zone import S3_ROOT, TRACK_DIR, raw_path, track_path
 
 ROOT = Path(__file__).resolve().parents[1]

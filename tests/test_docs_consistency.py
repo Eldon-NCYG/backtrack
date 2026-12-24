@@ -5805,8 +5805,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert "`raw.tracks` is built: `make load` builds it as a full refresh" in data_model
     assert "The track lookups are built (phase 3)." in _read("README.md")
     lookups_step = _table_row(_section(_read(PHASE_3), "## Scope"), "7")[2]
-    assert "**Built:** `make enrich` (`ingestion/enrich_tracks.py`)" in lookups_step
-    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
+    assert "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`)" in lookups_step
+    assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
     # The check itself can tell a claim from a plan.
     assert _said_to_be_built("`fct_plays` is built: a table.", "fct_plays")
     assert _said_to_be_built("The first mart, `fct_plays`, is built.", "fct_plays")
@@ -8833,7 +8833,7 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
 
 
 def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it():
-    from ingestion import enrich_tracks, load_tracks
+    from ingestion.lookups import enrich_tracks, load_tracks
     from ingestion.raw_zone import TRACK_DIR, TRACK_FOUND, TRACK_NOT_FOUND, track_path
 
     adr = _read(f"docs/adr/{ADR_0031}")
@@ -8948,11 +8948,11 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     )
     for piece in (
         "It is separate from the sync, and backs off on a 429",
-        "**Built:** `make enrich` (`ingestion/enrich_tracks.py`) is a dry run",
+        "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`) is a dry run",
         "`make enrich CONFIRM=1` looks them up.",
         "in the raw zone on my laptop only, one file per track "
         f"([ADR 0031](../adr/{ADR_0031})).",
-        "`make load` builds `raw.tracks` from the answers (`ingestion/load_tracks.py`), "
+        "`make load` builds `raw.tracks` from the answers (`ingestion/lookups/load_tracks.py`), "
         "in the same transaction as the other three raw tables.",
         "`make fake` writes fake answers.",
         "Tested on fake data, with Spotify stubbed.",
@@ -8983,8 +8983,8 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "or Spotify's quota stops it",
     ):
         assert stale not in phase_3, stale
-    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
-    assert (ROOT / "ingestion" / "load_tracks.py").is_file()
+    assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
+    assert (ROOT / "ingestion" / "lookups" / "load_tracks.py").is_file()
     questions = [
         line
         for line in _section(phase_3, "## Open questions").splitlines()
@@ -9117,7 +9117,7 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     architecture = _read("docs/architecture.md")
     section = _section(architecture, "## The track lookups")
     for piece in (
-        "`make enrich` (`ingestion/enrich_tracks.py`, phase 3) asks Spotify for each track "
+        "`make enrich` (`ingestion/lookups/enrich_tracks.py`, phase 3) asks Spotify for each track "
         "that only the export has, one request per track.",
         "It prints how many tracks have no answer yet and an estimate of the time, and makes "
         "no request.",
@@ -9136,8 +9136,8 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "A token that has run out (a 401) is renewed once.",
         "It prints no track name, track ID or ISRC",
         "Its code is not in the Lambda function's zip.",
-        "`make load` reads the answers into `raw.tracks` (`ingestion/load_tracks.py`), with "
-        "no top-up",
+        "`make load` reads the answers into `raw.tracks` (`ingestion/lookups/load_tracks.py`), "
+        "with no top-up",
         "With no answers yet the table is built empty.",
         "An answer that is not one JSON object stops the load with all four tables as they "
         "were.",
