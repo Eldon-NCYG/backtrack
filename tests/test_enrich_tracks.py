@@ -809,7 +809,7 @@ def test_a_missing_or_unreadable_retry_after_falls_back_to_a_fixed_wait(
 
     assert confirmed(monkeypatch, capsys)[0] == 0
 
-    assert enrich.FALLBACK_WAIT == 30
+    assert enrich.DEFAULT_WAIT == 30
     assert waits == [30, 2, 2]
     assert spotify.asked == [A, A, B, C]
 
