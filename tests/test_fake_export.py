@@ -108,6 +108,34 @@ def _is_music(record: dict) -> bool:
     return record["spotify_track_uri"] is not None
 
 
+def _key(item: dict) -> tuple[str, str]:
+    """What an API play's record carries: the play's end to the second, and its track."""
+    return _whole_seconds(item["played_at"]), item["track"]["uri"]
+
+
+def _in_both(records: list[dict], api_plays: list[dict]) -> list[dict]:
+    """The API's plays the export holds too, found without the generator's help."""
+    held = {(r["ts"], r["spotify_track_uri"]) for r in records}
+    return [item for item in api_plays if _key(item) in held]
+
+
+def _only_in_the_export(records: list[dict], api_plays: list[dict]) -> list[dict]:
+    """The week's records that are no API play's: from the API's first play on."""
+    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
+    played = {_key(item) for item in api_plays}
+    return [
+        r
+        for r in records
+        if r["ts"] >= first and (r["ts"], r["spotify_track_uri"]) not in played
+    ]
+
+
+def _seconds_between(ts: str, played_at: str) -> float:
+    """How long after an export's `ts` an API's played_at is, in seconds."""
+    ended = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    return (datetime.fromisoformat(played_at) - ended).total_seconds()
+
+
 @pytest.fixture(scope="module")
 def files():
     return _export()
@@ -121,6 +149,18 @@ def records(files):
 @pytest.fixture(scope="module", params=RUNS, ids=[f"seed {s}, {d} days" for s, d in RUNS])
 def run(request):
     """One run's export records, beside the API plays of the same seed and days."""
+    seed, days = request.param
+    return _records(_export(seed, days)), _api_plays(seed, days)
+
+
+# The runs of a whole week. What the export holds of the API's week is picked by a
+# sitting's place in it, and a one-day run has too few sittings for every case.
+WEEKS = [(seed, days) for seed, days in RUNS if days == DAYS]
+
+
+@pytest.fixture(scope="module", params=WEEKS, ids=[f"seed {s}, {d} days" for s, d in WEEKS])
+def week(request):
+    """One whole week's export records, beside the API plays of the same seed."""
     seed, days = request.param
     return _records(_export(seed, days)), _api_plays(seed, days)
 
@@ -330,7 +370,7 @@ def test_an_overlapping_play_ran_for_the_gap_since_the_one_before_or_the_whole_t
     # Four hand-made plays, with the listen time of each worked out by hand:
     # - the first of all has no play before it: a new sitting, the whole track
     # - the second ended 61.234 seconds after the first, less than its 200 seconds: it
-    #   was skipped, and ran for the gap, to the millisecond
+    #   stopped early, and ran for the gap, to the millisecond
     # - the third carries the second's played_at, so there is no gap to read: the whole
     #   track, in the same sitting
     # - the fourth ended an hour later, longer than its track: something else came
@@ -377,6 +417,141 @@ def test_a_gap_as_long_as_the_track_is_still_the_same_sitting():
         [180_000, 200_000],
         [200_000],
     ]
+
+
+# AC8 of the union (ADR 0032): the API lists a play only when it ran for 30 seconds or more
+# and was not skipped, so the record of a play the API returned says the same.
+
+
+def test_a_play_the_api_returned_is_never_skipped_and_a_gap_under_30_seconds_is_30_seconds():
+    # The second play ended 12.5 seconds after the first, and the third 30 seconds after
+    # the second: the edge. The fake API returned all three, so each ran for 30 seconds
+    # at least.
+    plays = [
+        _api_item("2031-02-03T04:00:00.000Z", "A", 180_000),
+        _api_item("2031-02-03T04:00:12.500Z", "B", 200_000),
+        _api_item("2031-02-03T04:00:42.500Z", "C", 200_000),
+    ]
+
+    (sitting,) = fake_export.overlap_sittings(plays)
+
+    assert [play["ms_played"] for play in sitting] == [180_000, 30_000, 30_000]
+    assert [play["skipped"] for play in sitting] == [False, False, False]
+    assert fake_export.MIN_STREAM_MS == 30_000
+
+
+def _sittings(count: int, plays_each: int = 3) -> list[list[dict]]:
+    """Hand-made sittings of whole plays, an hour apart, the last break twice as long."""
+    sittings = []
+    for number in range(count):
+        # Sittings start on the hour, and the last one two hours after the one before.
+        hour = 4 + number + (1 if number == count - 1 and count > 1 else 0)
+        items = [
+            _api_item(
+                f"2031-02-03T{hour:02d}:{3 * play + 3:02d}:00.250Z", f"T{number}{play}", 180_000
+            )
+            for play in range(plays_each)
+        ]
+        sittings += fake_export.overlap_sittings(items)
+    return sittings
+
+
+def test_the_export_stops_two_sittings_before_the_week_does():
+    sittings = _sittings(5)
+
+    assert fake_export.before_the_end(sittings) == sittings[:3]
+    assert fake_export.SITTINGS_AFTER_THE_EXPORT == 2
+    # A week with no more sittings than that is kept whole, so a short run still has a week.
+    assert fake_export.before_the_end(sittings[:2]) == sittings[:2]
+    assert fake_export.before_the_end([]) == []
+
+
+def test_an_uncounted_play_ends_straight_after_its_sitting_and_is_of_its_first_track():
+    (sitting,) = _sittings(1)
+
+    skipped = fake_export.uncounted_play(sitting, 45_000, skipped=True)
+    short = fake_export.uncounted_play(sitting, 9_000, skipped=False)
+
+    # The sitting's last play ended at 04:09:00, to the second.
+    assert (skipped["ts"], skipped["ms_played"], skipped["skipped"]) == (
+        "2031-02-03T04:09:45Z",
+        45_000,
+        True,
+    )
+    assert (short["ts"], short["ms_played"], short["skipped"]) == (
+        "2031-02-03T04:09:09Z",
+        9_000,
+        False,
+    )
+    assert skipped["track"] == short["track"] == sitting[0]["track"]
+
+
+def test_a_play_recorded_twice_has_the_same_ts_and_track_and_half_the_listen_time():
+    (sitting,) = _sittings(1)
+
+    copy_of_it = fake_export.played_twice(sitting[1])
+
+    assert (copy_of_it["ts"], copy_of_it["track"]) == (sitting[1]["ts"], sitting[1]["track"])
+    assert (copy_of_it["ms_played"], copy_of_it["skipped"]) == (90_000, True)
+    # The play itself is as it was.
+    assert (sitting[1]["ms_played"], sitting[1]["skipped"]) == (180_000, False)
+
+
+def test_the_missed_sitting_is_whole_plays_in_the_middle_of_the_longest_break():
+    sittings = _sittings(4)
+    tracks = [play["track"] for sitting in sittings for play in sitting]
+
+    missed = fake_export.missed_sitting(random.Random(7), sittings, tracks)
+
+    # The longest break is the last: from 06:09:00, the third sitting's end, to 08:03:00,
+    # the fourth's first play. Its middle is 07:06:00, and each play runs 180 seconds.
+    assert [play["ts"] for play in missed] == [
+        "2031-02-03T07:09:00Z",
+        "2031-02-03T07:12:00Z",
+        "2031-02-03T07:15:00Z",
+    ]
+    assert all(play["ms_played"] == play["track"]["duration_ms"] for play in missed)
+    assert [play["skipped"] for play in missed] == [False, False, False]
+    assert len({play["track"]["uri"] for play in missed}) == fake_export.MISSED_PLAYS == 3
+    # With one sitting there is no break to put them in.
+    assert fake_export.missed_sitting(random.Random(7), sittings[:1], tracks) == []
+
+
+def test_craft_week_puts_each_case_in_its_place_and_leaves_the_sittings_it_was_given_alone():
+    sittings = _sittings(6)
+    before = copy.deepcopy(sittings)
+    tracks = [play["track"] for sitting in sittings for play in sitting]
+
+    crafted = fake_export.craft_week(random.Random(7), sittings, tracks)
+
+    assert sittings == before
+    # Four of the six sittings, and the missed one after them.
+    assert len(crafted) == 5
+    # The first ends with a play skipped at 45 seconds, the second with one of 9 seconds.
+    assert crafted[0][:-1] == sittings[0]
+    assert (crafted[0][-1]["ms_played"], crafted[0][-1]["skipped"]) == (45_000, True)
+    assert crafted[1][:-1] == sittings[1]
+    assert (crafted[1][-1]["ms_played"], crafted[1][-1]["skipped"]) == (9_000, False)
+    # The third holds its second play twice, the shorter record first.
+    assert [play["ts"] for play in crafted[2]] == [
+        sittings[2][0]["ts"],
+        sittings[2][1]["ts"],
+        sittings[2][1]["ts"],
+        sittings[2][2]["ts"],
+    ]
+    assert [play["ms_played"] for play in crafted[2][1:3]] == [90_000, 180_000]
+    assert crafted[3] == sittings[3]
+    assert len(crafted[4]) == 3
+
+
+def test_a_week_of_one_sitting_gets_the_cases_it_has_room_for_and_no_error():
+    (sitting,) = _sittings(1)
+
+    crafted = fake_export.craft_week(random.Random(7), [sitting], [sitting[0]["track"]])
+
+    assert len(crafted) == 1
+    assert crafted[0][:-1] == sitting
+    assert crafted[0][-1]["skipped"] is True
 
 
 def test_write_export_writes_each_file_as_a_json_array_of_its_records(tmp_path, files):
@@ -428,42 +603,157 @@ def test_some_plays_are_from_long_before_the_fake_api_week(run):
     assert before_the_week == old
 
 
-def test_the_export_holds_every_play_the_fake_api_returned_exactly_once(run):
+def test_the_export_holds_every_play_the_fake_api_returned_before_the_export_ends(run):
+    # Until the union this said "every play the fake API returned, exactly once". The
+    # export now stops before the week does (ADR 0032), so it is every play up to the
+    # export's last record, and none after it. One play is recorded twice, on purpose
+    # (test_one_play_of_the_week_is_recorded_twice_with_two_listen_times): every other
+    # play has exactly one record.
     records, api_plays = run
     in_export = Counter((r["ts"], r["spotify_track_uri"]) for r in records)
+    last = max(r["ts"] for r in records)
 
-    assert api_plays
-    for item in api_plays:
-        key = (_whole_seconds(item["played_at"]), item["track"]["uri"])
-        assert in_export[key] == 1, key
+    before_the_end = [item for item in api_plays if _whole_seconds(item["played_at"]) <= last]
+    after_the_end = [item for item in api_plays if _whole_seconds(item["played_at"]) > last]
+
+    assert before_the_end
+    copies = Counter(in_export[_key(item)] for item in before_the_end)
+    assert set(copies) <= {1, 2}
+    assert copies[2] <= 1
+    assert all(in_export[_key(item)] == 0 for item in after_the_end)
 
 
-def test_the_overlapping_records_are_the_apis_own_plays_and_no_others(run):
-    # Inside the API's week the export's music is the API's plays, with the same track
-    # URIs: not look-alikes, none missing and none added.
-    records, api_plays = run
-    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
-    last = max(_whole_seconds(item["played_at"]) for item in api_plays)
+def test_some_fake_api_plays_fall_after_the_fake_export_ends(week):
+    records, api_plays = week
+    last = max(r["ts"] for r in records)
 
-    in_the_week = [r for r in records if first <= r["ts"] <= last]
+    after_the_end = [item for item in api_plays if _whole_seconds(item["played_at"]) > last]
 
-    assert sorted((r["ts"], r["spotify_track_uri"]) for r in in_the_week) == sorted(
-        (_whole_seconds(item["played_at"]), item["track"]["uri"]) for item in api_plays
+    # The API's last two sittings: at least three plays each.
+    assert len(after_the_end) >= 6
+    assert not [r for r in records if r["ts"] > last]
+    # And the export still holds most of the week.
+    assert len(_in_both(records, api_plays)) > len(after_the_end)
+
+
+def test_the_weeks_records_are_the_apis_plays_and_the_cases_made_on_purpose(week):
+    # Until the union this said the week's records were the API's own plays and no
+    # others. They are now the API's plays up to the export's end, plus the records a
+    # real export has that no API play matches (ADR 0032): one skipped play, one short
+    # play, and one sitting of whole plays the sync missed. Nothing else is added.
+    records, api_plays = week
+
+    extra = _only_in_the_export(records, api_plays)
+
+    api_uris = {item["track"]["uri"] for item in api_plays}
+    # Each is a play of a track the API knows, so only the play is new, not the track.
+    assert {r["spotify_track_uri"] for r in extra} <= api_uris
+    assert sorted((r["ms_played"] < 30_000, r["skipped"]) for r in extra) == [
+        # The three whole plays of the missed sitting, and the play skipped at 45 seconds.
+        (False, False),
+        (False, False),
+        (False, False),
+        (False, True),
+        # The play of 9 seconds, which was not skipped.
+        (True, False),
+    ]
+
+
+def test_the_week_holds_a_skipped_play_and_a_short_play_the_fake_api_never_returned(week):
+    records, api_plays = week
+
+    extra = _only_in_the_export(records, api_plays)
+
+    (skipped,) = [r for r in extra if r["skipped"]]
+    (short,) = [r for r in extra if r["ms_played"] < 30_000]
+    # Skipped, but past 30 seconds: only the skip keeps it out of the counts.
+    assert (skipped["ms_played"], skipped["reason_end"]) == (45_000, "fwdbtn")
+    # Under 30 seconds, and not skipped: only its length does.
+    assert (short["ms_played"], short["skipped"]) == (9_000, False)
+
+
+def test_the_week_holds_whole_plays_the_fake_api_never_returned_a_gap_in_the_sync(week):
+    records, api_plays = week
+
+    counted = [
+        r
+        for r in _only_in_the_export(records, api_plays)
+        if r["ms_played"] >= 30_000 and not r["skipped"]
+    ]
+
+    assert len(counted) == 3
+    assert all(r["reason_end"] == "trackdone" for r in counted)
+    # They are inside the stretch the two sources share, not after the API's last play.
+    assert max(r["ts"] for r in counted) < max(
+        _whole_seconds(item["played_at"]) for item in _in_both(records, api_plays)
     )
 
 
-def test_an_overlapping_record_carries_the_api_tracks_names(run):
-    records, api_plays = run
-    by_key = {(r["ts"], r["spotify_track_uri"]): r for r in records}
+def test_no_record_without_an_api_play_is_within_a_minute_of_an_api_play_of_its_track(week):
+    # So nothing in the fake week is matched by accident: a record with no API play is
+    # nowhere near a play of the same track.
+    records, api_plays = week
 
-    for item in api_plays:
+    for record in _only_in_the_export(records, api_plays):
+        same_track = [
+            item for item in api_plays if item["track"]["uri"] == record["spotify_track_uri"]
+        ]
+        assert all(
+            abs(_seconds_between(record["ts"], item["played_at"])) > 60 for item in same_track
+        ), record["ts"]
+
+
+def test_an_overlapping_ts_is_the_plays_end_in_whole_seconds_at_or_just_before_played_at(run):
+    # Each API play the export reaches is paired with the nearest record of its track, by
+    # time alone. The pairing takes nothing from the rule it checks: a `ts` written half
+    # a second late would still be its play's nearest record, and would fail the bound.
+    # (Pairing by "the record at the play's whole second" could not fail: it only ever
+    # finds records that already keep the rule.)
+    records, api_plays = run
+    ends = {}
+    for record in records:
+        if _is_music(record):
+            ends.setdefault(record["spotify_track_uri"], []).append(record["ts"])
+    last = max(r["ts"] for r in records)
+    # The export stops before the week does: the plays after its last record have none.
+    reached = [item for item in api_plays if _seconds_between(last, item["played_at"]) < 2]
+
+    assert reached
+    gaps = []
+    for item in reached:
+        of_its_track = ends.get(item["track"]["uri"], [])
+        assert of_its_track, item["played_at"]
+        nearest = min(of_its_track, key=lambda ts: abs(_seconds_between(ts, item["played_at"])))
+        assert TS_FORMAT.fullmatch(nearest)
+        gaps.append(_seconds_between(nearest, item["played_at"]))
+    # At or before the API's time, and less than a second before it.
+    assert [gap for gap in gaps if not 0 <= gap < 1] == []
+    # Some plays' milliseconds are cut off, so the two times really differ.
+    assert any(gap > 0 for gap in gaps)
+
+
+def test_an_overlapping_record_carries_the_api_tracks_names(run):
+    # The record of a play the API returned. Where a play is recorded twice, this is the
+    # record that played longest, the one `stg_plays` keeps.
+    records, api_plays = run
+    by_key = {}
+    for record in sorted(records, key=lambda r: r["ms_played"]):
+        by_key[(record["ts"], record["spotify_track_uri"])] = record
+
+    shared = _in_both(records, api_plays)
+
+    assert shared
+    for item in shared:
         track = item["track"]
-        record = by_key[(_whole_seconds(item["played_at"]), track["uri"])]
+        record = by_key[_key(item)]
         assert record["master_metadata_track_name"] == track["name"]
         assert record["master_metadata_album_album_name"] == track["album"]["name"]
         assert record["master_metadata_album_artist_name"] == track["artists"][0]["name"]
-        assert 0 < record["ms_played"] <= track["duration_ms"]
-        assert record["skipped"] == (record["ms_played"] < track["duration_ms"])
+        # Until the union a record here could be skipped and as short as its gap. The API
+        # lists a play only at 30 seconds or more and not skipped (ADR 0032), so the
+        # record of a play the fake API returned is now both.
+        assert 30_000 <= record["ms_played"] <= track["duration_ms"]
+        assert record["skipped"] is False
 
 
 def test_some_tracks_are_ones_the_fake_api_never_returned(run):
@@ -589,14 +879,63 @@ def test_there_is_exactly_one_pair_of_exact_duplicates(run):
     assert json.loads(body)["spotify_track_uri"] is not None
 
 
-def test_no_two_other_records_share_a_ts_and_a_track(run):
-    # The duplicate pair is the only repeat of a play's ts and track, so a later rule
-    # for duplicates has one case to handle and not several by accident.
-    records, _ = run
+def _repeats(records: list[dict]) -> list[list[dict]]:
+    """The music records that share a `ts` and a track with another, pair by pair."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for record in records:
+        if _is_music(record):
+            groups.setdefault((record["ts"], record["spotify_track_uri"]), []).append(record)
+    return [group for group in groups.values() if len(group) > 1]
 
-    plays = Counter((r["ts"], r["spotify_track_uri"]) for r in records if _is_music(r))
 
-    assert sorted(plays.values())[-2:] == [1, 2]
+def _differing_fields(pair: list[dict]) -> list[str]:
+    first, second = pair
+    return [field for field in FIELDS if first[field] != second[field]]
+
+
+def test_no_two_other_records_share_a_ts_and_a_track(week):
+    # Until the union the duplicate pair was the only repeat of a play's ts and track.
+    # There are now three pairs, one for each case pick 2 of ADR 0032 has a rule for,
+    # and still none by accident: an exact duplicate, a pair tied on ms_played that
+    # differs elsewhere, and a pair that differs in ms_played.
+    records, _ = week
+
+    pairs = _repeats(records)
+
+    assert sorted(len(pair) for pair in pairs) == [2, 2, 2]
+    assert sorted(_differing_fields(pair) for pair in pairs) == [
+        [],
+        # The shorter record was skipped, and the record after a skip starts by it.
+        ["ms_played", "reason_start", "reason_end", "skipped"],
+        ["platform"],
+    ]
+
+
+def test_one_pair_is_tied_on_ms_played_and_differs_in_its_platform(run):
+    # Among the old plays, so every run has it, a one-day run too.
+    records, api_plays = run
+    first = min(_whole_seconds(item["played_at"]) for item in api_plays)
+
+    (tied,) = [pair for pair in _repeats(records) if _differing_fields(pair) == ["platform"]]
+
+    assert tied[0]["ms_played"] == tied[1]["ms_played"]
+    assert tied[0]["ts"] < first
+    assert {record["platform"] for record in tied} <= set(fake_export.PLATFORMS)
+
+
+def test_one_play_of_the_week_is_recorded_twice_with_two_listen_times(week):
+    records, api_plays = week
+    played = {_key(item) for item in api_plays}
+
+    (twice,) = [pair for pair in _repeats(records) if "ms_played" in _differing_fields(pair)]
+
+    # A play the API returned too, so the union has two records inside its tolerance.
+    assert (twice[0]["ts"], twice[0]["spotify_track_uri"]) in played
+    # The shorter record comes first in the file and says it was skipped. The longer
+    # one, the one `stg_plays` keeps, is the play as the API saw it.
+    assert twice[0]["ms_played"] < twice[1]["ms_played"]
+    assert (twice[0]["skipped"], twice[1]["skipped"]) == (True, False)
+    assert twice[1]["ms_played"] >= 30_000
 
 
 def test_some_names_have_non_ascii_text_and_the_files_keep_it_as_text(tmp_path, files, records):
@@ -637,30 +976,44 @@ def test_overlap_ts_is_played_at_cut_to_whole_seconds():
     assert fake_export.overlap_ts("2031-12-31T23:59:59.500Z") == "2031-12-31T23:59:59Z"
 
 
-def test_overlap_ts_says_it_is_an_assumption_the_union_will_revisit():
+def test_overlap_ts_says_both_times_mark_the_end_of_a_play_and_names_the_adr():
+    # Until the union this said the rule was an assumption the union would revisit. It
+    # has been measured since (ADR 0032), so the docstring now says what was found.
     said = " ".join(fake_export.overlap_ts.__doc__.split())
 
-    assert "assumption" in said
+    assert "assumption" not in said
+    assert "Both mark the end of a play (ADR 0032)" in said
     assert "union" in said
     assert "played_at" in said
+    assert "at or just before played_at" in said
 
 
 def test_every_overlapping_ts_comes_from_overlap_ts_and_nothing_else(monkeypatch):
     # Swap the one function for another rule. If anything else worked a ts out, some
     # record of the API's week would still carry the old one.
+    #
+    # Until the union every record of the week was an API play's. The week now also
+    # holds records with no API play, and one play twice (ADR 0032). Each of those takes
+    # its time from a record beside it, so they move with the rest.
     api_plays = _api_plays()
     first = min(_whole_seconds(item["played_at"]) for item in api_plays)
     before = _records(_export())
-    assert sum(1 for r in before if r["ts"] >= first) == len(api_plays)
+    shared = _in_both(before, api_plays)
+    in_the_week = [r for r in before if r["ts"] >= first]
+    # The API's plays the export holds, the second record of one of them, and the five
+    # records with no API play.
+    assert len(in_the_week) == len(shared) + 1 + 5
 
     monkeypatch.setattr(fake_export, "overlap_ts", lambda played_at: "2099-01-01T00:00:00Z")
     after = _records(_export())
 
     assert len(after) == len(before)
     moved = [r for r in after if r["ts"] == "2099-01-01T00:00:00Z"]
-    assert len(moved) == len(api_plays)
+    assert len(moved) == len(shared) + 1
     assert Counter(r["spotify_track_uri"] for r in moved) == Counter(
-        item["track"]["uri"] for item in api_plays
+        r["spotify_track_uri"]
+        for r in in_the_week
+        if (r["ts"], r["spotify_track_uri"]) in {_key(item) for item in shared}
     )
     assert not [r for r in after if first <= r["ts"] < "2099"]
 
@@ -727,8 +1080,10 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
     # The summary says what was written: how many files and records, and the date range.
     # Each line whole, so a count that is right but labelled wrong is caught.
     records = _records(files)
-    in_the_api_too = len(_api_plays())
-    assert 0 < in_the_api_too < len(records)
+    api_plays = _api_plays()
+    in_the_api_too = len(_in_both(records, api_plays))
+    # The export stops before the week does, so it holds some of the API's plays, not all.
+    assert 0 < in_the_api_too < len(api_plays) < len(records)
     # The last two lines are about the fake answers to the track lookups
     # (tests/test_fake_tracks.py). The export's four come before them.
     printed = capsys.readouterr().out.splitlines()
@@ -736,13 +1091,18 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
     printed = printed[:-2]
     assert printed[-4:-1] == [
         f"Wrote {len(files)} fake export files to data/fake/export",
-        f"Export records: {len(records)}, of which {in_the_api_too} are the API's plays too",
+        f"Export records: {len(records)}, "
+        f"holding {in_the_api_too} of the API's {len(api_plays)} plays too",
         f"Export date range: {records[0]['ts']} to {records[-1]['ts']}",
     ]
-    # Seed 1's default week, written down.
+    # Seed 1's default week, written down. It was 393 records holding all 248 of the
+    # API's plays until the union (ADR 0032): the export now stops two sittings before
+    # the week does (42 plays fewer), and gains a tied copy among the old plays and, in
+    # the week, a skipped play, a short one, a second record of one play and a sitting of
+    # three the sync missed (7 records more).
     assert printed[-4:-2] == [
         "Wrote 6 fake export files to data/fake/export",
-        "Export records: 393, of which 248 are the API's plays too",
+        "Export records: 358, holding 206 of the API's 248 plays too",
     ]
     # And the export's last line: the cleaned copy the fake raw zone got.
     assert printed[-1] == (

@@ -1,11 +1,13 @@
--- The plays in mart_monthly_top must add up to the rows of fct_plays, user by user.
--- Any row returned here is a user whose two totals differ, and fails the test.
+-- The plays in mart_monthly_top must add up to the counted plays of fct_plays, user by
+-- user. Any row returned here is a user whose two totals differ, and fails the test.
 --
--- The mart counts each play once, in the month its day falls in. So its `plays`, summed
--- over a user's months and tracks, is that user's row count in fct_plays. The mart finds
--- the month by joining each play to dim_date, and a join can lose a play, when its day is
--- not in the calendar, or repeat one, when a day is there twice. The mart's own key and
--- not_null tests pass either way.
+-- The mart counts each counted play once, in the month its day falls in (ADR 0032: a
+-- play that is not counted, a skipped or a short one, is in fct_plays and in no count).
+-- So its `plays`, summed over a user's months and tracks, is the number of that user's
+-- rows in fct_plays where is_counted is true. The mart finds the month by joining each
+-- play to dim_date, and a join can lose a play, when its day is not in the calendar, or
+-- repeat one, when a day is there twice. The mart's own key and not_null tests pass
+-- either way.
 --
 -- In a whole `dbt build`, this is not the test that catches those two. A play whose day
 -- is missing from dim_date fails the relationships test from fct_plays.date_nz first. A
@@ -28,9 +30,11 @@
 -- that the test failed.
 with fact as (
 
+    -- `filter (where ...)` counts the counted rows only, and still gives a user whose
+    -- plays are all uncounted a row, with 0.
     select
         user_id,
-        count(*) as fact_rows
+        count(*) filter (where is_counted) as fact_rows
     from {{ ref('fct_plays') }}
     group by user_id
 

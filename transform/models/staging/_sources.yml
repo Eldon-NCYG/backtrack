@@ -3,12 +3,16 @@
 # lets dbt test the table before anything is built on it.
 #
 # The key of each table is tested by a singular test in transform/tests/, which dbt finds
-# by itself: assert_raw_plays_api_key_is_unique and assert_raw_playlists_api_key_is_unique.
+# by itself: assert_raw_plays_api_key_is_unique, assert_raw_playlists_api_key_is_unique
+# and assert_raw_plays_export_key_is_unique.
 #
 # Only the columns the loader always fills are tested not_null. played_at, track_id and
 # item can be empty: the loader keeps a row it can't read them from, and the staging models
 # built on this table (stg_plays and the catalogue's four) drop a row with no played_at
-# or no track ID.
+# or no track ID. In raw.plays_export, `ts` and track_uri can be empty in the same way.
+#
+# raw.tracks, the track lookups' table, is not declared yet: no model reads it until the
+# marts are rebuilt on the lookups (phase 3, step 8).
 version: 2
 
 sources:
@@ -39,9 +43,9 @@ sources:
               - not_null
           - name: played_at
             description: >
-              When the track was played, as the API reports it (UTC). Whether that is the
-              start or the end of the play is still open: see docs/data-sources.md. Empty if
-              the loader can't read it.
+              When the track was played, as the API reports it (UTC). It marks the end of
+              the play, as the export's `ts` does (ADR 0032). Empty if the loader can't read
+              it.
           - name: track_id
             description: The track's Spotify ID. Empty if the play has none.
           - name: item
@@ -78,6 +82,46 @@ sources:
               - not_null
           - name: source_file
             description: The answer file's path in the raw zone.
+            data_tests:
+              - not_null
+          - name: loaded_at
+            description: When `make load` built this row (UTC).
+            data_tests:
+              - not_null
+      - name: plays_export
+        description: >
+          One row per record in the newest delivery of the export: a play of a track, a
+          podcast episode or an audiobook chapter. The export repeats some records.
+          `stg_plays` reads the music plays, keeps one record for each, and puts them
+          together with the API's plays. `stg_tracks` reads the name of a track only the
+          export has. With no export loaded the table is there and empty.
+        columns:
+          - name: user_id
+            description: Whose record this is. 1 until there is more than one user.
+            data_tests:
+              - not_null
+          - name: delivery_date
+            description: The day Spotify delivered the export, from its folder's name.
+            data_tests:
+              - not_null
+          - name: position
+            description: Place in the file's list of records, counting from 0.
+            data_tests:
+              - not_null
+          - name: ts
+            description: >
+              When the play ended, as the export reports it (UTC, to the second). Empty if
+              the loader can't read it.
+          - name: track_uri
+            description: >
+              The track's Spotify URI, `spotify:track:` and then its ID. Empty for a
+              podcast episode or an audiobook chapter.
+          - name: record
+            description: The whole record as JSON, as Spotify sent it, minus the dropped field.
+            data_tests:
+              - not_null
+          - name: source_file
+            description: The export file's path in the raw zone.
             data_tests:
               - not_null
           - name: loaded_at

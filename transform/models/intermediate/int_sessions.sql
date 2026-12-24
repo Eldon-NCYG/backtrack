@@ -1,15 +1,20 @@
 -- int_sessions: one row per play, with the listening session the play belongs to.
 --
 -- This is an intermediate model: a step between staging and the marts that holds one
--- piece of logic more than one mart needs. Here that is the session rule. Both facts read
--- it (fct_plays to say which session a play is in, fct_sessions to make one row per
--- session), so the rule is written once, in this file, and the two can't disagree. The
--- dashboard doesn't read it. It is a view in its own schema, `intermediate`, so it can
--- still be queried when a session looks wrong.
+-- piece of logic more than one mart needs. Here that is the session rule. Both facts lean
+-- on it: fct_plays reads it to say which session a play is in, and fct_sessions makes one
+-- row per session from fct_plays' rows. So the rule is written once, in this file, and
+-- the two can't disagree. The dashboard doesn't read it. It is a view in its own schema,
+-- `intermediate`, so it can still be queried when a session looks wrong.
 --
 -- The session rule (ADR 0026): a play starts a new session when it is the user's first,
 -- or when more than 30 minutes separate its played_at from the play before. Exactly 30
 -- minutes is still the same session.
+--
+-- The rule did not change when the export joined in (ADR 0032). The plays are now the
+-- two sources' together, and every one is in a session, counted or not: a skipped play
+-- or a short one is something that happened in the sitting, so it keeps the sitting
+-- together like any other. played_at marks the end of a play in both sources.
 --
 -- Finding runs like that is called gaps and islands: the rows are in order, a gap is a
 -- jump of more than 30 minutes between two neighbours, and an island is the run of rows

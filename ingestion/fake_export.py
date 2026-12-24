@@ -10,10 +10,22 @@ is made up, from the ranges reserved for documentation. The uploader's job is to
 (phase 3), and a raw zone never holds one, fake or real.
 
 Each file is a JSON array of records with the 23 fields a real export has (FIELDS). The
-records are two stretches of old listening, then the fake API's own week: the same plays,
-with the same track URIs, so the union in `stg_plays` can later prove the export wins
-where the two overlap. The old stretches also hold what the later steps must cope with
-(see craft_plays and craft_records).
+records are two stretches of old listening, then most of the fake API's own week: the
+same plays, with the same track URIs, so the union in `stg_plays` has plays both sources
+hold. The old stretches also hold what the later steps must cope with (see craft_plays
+and craft_records).
+
+The week is not a plain copy of the API's plays. It differs the way a real export was
+measured to differ from the sync's plays (ADR 0032, and see overlap_sittings,
+uncounted_play, missed_sitting, played_twice and before_the_end):
+
+- A record's `ts` is the play's end in whole seconds, at or just before the API's
+  played_at.
+- A play the API returned ran for 30 seconds or more and was not skipped.
+- A play that was skipped, and one under 30 seconds, are records with no API play.
+- One sitting of whole plays has no API play: a gap in the sync.
+- One play is recorded twice, with two listen times.
+- The export ends before the week does, so the API's last plays have no record.
 
 Everything is drawn from a seeded generator of the export's own. It is handed the fake
 API's finished responses and never that generator, so the API's files can't move.
@@ -23,6 +35,7 @@ import json
 import random
 import string
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
@@ -109,8 +122,22 @@ SKIPPED_AT = 14
 SHORT_AT = 17
 INCOGNITO_AT = -5  # in the second stretch, whose plays say false, not null
 DUPLICATE_AT = -9
+TIED_AT = -13
 SKIPPED_MS = 45_000  # skipped, but past the 30 seconds that count as a stream
 SHORT_MS = 9_000  # under 30 seconds
+
+# The week the fake API has too. What the API takes as a play: 30 seconds or more.
+MIN_STREAM_MS = 30_000
+# How many of the API's last sittings the export stops before: it was asked for while the
+# week was still running. A week with no more sittings than this is kept whole.
+SITTINGS_AFTER_THE_EXPORT = 2
+# Which of the week's sittings, counted oldest first, get the awkward cases. A week too
+# short to have a sitting goes without its case: a run of a day or two may miss some.
+SKIPPED_AFTER = 0  # ends with one more play, skipped after SKIPPED_MS
+SHORT_AFTER = 1  # ends with one more play, of SHORT_MS and not skipped
+TWICE_IN = 2  # its second play is in the export twice, with two listen times
+# The plays in the sitting the sync missed.
+MISSED_PLAYS = 3
 
 
 def fake_id(rng: random.Random) -> str:
@@ -136,16 +163,20 @@ def parse_played_at(played_at: str) -> datetime:
 def overlap_ts(played_at: str) -> str:
     """The export's `ts` for a play the fake API also returned, from the API's played_at.
 
-    This is an assumption, not a fact. The export's `ts` is when a stream ended. Whether
-    the API's played_at marks a play's start or its end is still an open question
-    (docs/data-sources.md), so this takes the simplest rule: read played_at as the end
-    too, and cut it to whole seconds, because `ts` has no fraction.
+    Both mark the end of a play (ADR 0032): the export's `ts` is when a stream ended, and
+    the API's played_at was measured against it on real plays and lines up with it. The
+    API keeps milliseconds and `ts` has no fraction, so played_at is cut to whole
+    seconds. That puts `ts` at or just before played_at, never a whole second away, which
+    is inside the one second the union in `stg_plays` allows between the two.
 
-    The union in `stg_plays` will match plays across the two sources and has to revisit
-    this. Nothing else works out an overlapping `ts`, so the rule changes here and
-    nowhere else.
+    Nothing else works out an overlapping `ts`, so the rule lives here and nowhere else.
     """
     return to_ts(parse_played_at(played_at))
+
+
+def parse_ts(ts: str) -> datetime:
+    """The moment in an export's `ts`."""
+    return datetime.strptime(ts, TS_FORMAT).replace(tzinfo=UTC)
 
 
 def export_track(track: dict) -> dict:
@@ -220,6 +251,10 @@ def overlap_sittings(plays: list[dict]) -> list[list[dict]]:
     gap is longer than the track, something else came between, so the play starts a new
     sitting and is taken to have run for the whole track. Two plays the API stamped with
     one played_at have no gap to read, so the second is taken as whole too.
+
+    The API lists a play only when it ran for 30 seconds or more and was not skipped
+    (ADR 0032). So the record of a play the API returned says the same: it is never
+    skipped, and a gap shorter than MIN_STREAM_MS is recorded as MIN_STREAM_MS.
     """
     sittings: list[list[dict]] = []
     previous_end = None
@@ -234,12 +269,114 @@ def overlap_sittings(plays: list[dict]) -> list[list[dict]]:
             if gap > track["duration_ms"]:
                 sittings.append([])
             elif gap > 0:
-                ms_played = gap
+                ms_played = max(gap, MIN_STREAM_MS)
         sittings[-1].append(
-            {"ts": overlap_ts(item["played_at"]), "ms_played": ms_played, "track": track}
+            {
+                "ts": overlap_ts(item["played_at"]),
+                "ms_played": ms_played,
+                "track": track,
+                "skipped": False,
+            }
         )
         previous_end = ended
     return sittings
+
+
+def before_the_end(sittings: list[list[dict]]) -> list[list[dict]]:
+    """The week's sittings the export holds: all but the last SITTINGS_AFTER_THE_EXPORT.
+
+    An export stops on the day it was asked for and the sync runs on, so the newest plays
+    are ones only the API has. A week with too few sittings to leave any out is kept
+    whole.
+    """
+    if len(sittings) <= SITTINGS_AFTER_THE_EXPORT:
+        return sittings
+    return sittings[:-SITTINGS_AFTER_THE_EXPORT]
+
+
+def uncounted_play(sitting: list[dict], ms_played: int, skipped: bool) -> dict:
+    """One more play straight after a sitting's last one: a play the API never listed.
+
+    The API leaves out a play that was skipped and a play under 30 seconds (ADR 0032),
+    so the export has records in the week that no API play matches. The play is of the
+    sitting's first track and ends `ms_played` after the sitting did, well inside the
+    break before the next sitting, so no API play is anywhere near it.
+    """
+    ended = parse_ts(sitting[-1]["ts"]) + timedelta(milliseconds=ms_played)
+    return {
+        "ts": to_ts(ended),
+        "ms_played": ms_played,
+        "track": sitting[0]["track"],
+        "skipped": skipped,
+    }
+
+
+def played_twice(play: dict) -> dict:
+    """A second record of a play, with the same `ts` and track and a shorter ms_played.
+
+    A real export holds such pairs, and `stg_plays` keeps the record that played longest
+    (ADR 0032). The shorter one says it was skipped.
+    """
+    return {**play, "ms_played": play["ms_played"] // 2, "skipped": True}
+
+
+def missed_sitting(
+    rng: random.Random, sittings: list[list[dict]], tracks: list[dict]
+) -> list[dict]:
+    """A sitting the sync missed: whole plays, in the longest silence between two sittings.
+
+    The sync keeps the last 50 plays and runs every half hour, so it can miss plays, and
+    the export has them all the same (ADR 0032). These are plays the API would have
+    listed: 30 seconds or more, not skipped. They sit in the middle of the longest break
+    between two of the export's sittings, so they are a session of their own. Returns no
+    plays when there is no break to put them in.
+    """
+    breaks = [
+        (parse_ts(earlier[-1]["ts"]), parse_ts(later[0]["ts"]))
+        for earlier, later in pairwise(sittings)
+    ]
+    if not breaks:
+        return []
+    # max() gives the first of two equally long breaks, so the pick is the same each run.
+    start, end = max(breaks, key=lambda ends: ends[1] - ends[0])
+    # Whole seconds, as every `ts` is.
+    clock = start + timedelta(seconds=(end - start) // timedelta(seconds=2))
+    sitting = []
+    for track in rng.sample(tracks, k=min(MISSED_PLAYS, len(tracks))):
+        clock += timedelta(milliseconds=track["duration_ms"])
+        sitting.append(
+            {
+                "ts": to_ts(clock),
+                "ms_played": track["duration_ms"],
+                "track": track,
+                "skipped": False,
+            }
+        )
+    return sitting
+
+
+def craft_week(
+    rng: random.Random, sittings: list[list[dict]], tracks: list[dict]
+) -> list[list[dict]]:
+    """Turn the week's sittings into what the export holds of them. Returns the sittings.
+
+    The sittings handed in are the fake API's own plays (overlap_sittings). What comes
+    back ends before the week does, and holds the records with no API play and the play
+    recorded twice. Each case is picked by its place, not by chance.
+    """
+    kept = [list(sitting) for sitting in before_the_end(sittings)]
+    missed = missed_sitting(rng, kept, tracks)
+    if len(kept) > SKIPPED_AFTER:
+        kept[SKIPPED_AFTER].append(uncounted_play(kept[SKIPPED_AFTER], SKIPPED_MS, skipped=True))
+    if len(kept) > SHORT_AFTER:
+        kept[SHORT_AFTER].append(uncounted_play(kept[SHORT_AFTER], SHORT_MS, skipped=False))
+    if len(kept) > TWICE_IN and len(kept[TWICE_IN]) > 1:
+        # The shorter record goes first, so being first in the file is not what keeps
+        # the longer one.
+        kept[TWICE_IN].insert(1, played_twice(kept[TWICE_IN][1]))
+    if missed:
+        kept.append(missed)
+    return kept
 
 
 def craft_plays(plays: list[dict]) -> None:
@@ -256,7 +393,11 @@ def craft_plays(plays: list[dict]) -> None:
 def sitting_records(
     rng: random.Random, sitting: list[dict], conn_country: str, incognito_mode: bool | None
 ) -> list[dict]:
-    """One sitting's records: one device, one address and one shuffle setting throughout."""
+    """One sitting's records: one device, one address and one shuffle setting throughout.
+
+    A play that says whether it was skipped is taken at its word. One that doesn't, an
+    old play, was skipped when it stopped before the track's end.
+    """
     platform = rng.choice(PLATFORMS)
     ip_addr = fake_ip(rng)
     shuffle = rng.random() < 0.3
@@ -264,7 +405,7 @@ def sitting_records(
     reason_start = "clickrow"  # the first play of a sitting was picked by hand
     for play in sitting:
         track = play["track"]
-        skipped = play["ms_played"] < track["duration_ms"]
+        skipped = play.get("skipped", play["ms_played"] < track["duration_ms"])
         reason_end = "fwdbtn" if skipped else "trackdone"
         records.append(
             {
@@ -307,9 +448,12 @@ def craft_records(rng: random.Random, records: list[dict]) -> list[dict]:
       1970, the play started. Its unit in a real export is not known yet.
     - A play in incognito mode.
     - One pair of exact duplicates: a record written twice, every field the same.
+    - One pair tied on ms_played: the same `ts`, track and listen time, and another
+      `platform`. Nothing in the two records says which to keep, so `stg_plays` breaks
+      the tie by file name and then position (ADR 0032).
 
     Each is picked by its place among the old plays, not by chance, so every seed has
-    them all. Returns the records with the duplicate added after its twin.
+    them all. Returns the records with each copy added after its twin.
     """
     podcast = records[PODCAST_AT]
     podcast.update(dict.fromkeys(TRACK_FIELDS))
@@ -336,8 +480,18 @@ def craft_records(rng: random.Random, records: list[dict]) -> list[dict]:
 
     records[INCOGNITO_AT]["incognito_mode"] = True
 
-    twin = len(records) + DUPLICATE_AT
-    return [*records[: twin + 1], dict(records[twin]), *records[twin + 1 :]]
+    duplicated = records[DUPLICATE_AT]
+    tied = records[TIED_AT]
+    # The tied copy was reported by another device: the next platform along.
+    other_platform = PLATFORMS[(PLATFORMS.index(tied["platform"]) + 1) % len(PLATFORMS)]
+    crafted = []
+    for record in records:
+        crafted.append(record)
+        if record is duplicated:
+            crafted.append(dict(record))
+        if record is tied:
+            crafted.append({**record, "platform": other_platform})
+    return crafted
 
 
 def split_into_files(records: list[dict]) -> list[tuple[str, list[dict]]]:
@@ -364,7 +518,8 @@ def split_into_files(records: list[dict]) -> list[tuple[str, list[dict]]]:
 def build_export(seed: int, responses: list[tuple[datetime, dict]]) -> list[tuple[str, list[dict]]]:
     """The fake export for a seed and the fake API's responses of the same seed.
 
-    Returns (file name, records) pairs, oldest file first. The responses are read and
+    Two stretches of old listening, then what the export holds of the API's week
+    (craft_week). Returns (file name, records) pairs, oldest file first. The responses are read and
     never changed. The generator here is the export's own, seeded from the seed, so
     nothing it draws can move what the fake API's generator made.
     """
@@ -384,9 +539,31 @@ def build_export(seed: int, responses: list[tuple[datetime, dict]]) -> list[tupl
     ]
     records = craft_records(rng, records)
 
-    for sitting in overlap_sittings(week):
+    # Everything above is drawn before the week is, so the old stretches, and the tracks
+    # only they play, don't move when the week's cases change.
+    for sitting in craft_week(rng, overlap_sittings(week), list(week_tracks.values())):
         records += sitting_records(rng, sitting, "NZ", False)
     return split_into_files(records)
+
+
+def shared_plays(
+    export: list[tuple[str, list[dict]]], responses: list[tuple[datetime, dict]]
+) -> int:
+    """How many of the fake API's plays the fake export holds too.
+
+    A play is in both when a record has its track and the `ts` overlap_ts gives its
+    played_at. A play recorded twice is one play.
+    """
+    held = {
+        (record["ts"], record["spotify_track_uri"])
+        for _, records in export
+        for record in records
+    }
+    return sum(
+        1
+        for item in api_plays(responses)
+        if (overlap_ts(item["played_at"]), item["track"]["uri"]) in held
+    )
 
 
 def write_export(folder: Path, files: list[tuple[str, list[dict]]]) -> None:

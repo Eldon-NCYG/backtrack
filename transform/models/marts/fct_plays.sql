@@ -6,9 +6,15 @@
 -- dim_date and session_id the session in fct_sessions. The dashboard counts rows of this
 -- table and joins out for the names.
 --
--- It has exactly the rows of stg_plays, which already holds one row per play. This model
--- adds the play's session from int_sessions and leaves behind the two columns that say
--- where the row came from (fetched_at and source_file).
+-- It has exactly the rows of stg_plays, which already holds one row per play, from the
+-- API and the export together. This model adds the play's session from int_sessions and
+-- says whether the play is counted, and leaves behind the two columns that say where the
+-- row came from (fetched_at and source_file).
+--
+-- Not every row is counted. The export records a play of two seconds and a play that was
+-- skipped, and the API lists neither, so a count of rows would jump on the day the
+-- export ends. is_counted is true for the plays both sources would list, and every count
+-- on the dashboard and in the other marts is a count of those rows (ADR 0032).
 --
 -- A join can repeat a row without any key test on the other side noticing: two session
 -- rows for one play would make two rows here. So a test of its own,
@@ -31,7 +37,10 @@ with plays as (
         context_type,
         context_uri,
         playlist_id,
-        source
+        source,
+        ms_played,
+        skipped,
+        is_stream
     from {{ ref('stg_plays') }}
 
 ),
@@ -53,7 +62,8 @@ select
     plays.date_nz,
     plays.track_id,
     -- The album the play was on, as the play itself says. It joins straight to dim_album,
-    -- not through dim_track (ADR 0007).
+    -- not through dim_track (ADR 0007). The export names an album and gives no ID, so a
+    -- play only the export has has none.
     plays.album_id,
     sessions.session_id,
     -- Where the play was started from. These two describe the play and have no table of
@@ -61,7 +71,24 @@ select
     plays.context_type,
     plays.context_uri,
     plays.playlist_id,
-    plays.source
+    plays.source,
+    -- What only the export says: how long the track played, whether it was skipped, and
+    -- whether it played for 30 seconds or more. All three are null for a play only the
+    -- API has.
+    plays.ms_played,
+    plays.skipped,
+    plays.is_stream,
+    -- Whether the play is counted (ADR 0032). A play the export has is counted when it
+    -- ran for 30 seconds or more and was not skipped, which is the API's own rule for
+    -- listing a play. A play only the API has is counted: the API listed it.
+    --
+    -- `skipped is not true` is true for false and for null: a record that doesn't say
+    -- whether it was skipped is not taken as skipped. coalesce turns a null answer, from
+    -- a record with no ms_played, into false, so the column is never null.
+    case
+        when plays.source = 'api' then true
+        else coalesce(plays.is_stream and plays.skipped is not true, false)
+    end as is_counted
 from plays
 -- A left join keeps every play whatever the other side holds, so a play can't drop out
 -- here. int_sessions has a row for every play, so session_id is never null, and a

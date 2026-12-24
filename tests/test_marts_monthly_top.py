@@ -1,18 +1,21 @@
 """The monthly top tracks: `mart_monthly_top`, a table in schema `marts` with one row per
 user, New Zealand month and track played in it.
 
-`plays` is how many rows of `fct_plays` the track has for that user in that month. `rank` is
-`rank()` over the user's month by `plays`, highest first: tied tracks share a rank and the
-next rank is skipped. The month is `dim_date.year_month`, reached through the play's
-`date_nz`, so it is the New Zealand month and never worked out from `played_at`.
+`plays` is how many counted rows of `fct_plays` the track has for that user in that month:
+the rows where `is_counted` is true (pick 3 of ADR 0032). `rank` is `rank()` over the user's
+month by `plays`, highest first: tied tracks share a rank and the next rank is skipped. The
+month is `dim_date.year_month`, reached through the play's `date_nz`, so it is the New
+Zealand month and never worked out from `played_at`.
 
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
-- the fake week (`built`, from conftest.py). It has one user and one month, so it can't show
-  two users kept apart, a track in two months, or a play on a month's edge.
+- the fake data (`built`, from conftest.py). It has one user. Until the union it was one
+  week in one month. With the fake export it reaches back over several years, and holds
+  plays that don't count.
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied and
   filled with invented plays, built under three session time zones. Every play is labelled,
   by hand, with the month it should count in, and the whole table is written out by hand.
+  Its raw.plays_export is emptied, so every play in it is the API's and every play counts.
 
 What the table should hold is worked out here in Python, never with the model's own SQL.
 """
@@ -117,8 +120,14 @@ def mart_in_python(plays):
 
 
 def fact_plays(warehouse):
-    """fct_plays as (user_id, year_month, track_id), the month read off date_nz in Python."""
-    rows = query(warehouse, "select user_id, date_nz, track_id from marts.fct_plays")
+    """The counted plays of fct_plays as (user_id, year_month, track_id).
+
+    The month is read off date_nz in Python. Until the union every row of fct_plays was
+    here: only the counted ones are now, since those are what the mart counts (ADR 0032).
+    """
+    rows = query(
+        warehouse, "select user_id, date_nz, track_id from marts.fct_plays where is_counted"
+    )
     return [(user_id, day.strftime("%Y-%m"), track_id) for user_id, day, track_id in rows]
 
 
@@ -226,6 +235,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     # The copy came with the fake week's table. Without it, a build that fails to make the
     # table leaves none, not November's.
@@ -327,8 +340,12 @@ def test_the_fake_weeks_table_is_what_python_counts_from_fct_plays(built):
     found = top_tracks(built["warehouse"])
 
     assert found == expected
-    # One user and one month, with more plays than tracks: some track was played twice.
-    assert {(row[0], row[1]) for row in found} == {(1, "2026-11")}
+    # One user, with more plays than tracks: some track was played twice in a month. Until
+    # the union the fake data was one month, November 2026. The fake export reaches back
+    # over several years, so there are more months now, and November 2026 is still one.
+    assert {row[0] for row in found} == {1}
+    months = {row[1] for row in found}
+    assert "2026-11" in months and len(months) > 3
     assert 5 < len(found) < len(plays)
     # The fake week has ties: fewer ranks than tracks, and a rank that is skipped.
     ranks = sorted({row[4] for row in found})
@@ -337,20 +354,53 @@ def test_the_fake_weeks_table_is_what_python_counts_from_fct_plays(built):
     assert ranks != list(range(1, len(ranks) + 1))
 
 
-def test_plays_is_the_tracks_row_count_in_fct_plays_for_that_user_and_month(built, crafted):
+def test_plays_is_the_tracks_counted_row_count_in_fct_plays_for_that_user_and_month(
+    built, crafted
+):
+    # Until the union this was every row of the track's: every play was the API's, and
+    # every one counted. It is the counted rows now (pick 3 of ADR 0032).
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         counted = Counter(fact_plays(warehouse))
         found = top_tracks(warehouse)
         assert {row[:3]: row[3] for row in found} == dict(counted)
-        # Every track played in the month has a row, not only the top few.
+        # Every track with a counted play in the month has a row, not only the top few.
         assert len(found) == len(counted)
 
 
-def test_the_plays_add_up_to_the_rows_of_fct_plays_for_each_user(built, crafted):
+def test_a_play_that_does_not_count_adds_to_no_row_of_the_fake_table(built):
+    every = Counter(
+        (user_id, day.strftime("%Y-%m"), track_id)
+        for user_id, day, track_id in query(
+            built["warehouse"], "select user_id, date_nz, track_id from marts.fct_plays"
+        )
+    )
+    counted = Counter(fact_plays(built["warehouse"]))
+    found = {row[:3]: row[3] for row in top_tracks(built["warehouse"])}
+
+    # The fake export has skipped and short plays: a track's month with one of them has
+    # fewer plays in the mart than rows in the fact.
+    fewer = [key for key in found if found[key] < every[key]]
+    assert fewer
+    # And a track's month with none that count has no row at all, never a row of 0.
+    absent = set(every) - set(counted)
+    assert absent
+    assert not absent & set(found)
+    assert min(found.values()) >= 1
+
+
+def test_the_plays_add_up_to_the_counted_rows_of_fct_plays_for_each_user(built, crafted):
+    # Until the union the sum was every row of fct_plays, and of stg_plays. A play that
+    # doesn't count is still a row of both, so the sum is now the counted rows, and the
+    # two models still hold the same number of rows as each other.
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         summed = query(
             warehouse,
             "select user_id, cast(sum(plays) as bigint) from marts.mart_monthly_top "
+            "group by user_id order by all",
+        )
+        counted = query(
+            warehouse,
+            "select user_id, count(*) from marts.fct_plays where is_counted "
             "group by user_id order by all",
         )
         in_fact = query(
@@ -360,8 +410,18 @@ def test_the_plays_add_up_to_the_rows_of_fct_plays_for_each_user(built, crafted)
             warehouse,
             "select user_id, count(*) from staging.stg_plays group by user_id order by all",
         )
-        assert summed == in_fact == in_staging
+        assert summed == counted
+        assert in_fact == in_staging
         assert sum(count for _, count in summed) > 10
+    # With no export every play counts, so the crafted sums are still every row.
+    assert query(
+        crafted["warehouse"],
+        "select user_id, count(*) from marts.fct_plays group by user_id order by all",
+    ) == [(1, 15), (2, 4)]
+    # The fake data has plays that don't count, so its sum is short of its rows.
+    assert query(
+        built["warehouse"], "select count(*) from marts.fct_plays where not is_counted"
+    )[0][0] > 0
     assert query(
         crafted["warehouse"],
         "select user_id, cast(sum(plays) as bigint) from marts.mart_monthly_top "
@@ -400,6 +460,10 @@ def test_with_no_plays_at_all_the_table_is_empty_and_the_build_passes(built, tmp
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     con.close()
 
     result, target = run_dbt(tmp_path, warehouse, "no-plays", time_zone="UTC")
@@ -506,15 +570,26 @@ def test_the_totals_test_returns_each_user_whose_plays_differ_and_nothing_else()
         TOTALS_TEST,
         {"fct_plays": "fact_stand_in", MODEL: "mart_stand_in"},
         [
-            "create table fact_stand_in (user_id integer, track_id varchar)",
+            # The test counts the counted rows since the union (ADR 0032). Every row here
+            # counted before it, and still does: the rows that don't are added after.
+            "create table fact_stand_in "
+            "(user_id integer, track_id varchar, is_counted boolean default true)",
             "create table mart_stand_in "
             "(user_id integer, year_month varchar, track_id varchar, plays integer)",
             """
-            insert into fact_stand_in values
+            insert into fact_stand_in (user_id, track_id) values
                 (1, 'track_ok'), (1, 'track_ok'), (1, 'track_other'),
                 (2, 'track_short'), (2, 'track_short'),
                 (4, 'track_fact_only'),
                 (5, 'track_over')
+            """,
+            # Plays that don't count are in the fact and in no row of the mart. User 1 has
+            # two and still adds up. User 6 has nothing else, and is not returned either:
+            # no counted play and no row in the mart is 0 on both sides.
+            """
+            insert into fact_stand_in values
+                (1, 'track_ok', false), (1, 'track_skipped', false),
+                (6, 'track_never_counted', false)
             """,
             """
             insert into mart_stand_in values
