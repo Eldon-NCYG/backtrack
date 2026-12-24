@@ -866,6 +866,8 @@ def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
         ("raw", "plays_api", "BASE TABLE"),
         # The loader's, since phase 3, step 5. The build makes nothing from it yet.
         ("raw", "plays_export", "BASE TABLE"),
+        # The loader's too, since phase 3, step 7. The build makes nothing from it yet.
+        ("raw", "tracks", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
         ("staging", "stg_albums", "VIEW"),
         ("staging", "stg_playlists", "VIEW"),
@@ -877,8 +879,9 @@ def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(built, crafted):
     for case in (built, crafted):
-        # The export's raw table is the third since phase 3, step 5. No model reads it yet.
-        assert set(case["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
+        # The export's raw table is the third since phase 3, step 5, and the track
+        # lookups' the fourth since step 7. No model reads either yet.
+        assert set(case["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
         assert raw_snapshot(case["warehouse"]) == case["raw_before"]
 
 
