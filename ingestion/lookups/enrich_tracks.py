@@ -73,8 +73,9 @@ from pathlib import Path
 import duckdb
 import requests
 
-from ingestion import load_api, load_tracks, warehouse_path
+from ingestion import load_api, warehouse_path
 from ingestion.api.sync_recently_played import TIMEOUT_SECONDS, SyncError, get_access_token
+from ingestion.lookups import load_tracks
 from ingestion.raw_zone import track_path
 
 TRACK_URL = "https://api.spotify.com/v1/tracks/"  # the track's ID goes on the end

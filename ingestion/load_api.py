@@ -10,7 +10,7 @@ It reads one raw zone folder and rebuilds four tables in a DuckDB file, in the s
   0003). Its code is in ingestion/export/load_export.py, which this file calls: the export has
   no entry point of its own.
 - raw.tracks: one row for every answer the track lookups have saved (`make enrich`). Its
-  code is in ingestion/load_tracks.py, which this file calls too.
+  code is in ingestion/lookups/load_tracks.py, which this file calls too.
 
 Which raw zone it reads:
 
@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     # For the annotations only. At run time the export's loader and the lookups' import
     # this file, so this file imports them inside the functions that call them.
     from ingestion.export.load_export import Profile
-    from ingestion.load_tracks import Counted
+    from ingestion.lookups.load_tracks import Counted
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
 MAX_USER_ID = 2**31 - 1
@@ -876,8 +876,8 @@ def load(zone: Zone) -> "tuple[Summary, Profile, Counted]":
     Returns the API's summary, the export's profile and the track answers' count.
     """
     # Imported here, as in `top_up`.
-    from ingestion import load_tracks
     from ingestion.export import load_export
+    from ingestion.lookups import load_tracks
 
     plays = find(zone.raw_root, SOURCE_DIR, PLAYS_NAME)
     if not plays:
@@ -961,8 +961,8 @@ def report(zone: Zone, summary: Summary) -> list[str]:
 
 def main() -> None:
     # Imported here, as in `top_up`.
-    from ingestion import load_tracks
     from ingestion.export import load_export
+    from ingestion.lookups import load_tracks
 
     try:
         zone = choose_zone()
