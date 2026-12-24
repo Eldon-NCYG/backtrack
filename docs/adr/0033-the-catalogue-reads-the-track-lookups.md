@@ -93,4 +93,5 @@ The test that a play's album matches its track's leaves no play out any more. A 
 - A play only the export has follows its track. When the track's album changes, because a lookup answers later or a later sync returns the track on another album, the play's album changes with it on the next build. A play the API has keeps the album it was played on.
 - The album test reads `fct_plays` and `dim_track` and no longer `stg_plays`. A track the API returned on two albums still fails it, on purpose.
 - A relinked track is one track here, under the old ID. If the API later plays it under the new ID, that is a second row of `dim_track`: the two IDs are not merged. Nothing handles this.
+- A known limit, not handled: a found answer with an empty artist list, or one that names the same artist twice, would fail the build's tests, loudly. The first fails the test that a track has one primary artist, and the second the bridge's key test. The same shape from the API always would have. Whether Spotify sends either is not known, and the first real build will show.
 - `dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, `PASS=135`.
