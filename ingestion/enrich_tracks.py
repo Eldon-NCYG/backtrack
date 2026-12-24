@@ -78,7 +78,7 @@ TRACK_URL = "https://api.spotify.com/v1/tracks/"  # the track's ID goes on the e
 TRACK_URI = re.compile(rf"spotify:track:({load_tracks.TRACK_ID.pattern})")
 
 PAUSE_SECONDS = 2  # between two requests, so the run is slow on purpose
-FALLBACK_WAIT = 30  # after a 429 whose Retry-After is missing or isn't a whole number
+DEFAULT_WAIT = 30  # after a 429 whose Retry-After is missing or isn't a whole number
 MAX_RETRY_AFTER = 300  # a 429 asking for a longer wait than this stops the run
 MAX_429S = 3  # this many 429s in a row stop the run
 TOKEN_SECONDS = 45 * 60  # an access token lasts an hour, so a new one is fetched before then
@@ -313,7 +313,7 @@ def wait_after_429(response: requests.Response, in_a_row: int) -> int:
         raise Stopped(f"Spotify answered HTTP 429 {in_a_row} times in a row. {LATER}")
     asked = retry_after(response)
     if asked is None:
-        return FALLBACK_WAIT
+        return DEFAULT_WAIT
     if asked > MAX_RETRY_AFTER:
         raise Stopped(
             f"Spotify said to wait more than {MAX_RETRY_AFTER} seconds (HTTP 429). {LATER}"
