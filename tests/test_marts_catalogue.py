@@ -8,11 +8,14 @@ Two warehouses are read here, both in temp folders and neither with a real play 
 
 - the fake week (`built`, from conftest.py). Every copy of a fake track is the same, so an
   artist has one name everywhere and it can't show which credit `dim_artist` keeps. Its
-  fake export has a few tracks the fake API never returned: each is a row of `dim_track`
-  with a name and nothing else, and no row in a bridge (ADR 0032).
+  fake export has a few tracks the fake API never returned. Most have a found answer from
+  the fake track lookups, and each of those is a whole row of `dim_track`, with its album
+  in `dim_album` and its rows in both bridges (ADR 0033). The other two are rows of
+  `dim_track` with a name and nothing else, and no row in a bridge (ADR 0032).
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied and
   filled with invented rows. An artist is credited under a different name on each credit, so
-  the name in `dim_artist` says which credit it came from. Its raw.plays_export is emptied.
+  the name in `dim_artist` says which credit it came from. Its raw.tracks is emptied and
+  filled the same way, with a few invented answers. Its raw.plays_export is emptied.
 
 Every crafted track and album has at least one artist, so the crafted build passes. The
 tracks and albums with none are added one at a time, to copies, to show the build stop.
@@ -37,7 +40,7 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api, fake_export
+from ingestion import fake_api, fake_export, fake_tracks
 
 # The five tables, each with exactly the columns it should have, in order.
 COLUMNS = {
@@ -359,7 +362,73 @@ def crafted_rows():
                 album(f"album_tied_{letter}", artists=[artist("tied_albums", shown)]),
             ),
         )
+
+    # An artist the API credits once, on an album, and a lookup's answer credits on a track
+    # (crafted_lookups, below). The API's credit loses every tie-break: it is an album's,
+    # on the lower ID, under the lower name. Only having a fetch time picks it.
+    add(
+        FIRST_FILE,
+        track(
+            "track_on_album_known_to_both",
+            album(
+                "aa_album_known_to_both",
+                artists=[artist("known_to_both", "Mmm name the API gave")],
+            ),
+        ),
+    )
     return rows
+
+
+def lookup_file(track_id):
+    """Where a found answer's file would be in the raw zone: named for the ID asked for."""
+    return f"crafted/spotify_api/tracks/found/{track_id}.json"
+
+
+def crafted_lookups():
+    """The found answers of the track lookups, as (the track ID asked for, the answer).
+
+    An answer is a track as the API sends one, so track() and album() build it.
+    """
+    return [
+        # One track only a lookup describes, and its album, to read every column of.
+        (
+            "lookup_every_column",
+            track(
+                "lookup_every_column",
+                album(
+                    "album_lookup_every_column",
+                    album_type="compilation",
+                    release_date="1991",
+                    release_date_precision="year",
+                    total_tracks=3,
+                    artists=[artist("lookup_album_singer")],
+                ),
+                artists=[artist("lookup_singer"), artist("lookup_guest")],
+                duration_ms=198_765,
+                external_ids={"isrc": "ZZINV2600088"},
+            ),
+        ),
+        # The lookup's side of the artist both sources name: a track's credit, on the
+        # highest ID there is, under the highest name. It has no fetch time, so it loses.
+        (
+            "zzzz_lookup_known_to_both",
+            track(
+                "zzzz_lookup_known_to_both",
+                artists=[artist("known_to_both", "Zzz name a lookup gave")],
+            ),
+        ),
+        # An artist only the lookups name, under a name of its own in each of two answers.
+        # Neither credit has a fetch time, so the rest of the order decides, as it does for
+        # the API's ties: the track with the highest ID, which has the lower name.
+        (
+            "lookup_names_a",
+            track("lookup_names_a", artists=[artist("only_in_lookups", "Mmm name in lookup a")]),
+        ),
+        (
+            "lookup_names_b",
+            track("lookup_names_b", artists=[artist("only_in_lookups", "Aaa name in lookup b")]),
+        ),
+    ]
 
 
 # What dim_artist should hold for the crafted rows: every artist on a kept credit, once, with
@@ -378,6 +447,12 @@ CRAFTED_ARTISTS = sorted(
         ("artist_tied_lists", "Mmm name on the track"),
         ("artist_tied_tracks", "Mmm name on track c"),
         ("artist_tied_albums", "Mmm name on album c"),
+        # Named by the lookups' answers (ADR 0033).
+        ("artist_lookup_singer", "Invented artist lookup_singer"),
+        ("artist_lookup_guest", "Invented artist lookup_guest"),
+        ("artist_lookup_album_singer", "Invented artist lookup_album_singer"),
+        ("artist_known_to_both", "Mmm name the API gave"),
+        ("artist_only_in_lookups", "Aaa name in lookup b"),
     ]
 )
 
@@ -424,11 +499,26 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
-    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # The crafted plays are the API's alone. The fake export the copy came with is emptied
     # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
     # the two sources together.
     con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
+    # The fake answers the copy came with go too, for the crafted ones.
+    con.execute("delete from raw.tracks")
+    for track_id, answer in crafted_lookups():
+        con.execute(
+            """
+            insert into raw.tracks
+            select
+                ? as track_id,
+                true as found,
+                cast(? as json) as answer,
+                ? as source_file,
+                now() as loaded_at
+            """,
+            [track_id, json.dumps(answer), lookup_file(track_id)],
+        )
     con.close()
     raw_before = raw_snapshot(warehouse)
 
@@ -470,7 +560,8 @@ def fake_week():
     """Each fake track as the API "sent" it, by ID. Every copy of a fake track is the same.
 
     `named_only` is the tracks only the fake export has, by ID, each with the name its
-    newest record gives it.
+    newest record gives it. `looked_up` is the found answers to the lookups of those
+    tracks, by the ID that was asked for, and `lookup_albums` the albums in them, by ID.
     """
     tracks = {}
     responses = fake_api.build_responses(seed=1, days=7)
@@ -482,8 +573,9 @@ def fake_week():
     assert len(tracks) > 20 and len(albums) > 10
 
     named_only = {}
+    export = fake_export.build_export(1, responses)
     # The files come oldest first, and so do their records, so the last name wins.
-    for _, records in fake_export.build_export(1, responses):
+    for _, records in export:
         for record in records:
             uri = record["spotify_track_uri"]
             if uri is not None and uri.removeprefix("spotify:track:") not in tracks:
@@ -491,7 +583,23 @@ def fake_week():
                     "master_metadata_track_name"
                 ]
     assert len(named_only) == 6
-    return {"tracks": tracks, "albums": albums, "named_only": named_only}
+
+    answers = fake_tracks.build_answers(1, export, responses)
+    looked_up = {answer.track_id: answer.answer for answer in answers if answer.found}
+    # Four of the six have a found answer, one of them under another ID than was asked
+    # for. One of the other two was not found, and one has no answer yet.
+    assert len(looked_up) == 4 and set(looked_up) < set(named_only)
+    assert len([asked for asked, body in looked_up.items() if body["id"] != asked]) == 1
+    assert len([answer for answer in answers if not answer.found]) == 1
+    lookup_albums = {body["album"]["id"]: body["album"] for body in looked_up.values()}
+    assert lookup_albums and not set(lookup_albums) & set(albums)
+    return {
+        "tracks": tracks,
+        "albums": albums,
+        "named_only": named_only,
+        "looked_up": looked_up,
+        "lookup_albums": lookup_albums,
+    }
 
 
 # AC1: five tables in `marts`, with exactly these columns, no user_id, and the rows of the
@@ -586,7 +694,9 @@ def test_the_crafted_track_and_album_read_every_column(crafted):
 
 def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake_week):
     # Until the union dim_track held the API's tracks alone. A track only the fake export
-    # has is now a row too (ADR 0032): its ID, its URI and its name, and nothing else.
+    # has is a row too since (ADR 0032). With a found answer it holds what the answer
+    # says, under the ID that was asked for (ADR 0033). With none it holds its ID, its URI
+    # and its name, and nothing else.
     tracks = sorted(
         [
             *(
@@ -601,8 +711,20 @@ def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake
                 for body in fake_week["tracks"].values()
             ),
             *(
+                (
+                    asked,
+                    f"spotify:track:{asked}",
+                    body["external_ids"]["isrc"],
+                    body["name"],
+                    body["album"]["id"],
+                    body["duration_ms"],
+                )
+                for asked, body in fake_week["looked_up"].items()
+            ),
+            *(
                 (track_id, f"spotify:track:{track_id}", None, name, None, None)
                 for track_id, name in fake_week["named_only"].items()
+                if track_id not in fake_week["looked_up"]
             ),
         ],
         # A track ID is there once, so nothing after it is compared: a None can't be.
@@ -617,7 +739,7 @@ def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake
             body["total_tracks"],
             body["images"][0]["url"] if body["images"] else None,
         )
-        for body in fake_week["albums"].values()
+        for body in [*fake_week["albums"].values(), *fake_week["lookup_albums"].values()]
     )
     assert rows_of(built["warehouse"], "marts.dim_track", COLUMNS["dim_track"]) == tracks
     found = rows_of(built["warehouse"], "marts.dim_album", COLUMNS["dim_album"])
@@ -629,9 +751,12 @@ def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake
     assert [row for row in found if row[5] is None]
 
 
-def test_a_fake_track_only_the_export_has_is_in_dim_track_and_in_no_bridge(built, fake_week):
+def test_a_fake_track_only_the_export_has_is_in_dim_track_and_one_with_no_answer_in_no_bridge(
+    built, fake_week
+):
     only_export = sorted(fake_week["named_only"])
     listed = ", ".join(f"'{track_id}'" for track_id in only_export)
+    name_only = sorted(set(only_export) - set(fake_week["looked_up"]))
 
     # One row each in dim_track, so every play of one finds its track.
     assert query(
@@ -643,20 +768,102 @@ def test_a_fake_track_only_the_export_has_is_in_dim_track_and_in_no_bridge(built
         f"select count(*) from marts.fct_plays where track_id in ({listed})",
     )
     assert played[0][0] >= len(only_export)
-    # The export has no artist IDs, so the bridge has no row for one, and dim_artist gains
-    # no artist: every artist is one the fake API credited.
-    assert query(
+    # The track Spotify didn't have and the track not looked up yet: the export has no
+    # artist IDs, so the bridge has no row for either (ADR 0032). The four with a found
+    # answer are the only ones of the six in the bridge.
+    assert len(name_only) == 2
+    bridged = query(
         built["warehouse"],
-        f"select count(*) from marts.bridge_track_artist where track_id in ({listed})",
-    ) == [(0,)]
+        "select distinct track_id from marts.bridge_track_artist "
+        f"where track_id in ({listed}) order by track_id",
+    )
+    assert [row[0] for row in bridged] == sorted(fake_week["looked_up"])
+    # dim_artist holds the artists the fake API credited and the ones the answers credit,
+    # and no one else.
     credited = {
         artist["id"]
-        for body in fake_week["tracks"].values()
+        for body in [*fake_week["tracks"].values(), *fake_week["looked_up"].values()]
         for artist in [*body["artists"], *body["album"]["artists"]]
     }
     assert {
         row[0] for row in query(built["warehouse"], "select artist_id from marts.dim_artist")
     } == credited
+
+
+def test_a_fake_track_with_a_found_answer_has_its_album_its_artists_and_both_bridges(
+    built, fake_week
+):
+    # AC1, in the marts: what the answer says, under the ID that was asked for.
+    tracks = {
+        row[0]: row for row in rows_of(built["warehouse"], "marts.dim_track", COLUMNS["dim_track"])
+    }
+    albums = {row[0] for row in query(built["warehouse"], "select album_id from marts.dim_album")}
+    artists = dict(rows_of(built["warehouse"], "marts.dim_artist", COLUMNS["dim_artist"]))
+    on_tracks = rows_of(
+        built["warehouse"], "marts.bridge_track_artist", COLUMNS["bridge_track_artist"]
+    )
+    on_albums = rows_of(
+        built["warehouse"], "marts.bridge_album_artist", COLUMNS["bridge_album_artist"]
+    )
+
+    for asked, body in fake_week["looked_up"].items():
+        assert tracks[asked] == (
+            asked,
+            f"spotify:track:{asked}",
+            body["external_ids"]["isrc"],
+            body["name"],
+            body["album"]["id"],
+            body["duration_ms"],
+        )
+        assert body["album"]["id"] in albums
+        assert sorted(row for row in on_tracks if row[0] == asked) == sorted(
+            (asked, credited["id"], position) for position, credited in enumerate(body["artists"])
+        )
+        assert sorted(row for row in on_albums if row[0] == body["album"]["id"]) == sorted(
+            (body["album"]["id"], credited["id"], position)
+            for position, credited in enumerate(body["album"]["artists"])
+        )
+        for credited in [*body["artists"], *body["album"]["artists"]]:
+            assert artists[credited["id"]] == credited["name"]
+    # The relinked answer's own ID is a key of nothing: not a track, and on no bridge row.
+    (answered_as,) = [
+        body["id"] for asked, body in fake_week["looked_up"].items() if body["id"] != asked
+    ]
+    assert answered_as not in tracks
+    assert answered_as not in {row[0] for row in on_tracks}
+
+
+def test_a_crafted_track_only_a_lookup_describes_is_in_every_table_it_should_be(crafted):
+    assert [row for row in crafted["dim_track"] if row[0] == "lookup_every_column"] == [
+        (
+            "lookup_every_column",
+            "spotify:track:lookup_every_column",
+            "ZZINV2600088",
+            "Invented lookup_every_column",
+            "album_lookup_every_column",
+            198_765,
+        )
+    ]
+    assert [row for row in crafted["dim_album"] if row[0] == "album_lookup_every_column"] == [
+        (
+            "album_lookup_every_column",
+            "Invented album_lookup_every_column",
+            "compilation",
+            1991,
+            3,
+            "https://images.example/album_lookup_every_column-640.jpg",
+        )
+    ]
+    assert [row for row in crafted["bridge_track_artist"] if row[0] == "lookup_every_column"] == [
+        ("lookup_every_column", "artist_lookup_guest", 1),
+        ("lookup_every_column", "artist_lookup_singer", 0),
+    ]
+    assert [
+        row for row in crafted["bridge_album_artist"] if row[0] == "album_lookup_every_column"
+    ] == [("album_lookup_every_column", "artist_lookup_album_singer", 0)]
+    named = dict(crafted["dim_artist"])
+    for name in ("lookup_singer", "lookup_guest", "lookup_album_singer"):
+        assert named[f"artist_{name}"] == f"Invented artist {name}"
 
 
 def test_a_bridge_holds_a_tracks_artists_in_spotifys_order_from_position_0(crafted):
@@ -693,14 +900,15 @@ def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
 
 
 def test_dim_artist_has_every_fake_artist_from_either_list_once(built, fake_week):
+    # The fake API's credits and the ones in the lookups' found answers.
     on_tracks = {
         credited["id"]: credited["name"]
-        for body in fake_week["tracks"].values()
+        for body in [*fake_week["tracks"].values(), *fake_week["looked_up"].values()]
         for credited in body["artists"]
     }
     on_albums = {
         credited["id"]: credited["name"]
-        for body in fake_week["albums"].values()
+        for body in [*fake_week["albums"].values(), *fake_week["lookup_albums"].values()]
         for credited in body["artists"]
     }
     found = rows_of(built["warehouse"], "marts.dim_artist", COLUMNS["dim_artist"])
@@ -780,6 +988,26 @@ def test_a_tie_between_a_tracks_credit_and_an_albums_keeps_the_tracks(crafted):
 def test_a_tie_between_credits_in_one_list_keeps_the_parent_with_the_highest_id(crafted):
     assert name_of(crafted, "artist_tied_tracks") == "Mmm name on track c"
     assert name_of(crafted, "artist_tied_albums") == "Mmm name on album c"
+
+
+def test_an_artist_the_api_and_a_lookup_both_name_keeps_the_apis_name(crafted):
+    # The lookup's credit would win every tie-break. It has no fetch time, and that alone
+    # puts it after the API's (ADR 0033).
+    credits = query(
+        crafted["warehouse"],
+        "select artist_name, fetched_at is null from staging.stg_track_artists "
+        "where artist_id = 'artist_known_to_both' "
+        "union all "
+        "select artist_name, fetched_at is null from staging.stg_album_artists "
+        "where artist_id = 'artist_known_to_both' order by all",
+    )
+    assert credits == [("Mmm name the API gave", False), ("Zzz name a lookup gave", True)]
+    assert name_of(crafted, "artist_known_to_both") == "Mmm name the API gave"
+
+
+def test_an_artist_only_lookups_name_keeps_the_name_on_the_track_with_the_highest_id(crafted):
+    # No fetch time on either credit, so they tie there, and the track's ID decides.
+    assert name_of(crafted, "artist_only_in_lookups") == "Aaa name in lookup b"
 
 
 def test_the_crafted_ties_really_are_ties_on_fetched_at(crafted):
@@ -1105,9 +1333,11 @@ def test_each_position_0_test_returns_too_few_and_too_many_and_nothing_else(mode
 
 
 def test_the_tracks_position_0_test_leaves_out_only_an_export_track_with_no_credits_at_all():
-    # A track only the export has has a name and no artist IDs, so no row in the bridge
+    # A track known only by the export's name has no artist IDs, so no row in the bridge
     # (ADR 0032). It is left out of the check while that is so, and no longer: an export
-    # track with any credit, and an API track with none, are held to the rule.
+    # track with any credit, and an API track with none, are held to the rule. So is a
+    # track a lookup's answer describes (ADR 0033): its answer should carry its artists,
+    # and one with none stops the build as the API's does.
     text = (TRANSFORM / "tests" / f"{POSITION_0_TESTS['dim_track']}.sql").read_text()
     sql = (
         text.replace("{{ ref('dim_track') }}", "dimension_stand_in")
@@ -1130,7 +1360,10 @@ def test_the_tracks_position_0_test_leaves_out_only_an_export_track_with_no_cred
             ('export_only_later_positions', 'export'),
             ('export_two_at_position_0', 'export'),
             ('api_no_credits', 'api'),
-            ('api_one_artist', 'api')
+            ('api_one_artist', 'api'),
+            ('lookup_no_credits', 'lookup'),
+            ('lookup_one_artist', 'lookup'),
+            ('lookup_only_later_positions', 'lookup')
         """
     )
     con.execute("insert into dimension_stand_in select track_id from staging_stand_in")
@@ -1141,7 +1374,9 @@ def test_the_tracks_position_0_test_leaves_out_only_an_export_track_with_no_cred
             ('export_only_later_positions', 'artist_a', 1),
             ('export_two_at_position_0', 'artist_a', 0),
             ('export_two_at_position_0', 'artist_b', 0),
-            ('api_one_artist', 'artist_a', 0)
+            ('api_one_artist', 'artist_a', 0),
+            ('lookup_one_artist', 'artist_a', 0),
+            ('lookup_only_later_positions', 'artist_a', 1)
         """
     )
 
@@ -1152,6 +1387,8 @@ def test_the_tracks_position_0_test_leaves_out_only_an_export_track_with_no_cred
         "api_no_credits",
         "export_only_later_positions",
         "export_two_at_position_0",
+        "lookup_no_credits",
+        "lookup_only_later_positions",
     ]
 
 

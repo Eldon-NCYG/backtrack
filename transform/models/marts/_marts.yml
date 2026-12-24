@@ -38,8 +38,10 @@ models:
       `stg_tracks`, which keeps the copy of each track that was fetched last, and the
       columns the dashboard reads. The track's artists are in `bridge_track_artist`, and
       its album's details in `dim_album`. A track only the export has is here too, so
-      every play finds its track: it has its URI and the name the export gives it, and no
-      ISRC, no album, no length and no artists in the bridge (ADR 0032).
+      every play finds its track (ADR 0032). With a found lookup answer it has
+      everything a track the API returned has. With no answer, or a not-found one, it has
+      its URI and the name the export gives it, and no ISRC, no album, no length and no
+      artists in the bridge (ADR 0033).
     columns:
       - name: track_id
         description: The track's Spotify ID.
@@ -53,16 +55,17 @@ models:
       - name: isrc
         description: >
           The recording's International Standard Recording Code, which stays the same
-          across releases of one recording. Null for a track only the export has.
+          across releases of one recording. Null for a track only the export has that
+          no lookup has answered.
       - name: track_name
         description: >
-          The track's name. For a track only the export has, the name its newest record
-          gives.
+          The track's name. For a track only the export has that no lookup has
+          answered, the name its newest record gives.
       - name: album_id
         description: >
           The Spotify ID of the album the track is on. Null when the track has no album,
-          and for a track only the export has. It is here to list an album's tracks: a
-          play carries its own album ID.
+          and for a track only the export has that no lookup has answered. It is here to
+          list an album's tracks: a play carries its own album ID.
         data_tests:
           # Every album a track names is in dim_album. A null is skipped.
           - relationships:
@@ -72,7 +75,7 @@ models:
       - name: duration_ms
         description: >
           The track's length in milliseconds. Not how long it was played for. Null for a
-          track only the export has.
+          track only the export has that no lookup has answered.
 
   - name: dim_album
     description: >
@@ -106,7 +109,9 @@ models:
       Grain: one row per artist. An artist is one `artist_id`: everyone credited on a
       track (`stg_track_artists`) or on an album (`stg_album_artists`), once. An artist
       who is only an album's artist, such as a compilation's "Various Artists", is here
-      too. The name is the one on the credit fetched last. Credits often tie on that,
+      too. The name is the one on the credit fetched last. A credit read from a lookup's
+      answer has no fetch time and comes after every credit that has one (ADR 0033).
+      Credits often tie on the fetch time,
       because one play credits an artist on the track and on its album at the same
       instant, so ties are broken in a fixed order: a track's credit before an album's,
       then the credit on the highest track or album ID, then the highest name. The row
