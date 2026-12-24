@@ -34,7 +34,7 @@ Tracks that only appear in the export carry a URI and names only: no ISRC, album
 ### A run
 
 1. **Find what's missing.** Anti-join the track IDs in the warehouse against what raw already holds. This is the cache: nothing is looked up twice, re-runs are safe, and a run that stops part way picks up where it left off. As built: the track IDs among the export's music plays in `raw.plays_export` that `raw.plays_api` never carried, and that have no answer file yet. The most played come first.
-2. **Call Spotify within its limits.** The first run covers every export-only track and can take hours. Later runs only look up new tracks. `make enrich` is a dry run, and `make enrich CONFIRM=1` makes the requests.
+2. **Call Spotify within its limits.** A run goes on until every export-only track has an answer or Spotify's quota stops it, and the next run picks up where it stopped. Once every track has an answer, later runs only look up new tracks. `make enrich` is a dry run, and `make enrich CONFIRM=1` makes the requests.
 3. **Land each response as delivered,** like the sync, so staging can parse new fields later without fetching again. One file per track, named for the ID that was asked for: `spotify_api/tracks/found/<track id>.json`, or `spotify_api/tracks/not_found/<track id>.json` for a track Spotify answers 404 for. A 404 is an answer too, so that track is not asked for again.
 4. **Load.** `make load` reads the answers into `raw.tracks`.
 5. **Unpack in dbt.** Staging parses the responses and the marts join them in. That is step 8. As built: the catalogue's four staging models read the found answers, and `fct_plays` takes the album of a play only the export has from its track ([ADR 0033](../adr/0033-the-catalogue-reads-the-track-lookups.md)).
