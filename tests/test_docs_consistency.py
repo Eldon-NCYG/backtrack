@@ -3514,8 +3514,9 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "| `dim_artist` | One artist | Phase 2, step 4 |",
             "| `bridge_track_artist` | One track–artist pair | Phase 2, step 4 |",
             "| `bridge_album_artist` | One album–artist pair | Phase 2, step 4 |",
-            "The track lookups in phase 3, step 7, give them their ISRC, album and artists "
-            "before the marts are rebuilt in step 8",
+            # "before the marts are rebuilt in step 8" until step 8 was built (ADR 0033).
+            "The track lookups in phase 3, step 7, give them their ISRC, album and artists, "
+            "and since step 8 the catalogue reads the answers",
             "## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)",
         ),
         "docs/architecture.md": (
@@ -6281,17 +6282,22 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         "one when `fct_plays` doesn't have exactly the plays of `stg_plays`",
         "one when a play's `album_id` differs from its track's in `dim_track` "
         "([ADR 0007](adr/0007-album-as-its-own-dimension.md)).",
-        # What the union added (ADR 0032).
-        "That last test leaves out a play only the export has: it carries no `album_id` until "
-        "the track lookups give it one (phase 3, step 8).",
-        "A play both sources have keeps the API's `album_id` and is still checked: the test "
-        "tells the two apart by the fetch time in `stg_plays`, which only a play the API has "
-        "carries.",
+        # What the union added (ADR 0032), as the lookups changed it (ADR 0033): the test
+        # left out a play only the export has until `fct_plays` gave that play its track's
+        # album.
+        "That last test leaves no play out.",
+        "A play only the export has takes the album of its track in `fct_plays`, by a join to "
+        f"`stg_tracks` on the track ID ([ADR 0033](adr/{ADR_0033})), so a play of a track that "
+        "has an album must carry it, and only a play of a track with no album may have none: "
+        "a track with no lookup answer yet, or a not-found one.",
+        "A play both sources have keeps the API's `album_id`: `fct_plays` tells the two apart "
+        "by the fetch time in `stg_plays`, which only a play the API has carries.",
         "On `fct_plays`, `source` and the three flags (`skipped`, `is_stream` and `is_counted`) "
         "each have an `accepted_values` test, and `source` and `is_counted` are tested "
         "`not_null`.",
     ):
         assert said in models, said
+    assert "leaves out a play only the export has" not in models
     for name in (
         "assert_fct_plays_has_the_rows_of_stg_plays",
         "assert_fct_plays_album_matches_dim_track",

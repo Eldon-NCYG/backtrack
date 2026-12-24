@@ -391,10 +391,12 @@ models:
                 field: track_id
       - name: album_id
         description: >
-          The Spotify ID of the album the play was on, as the play itself says. An
-          `album_id` in `dim_album`, joined straight from here and not through
-          `dim_track`. Null when the track has no album, and for a play only the export
-          has: the export names the album and gives no ID.
+          The Spotify ID of the album the play was on. An `album_id` in `dim_album`,
+          joined straight from here and not through `dim_track`. A play the API has
+          carries the album the play itself says. The export names an album and gives no
+          ID, so a play only the export has carries the album of its track, the one
+          `dim_track` holds (ADR 0033). Null when the track has no album: for a play only
+          the export has, that is a track no lookup has answered.
         data_tests:
           # A null is skipped, so a play with no album passes.
           - relationships:

@@ -430,6 +430,7 @@ FACT = """
         user_id,
         epoch_us(played_at) as played_at,
         track_id,
+        album_id,
         session_id,
         source,
         ms_played,
@@ -1053,40 +1054,133 @@ def test_of_a_tracks_names_at_one_ts_the_later_file_and_then_the_later_position_
     assert only(union["staged"], "t_same_ts_names")["ms_played"] == 212_000
 
 
-def test_a_matched_play_that_lost_its_album_fails_the_album_test_and_an_export_only_play_passes(
-    union, tmp_path
+def key_of(row):
+    return (row["user_id"], row["played_at"], row["track_id"])
+
+
+def only_the_exports(union):
+    """The keys of the plays only the export has: an export row with no fetch time."""
+    return {
+        key_of(row)
+        for row in union["staged"]
+        if row["source"] == "export" and row["fetched_at"] is None
+    }
+
+
+def test_a_play_only_the_export_has_carries_the_album_of_its_track_in_fct_plays(union):
+    known = tracks(union)
+    exports = only_the_exports(union)
+    staged = {key_of(row): row for row in union["staged"]}
+    fact = {key_of(row): row for row in union["fact"]}
+
+    # stg_plays is as it was: the export gives no album ID, and staging has no joins.
+    assert all(staged[key]["album_id"] is None for key in exports)
+    # fct_plays gives each of those plays the album of its track, whatever that is.
+    for key in sorted(exports):
+        assert fact[key]["album_id"] == known[key[2]]["album_id"], key
+    # Every other play keeps the album its own row says: the API's.
+    for key in sorted(set(fact) - exports):
+        assert fact[key]["album_id"] == staged[key]["album_id"], key
+    assert len(fact) == len(staged)
+
+    # A track a lookup answered: both of its plays, the counted one and the skipped one.
+    looked_up = plays_of(union["fact"], "t_looked_up")
+    assert [(row["album_id"], row["is_counted"]) for row in looked_up] == [
+        ("album_looked_up", True),
+        ("album_looked_up", False),
+    ]
+    # A relinked answer's album, under the ID the play carries.
+    assert only(union["fact"], "t_relinked")["album_id"] == "album_looked_up"
+    # A track the API has returned, played at a time the API never listed: the record
+    # outside the tolerance is a play only the export has, and takes the API's album.
+    outside = plays_of(union["fact"], "t_just_outside")
+    assert [key_of(row) in exports for row in outside] == [True, False]
+    assert [row["album_id"] for row in outside] == ["album_invented", "album_invented"]
+    # A track with a not-found answer, and one with no answer: no album to take.
+    for track_id in ("t_not_found", "t_export_only"):
+        assert key_of(only(union["fact"], track_id)) in exports
+        assert only(union["fact"], track_id)["album_id"] is None
+
+
+def test_a_play_both_sources_have_keeps_the_apis_album_whatever_a_lookup_says(union):
+    # t_both is played once, by both sources, and a lookup answered for it too, with
+    # another album. The play's album is the API's, and so is its track's.
+    row = only(union["fact"], "t_both")
+
+    assert key_of(row) not in only_the_exports(union)
+    assert row["source"] == "export"
+    assert row["album_id"] == "album_invented"
+    assert tracks(union)["t_both"]["album_id"] == "album_invented"
+    albums = {
+        row["album_id"]
+        for row in read(union["warehouse"], "select album_id from marts.dim_album")
+    }
+    # The lookup's album is still an album: an answer's album is read whoever wins the track.
+    assert "album_a_lookup_gave_t_both" in albums
+    assert "album_a_lookup_gave_t_both" not in {row["album_id"] for row in union["fact"]}
+
+
+@pytest.mark.parametrize(
+    ("damage", "returned"),
+    [
+        # A play both sources have that lost the API's album.
+        pytest.param(
+            "update marts.fct_plays set album_id = null where track_id = 't_both'",
+            [("t_both", None, "album_invented")],
+            id="matched-play-lost-its-album",
+        ),
+        # A play only the export has that lost its track's album: the test excused every
+        # such play until the lookups were read (ADR 0033). Both plays come back.
+        pytest.param(
+            "update marts.fct_plays set album_id = null where track_id = 't_looked_up'",
+            [
+                ("t_looked_up", None, "album_looked_up"),
+                ("t_looked_up", None, "album_looked_up"),
+            ],
+            id="export-only-play-lost-its-album",
+        ),
+        # A play only the export has, of a track with no album, that carries one.
+        pytest.param(
+            "update marts.fct_plays set album_id = 'album_invented' "
+            "where track_id = 't_export_only'",
+            [("t_export_only", "album_invented", None)],
+            id="export-only-play-with-an-album-its-track-lacks",
+        ),
+        # Another album than its track's.
+        pytest.param(
+            "update marts.fct_plays set album_id = 'album_invented' "
+            "where track_id = 't_relinked'",
+            [("t_relinked", "album_invented", "album_looked_up")],
+            id="export-only-play-on-another-album",
+        ),
+    ],
+)
+def test_the_album_test_returns_a_play_whose_album_is_not_its_tracks_export_only_or_not(
+    union, tmp_path, damage, returned
 ):
     # The album test's own SQL, as dbt compiled it for this warehouse, run by hand: no
     # second build is needed to see what it returns.
     test = "test.backtrack.assert_fct_plays_album_matches_dim_track"
     compiled = manifest(union["target"])["nodes"][test]["compiled_code"]
-    known = tracks(union)
 
-    # As built it returns nothing, though some plays only the export has are of a track
-    # whose album dim_track knows: those are the plays it leaves out.
-    left_out = [
-        row
-        for row in union["staged"]
-        if row["source"] == "export"
-        and row["fetched_at"] is None
-        and known[row["track_id"]]["album_id"] is not None
-    ]
-    assert left_out
-    assert all(row["album_id"] is None for row in left_out)
+    # As built it returns nothing, and it has plays of each kind to read: plays only the
+    # export has with an album and with none.
+    exports = only_the_exports(union)
+    albums = {row["album_id"] for row in union["fact"] if key_of(row) in exports}
+    assert None in albums and len(albums) > 1
     assert read(union["warehouse"], compiled) == []
 
-    # A play both sources have keeps the API's album. Take it away, and the test returns
-    # that play: being an 'export' row excuses nothing.
     damaged = tmp_path / union["warehouse"].name
     shutil.copy(union["warehouse"], damaged)
     con = duckdb.connect(str(damaged))
-    con.execute("update marts.fct_plays set album_id = null where track_id = 't_both'")
+    con.execute(damage)
     con.close()
 
-    returned = read(damaged, compiled)
-    assert [(row["track_id"], row["album_id"], row["dim_track_album_id"]) for row in returned] == [
-        ("t_both", None, "album_invented")
-    ]
+    found = sorted(
+        (row["track_id"], row["album_id"], row["dim_track_album_id"])
+        for row in read(damaged, compiled)
+    )
+    assert found == returned
 
 
 def test_a_track_only_the_export_has_gets_no_rows_in_the_bridge(union):

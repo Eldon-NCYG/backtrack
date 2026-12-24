@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-24
-- **Changes:** [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md). A track only the export has is no longer always a name: with a found lookup answer it has its ISRC, its length, its album and its artists. `stg_tracks.source` is `api`, `lookup` or `export`, and `export` now means a name and nothing else. The union in `stg_plays`, its key and the rule for a counted play stand.
+- **Changes:** [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md). A track only the export has is no longer always a name: with a found lookup answer it has its ISRC, its length, its album and its artists. `stg_tracks.source` is `api`, `lookup` or `export`, and `export` now means a name and nothing else. A play only the export has carries the album of its track in `fct_plays`, and the test that a play's album matches its track's leaves no play out. The union in `stg_plays`, its key and the rule for a counted play stand.
 
 ## Context
 
@@ -17,13 +17,15 @@ What was already fixed:
 - An answer carries no fetch time: `raw.tracks` has no `fetched_at`.
 - Staging keeps one copy of each track and each album, the one fetched last, and a track and its credits come from the same copy ([ADR 0024](0024-staging-holds-the-play-only.md)). Staging has no joins ([data model](../data-model.md)).
 - Artists are reached through the bridges, and every track with artists has exactly one at position 0 ([ADR 0009](0009-artists-only-through-bridges.md)).
+- A play carries its own `album_id`, joined straight to `dim_album`, and a test fails the build when it differs from its track's ([ADR 0007](0007-album-as-its-own-dimension.md)). The export gives no album ID, so a play only the export has carried none, and that test let every such play pass ([ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md)).
 
-That leaves four questions:
+That leaves five questions:
 
 - A track can now be described three times over: by the API's plays, by a lookup's answer and by the export's name. Which one is kept?
 - Under which ID is a relinked answer read?
 - An album can be in the API's plays and in several answers. Which copy is kept?
 - What becomes of a track with no answer yet, or a not-found one?
+- Where does a play only the export has get its album?
 
 ## Decision
 
@@ -40,6 +42,16 @@ The track's credits come from the same copy as its row: the API's, or the answer
 **3. An album keeps the API's copy, and otherwise one answer's.** The album inside a found answer is read the way the album inside a play is. When the API's plays carry the album, the API's newest copy is kept. When only answers carry it, one for each of its tracks that was looked up, the answer whose file name sorts last is kept. An answer's file is named for its track's ID, so that is the answer for the highest track ID, and it is the same on every build. The album's credits come from the same copy as its row.
 
 **4. A track with no answer, or a not-found one, stays a name.** It keeps the row [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md) gave it, with `source` `export`, and has no rows in the bridges. No test fails on it: the test that a track has one primary artist leaves out an `export` track while the bridge holds nothing for it, and no other track. A track a lookup describes is held to that test, as the API's are.
+
+**5. A play only the export has takes the album of its track, in `fct_plays`.** `stg_plays` is unchanged: the export gives no album ID, and staging has no joins. `fct_plays` joins each play to its track in `stg_tracks`, on the track ID, and a play only the export has carries that track's `album_id`:
+
+- the API's album, for a track the API has returned at some other time.
+- the album in the lookup's answer, for a track a lookup describes.
+- none, for a track that is still only a name.
+
+A play only the export has is an `export` row of `stg_plays` with no `fetched_at`. A play the API has keeps the album its own row says, with an export record or without.
+
+The test that a play's album matches its track's leaves no play out any more. A play of a track that has an album must carry it, and only a play of a track with no album may have none.
 
 **How it is built.** Each of the four models puts the API's copies and the found answers one under the other (`union all`), with a number beside each row, `source_rank`: 1 for the API and 2 for a lookup. The macro that keeps the newest copy, `keep_newest_copy`, sorts on that number first. So the pick between the two sources is written once, beside the rule for the newest copy, and every model picks the same way. There is no join.
 
@@ -58,6 +70,8 @@ The track's credits come from the same copy as its row: the API's, or the answer
 - **The ID asked for.** It is the ID the plays carry. A row keyed on the answer's own ID would be a track no play points at, and the plays' track would stay a name.
 - **The file name among answers.** Nothing in an answer says which of two is newer. The file name is fixed, so every build keeps the same answer, and it is how the macro already breaks a tie between the API's copies.
 - **In the macro.** The four models must pick the same copy, or a track's credits could come from another copy than its row. The macro is where that rule already lives.
+- **The album through the track, in the fact.** A lookup answers about a track, so the album reaches the play through its track. Staging has no joins, and `fct_plays` already joins each play to its session.
+- **From `stg_tracks`, not `dim_track`.** The two have the same rows. The album test compares `fct_plays` with `dim_track`, and dbt skips what is built from a table when a test on everything that table was built from fails. While `fct_plays` is not built from `dim_track`, a failure of the album test skips no model, as before.
 
 ## Alternatives considered
 
@@ -65,6 +79,8 @@ The track's credits come from the same copy as its row: the API's, or the answer
 - **A lookup's answer over the API's copy.** No reason to: the answer is fetched once and the API's copy on every play.
 - **Key a relinked answer on its own `id`.** The ID Spotify plays now. But the export's plays carry the old one, so they would find no album and no artists.
 - **Join the answers on in an intermediate model.** Staging stays as it was. But the catalogue would then be split over two layers, and the rule for which copy is kept would be written twice.
+- **Fill the album in `stg_plays`.** One place for every column of a play. But it is a join in staging.
+- **Leave the play's album empty and reach the album through `dim_track`.** No join in the fact. But the dashboard joins `fct_plays` straight to `dim_album` ([ADR 0007](0007-album-as-its-own-dimension.md)), so the years before the sync would have no album.
 - **Leave out a found answer no play points at.** `dim_track` would hold played tracks only. But every one of the four models would have to read the export to know, and the case can't happen while the lookups ask only about the export's tracks.
 
 ## Consequences
@@ -73,5 +89,7 @@ The track's credits come from the same copy as its row: the API's, or the answer
 - `stg_tracks.source` has a third value, `lookup`. `export` now means exactly "a name and nothing else": a track not looked up yet, or one Spotify didn't have.
 - A track that is looked up after a build changes from `export` to `lookup` on the next one, and gains its album and its bridge rows. Nothing keeps the old row: the marts are made again whole.
 - A track the lookups answered and a later sync then carries changes from `lookup` to `api`. Its details can change with it, where the two copies differ.
+- A play only the export has follows its track. When the track's album changes, because a lookup answers later or a later sync returns the track on another album, the play's album changes with it on the next build. A play the API has keeps the album it was played on.
+- The album test reads `fct_plays` and `dim_track` and no longer `stg_plays`. A track the API returned on two albums still fails it, on purpose.
 - A relinked track is one track here, under the old ID. If the API later plays it under the new ID, that is a second row of `dim_track`: the two IDs are not merged. Nothing handles this.
 - `dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, `PASS=135`.
