@@ -58,7 +58,7 @@ Phase 1 lands the API plays in the raw zone. Phase 2 builds the warehouse from t
 
 The match has no join: the two sources are put one under the other and window functions look along each user's plays of one track, in time order. The union is built and tested on fake data. The first real build of the whole history has run: a real `make all` passed on it, every model and every test.
 
-Two known limits of the match ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)), both to be checked on the real data at that build:
+Two known limits of the match ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)). The first one does occur in my real history:
 
 - When an API play has two records of the same track within 1 second of it, at different seconds, the nearer record takes its context, even when that record is a skip and the other one is the counted play. The count is right either way, and the playlist may sit on the wrong one of the two rows.
 - The match is one round of nearest picks. In a chain, two plays and two records of one track inside two seconds, a play and a record can both be left unmatched, as rows of their own.
