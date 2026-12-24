@@ -7156,7 +7156,10 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     for phrase in (
-        "Of phase 3, the fake export and the uploader are built.",
+        # "Of phase 3, the fake export and the uploader are built." while they were all of
+        # phase 3 that was. Every step is built now, so the sentence names the two without
+        # saying they are the only ones.
+        "Phase 3's fake export and uploader are built.",
         "and lands its cleaned copy in the fake raw zone.",
         "proves the cleaning on every file before anything is sent",
         "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
@@ -7166,6 +7169,9 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
     ):
         assert phrase in load_step, phrase
     assert STILL_TO_COME_IN_PHASE_3 not in load_step
+    # No doc lists what "of phase 3" is built, as if the rest were not.
+    for path in _non_adr_docs():
+        assert "Of phase 3, " not in path.read_text(encoding="utf-8"), path.relative_to(ROOT)
     run_it = _section(_read("README.md"), "## Run it")
     for phrase in (
         "It then lands the cleaned copy in the fake raw zone, with `ip_addr` dropped.",
