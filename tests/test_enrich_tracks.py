@@ -704,7 +704,9 @@ def test_an_answer_is_written_under_another_name_first_and_never_as_a_half_json(
     real_write = Path.write_bytes
 
     def watch(self, data):
-        seen.append((self.name, [path.name for path in self.parent.glob("*.json")]))
+        # Sorted: a folder hands back its files in no fixed order, and CI's Linux runner
+        # gave these two the other way round from my Mac.
+        seen.append((self.name, sorted(path.name for path in self.parent.glob("*.json"))))
         return real_write(self, data)
 
     monkeypatch.setattr(Path, "write_bytes", watch)
