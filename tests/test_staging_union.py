@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
-from dbt_runs import TRANSFORM, not_passed, run_dbt
+from dbt_runs import TRANSFORM, manifest, not_passed, run_dbt
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 DAY = "2031-03-10"
@@ -81,6 +81,17 @@ API_PLAYS = [
     (2, at("14:10:00.300"), "t_two_users", ALBUM),
     # AC4: a play whose record is in the export twice, with two listen times.
     (1, at("15:40:00.300"), "t_repeat_and_play", PLAYLIST),
+    # A play both sources have that was started from nowhere (no context), between two
+    # plays of the same track that only the API has and that do have one.
+    (1, at("17:00:00.300"), "t_no_context", PLAYLIST),
+    (1, at("17:05:00.400"), "t_no_context", None),
+    (1, at("17:08:00.200"), "t_no_context", ARTIST),
+    # A play on the very second of its record: no distance at all.
+    (1, at("17:30:00.000"), "t_same_instant", ALBUM),
+    # A chain: two plays and two records of one track inside two seconds, each play 0.9 s
+    # after one record and 0.1 s before the next.
+    (1, at("17:40:00.900"), "t_chain", ALBUM),
+    (1, at("17:40:01.900"), "t_chain", ARTIST),
 ]
 
 # The export's records: (user_id, file, ts, track_id, ms_played, skipped). The position in
@@ -88,6 +99,9 @@ API_PLAYS = [
 # None is a record with no track URI.
 RECORDS = [
     (1, EARLIER, at("10:00:00"), "t_both", 200_000, False),
+    # AC6: a track only the export has, under two names. This is its newest record, in
+    # the earlier file and near the top of it. The older one is the last of this list.
+    (1, EARLIER, at("16:30:00"), "t_renamed", 207_000, False),
     (1, EARLIER, at("10:05:00"), "t_export_only", 185_000, False),
     (1, EARLIER, at("11:00:00"), "t_twice", 190_000, False),
     (1, EARLIER, at("11:04:00"), "t_twice", 191_000, False),
@@ -137,14 +151,40 @@ RECORDS = [
     # AC5's edge: a session whose plays were all skipped, on a day of its own.
     (1, LATER, at("03:00:00", NEXT_DAY), "t_skipped_one", 5_000, True),
     (1, LATER, at("03:00:20", NEXT_DAY), "t_skipped_two", 6_000, True),
-    # AC6: a track only the export has, under two names. The newest record names it.
-    (1, EARLIER, at("16:20:00"), "t_renamed", 206_000, False),
-    (1, LATER, at("16:30:00"), "t_renamed", 207_000, False),
+    # Three records of one track at one `ts`, each with a name of its own: the later file
+    # and then the later position name the track.
+    (1, EARLIER, at("16:40:00"), "t_same_ts_names", 210_000, False),
+    (1, LATER, at("16:40:00"), "t_same_ts_names", 211_000, False),
+    (1, LATER, at("16:40:00"), "t_same_ts_names", 212_000, False),
+    # The record of the play with no context, of the play on its very second, and the
+    # chain's two records.
+    (1, EARLIER, at("17:05:00"), "t_no_context", 208_000, False),
+    (1, EARLIER, at("17:30:00"), "t_same_instant", 209_000, False),
+    (1, EARLIER, at("17:40:00"), "t_chain", 213_000, False),
+    (1, EARLIER, at("17:40:01"), "t_chain", 214_000, False),
+    # A record that says nothing about how long it played.
+    (1, EARLIER, at("17:10:00"), "t_no_listen_time", None, False),
+    # The same, with a second record at its `ts` that does say. The silent one is in the
+    # earlier file, so only "a value beats none" can be what keeps the other.
+    (1, EARLIER, at("17:15:00"), "t_null_and_value", None, False),
+    (1, LATER, at("17:15:00"), "t_null_and_value", 35_000, False),
+    # Two users' records of one track at one `ts`: two plays, not a repeat. User 1's
+    # played longer, so a rule that forgot the user would keep that one alone.
+    (1, EARLIER, at("17:20:00"), "t_two_users_export", 215_000, False),
+    (2, LATER, at("17:20:00"), "t_two_users_export", 115_000, False),
+    # AC6: the older record of the renamed track (its newer one is second in this list).
+    # It is the last record of the later file, so it has the later file and the later
+    # position, and only the other's `ts` can be what names the track.
+    (1, LATER, at("16:20:00"), "t_renamed", 206_000, False),
 ]
-# The name the export gives a track, where it isn't the plain one.
+# The name the export gives a track, where it isn't the plain one: by the record's `ts`,
+# track and ms_played, which together tell every record here apart.
 EXPORT_NAMES = {
-    (at("16:20:00"), "t_renamed"): "Invented old name",
-    (at("16:30:00"), "t_renamed"): "Invented new name",
+    (at("16:20:00"), "t_renamed", 206_000): "Invented old name",
+    (at("16:30:00"), "t_renamed", 207_000): "Invented new name",
+    (at("16:40:00"), "t_same_ts_names", 210_000): "Invented name in the earlier file",
+    (at("16:40:00"), "t_same_ts_names", 211_000): "Invented name earlier in the later file",
+    (at("16:40:00"), "t_same_ts_names", 212_000): "Invented name later in the later file",
 }
 PODCAST_AT = at("14:20:00")
 AUDIOBOOK_AT = at("14:30:00")
@@ -213,7 +253,7 @@ def export_record(ts, track_id, ms_played, skipped):
     if track_id is not None:
         record.update(
             master_metadata_track_name=EXPORT_NAMES.get(
-                (ts, track_id), f"Invented export name of {track_id}"
+                (ts, track_id, ms_played), f"Invented export name of {track_id}"
             ),
             master_metadata_album_artist_name="Invented export artist",
             master_metadata_album_album_name="Invented export album",
@@ -461,7 +501,9 @@ def test_a_play_and_a_record_of_one_track_minutes_apart_are_not_matched(union):
         ("api", micros(at("11:10:00.000"))),
         ("export", micros(at("11:15:00"))),
     ]
-    assert rows[1]["context_type"] is None
+    # The record took nothing from the play it didn't match.
+    for column in ("context_type", "context_uri", "playlist_id", "album_id", "fetched_at"):
+        assert rows[1][column] is None, column
 
 
 def test_a_play_exactly_one_second_after_the_record_is_matched(union):
@@ -482,12 +524,64 @@ def test_a_play_one_second_and_a_millisecond_after_the_record_is_not_matched_and
     ]
     assert [row["context_type"] for row in rows] == [None, "album"]
     assert [row["ms_played"] for row in rows] == [194_000, None]
+    # The record took nothing from the play just outside its second: no album and no
+    # fetch time, which only a play the API has carries.
+    for column in ("context_uri", "playlist_id", "album_id", "fetched_at"):
+        assert rows[0][column] is None, column
+    assert (rows[1]["album_id"], rows[1]["fetched_at"]) == ("album_invented", micros(FETCHED_AT))
 
 
 def test_a_play_one_and_a_half_seconds_after_the_record_is_not_matched(union):
     rows = plays_of(union["staged"], "t_one_and_a_half")
 
     assert [row["source"] for row in rows] == ["export", "api"]
+    assert (rows[0]["album_id"], rows[0]["fetched_at"]) == (None, None)
+
+
+def test_a_play_on_the_very_second_of_its_record_is_one_row(union):
+    row = only(union["staged"], "t_same_instant")
+
+    assert (row["source"], row["played_at"]) == ("export", micros(at("17:30:00")))
+    assert (row["ms_played"], row["context_type"]) == (209_000, "album")
+    assert (row["album_id"], row["fetched_at"]) == ("album_invented", micros(FETCHED_AT))
+
+
+def test_a_matched_play_with_no_context_has_none_though_its_tracks_other_plays_have_one(union):
+    rows = plays_of(union["staged"], "t_no_context")
+
+    assert [(row["source"], row["played_at"]) for row in rows] == [
+        ("api", micros(at("17:00:00.300"))),
+        ("export", micros(at("17:05:00"))),
+        ("api", micros(at("17:08:00.200"))),
+    ]
+    # The play in the middle was started from nowhere. Its row has no context: not the
+    # older play's playlist and not the newer play's artist.
+    assert [row["context_type"] for row in rows] == ["playlist", None, "artist"]
+    assert [row["context_uri"] for row in rows] == [PLAYLIST["uri"], None, ARTIST["uri"]]
+    assert [row["playlist_id"] for row in rows] == ["playlist_invented", None, None]
+    # It is still the API's play: it has the album and the fetch time of its own copy.
+    assert (rows[1]["album_id"], rows[1]["fetched_at"]) == ("album_invented", micros(FETCHED_AT))
+    assert rows[1]["ms_played"] == 208_000
+
+
+def test_one_round_of_nearest_picks_leaves_a_chain_of_two_plays_and_two_records_as_three_rows(
+    union,
+):
+    # Records at 17:40:00 and 17:40:01, plays 0.9 s after each. Each play is nearer the
+    # record after it than its own, so the first play and the second record pick each
+    # other, and the first record and the second play are left without a partner. The
+    # picking is not run again on what is left over (ADR 0032, a known limit).
+    rows = plays_of(union["staged"], "t_chain")
+
+    assert [(row["source"], row["played_at"]) for row in rows] == [
+        ("export", micros(at("17:40:00"))),
+        ("export", micros(at("17:40:01"))),
+        ("api", micros(at("17:40:01.900"))),
+    ]
+    # The matched row carries the first play's context, and the row left over the second's.
+    assert [row["context_type"] for row in rows] == [None, "album", "artist"]
+    assert [row["ms_played"] for row in rows] == [213_000, 214_000, None]
+    assert [row["fetched_at"] for row in rows] == [None, micros(FETCHED_AT), micros(FETCHED_AT)]
 
 
 def test_a_play_one_second_before_the_record_is_matched_too(union):
@@ -579,9 +673,9 @@ def test_stg_plays_has_exactly_the_crafted_music_plays(union):
     for row in union["staged"]:
         by_source[row["source"]] = by_source.get(row["source"], 0) + 1
 
-    # 18 plays from the API, of which 10 have a record: 8 are left. 40 records: 2 have no
-    # track URI and 1 no time, and 5 repeat another record's time and track, so 32 are kept.
-    assert by_source == {"api": 8, "export": 32}
+    # 24 plays from the API, of which 13 have a record: 11 are left. 52 records: 2 have no
+    # track URI and 1 no time, and 8 repeat another record's time and track, so 41 are kept.
+    assert by_source == {"api": 11, "export": 41}
 
 
 # AC4: a record that repeats another's time and track is one row.
@@ -617,6 +711,30 @@ def test_a_play_with_two_records_inside_the_tolerance_is_still_one_row(union):
 
     assert (row["source"], row["ms_played"], row["skipped"]) == ("export", 204_000, False)
     assert row["context_type"] == "playlist"
+
+
+def test_a_record_with_no_ms_played_is_an_export_play_with_no_stream_flag(union):
+    row = only(union["staged"], "t_no_listen_time")
+
+    assert (row["source"], row["played_at"]) == ("export", micros(at("17:10:00")))
+    assert (row["ms_played"], row["is_stream"], row["skipped"]) == (None, None, False)
+
+
+def test_of_two_records_at_one_time_the_one_that_has_an_ms_played_is_kept(union):
+    row = only(union["staged"], "t_null_and_value")
+
+    # The one with a value, though the one without is in the earlier file.
+    assert (row["ms_played"], row["is_stream"], row["source_file"]) == (35_000, True, LATER)
+
+
+def test_two_users_records_of_one_track_at_one_time_are_two_plays(union):
+    rows = plays_of(union["staged"], "t_two_users_export")
+
+    assert [(row["user_id"], row["played_at"], row["ms_played"]) for row in rows] == [
+        (1, micros(at("17:20:00")), 215_000),
+        (2, micros(at("17:20:00")), 115_000),
+    ]
+    assert [row["source_file"] for row in rows] == [EARLIER, LATER]
 
 
 def test_a_tie_is_broken_the_same_way_however_the_rows_are_read(union, tmp_path):
@@ -667,7 +785,7 @@ def test_fct_plays_has_every_row_of_stg_plays_with_the_same_three_columns(union)
     fact = [tuple(row[column] for column in columns) for row in union["fact"]]
 
     assert fact == staged
-    assert len(fact) == 40
+    assert len(fact) == 52
 
 
 @pytest.mark.parametrize(
@@ -683,6 +801,9 @@ def test_fct_plays_has_every_row_of_stg_plays_with_the_same_three_columns(union)
         ("t_skip_unknown", True, True),
         # A play both sources have follows the export's fields.
         ("t_both", True, True),
+        # No ms_played at all: not known to be a stream, so not counted. is_counted is
+        # false, not null.
+        ("t_no_listen_time", None, False),
     ],
 )
 def test_a_play_the_export_has_is_counted_at_30_seconds_or_more_and_not_skipped(
@@ -709,6 +830,7 @@ def test_every_export_record_of_a_music_play_stays_in_fct_plays_counted_or_not(u
 
     assert not_counted == [
         "t_counted_once",
+        "t_no_listen_time",
         "t_skipped_at_45",
         "t_skipped_one",
         "t_skipped_two",
@@ -752,15 +874,18 @@ def test_tracks_played_counts_the_counted_plays_of_each_session_and_skips_the_sk
     assert {row["session_id"]: row["skips"] for row in found} == {
         session_id: skipped[session_id] if says[session_id] else None for session_id in skipped
     }
-    assert sum(counted.values()) == 35
+    assert sum(counted.values()) == 46
     assert sum(skipped.values()) == 4
 
 
 def test_a_session_of_plays_only_the_api_has_has_null_skips(union):
-    # User 2 has one play, and only the API has it.
-    (session,) = [row for row in sessions(union) if row["user_id"] == 2]
+    # User 2's play of this track is a session by itself, and only the API has it. (User
+    # 2's other play, hours later, is the export's and is another session.)
+    (play,) = plays_of(union["fact"], "t_two_users", user_id=2)
+    (session,) = [row for row in sessions(union) if row["session_id"] == play["session_id"]]
 
-    assert (session["tracks_played"], session["skips"]) == (1, None)
+    assert play["source"] == "api"
+    assert (session["user_id"], session["tracks_played"], session["skips"]) == (2, 1, None)
 
 
 def monthly(union):
@@ -796,7 +921,7 @@ def test_mart_monthly_top_adds_up_to_the_counted_plays_of_fct_plays(union):
     for row in monthly(union):
         added[row["user_id"]] = added.get(row["user_id"], 0) + row["plays"]
 
-    assert added == counted == {1: 34, 2: 1}
+    assert added == counted == {1: 44, 2: 2}
 
 
 # AC6: every track a play points at is in dim_track.
@@ -837,7 +962,52 @@ def test_a_track_both_sources_have_keeps_what_the_api_says_of_it(union):
 
 
 def test_a_track_only_the_export_has_takes_the_name_of_its_newest_record(union):
+    # The newest by `ts`: it is in the earlier file, at an earlier position than the older
+    # record has in the later file, so neither the file nor the position picked it.
     assert tracks(union)["t_renamed"]["track_name"] == "Invented new name"
+
+
+def test_of_a_tracks_names_at_one_ts_the_later_file_and_then_the_later_position_names_it(union):
+    # Three records at one `ts`: one in the earlier file and two in the later one.
+    assert tracks(union)["t_same_ts_names"]["track_name"] == "Invented name later in the later file"
+    # They are one play in stg_plays: the one that played longest.
+    assert only(union["staged"], "t_same_ts_names")["ms_played"] == 212_000
+
+
+def test_a_matched_play_that_lost_its_album_fails_the_album_test_and_an_export_only_play_passes(
+    union, tmp_path
+):
+    # The album test's own SQL, as dbt compiled it for this warehouse, run by hand: no
+    # second build is needed to see what it returns.
+    test = "test.backtrack.assert_fct_plays_album_matches_dim_track"
+    compiled = manifest(union["target"])["nodes"][test]["compiled_code"]
+    known = tracks(union)
+
+    # As built it returns nothing, though some plays only the export has are of a track
+    # whose album dim_track knows: those are the plays it leaves out.
+    left_out = [
+        row
+        for row in union["staged"]
+        if row["source"] == "export"
+        and row["fetched_at"] is None
+        and known[row["track_id"]]["album_id"] is not None
+    ]
+    assert left_out
+    assert all(row["album_id"] is None for row in left_out)
+    assert read(union["warehouse"], compiled) == []
+
+    # A play both sources have keeps the API's album. Take it away, and the test returns
+    # that play: being an 'export' row excuses nothing.
+    damaged = tmp_path / union["warehouse"].name
+    shutil.copy(union["warehouse"], damaged)
+    con = duckdb.connect(str(damaged))
+    con.execute("update marts.fct_plays set album_id = null where track_id = 't_both'")
+    con.close()
+
+    returned = read(damaged, compiled)
+    assert [(row["track_id"], row["album_id"], row["dim_track_album_id"]) for row in returned] == [
+        ("t_both", None, "album_invented")
+    ]
 
 
 def test_a_track_only_the_export_has_gets_no_rows_in_the_bridge(union):
