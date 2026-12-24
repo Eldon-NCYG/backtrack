@@ -64,7 +64,8 @@ upload: ## dry run of the export's upload: what would go up, its size and cost (
 # Fake data with no .env (no RAW_ROOT), or with `make load FAKE=1`. Real plays otherwise.
 # A real load first tops up RAW_ROOT from the bucket when RAW_BUCKET is set: it downloads
 # the files that aren't here yet (needs the AWS sign-in). `make load OFFLINE=1` skips
-# that and loads the copy already here.
+# that and loads the copy already here. One load builds the three raw tables: the API's
+# two and the export's, raw.plays_export (ingestion/load_export.py is called from here).
 load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
 	$(PY) -m ingestion.load_api
 

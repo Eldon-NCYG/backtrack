@@ -8,6 +8,7 @@ answered by botocore's Stubber, and a test that asks for a client any other way 
 
 import ast
 import copy
+import dataclasses
 import io
 import json
 import os
@@ -35,7 +36,7 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api, warehouse_path
+from ingestion import fake_api, fake_export, load_api, warehouse_path
 from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, playlist_path, raw_path
 from ingestion.sync_recently_played import MAX_BYTES
 
@@ -209,7 +210,7 @@ def a_load_failure(code: int, out: str, err: str, said: str = "") -> str:
 # AC1: which zone, and the two tables in the fake warehouse.
 
 
-def test_make_fake_then_make_load_with_no_env_file_builds_both_tables_in_the_fake_warehouse(
+def test_make_fake_then_make_load_with_no_env_file_builds_the_three_tables_in_the_fake_warehouse(
     tmp_path,
 ):
     (tmp_path / "Makefile").write_text((ROOT / "Makefile").read_text())
@@ -232,17 +233,22 @@ def test_make_fake_then_make_load_with_no_env_file_builds_both_tables_in_the_fak
         warehouse,
         "select table_schema, table_name from information_schema.tables order by all",
     )
-    assert tables == [("raw", "playlists_api"), ("raw", "plays_api")]
+    # The export's table is the third: `make fake` lands a fake export, and it is loaded.
+    assert tables == [("raw", "playlists_api"), ("raw", "plays_api"), ("raw", "plays_export")]
     assert query(warehouse, "select count(*) from raw.plays_api") == [(len(items_of(WEEK)),)]
     assert query(warehouse, "select count(*) from raw.playlists_api") == [(len(ANSWERS),)]
+    records = sum(len(records) for _, records in fake_export.build_export(1, WEEK))
+    assert query(warehouse, "select count(*) from raw.plays_export") == [(records,)]
+    assert records > 0
     assert not (tmp_path / REAL_WAREHOUSE).exists()
 
 
-def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_the_loader_reads(
+def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_two_tables(
     folder, monkeypatch, capsys
 ):
-    # `make fake` now lands the cleaned fake export in the fake raw zone too. This loader
-    # lists `spotify_api/` only, so it loads the same rows with the export there or not.
+    # `make fake` lands the cleaned fake export in the fake raw zone too, and the loader
+    # builds raw.plays_export from it. The API's two tables hold the same rows with the
+    # export there or not, and the lines about them are the same.
     from ingestion.raw_zone import EXPORT_DIR
 
     monkeypatch.setattr(sys, "argv", ["fake_api"])
@@ -254,11 +260,15 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_the_loader_read
     code, with_the_export, err = load(capsys)
     assert (code, err) == (0, "")
     rows = (plays_rows(), playlist_rows())
+    assert query(FAKE_WAREHOUSE, "select count(*) from raw.plays_export")[0][0] > 0
     shutil.rmtree(landed)
     code, without_it, err = load(capsys)
 
     assert (code, err) == (0, "")
-    assert with_the_export == without_it
+    # The API's report is its ten lines, the same both times. Only what follows differs.
+    assert with_the_export.splitlines()[:10] == without_it.splitlines()[:10]
+    assert without_it.splitlines()[10:] == [NO_EXPORT]
+    assert with_the_export.splitlines()[10].startswith("Export files read: ")
     assert (plays_rows(), playlist_rows()) == rows
     # The counts are the API week's own, as before the export was there.
     assert summary(with_the_export)["Rows in raw.plays_api"] == str(len(items_of(WEEK)))
@@ -267,7 +277,9 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_the_loader_read
     tables = query(
         FAKE_WAREHOUSE, "select table_name from information_schema.tables order by table_name"
     )
-    assert tables == [("playlists_api",), ("plays_api",)]
+    # With the export gone from the zone, its table is still there, and empty.
+    assert tables == [("playlists_api",), ("plays_api",), ("plays_export",)]
+    assert query(FAKE_WAREHOUSE, "select count(*) from raw.plays_export") == [(0,)]
 
 
 def test_with_no_raw_root_the_fake_zone_is_loaded(fake_week, capsys):
@@ -952,6 +964,9 @@ def test_the_output_has_the_zone_the_counts_the_range_and_the_checks(fake_week, 
         f"from {len(answered)} different playlists",
         "Possible gaps: 0",
         "Key check, responses with the same played_at and track ID twice: 0",
+        # `fake_week` holds the API's files only. The export's lines are tested with
+        # the export, in tests/test_load_export.py.
+        NO_EXPORT,
     ]
 
 
@@ -1078,6 +1093,12 @@ BUCKET = "test-raw-zone"
 REGION = "ap-southeast-2"
 PROFILE = "test-read-profile"
 PREFIX = "raw/spotify_api/"
+# The export's part of the bucket, which the loader lists after the API's, and what its
+# top-up says when the bucket holds no export.
+EXPORT_PREFIX = "raw/spotify_export/"
+NO_EXPORT_IN_BUCKET = "Export top-up: 0 files in the bucket, 0 already here, 0 fetched."
+# What the report ends with when the raw zone holds no export.
+NO_EXPORT = "No export in the raw zone yet: raw.plays_export is empty."
 # The kind of text AWS puts in an error message. None of it may be printed.
 AWS_MESSAGE = (
     "User: arn:aws:sts::000000000000:assumed-role/test-read/laptop is not authorized to "
@@ -1109,6 +1130,11 @@ class StubbedBucket:
 
     .calls holds every operation the loader asked for and its parameters, in order.
     .regions holds the region each time the loader asked for a client.
+
+    These tests are about the API's files, so the bucket here holds no export. Once the
+    API's top-up has finished the loader lists the export's part too, and that listing is
+    answered with no keys when it comes: no test has to queue it. It is still a call, and
+    .calls holds it. The export's own top-up is tested in tests/test_load_export.py.
     """
 
     def __init__(self):
@@ -1122,7 +1148,16 @@ class StubbedBucket:
         self.stubber.activate()
 
     def _called(self, params, event_name, **_):
-        self.calls.append((event_name.rsplit(".", 1)[1], dict(params)))
+        operation = event_name.rsplit(".", 1)[1]
+        self.calls.append((operation, dict(params)))
+        if operation == "ListObjectsV2" and params.get("Prefix") == EXPORT_PREFIX:
+            # Queued now, behind anything a test queued and the loader hasn't asked for
+            # yet: such an answer still fails the test, as a call that didn't happen.
+            self.stubber.add_response(
+                "list_objects_v2",
+                {"IsTruncated": False, "KeyCount": 0},
+                {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX},
+            )
 
     def operations(self) -> list[str]:
         return [operation for operation, _ in self.calls]
@@ -1324,8 +1359,15 @@ def test_a_file_already_here_with_the_listed_size_is_not_fetched(bucket, capsys)
     code, out, err = load(capsys)
 
     assert (code, err) == (0, "")
-    assert bucket.operations() == ["ListObjectsV2"]
-    assert out.splitlines()[0] == "Top-up: 30 files in the bucket, 30 already here, 0 fetched."
+    # Two listings, the API's and then the export's, and no download.
+    assert bucket.calls == [
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": PREFIX}),
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX}),
+    ]
+    assert out.splitlines()[:2] == [
+        "Top-up: 30 files in the bucket, 30 already here, 0 fetched.",
+        NO_EXPORT_IN_BUCKET,
+    ]
     assert files_under(REAL_RAW_ROOT) == before
 
 
@@ -1360,11 +1402,14 @@ def test_the_line_before_the_report_counts_the_buckets_files_those_here_and_thos
     assert (code, err) == (0, "")
     lines = out.splitlines()
     assert lines[0] == "Top-up: 33 files in the bucket, 29 already here, 4 fetched."
-    # The report follows as it was.
-    assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
-    assert lines[2].startswith("Plays files read: 32 (")
-    assert lines[-1] == "Key check, responses with the same played_at and track ID twice: 0"
-    assert len(lines) == 11
+    # The export's top-up says its own line next, then the report follows as it was,
+    # with the export's one line after it: this bucket holds no export.
+    assert lines[1] == NO_EXPORT_IN_BUCKET
+    assert lines[2] == "Loaded the real raw zone into data/listening.duckdb"
+    assert lines[3].startswith("Plays files read: 32 (")
+    assert lines[-2] == "Key check, responses with the same played_at and track ID twice: 0"
+    assert lines[-1] == NO_EXPORT
+    assert len(lines) == 13
 
 
 def test_a_bucket_with_no_files_yet_fetches_nothing_and_the_local_copy_loads(bucket, capsys):
@@ -1530,7 +1575,13 @@ def test_a_json_key_the_loader_would_refuse_once_here_stops_the_load_before_any_
     code, out, err = load(capsys)
 
     assert a_load_failure(code, out, err) == NOT_A_FETCH_LINE
-    assert bucket.operations() == ["ListObjectsV2", "ListObjectsV2"]
+    # The good load's two listings, the API's and the export's, then the listing that
+    # holds the refused key. Nothing follows it: no download, and no listing of the export.
+    assert bucket.calls == [
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": PREFIX}),
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX}),
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": PREFIX}),
+    ]
     bucket.stubber.assert_no_pending_responses()
     assert files_under(Path.cwd()) == before
     assert not here(NEW_KEY).exists()
@@ -1586,7 +1637,8 @@ def test_a_file_with_no_bytes_is_fetched_as_it_is_then_stops_the_load_by_name(bu
 
     code, out, err = load(capsys)
 
-    said = "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    # Both top-ups finish and say their lines before the load meets the file.
+    said = f"Top-up: 31 files in the bucket, 30 already here, 1 fetched.\n{NO_EXPORT_IN_BUCKET}"
     assert a_load_failure(code, out, err, said=said) == not_json
     assert here(NEW_KEY).read_bytes() == b""
 
@@ -1595,9 +1647,22 @@ def test_a_file_with_no_bytes_is_fetched_as_it_is_then_stops_the_load_by_name(bu
 
     code, out, err = load(capsys)
 
-    said = "Top-up: 31 files in the bucket, 31 already here, 0 fetched."
+    said = f"Top-up: 31 files in the bucket, 31 already here, 0 fetched.\n{NO_EXPORT_IN_BUCKET}"
     assert a_load_failure(code, out, err, said=said) == not_json
-    assert bucket.operations() == ["ListObjectsV2", "GetObject", "ListObjectsV2"]
+    # Each run lists the API's part and then the export's. Only the first run downloads.
+    assert bucket.operations() == [
+        "ListObjectsV2",
+        "GetObject",
+        "ListObjectsV2",
+        "ListObjectsV2",
+        "ListObjectsV2",
+    ]
+    assert [call[1]["Prefix"] for call in bucket.calls if call[0] == "ListObjectsV2"] == [
+        PREFIX,
+        EXPORT_PREFIX,
+        PREFIX,
+        EXPORT_PREFIX,
+    ]
 
 
 def test_a_refused_key_is_never_printed(bucket, capsys):
@@ -1632,7 +1697,9 @@ def test_folder_markers_and_keys_that_are_not_json_are_skipped_not_fetched_and_n
 
     assert (code, err) == (0, "")
     assert out.splitlines()[0] == "Top-up: 1 files in the bucket, 0 already here, 1 fetched."
-    assert bucket.operations() == ["ListObjectsV2", "GetObject"]
+    # The API's listing and its one download, then the export's listing.
+    assert bucket.operations() == ["ListObjectsV2", "GetObject", "ListObjectsV2"]
+    assert bucket.calls[-1] == ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX})
     assert set(files_under(REAL_RAW_ROOT)) == before | {here(new_key).as_posix()}
     assert not (REAL_RAW_ROOT / "spotify_api/recently_played/dt=2026-11-08").exists()
 
@@ -1655,13 +1722,30 @@ def test_an_object_exactly_at_the_size_cap_is_fetched(bucket, monkeypatch, capsy
     new = in_the_bucket(WEEK[30:31])
     ((key, data),) = new.items()
     # The cap is 5 MB. Lowered here to this file's size, so the test needn't hold 5 MB.
-    monkeypatch.setattr(load_api, "MAX_BYTES", len(data))
+    # The top-up reads the cap from its part, so that is what is lowered.
+    at_the_cap = dataclasses.replace(load_api.API_FILES, max_bytes=len(data))
+    monkeypatch.setattr(load_api, "API_FILES", at_the_cap)
     bucket.holds(new)
 
     code, out, err = load(capsys)
 
     assert (code, err) == (0, "")
     assert here(key).read_bytes() == data
+
+
+def test_an_object_one_byte_over_a_lowered_size_cap_is_refused(bucket, monkeypatch, capsys):
+    # The other side of the same line: the lowered cap is the one the top-up reads.
+    new = in_the_bucket(WEEK[30:31])
+    ((key, data),) = new.items()
+    one_under = dataclasses.replace(load_api.API_FILES, max_bytes=len(data) - 1)
+    monkeypatch.setattr(load_api, "API_FILES", one_under)
+    bucket.lists([(key, len(data))])
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == "Load failed: A file in the bucket is over 5 MB. Nothing was fetched.\n"
+    assert bucket.operations() == ["ListObjectsV2"]
+    assert not here(key).exists()
 
 
 # Top-up AC4: two S3 operations only, under one prefix, and every page of keys.
@@ -1684,6 +1768,8 @@ def test_the_top_up_reads_every_page_of_keys_and_calls_only_list_and_get(bucket,
         ("ListObjectsV2", {**listing, "ContinuationToken": "page-2"}),
         ("ListObjectsV2", {**listing, "ContinuationToken": "page-3"}),
         *[("GetObject", {"Bucket": BUCKET, "Key": key}) for key in keys],
+        # Then the export's part of the bucket: a listing too, and here it holds nothing.
+        ("ListObjectsV2", {"Bucket": BUCKET, "Prefix": EXPORT_PREFIX}),
     ]
     bucket.stubber.assert_no_pending_responses()
     # A key from each page is here, the last page's too.
@@ -2038,7 +2124,8 @@ def test_the_top_up_line_is_printed_before_the_load_so_it_shows_even_if_the_load
 
     code, out, err = load(capsys)
 
-    said = "Top-up: 31 files in the bucket, 30 already here, 1 fetched."
+    # Both top-ups' lines, the API's and the export's: each is printed as it finishes.
+    said = f"Top-up: 31 files in the bucket, 30 already here, 1 fetched.\n{NO_EXPORT_IN_BUCKET}"
     assert a_load_failure(code, out, err, said=said) == (
         "Load failed: spotify_api/recently_played/dt=2026-11-08/20261108T000000Z.json "
         "is not valid JSON.\n"
@@ -2068,9 +2155,10 @@ def test_a_fake_load_makes_no_aws_client_even_with_the_buckets_settings(
 
     assert (code, err) == (0, "")
     assert no_real_aws == []
-    # No line about the bucket either: a fake load prints what it always did.
+    # No line about the bucket either: a fake load prints its report and nothing before
+    # it. The report is the API's ten lines, then the export's one: no export is here.
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert len(out.splitlines()) == 10
+    assert out.splitlines()[10:] == [NO_EXPORT]
     assert BUCKET not in out
 
 
@@ -2090,7 +2178,8 @@ def test_a_real_load_with_no_bucket_set_says_so_and_makes_no_aws_client(
     lines = out.splitlines()
     assert lines[0] == "No RAW_BUCKET set: loading the local copy only."
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
-    assert len(lines) == 11
+    # One line before the report, the API's ten, then the export's one.
+    assert lines[11:] == [NO_EXPORT]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
 
 
@@ -2109,7 +2198,8 @@ def test_offline_1_skips_the_top_up_says_so_and_makes_no_aws_client(
     lines = out.splitlines()
     assert lines[0] == "Top-up skipped (OFFLINE=1): loading the local copy as it is."
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
-    assert len(lines) == 11
+    # One line for both top-ups, the API's ten lines, then the export's one.
+    assert lines[11:] == [NO_EXPORT]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
     assert BUCKET not in out
 
@@ -2140,7 +2230,7 @@ def test_offline_changes_nothing_about_a_fake_load(fake_week, monkeypatch, capsy
 
     assert (code, err) == (0, "")
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert len(out.splitlines()) == 10
+    assert out.splitlines()[10:] == [NO_EXPORT]
 
 
 # Top-up AC8: files only on the laptop are never deleted or changed, and they load.
