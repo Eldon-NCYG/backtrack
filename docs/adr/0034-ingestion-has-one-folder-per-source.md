@@ -41,7 +41,7 @@ ingestion/
 ## Alternatives considered
 
 - **A folder for the export and one for the lookups, with the sync's files left in the root.** The function's handler path would not move, so no `terraform apply` would be needed. But the root would then hold the sync's files beside the shared ones, and still not say which is which.
-- **Leave it flat.** Nothing to move and nothing to apply. But the folder keeps growing with each step, and the next reader still has to open a file to learn which job it does.
+- **Leave it flat.** Nothing to move and nothing to apply. But a reader still has to open a file to learn which job it does, and the zip's file list stays five names picked out of fifteen.
 
 ## Consequences
 
