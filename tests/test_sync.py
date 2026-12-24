@@ -2057,14 +2057,15 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2),
     # the path printer dbt's build uses (phase 2, step 1), the fake export (phase 3,
     # step 1), the export's uploader (phase 3, step 3), the export's part of the load
-    # (phase 3, step 5), and the track lookups' part of the load and their fake answers
-    # (phase 3, step 7). None is in the function's zip.
+    # (phase 3, step 5), and the track lookups, their part of the load and their fake
+    # answers (phase 3, step 7). None is in the function's zip.
     added_since = [
         "load_api.py",
         "warehouse_path.py",
         "fake_export.py",
         "upload_export.py",
         "load_export.py",
+        "enrich_tracks.py",
         "load_tracks.py",
         "fake_tracks.py",
     ]

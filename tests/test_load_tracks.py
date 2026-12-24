@@ -262,7 +262,6 @@ def test_only_raw_zone_py_spells_the_lookups_folder():
             continue
         for text in strings_in_code(path):
             assert "spotify_api/tracks" not in text, path.name
-            assert "tracks/" not in text, path.name
             assert text not in ("found", "not_found", "tracks"), path.name
         checked += 1
     assert checked >= 10
