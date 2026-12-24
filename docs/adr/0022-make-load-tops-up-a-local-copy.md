@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-17
 - **Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md). `make load` builds the warehouse from a local copy of the bucket that it tops up first, not from the bucket itself. Its read-only access for `make load` stands, and is now used. The rest stands.
+- **Note:** the export's top-up leaves a mark of its own on a delivery it is still copying, a file named `incomplete.mark`, and takes it away once the copy is whole. The mark is the top-up's own file and the only one it ever deletes: it still never deletes a file it copied from the bucket, or one that is only on my laptop.
 
 ## Context
 
