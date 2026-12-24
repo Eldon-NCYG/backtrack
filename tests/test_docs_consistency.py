@@ -6275,6 +6275,9 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         # What the union added (ADR 0032).
         "That last test leaves out a play only the export has: it carries no `album_id` until "
         "the track lookups give it one (phase 3, step 8).",
+        "A play both sources have keeps the API's `album_id` and is still checked: the test "
+        "tells the two apart by the fetch time in `stg_plays`, which only a play the API has "
+        "carries.",
         "On `fct_plays`, `source` and the three flags (`skipped`, `is_stream` and `is_counted`) "
         "each have an `accepted_values` test, and `source` and `is_counted` are tested "
         "`not_null`.",
@@ -9024,8 +9027,29 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "the track lookups are read into the catalogue (phase 3, step 8).",
         "A warehouse with export plays and no API play at all has no last day in `dim_date`",
         "One track longer than 30 minutes still splits a session in two.",
+        # Three limits that are not handled, each said as a rule and with no number of
+        # plays: where the calendar ends, which of two records takes a play's context,
+        # and what one round of picks leaves of a chain.
+        "An export play on a later day than that would have no calendar day, and the build "
+        "would fail, loudly, on the `relationships` test from `fct_plays.date_nz` to "
+        "`dim_date`.",
+        "When an API play has two records of the same track within 1 second of it, at "
+        "different seconds, the nearer record takes its context, even when that record is a "
+        "skip and the other one is the counted play.",
+        "The count is right either way, and the playlist may sit on the wrong one of the two "
+        "rows. Nothing handles this. It is to be checked on the real data at the first real "
+        "build.",
+        "The match is one round of nearest picks. In a chain, two plays and two records of "
+        "one track inside two seconds, a play and a record can each pick a row that picked "
+        "another, and both are then left unmatched",
+        "A test pins what a chain gives, so a change to it is seen.",
     ):
         assert fact in consequences, fact
+    # The test the ADR means is there, by name.
+    assert (
+        "def test_one_round_of_nearest_picks_leaves_a_chain_of_two_plays_and_two_records_as_"
+        "three_rows("
+    ) in _read("tests/test_staging_union.py")
 
     # Nothing real in it: the one date is the day of the measurements and the picks, no
     # other year, no track, no bucket, no address and no em dash. A share is always a
@@ -9214,6 +9238,19 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         f"([ADR 0032](adr/{ADR_0032})).",
         "Every model above reads the union now: the calendar, the sessions, the facts and "
         "the monthly top tracks cover both sources.",
+        # The match's two known limits and the calendar's, in the ADR's words.
+        f"Two known limits of the match ([ADR 0032](adr/{ADR_0032})), both to be checked on "
+        "the real data at that build:",
+        "- When an API play has two records of the same track within 1 second of it, at "
+        "different seconds, the nearer record takes its context, even when that record is a "
+        "skip and the other one is the counted play. The count is right either way, and the "
+        "playlist may sit on the wrong one of the two rows.",
+        "- The match is one round of nearest picks. In a chain, two plays and two records of "
+        "one track inside two seconds, a play and a record can both be left unmatched, as "
+        "rows of their own.",
+        "An export play on a later day than the last sync that was loaded would have no day "
+        "here either, and the `relationships` test from `fct_plays.date_nz` would fail the "
+        "build.",
     ):
         assert said in data_model, said
     # The model's own columns are the ones the doc lists for it, in order.
