@@ -704,18 +704,32 @@ def test_no_record_without_an_api_play_is_within_a_minute_of_an_api_play_of_its_
 
 
 def test_an_overlapping_ts_is_the_plays_end_in_whole_seconds_at_or_just_before_played_at(run):
+    # Each API play the export reaches is paired with the nearest record of its track, by
+    # time alone. The pairing takes nothing from the rule it checks: a `ts` written half
+    # a second late would still be its play's nearest record, and would fail the bound.
+    # (Pairing by "the record at the play's whole second" could not fail: it only ever
+    # finds records that already keep the rule.)
     records, api_plays = run
+    ends = {}
+    for record in records:
+        if _is_music(record):
+            ends.setdefault(record["spotify_track_uri"], []).append(record["ts"])
+    last = max(r["ts"] for r in records)
+    # The export stops before the week does: the plays after its last record have none.
+    reached = [item for item in api_plays if _seconds_between(last, item["played_at"]) < 2]
 
-    shared = _in_both(records, api_plays)
-
-    assert shared
-    for item in shared:
-        ts, _ = _key(item)
-        assert TS_FORMAT.fullmatch(ts)
-        # At or before the API's time, and less than a second before it.
-        assert 0 <= _seconds_between(ts, item["played_at"]) < 1
+    assert reached
+    gaps = []
+    for item in reached:
+        of_its_track = ends.get(item["track"]["uri"], [])
+        assert of_its_track, item["played_at"]
+        nearest = min(of_its_track, key=lambda ts: abs(_seconds_between(ts, item["played_at"])))
+        assert TS_FORMAT.fullmatch(nearest)
+        gaps.append(_seconds_between(nearest, item["played_at"]))
+    # At or before the API's time, and less than a second before it.
+    assert [gap for gap in gaps if not 0 <= gap < 1] == []
     # Some plays' milliseconds are cut off, so the two times really differ.
-    assert any(_seconds_between(_key(item)[0], item["played_at"]) > 0 for item in shared)
+    assert any(gap > 0 for gap in gaps)
 
 
 def test_an_overlapping_record_carries_the_api_tracks_names(run):
