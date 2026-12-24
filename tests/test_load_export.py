@@ -63,6 +63,7 @@ NEVER_PRINTED = (BUCKET, PROFILE, "arn:aws", "000000000000", "not authorized", "
 NO_BUCKET = "No RAW_BUCKET set: loading the local copy only."
 OFFLINE = "Top-up skipped (OFFLINE=1): loading the local copy as it is."
 NO_EXPORT = "No export in the raw zone yet: raw.plays_export is empty."
+NO_TRACKS = "No track answers in the raw zone yet: raw.tracks is empty."
 API_UP_TO_DATE = "Top-up: 30 files in the bucket, 30 already here, 0 fetched."
 OUTSIDE_LINE = (
     "Load failed: The bucket holds a key outside the raw zone's layout. Nothing was fetched.\n"
@@ -289,10 +290,18 @@ def columns(warehouse: Path) -> list[tuple]:
 
 
 def export_lines(out: str) -> list[str]:
-    """What the loader prints about the export: every line after the API's report."""
+    """What the loader prints about the export: every line after the API's report.
+
+    All but the last line, which is the track lookups' one and is always there: their
+    row count, or that there are no answers yet (tests/test_load_tracks.py).
+    """
     lines = out.splitlines()
     (key_check,) = [n for n, line in enumerate(lines) if line.startswith("Key check, ")]
-    return lines[key_check + 1 :]
+    assert lines[-1] == NO_TRACKS or re.fullmatch(
+        r"Rows in raw\.tracks: \d+ \(\d+ found, \d+ not found\)", lines[-1]
+    ), lines[-1]
+    assert len(lines) > key_check + 2
+    return lines[key_check + 1 : -1]
 
 
 def said(out: str) -> dict[str, str]:
@@ -325,7 +334,13 @@ def test_make_fake_then_make_load_builds_plays_export_from_the_fake_export(fake_
         FAKE_WAREHOUSE,
         "select table_schema, table_name from information_schema.tables order by all",
     )
-    assert tables == [("raw", "playlists_api"), ("raw", "plays_api"), ("raw", "plays_export")]
+    # The fourth is the track lookups', built from the fake answers `make fake` writes.
+    assert tables == [
+        ("raw", "playlists_api"),
+        ("raw", "plays_api"),
+        ("raw", "plays_export"),
+        ("raw", "tracks"),
+    ]
     assert export_rows() == expected_rows(fake_export.FAKE_DELIVERED, FILES)
     assert len(export_rows()) == len(RECORDS) > 0
     assert not REAL_WAREHOUSE.exists()
@@ -692,8 +707,10 @@ def test_the_api_tables_hold_the_same_rows_with_the_export_there_or_not(real_zon
 
     assert (code, err) == (0, "")
     assert api_rows(REAL_WAREHOUSE) == before
-    # What the load says about the API's files is the same, line for line.
-    api_part = len(with_it.splitlines()) - len(export_lines(with_it))
+    # What the load says about the API's files is the same, line for line. The one
+    # line after the export's is the track lookups'.
+    api_part = len(with_it.splitlines()) - len(export_lines(with_it)) - 1
+    assert with_it.splitlines()[api_part - 1].startswith("Key check, ")
     assert with_it.splitlines()[:api_part] == without.splitlines()[:api_part]
     assert export_lines(without) == [NO_EXPORT]
 
