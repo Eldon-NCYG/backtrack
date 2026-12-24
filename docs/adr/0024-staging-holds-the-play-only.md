@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-21
 - **Changed by:** [ADR 0025](0025-listening-tables-carry-user-id.md). Not every table carries `user_id`: the track, album and artist models this ADR hands to step 4 have none. The key of `stg_plays` stands.
+- **Changed by:** [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md). `stg_plays` reads the export as well as the API: `source` is `api` or `export`, and `ms_played`, `skipped` and `is_stream` join the eleven columns listed below. It still holds the play only, on the same key.
 
 ## Context
 

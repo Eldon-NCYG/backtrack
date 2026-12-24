@@ -155,12 +155,19 @@ A cleaned file, fake or real, is written as compact JSON: the same records and f
 It holds what the uploader, the loader and the union must cope with:
 
 - Plays from long before the fake API's week, some of tracks the fake API never returned, with names that aren't ASCII.
-- The fake API week's own plays, with the same track URIs, so the union can later prove the export wins where the two overlap.
+- The fake API week's own plays, with the same track URIs, so the union can prove the export wins where the two overlap. Each ran 30 seconds or more and was not skipped, as a play the API lists did.
 - A podcast episode and an audiobook chapter.
 - An offline play with an `offline_timestamp`, a skipped play, a play under 30 seconds and a play in incognito mode.
 - One pair of exact duplicates: a record written twice.
 
-The `ts` of a play the fake API also returned comes from one function, `overlap_ts`: the API's `played_at`, read as the play's end and cut to whole seconds. That is an assumption, and the union has to revisit it ([open questions](#open-questions)).
+The overlap follows what the real one showed ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)):
+
+- The fake export stops before the fake API's week does, so the week's last plays are the API's alone.
+- Inside the week it holds a skipped play and a play under 30 seconds that the fake API never returned, and whole plays from a gap in the fake sync.
+- One play of the week is recorded twice at the same `ts`, with two listen times, and the longer one is the one to keep.
+- One pair of older records shares a `ts` and a track and is tied on `ms_played`, so only the file name and the position can pick between them.
+
+The `ts` of a play the fake API also returned comes from one function, `overlap_ts`: the API's `played_at`, read as the play's end and cut to whole seconds. Both mark the end of a play, so the `ts` is at or just before the `played_at`, less than a second apart. That was an assumption when the fake export was first built, and the real overlap confirmed it.
 
 ## Spotify Web API: track lookups (phase 3)
 
@@ -210,7 +217,7 @@ Checked on 2026-12-24 against the project's recent recently-played responses, as
 |---|---|---|
 | Reach | Last 50 plays | Account lifetime |
 | Arrives | On request | Up to 30 days after asking |
-| Play time | `played_at` | `ts` (stream end) |
+| Play time | `played_at` (the play's end, to the millisecond) | `ts` (the play's end, to the second) |
 | How long I listened | No, only the track's `duration_ms` | `ms_played` |
 | Skips, shuffle, start and end reasons | No | Yes |
 | Track, artist and album IDs, ISRC | Yes | Track URI and names only |
@@ -218,5 +225,5 @@ Checked on 2026-12-24 against the project's recent recently-played responses, as
 
 ## Open questions
 
-- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the union in `stg_plays` (phase 3), compare plays that appear in both sources and record the answer in an ADR.
-- Does the API leave out very short plays that the export keeps? Check the same way.
+- Does API `played_at` mark the start or the end of a play? The docs only say when the track was played. Before building the union in `stg_plays` (phase 3), compare plays that appear in both sources and record the answer in an ADR. **Answered:** the end. I compared the plays both sources have on 2026-12-24, and `played_at` lines up with the export's `ts`, not with `ts` minus `ms_played`. It is most often at or just after `ts`: the API keeps milliseconds and the export whole seconds. So the union matches an API play to an export record of the same track within 1 second ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
+- Does the API leave out very short plays that the export keeps? Check the same way. **Answered:** yes, and skipped plays too, however long they ran. The API lists a play when 30 seconds or more were played and it was not skipped: of the rules I tried, that one agrees best with what the API listed. So a counted play is 30 seconds or more and not skipped, and every other music record stays in `fct_plays` uncounted ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
