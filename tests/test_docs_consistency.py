@@ -8667,6 +8667,12 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
             _table_row(scope, "8")[2],
             ["2", "135"],  # "The marts from phase 2", "passes 135 dbt checks" on fake data
         ),
+        # How a run goes was reworded once the first real run had stopped on the quota. It
+        # says nothing of that run: how long it ran, or how many tracks it reached.
+        "phase 3, a run's second step": (
+            one(_section(_read(PHASE_3), "### A run").splitlines(), "2. **Call Spotify"),
+            ["2"],  # the step's own number
+        ),
         "the README, the track lookups": (
             lookups_paragraph,
             # "(phase 3)", "stops itself on a 429", and the 429 Spotify answered the run with
@@ -8919,6 +8925,25 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert "**Next:**" not in step[2]
     assert "still to come" not in step[2]
     assert "no track of mine has been looked up" not in step[2]
+    # How a run goes, under the table: step 2 of "A run", the whole line. It said "The first
+    # run covers every export-only track and can take hours." until the first real run
+    # stopped on the quota. A run ends when there is nothing left to ask or when something
+    # stops it: the quota is one stop of several (`enrich_tracks.Stopped`), so it is named
+    # as an example and not as the only one.
+    a_run = _section(phase_3, "### A run").splitlines()
+    assert (
+        "2. **Call Spotify within its limits.** A run goes on until every export-only track "
+        "has an answer or something stops it, such as Spotify's quota, and the next run "
+        "picks up where it stopped. Once every track has an answer, later runs only look up "
+        "new tracks. `make enrich` is a dry run, and `make enrich CONFIRM=1` makes the "
+        "requests."
+    ) in a_run
+    for stale in (
+        "The first run covers every export-only track",
+        "can take hours",
+        "or Spotify's quota stops it",
+    ):
+        assert stale not in phase_3, stale
     assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
     assert (ROOT / "ingestion" / "load_tracks.py").is_file()
     questions = [
