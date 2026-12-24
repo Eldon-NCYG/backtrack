@@ -416,6 +416,15 @@ def test_a_partial_file_a_hidden_file_and_a_file_that_is_not_json_are_passed_ove
         (b'[{"name": "in a list"}]', "is not one JSON object."),
         (b'"a bare value"', "is not one JSON object."),
         (b"null", "is not one JSON object."),
+        # Bodies Python's JSON reader takes and DuckDB's doesn't. `make enrich` saves none
+        # of them (tests/test_enrich_tracks.py), and a file like one still stops the load.
+        (b'\xef\xbb\xbf{"name": "after a byte order mark"}', "is not valid JSON."),
+        ('{"name": "two bytes a letter"}'.encode("utf-16-le"), "is not valid JSON."),
+        (b'{"name": "half a pair \\ud83c"}', "is not valid JSON."),
+        (b'{"name": "the other half \\udfb5"}', "is not valid JSON."),
+        # Bytes that are not UTF-8 at all: DuckDB can't read the file as text.
+        ('{"name": "two bytes a letter"}'.encode("utf-16"), "is not UTF-8 text."),
+        (b'{"name": "Inv\xe9nted"}', "is not UTF-8 text."),
     ],
 )
 @pytest.mark.parametrize("found", [True, False])
@@ -434,6 +443,74 @@ def test_an_answer_that_is_not_one_json_object_stops_the_load_with_all_four_tabl
     where = FOUND_FOLDER if found else NOT_FOUND_FOLDER
     assert err == f"Load failed: A track answer in {where} {problem}\n"
     assert four_tables() == before
+
+
+def test_an_answer_that_is_not_utf_8_is_found_among_many_and_only_its_folder_is_named(
+    real_zone, capsys
+):
+    # The one bad file is not the first or the last, and it is in the other folder.
+    for number in range(1, 6):
+        save(REAL_RAW_ROOT, invented(number), a_track(invented(number)))
+    assert load(capsys)[0] == 0
+    before = four_tables()
+    save(REAL_RAW_ROOT, GONE, b'{"error": "\xff\xfe"}', found=False)
+
+    err = a_load_failure(*load(capsys))
+
+    assert err == f"Load failed: A track answer in {NOT_FOUND_FOLDER} is not UTF-8 text.\n"
+    assert four_tables() == before
+
+
+def test_a_read_that_fails_with_every_answer_utf_8_is_left_to_say_the_kind_of_error(
+    real_zone, capsys, monkeypatch
+):
+    # Another failure of DuckDB's is not mistaken for a file that isn't UTF-8.
+    save(REAL_RAW_ROOT, ONE, a_track(ONE))
+
+    def broken(con, paths):
+        raise duckdb.InvalidInputException(f"could not read {ONE} Invented Track")
+
+    monkeypatch.setattr(load_tracks, "read_text_of", broken)
+
+    code, out, err = load(capsys)
+
+    assert code == 1
+    assert err == "Load failed: DuckDB stopped with InvalidInputException.\n"
+
+
+def test_awkward_but_legal_answers_load(real_zone, capsys):
+    # What DuckDB's JSON reader takes, so what `make enrich` may save: text that isn't
+    # ASCII, an escaped pair of surrogates, an escaped NUL, a key written twice.
+    bodies = {
+        ONE: '{"id": "x", "name": "Invénted 五 🎧"}'.encode(),
+        TWO: b'{"id": "x", "name": "a pair \\ud83c\\udfb5"}',
+        THREE: b'{"id": "x", "name": "nul \\u0000", "id": "y"}',
+    }
+    for track_id, body in bodies.items():
+        save(REAL_RAW_ROOT, track_id, body)
+
+    code, _, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert [row[0] for row in track_rows()] == [ONE, TWO, THREE]
+    with duckdb.connect(str(REAL_WAREHOUSE), read_only=True) as con:
+        names = con.execute(
+            "select answer ->> '$.name' from raw.tracks order by track_id"
+        ).fetchall()
+    assert names[0] == ("Invénted 五 🎧",)
+    assert names[1] == ("a pair 🎵",)
+
+
+def test_a_folder_named_like_an_answer_is_not_an_answer(real_zone, capsys):
+    kept = save(REAL_RAW_ROOT, ONE, a_track(ONE))
+    (kept.parent / f"{TWO}.json").mkdir()
+    (kept.parent / f"{TWO}.json" / f"{THREE}.json").write_bytes(as_delivered(a_track(THREE)))
+
+    assert [answer.track_id for answer in load_tracks.find(REAL_RAW_ROOT)] == [ONE]
+    code, _, err = load(capsys)
+
+    assert (code, err) == (0, "")
+    assert [row[0] for row in track_rows()] == [ONE]
 
 
 def test_a_json_file_not_named_for_a_track_stops_the_load(real_zone, capsys):
@@ -468,6 +545,8 @@ def test_a_track_with_a_found_and_a_not_found_answer_stops_the_load(real_zone, c
     [
         lambda: save(REAL_RAW_ROOT, TWO, b"not json"),
         lambda: save(REAL_RAW_ROOT, TWO, b"[]", found=False),
+        lambda: save(REAL_RAW_ROOT, TWO, b'{"name": "Invented \xff"}'),
+        lambda: save(REAL_RAW_ROOT, TWO, '{"name": "Invented"}'.encode("utf-16")),
         lambda: save(REAL_RAW_ROOT, "Invented-Track-Misnamed", a_track(ONE)),
         lambda: save(REAL_RAW_ROOT, ONE, NOT_FOUND_BODY, found=False),
     ],

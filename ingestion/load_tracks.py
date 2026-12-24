@@ -50,6 +50,7 @@ TRACKS_LINE = "Rows in raw.tracks: {} ({} found, {} not found)"
 # The load's failures. Each follows the folder, and none names the file.
 NOT_NAMED = "is not named for the track it answers."
 NOT_AN_OBJECT = "is not one JSON object."
+NOT_UTF8 = "is not UTF-8 text."
 IN_BOTH = "A track has an answer in both {} and {}. One track has one answer."
 
 
@@ -117,13 +118,8 @@ def find(raw_root: Path) -> list[Answer]:
     return [found_at[track_id] for track_id in sorted(found_at)]
 
 
-def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
-    """Add the answers' text to the temporary table track_files, one row a file.
-
-    Then stop at the first file that isn't valid JSON, or isn't one JSON object, naming
-    its folder only. An answer is a few kilobytes, so they are all read in one statement.
-    """
-    paths = [os.path.abspath(answer.path) for answer in answers]
+def read_text_of(con: duckdb.DuckDBPyConnection, paths: list[str]) -> None:
+    """Read every answer's text into the temporary table track_text, in one statement."""
     con.execute(
         """
         create or replace temp table track_text as
@@ -134,6 +130,40 @@ def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
         """,
         [paths],
     )
+
+
+def first_not_utf8(answers: list[Answer]) -> Answer | None:
+    """The first answer whose bytes are not UTF-8, or None if every one is."""
+    for answer in answers:
+        try:
+            answer.path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return answer
+        except OSError:
+            # A file that can't be read is not this check's to explain.
+            return None
+    return None
+
+
+def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
+    """Add the answers' text to the temporary table track_files, one row a file.
+
+    Then stop at the first file that isn't UTF-8, isn't valid JSON, or isn't one JSON
+    object, naming its folder only. An answer is a few kilobytes, so they are all read in
+    one statement.
+    """
+    paths = [os.path.abspath(answer.path) for answer in answers]
+    try:
+        read_text_of(con, paths)
+    except duckdb.InvalidInputException:
+        # DuckDB stops on a file that isn't UTF-8, and its message names the file, so a
+        # track's ID. The files are looked through here for the one it met. If every
+        # file is UTF-8 it was something else, and the load says the kind of error only.
+        bad = first_not_utf8(answers)
+        if bad is None:
+            raise
+        folder = Path(bad.source_file).parent.as_posix()
+        raise load_api.LoadError(f"A track answer in {folder} {NOT_UTF8}") from None
     con.execute(
         """
         insert into track_files
