@@ -49,5 +49,6 @@ I picked both on 2026-12-24, each from two options. I took the recommended optio
 - A 404 is remembered. If Spotify brings a track back, its file has to be deleted by hand before it is asked for again.
 - The file's name is the only record of the ID that was asked for. Spotify can answer with another `id`, when it has relinked the track.
 - A track has at most one answer: one file, in one of the two folders. An answer carries no fetch time, in its name or beside it. So there is no newest copy to pick among lookups, as there is among the API's plays.
-- No track of mine has been looked up yet. The first real run is still to come.
+- The first real run has happened. It stopped by design when Spotify answered that the app's quota was used up (a 429 with `QUOTA_EXCEEDED`), and the answers it saved are kept. The rest are looked up in later runs, each picking up where the last stopped.
+- The sync's first run after that stop was not refused, going by the function's invocation and error counts alone. Whether its playlist lookups were refused was not checked.
 - If the answers ever move to the bucket, that is a new ADR, an upload permission and a top-up for the folder.
