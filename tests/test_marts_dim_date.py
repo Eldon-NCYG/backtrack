@@ -38,7 +38,8 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api, fake_export
+from ingestion import fake_api
+from ingestion.export import fake_export
 
 MODEL = "model.backtrack.dim_date"
 # The fake calendar's two ends, as New Zealand saw them. The last day is the fake week's

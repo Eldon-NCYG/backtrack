@@ -40,7 +40,8 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api, fake_export, fake_tracks
+from ingestion import fake_api, fake_tracks
+from ingestion.export import fake_export
 
 # The five tables, each with exactly the columns it should have, in order.
 COLUMNS = {

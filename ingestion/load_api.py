@@ -7,7 +7,7 @@ It reads one raw zone folder and rebuilds four tables in a DuckDB file, in the s
   is kept here, with the file it came from, and stg_plays removes the repeats (ADR 0021).
 - raw.playlists_api: one row for every saved playlist answer (ADR 0008).
 - raw.plays_export: one row for every record of the newest delivery of the export (ADR
-  0003). Its code is in ingestion/load_export.py, which this file calls: the export has
+  0003). Its code is in ingestion/export/load_export.py, which this file calls: the export has
   no entry point of its own.
 - raw.tracks: one row for every answer the track lookups have saved (`make enrich`). Its
   code is in ingestion/load_tracks.py, which this file calls too.
@@ -34,7 +34,7 @@ first:
 Both top-ups run before the warehouse is opened, so one that fails leaves the tables as
 they were. Files it had already fetched stay, and the next run finds them here. A
 delivery of the export that was only part copied is marked, and no load reads it until
-a top-up has finished it (ingestion/load_export.py). The track lookups' answers are on
+a top-up has finished it (ingestion/export/load_export.py). The track lookups' answers are on
 this laptop only (ADR 0031), so no top-up lists or fetches them.
 
 Python finds the files and reads their names. DuckDB reads the files and unpacks them, in
@@ -83,7 +83,7 @@ from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, TRACK_DIR
 if TYPE_CHECKING:
     # For the annotations only. At run time the export's loader and the lookups' import
     # this file, so this file imports them inside the functions that call them.
-    from ingestion.load_export import Profile
+    from ingestion.export.load_export import Profile
     from ingestion.load_tracks import Counted
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
@@ -104,7 +104,7 @@ FETCHED = "%Y-%m-%dT%H:%M:%SZ"
 
 # The part of the bucket the API's top-up lists: the folder the API's two folders share,
 # not all of raw/. The export is under raw/ too, and far larger: its own top-up lists it
-# (ingestion/load_export.py), with its own size cap.
+# (ingestion/export/load_export.py), with its own size cap.
 API_PREFIX = (S3_ROOT / SOURCE_DIR.parent).as_posix() + "/"
 KEY_ROOT = S3_ROOT.as_posix() + "/"
 
@@ -122,7 +122,7 @@ TOO_BIG = f"A file in the bucket is over {MAX_BYTES // (1024 * 1024)} MB. Nothin
 WRONG_SIZE = "A download was not the size the bucket listed. Run `make load` again."
 NO_AWSCRT = "boto3 can't read the `aws login` sign-in without the awscrt package. Run `make setup`."
 # Each of the next three is in two parts. The first part is shared with the export's
-# uploader (ingestion/upload_export.py), which ends the line in its own words.
+# uploader (ingestion/export/upload_export.py), which ends the line in its own words.
 SIGNED_OUT = (
     "The AWS sign-in has expired or is missing. Run `aws login --profile backtrack-admin`, "
 )
@@ -543,7 +543,7 @@ def top_up(zone: Zone, say: Callable[[str], None]) -> None:
     nothing is said for it.
     """
     # Imported here, not at the top: the export's loader is built on this file's helpers.
-    from ingestion import load_export
+    from ingestion.export import load_export
 
     offline = read_offline()
     if zone.name == "fake":
@@ -876,7 +876,8 @@ def load(zone: Zone) -> "tuple[Summary, Profile, Counted]":
     Returns the API's summary, the export's profile and the track answers' count.
     """
     # Imported here, as in `top_up`.
-    from ingestion import load_export, load_tracks
+    from ingestion import load_tracks
+    from ingestion.export import load_export
 
     plays = find(zone.raw_root, SOURCE_DIR, PLAYS_NAME)
     if not plays:
@@ -960,7 +961,8 @@ def report(zone: Zone, summary: Summary) -> list[str]:
 
 def main() -> None:
     # Imported here, as in `top_up`.
-    from ingestion import load_export, load_tracks
+    from ingestion import load_tracks
+    from ingestion.export import load_export
 
     try:
         zone = choose_zone()

@@ -20,7 +20,8 @@ import duckdb
 import pytest
 from botocore.stub import Stubber
 
-from ingestion import fake_api, fake_export, load_api, load_tracks, raw_zone, upload_export
+from ingestion import fake_api, load_api, load_tracks, raw_zone
+from ingestion.export import fake_export, upload_export
 from ingestion.raw_zone import S3_ROOT, TRACK_DIR, raw_path, track_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -255,9 +256,10 @@ def strings_in_code(path: Path) -> list[str]:
 
 
 def test_only_raw_zone_py_spells_the_lookups_folder():
-    # Every other file of ingestion/ builds an answer's path from the layout's own names.
+    # Every other file of ingestion/, in each source's folder too (ADR 0034), builds an
+    # answer's path from the layout's own names.
     checked = 0
-    for path in sorted((ROOT / "ingestion").glob("*.py")):
+    for path in sorted((ROOT / "ingestion").rglob("*.py")):
         if path.name == "raw_zone.py":
             continue
         for text in strings_in_code(path):
@@ -684,7 +686,7 @@ def test_a_key_in_the_lookups_folder_in_the_bucket_is_never_fetched(
 
 def test_the_lookups_folder_is_in_no_part_of_the_bucket_the_top_up_copies_down():
     # Two parts are copied down, the API's and the export's, and the lookups have none.
-    from ingestion import load_export
+    from ingestion.export import load_export
 
     parts = [value for value in vars(load_tracks).values() if isinstance(value, load_api.Part)]
     assert parts == []

@@ -2074,19 +2074,20 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # step 1), the export's uploader (phase 3, step 3), the export's part of the load
     # (phase 3, step 5), the track lookups, their part of the load and their fake
     # answers (phase 3, step 7), and the comparison of the two sources (phase 3, step 8).
-    # None is in the function's zip. The last is the sync's folder's own `__init__.py`
-    # (ADR 0034), one docstring and no code, and it is in the zip.
+    # None is in the function's zip, but for the sync's folder's own `__init__.py` (ADR
+    # 0034): one docstring and no code, as each source's folder has.
     added_since = [
         "load_api.py",
         "warehouse_path.py",
-        "fake_export.py",
-        "upload_export.py",
-        "load_export.py",
+        "export/fake_export.py",
+        "export/upload_export.py",
+        "export/load_export.py",
         "enrich_tracks.py",
         "load_tracks.py",
         "fake_tracks.py",
         "compare_sources.py",
         "api/__init__.py",
+        "export/__init__.py",
     ]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
@@ -2096,7 +2097,8 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.py")) == (
         sorted([*before_the_clean_up, *added_since, *changed_since])
     )
-    assert (folder / "api" / "__init__.py").read_text(encoding="utf-8").count("\n") == 1
+    for source in ("api", "export"):
+        assert (folder / source / "__init__.py").read_text(encoding="utf-8").count("\n") == 1
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
         for line in changed_by_the_move.get(name, []):

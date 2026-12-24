@@ -25,8 +25,9 @@ import pytest
 import requests
 
 from ingestion import enrich_tracks as enrich
-from ingestion import fake_api, fake_tracks, load_api, load_tracks, upload_export
+from ingestion import fake_api, fake_tracks, load_api, load_tracks
 from ingestion.api import sync_recently_played as sync
+from ingestion.export import upload_export
 from ingestion.raw_zone import TRACK_DIR, export_path, raw_path, track_path
 
 ROOT = Path(__file__).resolve().parents[1]

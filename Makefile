@@ -63,7 +63,7 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 # Spotify delivered the export. With FAKE=1 each of the three works on the fake export and
 # the fake raw zone, and never reaches AWS.
 upload: ## dry run of the export's upload: what would go up, its size and cost (CONFIRM=1 uploads, CHECK=1 checks)
-	$(PY) -m ingestion.upload_export
+	$(PY) -m ingestion.export.upload_export
 
 # The track lookups (phase 3): one Spotify request for each track only the export has, its
 # answer saved in the raw zone on this laptop and never in the bucket (ADR 0031). Never
@@ -79,7 +79,7 @@ enrich: ## dry run of the track lookups: how many tracks have no answer yet (CON
 # A real load first tops up RAW_ROOT from the bucket when RAW_BUCKET is set: it downloads
 # the files that aren't here yet (needs the AWS sign-in). `make load OFFLINE=1` skips
 # that and loads the copy already here. One load builds the four raw tables: the API's
-# two, the export's, raw.plays_export (ingestion/load_export.py is called from here), and
+# two, the export's, raw.plays_export (ingestion/export/load_export.py is called from here), and
 # the track lookups', raw.tracks (ingestion/load_tracks.py is too).
 load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
 	$(PY) -m ingestion.load_api
