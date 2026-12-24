@@ -13,7 +13,7 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
 	ingestion/raw_zone.py ingestion/sync_recently_played.py
 
-.PHONY: setup auth fake sync package upload load build all test lint
+.PHONY: setup auth fake sync package upload enrich load build all test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -21,7 +21,7 @@ setup:  ## create the virtualenv and install the locked dependencies
 auth:   ## one-off: authorise the Spotify app and save a refresh token to .env
 	$(PY) -m ingestion.auth
 
-fake:   ## generate fake API responses and a fake export under data/fake/ (never touches real plays)
+fake:   ## generate fake API responses, a fake export and fake track answers under data/fake/ (never touches real plays)
 	$(PY) -m ingestion.fake_api
 
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
@@ -61,11 +61,22 @@ package: ## build build/sync.zip, the code the Lambda function runs (needs the n
 upload: ## dry run of the export's upload: what would go up, its size and cost (CONFIRM=1 uploads, CHECK=1 checks)
 	$(PY) -m ingestion.upload_export
 
+# The track lookups (phase 3): one Spotify request for each track only the export has, its
+# answer saved in the raw zone on this laptop and never in the bucket (ADR 0031). Never
+# part of the sync or the Lambda zip. A dry run unless told otherwise: it reads the
+# warehouse `make load` built, prints how many tracks have no answer yet and an estimate
+# of the time, and makes no request. `make enrich CONFIRM=1` looks them up, slowly, and
+# stops itself on a 429. Run again, it carries on: a saved answer is never asked for
+# twice. `make load` then reads the answers into raw.tracks.
+enrich: ## dry run of the track lookups: how many tracks have no answer yet (CONFIRM=1 looks them up)
+	$(PY) -m ingestion.enrich_tracks
+
 # Fake data with no .env (no RAW_ROOT), or with `make load FAKE=1`. Real plays otherwise.
 # A real load first tops up RAW_ROOT from the bucket when RAW_BUCKET is set: it downloads
 # the files that aren't here yet (needs the AWS sign-in). `make load OFFLINE=1` skips
-# that and loads the copy already here. One load builds the three raw tables: the API's
-# two and the export's, raw.plays_export (ingestion/load_export.py is called from here).
+# that and loads the copy already here. One load builds the four raw tables: the API's
+# two, the export's, raw.plays_export (ingestion/load_export.py is called from here), and
+# the track lookups', raw.tracks (ingestion/load_tracks.py is too).
 load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
 	$(PY) -m ingestion.load_api
 
