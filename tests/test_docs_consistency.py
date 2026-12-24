@@ -1214,9 +1214,14 @@ def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_c
     # The clean-up deleted the workflow. The stack line above says what GitHub Actions still
     # does, and the status block no longer tells the workflow's history.
     assert "The workflow has no schedule now" not in readme
-    # The status line: phase 1 is built, with nothing of it still due, and so is phase 2.
+    # The status line: phase 1 is built, with nothing of it still due, and so are phases 2
+    # and 3.
     status = next(line for line in readme.splitlines() if line.startswith("> Status:"))
-    assert "Phase 1, the scheduled sync, and phase 2, DuckDB and dbt, are built." in status
+    assert (
+        "Phase 1, the scheduled sync, phase 2, DuckDB and dbt, and phase 3, the export "
+        "backfill, are built."
+    ) in status
+    assert "Phase 1, the scheduled sync, and phase 2, DuckDB and dbt, are built." not in status
     assert "is due" not in status
     # Nothing says GitHub Actions is what runs or schedules the sync today.
     for stale in (
@@ -1643,17 +1648,19 @@ def test_claude_md_says_where_the_project_ends_and_what_is_parked():
     # The whole bullet, word for word: a sentence added to it could open a parked phase
     # again, and a check for phrases wouldn't see that.
     assert (
-        "- `docs/phases/`: the spec for each phase. **Current phase: 3 (export backfill).** "
-        "Phases 1 and 2 are built. "
+        "- `docs/phases/`: the spec for each phase. **Current phase: 4 (dashboard).** "
+        "Phases 1, 2 and 3 are built. "
         "Phase 1's last step, the clean-up, came early, on 16 December "
         f"([ADR 0016](docs/adr/{ADR_0016})). "
         "**The project ends at the dashboard on my whole listening history.** "
         "Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and "
         "phase 5 are parked: don't build or plan them unless I ask."
     ) in context.splitlines()
-    # Phase 2 is finished, so phase 3 is the current phase, and the sentence that let its
-    # export steps be built beside phase 2 has nothing left to say.
+    # Phases 2 and 3 are finished, so phase 4 is the current phase, and the sentence that let
+    # phase 3's export steps be built beside phase 2 has nothing left to say.
     assert "Current phase: 2" not in instructions
+    assert "Current phase: 3" not in instructions
+    assert "Phases 1 and 2 are built." not in instructions
     assert "alongside it" not in instructions
     assert instructions.count("Current phase:") == 1
     # The old line kept every later phase out, the export's steps included.
@@ -1670,8 +1677,8 @@ def test_readme_status_block_gives_the_current_status_only():
     # tells neither's history. A list of banned wordings can't hold that: a re-plan can be
     # dated a dozen ways, and an ADR named with or without its link.
     assert status == [
-        "> Status: **Phase 3 (export backfill)** in progress. Phase 1, the scheduled sync, and "
-        "phase 2, DuckDB and dbt, are built. The phases are in "
+        "> Status: **Phase 4 (dashboard)** in progress. Phase 1, the scheduled sync, phase 2, "
+        "DuckDB and dbt, and phase 3, the export backfill, are built. The phases are in "
         "[docs/phases/](docs/phases/README.md), and the decisions behind them are in "
         "[docs/adr/](docs/adr/README.md).",
         ">",
@@ -3389,7 +3396,8 @@ def test_adr_0020_puts_duckdb_and_dbt_before_the_export_and_every_doc_follows_it
     # Notion phase pages are still one per phase. The privacy rules are pinned word for
     # word in the ADR 0019 test, so a change here that touched them would fail there.
     instructions = _read("CLAUDE.md")
-    assert "**Current phase: 3 (export backfill).**" in instructions
+    assert "**Current phase: 4 (dashboard).**" in instructions
+    assert "**Current phase: 3 (export backfill).**" not in instructions
     assert "export to S3" not in instructions
     context = _section(instructions, "## Project context")
     assert (
@@ -3535,7 +3543,7 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "| Warehouse | None | `data/listening.duckdb` (phase 2) | Then MotherDuck |",
         ),
         "README.md": (
-            "> Status: **Phase 3 (export backfill)** in progress.",
+            "> Status: **Phase 4 (dashboard)** in progress.",
             "DuckDB, Parquet and dbt in phase 2; Evidence in phase 4, then MotherDuck and "
             "Dagster as its extras.",
             "built in phase 2 and rebuilt with the export in phase 3, with the `dim_artist` "
@@ -4317,10 +4325,11 @@ def test_claude_md_says_where_the_sync_runs_where_its_secrets_live_and_what_its_
 
     # The clean-up is named once, as phase 1's last step and as done, with its ADR.
     assert (
-        "**Current phase: 3 (export backfill).** Phases 1 and 2 are built. Phase 1's last "
+        "**Current phase: 4 (dashboard).** Phases 1, 2 and 3 are built. Phase 1's last "
         f"step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/{ADR_0016})). "
         "**The project ends"
     ) in instructions
+    assert "**Current phase: 3 (export backfill).** Phases 1 and 2 are built." not in instructions
     assert instructions.count("clean-up") == 1
     assert "is due from" not in instructions
 
@@ -6613,12 +6622,15 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
     # The phase was not called finished until the real marts had been built. They have been,
-    # so the README's status line has moved on: phase 2 is built and phase 3 is in progress.
+    # so the README's status line moved on: phase 2 is built. Phase 3 is built since, on real
+    # data too, so the line has moved on again and phase 4 is the one in progress.
     readme = _read("README.md")
-    assert "> Status: **Phase 3 (export backfill)** in progress." in readme
-    # However it is worded, no sentence of the README names phase 2 as the one in progress.
+    assert "> Status: **Phase 4 (dashboard)** in progress." in readme
+    assert "> Status: **Phase 3 (export backfill)** in progress." not in readme
+    # However it is worded, no sentence of the README names phase 2 or phase 3 as the one in
+    # progress.
     for sentence in re.split(r"(?<=[.!?])\s+", readme):
-        assert not re.search(r"(?i)phase 2\b.*\bin progress", sentence), sentence
+        assert not re.search(r"(?i)phase [23]\b.*\bin progress", sentence), sentence
 
 
 def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_it():
@@ -9640,5 +9652,7 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "\ncompare: ## " in makefile
     assert "\t$(PY) -m ingestion.compare_sources\n" in makefile
-    # The phase line stays at 3: the first real build is what finishes the phase.
-    assert "**Current phase: 3 (export backfill).**" in _read("CLAUDE.md")
+    # The phase line stayed at 3 until the first real build, which is what finished the
+    # phase. It has run, so the line has moved to 4.
+    assert "**Current phase: 4 (dashboard).**" in _read("CLAUDE.md")
+    assert "**Current phase: 3 (export backfill).**" not in _read("CLAUDE.md")
