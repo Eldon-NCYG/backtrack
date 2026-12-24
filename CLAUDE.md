@@ -71,7 +71,7 @@ The repo spec in `docs/phases/` stays the source of truth for scope and acceptan
 Read these before making changes:
 
 - `README.md`: what the project is and how to run it.
-- `docs/phases/`: the spec for each phase. **Current phase: 3 (export backfill).** Phases 1 and 2 are built. Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). **The project ends at the dashboard on my whole listening history.** Phase 4's step 1, the dashboard, is built beside phase 3 ([ADR 0029](docs/adr/0029-the-dashboard-starts-beside-phase-3.md)): phase 3 goes first when both wait on me, and one dashboard pull request is open at a time. Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and phase 5 are parked: don't build or plan them unless I ask.
+- `docs/phases/`: the spec for each phase. **Current phase: 3 (export backfill).** Phases 1 and 2 are built. Phase 1's last step, the clean-up, came early, on 16 December ([ADR 0016](docs/adr/0016-scheduler-and-lambda-run-the-sync.md)). **The project ends at the dashboard on my whole listening history.** Phase 4's extras (genres, weather, the artist snapshot, MotherDuck and Dagster) and phase 5 are parked: don't build or plan them unless I ask.
 - `docs/architecture.md`: how the pieces fit.
 - `docs/data-model.md`: tables, grains and naming.
 - `docs/data-sources.md`: the Spotify API and export formats.

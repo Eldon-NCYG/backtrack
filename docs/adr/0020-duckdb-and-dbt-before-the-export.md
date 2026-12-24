@@ -3,7 +3,6 @@
 - **Status:** accepted
 - **Date:** 2026-12-16
 - **Changes:** [ADR 0019](0019-five-phases-each-ending-in-something-that-works.md)'s order of phases 2 and 3. Its five phases, and the rest of it, stand.
-- **Changed by:** [ADR 0029](0029-the-dashboard-starts-beside-phase-3.md). The dashboard no longer comes after the export: its pages are built beside phase 3, and see first plays since the sync started until phase 3 rebuilds the marts.
 
 ## Context
 

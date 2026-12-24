@@ -2,7 +2,7 @@
 
 **Goal:** a tested star schema in DuckDB on my laptop, built from the API plays in the raw zone, holding every play since the first sync.
 
-The sync has saved plays since phase 1, and DuckDB and dbt don't need the export, so they come first, on the API plays alone ([ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). [Phase 3](phase-3-export-backfill.md) adds the export to the same marts. The dashboard's pages are built on these marts beside phase 3 ([ADR 0029](../adr/0029-the-dashboard-starts-beside-phase-3.md)), and reach the whole history when phase 3 rebuilds them ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)). Tables and grains: [the data model](../data-model.md).
+The sync has saved plays since phase 1, and DuckDB and dbt don't need the export, so they come first, on the API plays alone ([ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). [Phase 3](phase-3-export-backfill.md) adds the export to the same marts, and the dashboard comes after that, so it is still built once, on the whole history ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md)). Tables and grains: [the data model](../data-model.md).
 
 ## During this phase
 
@@ -23,7 +23,7 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 
 ## Known limits
 
-- **First plays.** Until phase 3 loads the export, a song's first play in the warehouse is its first play since the sync started, so songs I've known for years look new. The dashboard's pages are built beside phase 3 ([ADR 0029](../adr/0029-the-dashboard-starts-beside-phase-3.md)), so they show those songs as new until phase 3's step 8 rebuilds the marts.
+- **First plays.** Until phase 3 loads the export, a song's first play in the warehouse is its first play since the sync started, so songs I've known for years look new. That's harmless here: the dashboard comes after phase 3, so its pages see real first plays.
 - **Freshness.** Collection runs every 30 minutes, but the warehouse updates only when I run `make all` on my laptop. Dagster runs it on a schedule at the end of [phase 4](phase-4-dashboard.md).
 - **One writer.** DuckDB allows one writer at a time ([ADR 0002](../adr/0002-duckdb-as-warehouse.md)). The sync never touches the warehouse, so the only collision left is two local commands at once, such as `make load` during a `make build`. It fails cleanly: run it again.
 
