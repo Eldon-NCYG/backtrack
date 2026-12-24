@@ -9360,6 +9360,14 @@ PHASE_3_ON_FAKE_DATA = (
 )
 
 
+# What the README and the architecture say `make compare` does when the marts are older
+# than the load.
+COMPARE_STOPS_ON_STALE_MARTS = (
+    "It stops with no numbers when a play in that window is not in `fct_plays` yet, which is "
+    "a `make load` with no `make build` after it, and says to run `make build`."
+)
+
+
 def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     adr = _read(f"docs/adr/{ADR_0033}")
     assert adr.startswith(
@@ -9581,6 +9589,7 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "and no artists.",
         "`make compare` prints how the two sources compare in the window both cover",
         "opened read-only, and prints counts and shares only: no track, no ID and no date.",
+        COMPARE_STOPS_ON_STALE_MARTS,
     ):
         assert piece in rebuilt, piece
     assert rebuilt.endswith(
@@ -9604,9 +9613,17 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "the window both cover, from the first play the API has to the last play the export "
         "has",
         "opened read-only, and prints counts and shares only.",
+        COMPARE_STOPS_ON_STALE_MARTS,
         f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_FAKE_DATA}",
     ):
         assert piece in transform, piece
+    # The stop the docs describe is the one the command makes, in its own words.
+    from ingestion import compare_sources
+
+    assert compare_sources.STALE == (
+        "The marts are older than the load: a play in the overlap is not in fct_plays. "
+        "Run `make build`, then `make compare` again."
+    )
 
     # The target the docs name is the Makefile's, and it runs the module the docs name.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

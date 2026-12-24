@@ -15,7 +15,10 @@ Inside the window a play is one of three kinds, read from `stg_plays`:
   seconds or more, not skipped) is a play the API would have listed, so the sync missed
   it. One that is not counted is a skip or a short play, which the API never lists.
 
-`is_counted` is read from `fct_plays`, which is where it is worked out.
+`is_counted` is read from `fct_plays`, which is where it is worked out. `stg_plays` is a
+view and `fct_plays` a table, so after a `make load` with no `make build` the view has
+plays the table lacks. A play in the window with no row in `fct_plays` stops the
+comparison, with no numbers: a count that is short would look like an answer.
 
 It reads the models `make build` built, in the warehouse `make load` picks, fake or real:
 the path printer is asked, as `make build` asks it, so there is no second rule. The
@@ -40,6 +43,10 @@ from ingestion.warehouse_path import warehouse_path
 
 LOCKED = "The warehouse is open in another program. Close it, then run `make compare` again."
 NOT_BUILT = "The models are not built yet. Run `make build` first."
+STALE = (
+    "The marts are older than the load: a play in the overlap is not in fct_plays. "
+    "Run `make build`, then `make compare` again."
+)
 NO_API_PLAYS = "No overlap to compare: the warehouse has no play the API has."
 NO_EXPORT_PLAYS = "No overlap to compare: the warehouse has no play the export has."
 NO_OVERLAP = "No overlap to compare: the export's last play is earlier than the API's first."
@@ -55,15 +62,20 @@ WINDOW = """
 """
 
 # The plays inside the window, by kind. Both ends are included: each is a play.
+#
+# A left join keeps every play of stg_plays whatever fct_plays holds, so a play the table
+# lacks is counted in `not_in_the_fact` and not dropped. An inner join would leave it
+# out of every count without a word.
 COUNTS = """
     with plays as (
 
         select
             staged.source,
             staged.fetched_at is not null as api_has_it,
-            fact.is_counted
+            fact.is_counted,
+            fact.track_id is null as not_in_the_fact
         from staging.stg_plays as staged
-        inner join marts.fct_plays as fact
+        left join marts.fct_plays as fact
             on staged.user_id = fact.user_id
             and staged.played_at = fact.played_at
             and staged.track_id = fact.track_id
@@ -77,7 +89,8 @@ COUNTS = """
         count(*) filter (where source = 'export' and not api_has_it and is_counted)
             as export_counted,
         count(*) filter (where source = 'export' and not api_has_it and not is_counted)
-            as export_not_counted
+            as export_not_counted,
+        count(*) filter (where not_in_the_fact) as not_in_the_fact
     from plays
 """
 
@@ -124,7 +137,11 @@ def read_overlap(warehouse: Path) -> Overlap | str:
             return NO_EXPORT_PLAYS
         if ends < starts:
             return NO_OVERLAP
-        return Overlap(*con.execute(COUNTS, [starts, ends]).fetchone())
+        *counts, not_in_the_fact = con.execute(COUNTS, [starts, ends]).fetchone()
+        if not_in_the_fact:
+            # `make load` ran since the last `make build`. No count is given.
+            raise CompareError(STALE)
+        return Overlap(*counts)
     except duckdb.CatalogException:
         # `make load` builds the raw tables. The two relations read here are dbt's.
         raise CompareError(NOT_BUILT) from None
