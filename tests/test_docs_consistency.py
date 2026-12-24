@@ -9480,10 +9480,21 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "A relinked track is one track here, under the old ID.",
         "the two IDs are not merged. Nothing handles this.",
         "A play only the export has follows its track.",
+        # A limit that is not handled, said as a rule and with no number of tracks.
+        "A known limit, not handled: a found answer with an empty artist list, or one that "
+        "names the same artist twice, would fail the build's tests, loudly.",
+        "The first fails the test that a track has one primary artist, and the second the "
+        "bridge's key test.",
+        "The same shape from the API always would have.",
+        "Whether Spotify sends either is not known, and the first real build will show.",
         "`dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, "
         "`PASS=135`.",
     ):
         assert fact in consequences, fact
+    # The two tests the limit names are there, by name.
+    primary_artist = "assert_dim_track_has_exactly_one_position_0_artist.sql"
+    assert (ROOT / "transform" / "tests" / primary_artist).is_file()
+    assert "name: bridge_track_artist_key_is_unique" in _read("transform/models/marts/_marts.yml")
 
     # Nothing real in it: the one date is the day it was written, no other year, no track,
     # no bucket, no address, no share and no em dash.
