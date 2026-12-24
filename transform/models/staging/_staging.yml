@@ -180,9 +180,11 @@ models:
 
   # The catalogue: tracks, albums and the artists credited on each. All four are read out
   # of the plays in raw.plays_api, from the same rows stg_plays reads, and none has a
-  # user_id: a track is the same track whoever plays it (ADR 0025). stg_tracks also reads
+  # user_id: a track is the same track whoever plays it (ADR 0025). All four read the
+  # found answers of the track lookups too, in raw.tracks, for a track the API never
+  # returned, and the API's copy wins over an answer (ADR 0033). stg_tracks also reads
   # raw.plays_export, for the name of a track only the export has (ADR 0032). The other
-  # three read the API's plays only: the export has no album ID and no artist IDs.
+  # three don't: the export has no album ID and no artist IDs.
   #
   # Only the keys are tested not_null. A real track should always have a name and an
   # album, but nothing here promises it until a build on real data has shown it.
@@ -191,10 +193,13 @@ models:
       Grain: one row per track. A track is one `track_id`. Read from `raw.plays_api`,
       where every play carries its whole track, so a track is there once for every copy of
       every play of it. The copy fetched last is kept, picked the way `stg_plays` picks
-      its copy of a play. A track only the export has is read from `raw.plays_export`
-      and has a URI and a name and nothing else: the name of its newest record. A track
-      both sources have keeps what the API says. Only the track itself is here: its album
-      is an ID, and its artists are in `stg_track_artists`.
+      its copy of a play. A track the API never returned is read from its lookup's answer
+      in `raw.tracks`, when Spotify had the track, under the ID that was asked for (ADR
+      0033). A track with no answer, or one Spotify didn't have, is read from
+      `raw.plays_export` and has a URI and a name and nothing else: the name of its
+      newest record. The API's copy wins over an answer, and an answer over the export's
+      name. Only the track itself is here: its album is an ID, and its artists are in
+      `stg_track_artists`.
     columns:
       - name: track_id
         description: The track's Spotify ID.
@@ -204,48 +209,57 @@ models:
       - name: track_uri
         description: >
           The track's Spotify URI, `spotify:track:` and then its ID. The export names a
-          track by its URI.
+          track by its URI. A track read from a lookup's answer has the URI of the ID
+          that was asked for, not the one inside the answer.
       - name: track_name
         description: >
-          The track's name. For a track only the export has, the name its newest record
-          gives.
+          The track's name. For a track known only by the export's name, the name its
+          newest record gives. When the kept copy's name is null or blank, as in an answer
+          for a track Spotify has pulled, it is the export's name too, if the export
+          names the track, and null otherwise (ADR 0033).
       - name: isrc
         description: >
           The recording's International Standard Recording Code, which stays the same
-          across releases of one recording. Null for a track only the export has.
+          across releases of one recording. Null for a track known only by the export's
+          name.
       - name: duration_ms
         description: >
           The track's length in milliseconds. Not how long it was played for. Null for a
-          track only the export has.
+          track known only by the export's name, and when the kept copy says 0.
       - name: album_id
         description: >
           The Spotify ID of the album the kept copy says the track is on. Null for a track
-          only the export has.
+          known only by the export's name.
       - name: source
         description: >
-          Where the row came from: `api` for a track the API has returned, `export` for a
-          track known only by the name the export gives it.
+          Where the row came from: `api` for a track the API has returned, `lookup` for a
+          track described by a track lookup's answer, and `export` for a track known only
+          by the name the export gives it.
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: ["api", "export"]
+                values: ["api", "lookup", "export"]
       - name: fetched_at
         description: >
           When the sync fetched the response this row was kept from (UTC): the last
-          response the track was in. Null for a track only the export has.
+          response the track was in. Null for a track the API never returned: a lookup's
+          answer and an export record carry no fetch time.
       - name: source_file
         description: >
-          The path in the raw zone of the response this row was kept from, or, for a
-          track only the export has, of the export file its newest record is in.
+          The path in the raw zone of the response this row was kept from. For a track
+          read from a lookup's answer, the answer's file, and for a track known only by
+          the export's name, the export file its newest record is in.
 
   - name: stg_albums
     description: >
       Grain: one row per album. An album is one `album_id`: a deluxe and a standard
       edition are two albums. Read from `raw.plays_api`, where an album sits inside each
       of its tracks, inside each play. The copy fetched last is kept, whichever track's
-      play it came in. An album with no ID is left out. Its artists are in
-      `stg_album_artists`.
+      play it came in. An album no play of the API's carries is read from a track
+      lookup's answer in `raw.tracks`, which holds its track's album the same way (ADR
+      0033): when several answers carry it, the one whose file name sorts last. An album
+      with no ID is left out. Its artists are in `stg_album_artists`.
     columns:
       - name: album_id
         description: The album's Spotify ID.
@@ -282,9 +296,12 @@ models:
       - name: fetched_at
         description: >
           When the sync fetched the response this row was kept from (UTC): the last
-          response the album was in.
+          response the album was in. Null for an album read from a lookup's answer, which
+          carries no fetch time.
       - name: source_file
-        description: The path in the raw zone of the response this row was kept from.
+        description: >
+          The path in the raw zone of the response this row was kept from, or of the
+          lookup's answer it was read from.
 
   - name: stg_track_artists
     description: >
@@ -317,7 +334,8 @@ models:
       - name: fetched_at
         description: >
           When the sync fetched the response these credits were kept from (UTC). The same
-          as the track's `fetched_at` in `stg_tracks`.
+          as the track's `fetched_at` in `stg_tracks`, so null for credits read from a
+          lookup's answer.
 
   - name: stg_album_artists
     description: >
@@ -349,4 +367,5 @@ models:
       - name: fetched_at
         description: >
           When the sync fetched the response these credits were kept from (UTC). The same
-          as the album's `fetched_at` in `stg_albums`.
+          as the album's `fetched_at` in `stg_albums`, so null for credits read from a
+          lookup's answer.

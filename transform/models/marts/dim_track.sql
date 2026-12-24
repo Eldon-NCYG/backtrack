@@ -9,11 +9,15 @@
 -- behind the three that say where the row came from (source, fetched_at and
 -- source_file).
 --
--- A track only the export has is a row here too (ADR 0032). The export gives a track its
--- URI and its name and nothing else, so that row has no ISRC, no album and no length,
--- and the track has no rows in bridge_track_artist. It is here so that every play in the
--- fact finds its track: a dimension that lacked it would drop the play from any query
--- that joins the two.
+-- A track only the export has is a row here too (ADR 0032). It is here so that every
+-- play in the fact finds its track: a dimension that lacked it would drop the play from
+-- any query that joins the two.
+--
+-- What that row holds depends on the track lookups (ADR 0033). With a found answer, the
+-- track has its ISRC, its album and its length, and its rows in bridge_track_artist, as
+-- a track the API returned has. With no answer yet, or a not-found one, it has what the
+-- export gives, its URI and its name, and nothing else: no ISRC, no album, no length
+-- and no rows in bridge_track_artist.
 --
 -- ref() names another model, as source() names a raw table. dbt swaps it for the view's
 -- full name, and builds stg_tracks before this.

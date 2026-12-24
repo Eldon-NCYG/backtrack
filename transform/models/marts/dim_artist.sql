@@ -8,12 +8,17 @@
 -- An artist is on many credits, and the name can differ between them, since each credit
 -- was fetched at its own time. The name kept is the one on the credit fetched last.
 --
+-- A credit read from a track lookup's answer has no fetch time (ADR 0033). It comes after
+-- every credit that has one, so the API's name for an artist wins over a lookup's, as the
+-- API's copy of a track does. `nulls last` says so: without it the order of a null would
+-- be DuckDB's default, which a setting can change.
+--
 -- Credits tie on fetched_at all the time: one play credits an artist on the track and on
 -- its album, in the same response. With nothing to break the tie, DuckDB could pick
 -- either row, and the name could change from one build to the next. So the order below
 -- goes on until only one credit can come first:
 --
---   1. the credit fetched last
+--   1. the credit fetched last, and any credit with a fetch time before one without
 --   2. a track's credit before an album's
 --   3. the credit on the track, or the album, with the highest ID
 --   4. the highest name
@@ -88,7 +93,7 @@ newest as (
         partition by
             artist_id
         order by
-            fetched_at desc,
+            fetched_at desc nulls last,
             list_rank desc,
             parent_id desc,
             artist_name desc

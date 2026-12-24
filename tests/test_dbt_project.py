@@ -1,6 +1,8 @@
-"""The dbt project in transform/: three raw tables declared as sources, with tests on them,
+"""The dbt project in transform/: four raw tables declared as sources, with tests on them,
 and how make runs dbt. The third, raw.plays_export, was declared when stg_plays began to
-read it (ADR 0032). The union's own edges are in test_staging_union.py. The models have
+read it (ADR 0032), and the fourth, raw.tracks, when the catalogue's staging models began
+to read the track lookups' answers (ADR 0033). The union's own edges are in
+test_staging_union.py. The models have
 their own files: test_staging.py (stg_plays), test_staging_playlists.py (stg_playlists),
 test_staging_catalogue.py (tracks, albums and their artist credits),
 test_marts_catalogue.py (the track, album and artist dimensions and the two bridges),
@@ -39,6 +41,8 @@ PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_
 # `ts` and `track_uri` are left out on purpose: the loader keeps a record whose time it
 # can't read, and a podcast or an audiobook has no track URI.
 EXPORT_NOT_NULL = {"user_id", "delivery_date", "position", "record", "source_file", "loaded_at"}
+# Every column of raw.tracks: the loader fills each one for every answer.
+TRACKS_NOT_NULL = {"track_id", "found", "answer", "source_file", "loaded_at"}
 
 
 # The models `dbt build` makes. The staging views: stg_plays and stg_playlists, then the
@@ -85,9 +89,11 @@ UNION_TESTS = {
     # stg_plays: the two flags the export brings.
     "accepted_values_stg_plays_skipped__False__True__False",
     "accepted_values_stg_plays_is_stream__False__True__False",
-    # stg_tracks: which source named the track.
+    # stg_tracks: which source named the track. The second was named
+    # accepted_values_stg_tracks_source__api__export until the lookups' answers were read
+    # (ADR 0033): dbt names the test for its values, and 'lookup' is one of them now.
     "not_null_stg_tracks_source",
-    "accepted_values_stg_tracks_source__api__export",
+    "accepted_values_stg_tracks_source__api__lookup__export",
     # fct_plays: its source, the two flags, and whether the play counts.
     "not_null_fct_plays_source",
     "accepted_values_fct_plays_source__api__export",
@@ -98,24 +104,39 @@ UNION_TESTS = {
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_twelve_tests_and_builds_the_seventeen_models(
+# The 6 tests the lookups' answers added to the 112 (ADR 0033): the fourth source,
+# raw.tracks. Its key is one column, so the built-in unique and not_null on it are its key
+# test, and each other column the loader always fills has a not_null. No model was added,
+# and no test on one: the catalogue's models read one more table and kept their tests.
+LOOKUP_TESTS = {
+    "source_unique_raw_tracks_track_id",
+    "source_not_null_raw_tracks_track_id",
+    "source_not_null_raw_tracks_found",
+    "source_not_null_raw_tracks_answer",
+    "source_not_null_raw_tracks_source_file",
+    "source_not_null_raw_tracks_loaded_at",
+}
+
+
+def test_clean_build_passes_all_one_hundred_and_eighteen_tests_and_builds_the_seventeen_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
-    # and PASS=129 now. The 17 are named above, and the test after this one finds them.
+    # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
+    # PASS=135 now. Both lots are named above, and the two tests after this one find them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 129
+    assert len(found) == 135
     assert len(MODELS) == 17
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 112
-    # What dbt prints last says the same: 112 tests and 17 models, and nothing else.
-    finished = "Finished running 10 table models, 112 data tests, 7 view models"
+    assert tests == ["pass"] * 118
+    # What dbt prints last says the same: 118 tests and 17 models, and nothing else.
+    finished = "Finished running 10 table models, 118 data tests, 7 view models"
     assert finished in built["result"].stdout
-    assert "PASS=129 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=135 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -126,7 +147,26 @@ def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built
     assert set(names) >= UNION_TESTS, sorted(UNION_TESTS - set(names))
     for name in UNION_TESTS:
         assert names[name] == "pass", name
-    assert len(names) - len(UNION_TESTS) == 95
+    assert len(names) - len(UNION_TESTS) - len(LOOKUP_TESTS) == 95
+
+
+def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
+    found = statuses(built["target"])
+    names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
+    assert len(LOOKUP_TESTS) == 6
+    assert set(names) >= LOOKUP_TESTS, sorted(LOOKUP_TESTS - set(names))
+    for name in LOOKUP_TESTS:
+        assert names[name] == "pass", name
+    assert not LOOKUP_TESTS & UNION_TESTS
+    # Every test that reads raw.tracks alone is one of the six.
+    on_the_source = {
+        node["name"]
+        for node in json.loads((built["target"] / "manifest.json").read_text())["nodes"].values()
+        if node["resource_type"] == "test"
+        and node["depends_on"]["nodes"] == ["source.backtrack.raw.tracks"]
+    }
+    assert on_the_source == LOOKUP_TESTS
+    assert len(names) - len(LOOKUP_TESTS) == 112
 
 
 def test_clean_build_prints_no_warning(built):
@@ -137,7 +177,7 @@ def test_clean_build_prints_no_warning(built):
 def test_sources_list_the_columns_the_warehouse_has(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
     con = duckdb.connect(str(built["warehouse"]), read_only=True)
-    for table in ("plays_api", "playlists_api", "plays_export"):
+    for table in ("plays_api", "playlists_api", "plays_export", "tracks"):
         source = manifest["sources"][f"source.backtrack.raw.{table}"]
         actual = [row[0] for row in con.execute(f"describe raw.{table}").fetchall()]
         assert list(source["columns"]) == actual
@@ -146,12 +186,13 @@ def test_sources_list_the_columns_the_warehouse_has(built):
 
 def test_every_source_table_and_column_has_a_description(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
-    # Two until stg_plays began to read the export (ADR 0032). raw.tracks, the lookups'
-    # table, is declared when a model first reads it.
+    # Two until stg_plays began to read the export (ADR 0032), and three until the
+    # catalogue's staging models began to read raw.tracks, the lookups' table (ADR 0033).
     assert sorted(source["name"] for source in manifest["sources"].values()) == [
         "playlists_api",
         "plays_api",
         "plays_export",
+        "tracks",
     ]
     for source in manifest["sources"].values():
         assert source["description"].strip()
@@ -161,7 +202,7 @@ def test_every_source_table_and_column_has_a_description(built):
 
 def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
-    columns = {"plays_api": set(), "playlists_api": set(), "plays_export": set()}
+    columns = {"plays_api": set(), "playlists_api": set(), "plays_export": set(), "tracks": set()}
     for node in manifest["nodes"].values():
         metadata = node.get("test_metadata")
         # A test on a source names it in `sources`. A test on a model has none there:
@@ -172,6 +213,7 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
         "plays_api": PLAYS_NOT_NULL,
         "playlists_api": PLAYLISTS_NOT_NULL,
         "plays_export": EXPORT_NOT_NULL,
+        "tracks": TRACKS_NOT_NULL,
     }
 
 
@@ -208,6 +250,15 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
             "and source_file = (select min(source_file) from raw.plays_export)",
             "source_not_null_raw_plays_export_delivery_date",
         ),
+        # The lookups' raw table (ADR 0033): one track, two answers. The staging models
+        # keep one copy of a track whatever raw holds, so only the raw table's key test
+        # fails.
+        (
+            "insert into raw.tracks "
+            "select * replace (loaded_at + interval 1 second as loaded_at) "
+            "from raw.tracks where found order by track_id limit 1",
+            "source_unique_raw_tracks_track_id",
+        ),
     ],
     ids=[
         "repeated-play",
@@ -215,6 +266,7 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
         "null-fetched-at",
         "repeated-export-record",
         "null-delivery-date",
+        "repeated-track-answer",
     ],
 )
 def test_the_tests_fail_on_a_damaged_warehouse(built, tmp_path, change, failing_test):
