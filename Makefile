@@ -13,7 +13,7 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py \
 	ingestion/raw_zone.py ingestion/sync_recently_played.py
 
-.PHONY: setup auth fake sync package upload enrich load build all test lint
+.PHONY: setup auth fake sync package upload enrich load build all compare test lint
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -92,6 +92,15 @@ build:  ## run and test the dbt models on the warehouse `make load` fills
 all:    ## load the raw zone, then build the models
 	$(MAKE) --no-print-directory load
 	$(MAKE) --no-print-directory build
+
+# How the API's plays and the export's compare in the window both cover, from the first
+# play the API has to the last play the export has: how many plays both have, how many
+# only the API has, and how many only the export has, counted and not counted apart. It
+# reads the models `make build` built, in the warehouse the same rule picks (fake with no
+# .env, and `make compare FAKE=1` works too), opened read-only. It prints counts and
+# shares only: no track, no ID and no date.
+compare: ## print how the two sources compare where they overlap, in counts only (reads the warehouse, writes nothing)
+	$(PY) -m ingestion.compare_sources
 
 test:   ## run pytest
 	$(PY) -m pytest -q

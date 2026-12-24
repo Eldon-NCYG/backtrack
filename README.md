@@ -98,6 +98,7 @@ make all        # make load, then make build
 make package    # build build/sync.zip, the sync packaged as a Lambda function (not needed to try the project)
 make upload FAKE=1  # dry run of the export's uploader on the fake export (not needed to try the project)
 make enrich     # dry run of the track lookups: how many tracks only the export has still have no answer (not needed to try the project)
+make compare    # how the two sources compare where they overlap, in counts and shares (reads the warehouse `make build` built, writes nothing)
 ```
 
 With no `.env`, `make load` loads the fake raw zone, `data/fake/raw`, into a warehouse of its own, `data/fake/listening.duckdb`. With one, `RAW_ROOT` is the folder of real raw files to load and `WAREHOUSE` is the DuckDB file they load into, both inside `data/`. With `RAW_BUCKET` set too, `make load` first tops up `RAW_ROOT` from the S3 bucket: it downloads the files that aren't there yet ([ADR 0022](docs/adr/0022-make-load-tops-up-a-local-copy.md)). `make load OFFLINE=1` skips the top-up and loads what is already there. `make load FAKE=1` loads the fake data whatever `.env` says.
