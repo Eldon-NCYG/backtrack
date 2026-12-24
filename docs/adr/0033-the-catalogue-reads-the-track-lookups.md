@@ -86,12 +86,12 @@ The test that a play's album matches its track's leaves no play out any more. A 
 
 ## Consequences
 
-- The catalogue is built and tested on fake data. The first real lookups are not loaded yet, so on my real warehouse `raw.tracks` holds no answer and every track only the export has is still a name. The first real build of the whole history is still to come.
+- The catalogue is built and tested on fake data. The first real lookups are loaded, so on my real warehouse `raw.tracks` holds the answers saved so far, and a track not looked up yet is still a name. The first real build of the whole history has run: a real `make all` passed, every model and every test, on those answers.
 - `stg_tracks.source` has a third value, `lookup`. `export` now means exactly "a name and nothing else": a track not looked up yet, or one Spotify didn't have.
 - A track that is looked up after a build changes from `export` to `lookup` on the next one, and gains its album and its bridge rows. Nothing keeps the old row: the marts are made again whole.
 - A track the lookups answered and a later sync then carries changes from `lookup` to `api`. Its details can change with it, where the two copies differ.
 - A play only the export has follows its track. When the track's album changes, because a lookup answers later or a later sync returns the track on another album, the play's album changes with it on the next build. A play the API has keeps the album it was played on.
 - The album test reads `fct_plays` and `dim_track` and no longer `stg_plays`. A track the API returned on two albums still fails it, on purpose.
 - A relinked track is one track here, under the old ID. If the API later plays it under the new ID, that is a second row of `dim_track`: the two IDs are not merged. Nothing handles this.
-- A known limit, not handled: a found answer with an empty artist list, or one that names the same artist twice, would fail the build's tests, loudly. The first fails the test that a track has one primary artist, and the second the bridge's key test. The same shape from the API always would have. Whether Spotify sends either is not known, and the first real build will show.
+- A known limit, not handled: a found answer with an empty artist list, or one that names the same artist twice, would fail the build's tests, loudly. The first fails the test that a track has one primary artist, and the second the bridge's key test. The same shape from the API always would have. The first real build passed its tests on the answers saved so far, and none of those answers has an empty artist list or a blank track name. The limit stands for the answers not fetched yet.
 - `dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, `PASS=135`.
