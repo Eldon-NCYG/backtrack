@@ -40,6 +40,7 @@ ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
 ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
 ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
+ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -50,6 +51,8 @@ ADR_0027_POINTER = f"- **Changed by:** [ADR 0027]({ADR_0027}). "
 ADR_0028_POINTER = f"- **Changed by:** [ADR 0028]({ADR_0028}). "
 # And for ADR 0032, which points ADRs 0011, 0021 and 0024 at the union of the two sources.
 ADR_0032_POINTER = f"- **Changed by:** [ADR 0032]({ADR_0032}). "
+# And for ADR 0033, which points ADR 0032 at the lookups' answers in the catalogue.
+ADR_0033_POINTER = f"- **Changed by:** [ADR 0033]({ADR_0033}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
 # the roadmap, in order, and its spec.
 ROADMAP = (
@@ -5740,8 +5743,14 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert not_built == []
     assert _said_to_be_built(data_model, "raw.plays_export")
     assert _said_to_be_built(data_model, "raw.tracks")
-    # Built as a raw table, and read by no model yet: nothing says the marts use it.
-    assert "No model reads it yet" in data_model.split("`raw.tracks` is built", 1)[1].split("\n")[0]
+    # Built as a raw table, and read by no model until the catalogue's staging models
+    # began to (phase 3, step 8, ADR 0033). The line said "No model reads it yet" until then.
+    tracks_line = data_model.split("`raw.tracks` is built", 1)[1].split("\n")[0]
+    assert "No model reads it yet" not in tracks_line
+    assert (
+        "The catalogue's four staging models read its found answers (phase 3, step 8, "
+        f"[ADR 0033](adr/{ADR_0033}))." in tracks_line
+    )
     # While a model in the table was still to come, a loop here read every doc and failed
     # one that called it built. The last such model was `raw.tracks`. Nothing is left for
     # the loop to read for, so it is gone, and what it guarded is held the other way
@@ -8586,12 +8595,14 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
     # The index lists it. It was the last line until ADR 0032 was written, which follows
-    # it: so it is the line before the last now, and ADR 0032's test reads the last.
+    # it, and ADR 0033 after that: so it is the third line from the end now. ADR 0032's
+    # test reads the line after it, and ADR 0033's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-2].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-2].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-3].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-2], piece
+        assert piece in index[-3], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -8735,9 +8746,12 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "`found` (false for a track Spotify answered 404 for, from the file's folder)",
         "`source_file` and `loaded_at`",
         "It has no `user_id`",
-        "No model reads it yet",
+        # "No model reads it yet" until the catalogue's staging models did (ADR 0033).
+        "The catalogue's four staging models read its found answers (phase 3, step 8, "
+        f"[ADR 0033](adr/{ADR_0033})).",
     ):
         assert piece in built, piece
+    assert "No model reads it yet" not in data_model
     assert "`make load` builds the two API raw tables, the export's and the track lookups'." in (
         data_model
     )
@@ -8773,9 +8787,13 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "An answer that is not one JSON object stops the load with all four tables as they "
         "were.",
         "most are answered, one is not found and one is not looked up yet",
-        "No model reads `raw.tracks` yet (phase 3, step 8).",
+        # "No model reads `raw.tracks` yet (phase 3, step 8)." until the catalogue's
+        # staging models did (ADR 0033).
+        "The catalogue's four staging models read the found answers in `raw.tracks` "
+        f"(phase 3, step 8, [ADR 0033](adr/{ADR_0033})).",
     ):
         assert piece in section, piece
+    assert "No model reads `raw.tracks` yet" not in architecture
     overview = _section(architecture, "## Overview")
     assert (
         "the track lookups' answers land in the raw zone's copy on my laptop and never "
@@ -9099,9 +9117,10 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # The session rule did not move, so ADR 0026 has no pointer and is as written.
     assert ADR_0026 not in pointed
 
-    # The index lists it, last, with the three picks.
+    # The index lists it with the three picks. It was the last line until ADR 0033 was
+    # written, which follows it and whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1] == (
+    assert index[-2] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -9128,10 +9147,13 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "`fct_sessions` gains `skips`.",
         "A track only the export has is a name-only row of `dim_track`, so every play finds "
         "its track.",
-        "Tested on fake data: the fake export now holds each case, and `make all` passes 129 "
-        "dbt checks.",
+        # "passes 129 dbt checks" until the lookups' answers added six (ADR 0033): 129 is
+        # what the build passed at this step, and step 8 gives the count there is now.
+        "Tested on fake data: the fake export now holds each case, and `make all` passed 129 "
+        "dbt checks at this step.",
     ):
         assert piece in step[2], piece
+    assert "passes 129" not in phase_3
     assert step[2].endswith(
         "**Next:** the first real build of the whole history, which is still to come: no "
         "real `make all` has run on it."
@@ -9287,11 +9309,16 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     ):
         assert piece in union, piece
     assert union.endswith(f"It is built and tested on fake data. {UNION_ON_FAKE_DATA}")
+    # 129 checks and 112 tests until the lookups' answers were read: the fourth raw table
+    # brought six tests of its own (ADR 0033), and it is named with the other three.
     assert (
-        "Since the union, each of them covers both sources, and `make build` passes 129 "
-        "checks on the fake data: 112 tests and the 17 models."
+        "Since the union, each of them covers both sources, and `make build` passes 135 "
+        "checks on the fake data: 118 tests and the 17 models."
     ) in run_it
-    assert "`dbt build` tests the API's two raw tables and the export's" in run_it
+    assert "passes 129 checks" not in run_it
+    assert (
+        "`dbt build` tests the API's two raw tables, the export's and the track lookups'"
+    ) in run_it
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()

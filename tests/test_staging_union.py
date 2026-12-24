@@ -1,11 +1,12 @@
 """The union in `stg_plays`: the API's plays and the export's records, one row per music play
-(ADR 0032), and what the marts make of the export's three columns.
+(ADR 0032), and what the marts make of the export's three columns. And what the catalogue
+makes of the track lookups' answers for the tracks only the export has (ADR 0033).
 
 One warehouse is built here, once, in a temp folder, with no real play in it: a copy of the
-fake warehouse whose raw.plays_api and raw.plays_export are emptied and filled with a few
-invented rows. Each edge has a track of its own, so no edge can lean on another: a match
-is only ever looked for within one user and one track. Every ID, name and file below is
-invented, and so is the day they are played on, in March 2031.
+fake warehouse whose raw.plays_api, raw.plays_export and raw.tracks are emptied and filled
+with a few invented rows. Each edge has a track of its own, so no edge can lean on another:
+a match is only ever looked for within one user and one track. Every ID, name and file
+below is invented, and so is the day they are played on, in March 2031.
 
 Timestamps are read as microseconds since 1970, so nothing a test compares depends on the
 time zone of the machine running it.
@@ -172,6 +173,13 @@ RECORDS = [
     # played longer, so a rule that forgot the user would keep that one alone.
     (1, EARLIER, at("17:20:00"), "t_two_users_export", 215_000, False),
     (2, LATER, at("17:20:00"), "t_two_users_export", 115_000, False),
+    # Tracks only the export has that the lookups asked about (LOOKUPS, below): one
+    # Spotify had, played once in full and once skipped, one it answered under another ID,
+    # and one it didn't have.
+    (1, EARLIER, at("18:00:00"), "t_looked_up", 216_000, False),
+    (1, EARLIER, at("18:03:00"), "t_looked_up", 9_000, True),
+    (1, EARLIER, at("18:05:00"), "t_relinked", 217_000, False),
+    (1, EARLIER, at("18:10:00"), "t_not_found", 218_000, False),
     # AC6: the older record of the renamed track (its newer one is second in this list).
     # It is the last record of the later file, so it has the later file and the later
     # position, and only the other's `ts` can be what names the track.
@@ -222,6 +230,54 @@ def api_item(played_at, track_id, context):
         "played_at": played_at,
         "context": context,
     }
+
+
+def lookup_answer(track_id, album_id="album_looked_up"):
+    """A found answer of the track lookups: a track as the API sends one, with an ID to give it."""
+    return {
+        "id": track_id,
+        "name": f"Invented lookup name of {track_id}",
+        "uri": f"spotify:track:{track_id}",
+        "duration_ms": 222_000,
+        "external_ids": {"isrc": "ZZINV3100002"},
+        "artists": [
+            {
+                "id": "artist_looked_up",
+                "name": "Invented looked-up artist",
+                "uri": "spotify:artist:artist_looked_up",
+            }
+        ],
+        "album": {
+            "album_type": "single",
+            "artists": [
+                {
+                    "id": "artist_on_looked_up_album",
+                    "name": "Invented looked-up album artist",
+                    "uri": "spotify:artist:artist_on_looked_up_album",
+                }
+            ],
+            "id": album_id,
+            "images": [],
+            "name": f"Invented {album_id}",
+            "release_date": "2011",
+            "release_date_precision": "year",
+            "total_tracks": 2,
+            "uri": f"spotify:album:{album_id}",
+        },
+    }
+
+
+# The lookups' answers: (the track ID asked for, whether Spotify had it, the answer).
+# t_export_only, and every other track only the export has, has not been looked up.
+LOOKUPS = [
+    ("t_looked_up", True, lookup_answer("t_looked_up")),
+    # Relinked: the answer carries another ID than the one asked for.
+    ("t_relinked", True, lookup_answer("t_relinked_answered_as")),
+    ("t_not_found", False, {"error": {"status": 404, "message": "Resource not found"}}),
+    # A track the API returned too. The lookups never ask about one, but an answer saved
+    # before a later sync brought the track would look like this. The API wins.
+    ("t_both", True, lookup_answer("t_both", album_id="album_a_lookup_gave_t_both")),
+]
 
 
 def export_record(ts, track_id, ms_played, skipped):
@@ -276,9 +332,29 @@ def export_record(ts, track_id, ms_played, skipped):
 
 
 def fill_raw(con):
-    """Empty the two raw tables of plays and fill them the way the loaders build their rows."""
+    """Empty the raw tables of plays and of answers, and fill them the way the loaders do."""
     con.execute("delete from raw.plays_api")
     con.execute("delete from raw.plays_export")
+    con.execute("delete from raw.tracks")
+    for track_id, found, answer in LOOKUPS:
+        folder = "found" if found else "not_found"
+        con.execute(
+            """
+            insert into raw.tracks
+            select
+                ? as track_id,
+                cast(? as boolean) as found,
+                cast(? as json) as answer,
+                ? as source_file,
+                now() as loaded_at
+            """,
+            [
+                track_id,
+                found,
+                json.dumps(answer),
+                f"crafted/spotify_api/tracks/{folder}/{track_id}.json",
+            ],
+        )
     for position, (user_id, played_at, track_id, context) in enumerate(API_PLAYS):
         text = json.dumps(api_item(played_at, track_id, context))
         con.execute(
@@ -673,9 +749,9 @@ def test_stg_plays_has_exactly_the_crafted_music_plays(union):
     for row in union["staged"]:
         by_source[row["source"]] = by_source.get(row["source"], 0) + 1
 
-    # 24 plays from the API, of which 13 have a record: 11 are left. 52 records: 2 have no
-    # track URI and 1 no time, and 8 repeat another record's time and track, so 41 are kept.
-    assert by_source == {"api": 11, "export": 41}
+    # 24 plays from the API, of which 13 have a record: 11 are left. 56 records: 2 have no
+    # track URI and 1 no time, and 8 repeat another record's time and track, so 45 are kept.
+    assert by_source == {"api": 11, "export": 45}
 
 
 # AC4: a record that repeats another's time and track is one row.
@@ -785,7 +861,7 @@ def test_fct_plays_has_every_row_of_stg_plays_with_the_same_three_columns(union)
     fact = [tuple(row[column] for column in columns) for row in union["fact"]]
 
     assert fact == staged
-    assert len(fact) == 52
+    assert len(fact) == 56
 
 
 @pytest.mark.parametrize(
@@ -830,6 +906,9 @@ def test_every_export_record_of_a_music_play_stays_in_fct_plays_counted_or_not(u
 
     assert not_counted == [
         "t_counted_once",
+        # The skipped play of the track that was looked up: the lookups change what is
+        # known of a track, never whether a play of it counts.
+        "t_looked_up",
         "t_no_listen_time",
         "t_skipped_at_45",
         "t_skipped_one",
@@ -874,8 +953,8 @@ def test_tracks_played_counts_the_counted_plays_of_each_session_and_skips_the_sk
     assert {row["session_id"]: row["skips"] for row in found} == {
         session_id: skipped[session_id] if says[session_id] else None for session_id in skipped
     }
-    assert sum(counted.values()) == 46
-    assert sum(skipped.values()) == 4
+    assert sum(counted.values()) == 49
+    assert sum(skipped.values()) == 5
 
 
 def test_a_session_of_plays_only_the_api_has_has_null_skips(union):
@@ -921,7 +1000,7 @@ def test_mart_monthly_top_adds_up_to_the_counted_plays_of_fct_plays(union):
     for row in monthly(union):
         added[row["user_id"]] = added.get(row["user_id"], 0) + row["plays"]
 
-    assert added == counted == {1: 44, 2: 2}
+    assert added == counted == {1: 47, 2: 2}
 
 
 # AC6: every track a play points at is in dim_track.
@@ -1015,6 +1094,131 @@ def test_a_track_only_the_export_has_gets_no_rows_in_the_bridge(union):
 
     assert "t_export_only" not in {row["track_id"] for row in bridged}
     assert "t_both" in {row["track_id"] for row in bridged}
+
+
+# The lookups' answers (ADR 0033): a track only the export has, with a found answer, is a
+# whole track, under the ID that was asked for. One with no answer, or a not-found one,
+# stays a name.
+
+
+def catalogue(union):
+    """The bridges, the albums and the artists of the crafted union, as sets of tuples."""
+    read_rows = {
+        "on_tracks": "select track_id, artist_id, artist_position from marts.bridge_track_artist",
+        "on_albums": "select album_id, artist_id, artist_position from marts.bridge_album_artist",
+        "albums": "select album_id, album_name, album_type, release_year from marts.dim_album",
+        "artists": "select artist_id, artist_name from marts.dim_artist",
+    }
+    return {
+        name: {tuple(row.values()) for row in read(union["warehouse"], sql)}
+        for name, sql in read_rows.items()
+    }
+
+
+def test_an_export_only_track_with_a_found_answer_is_a_whole_track_with_its_album_and_artists(
+    union,
+):
+    # In dim_track: its ISRC, its length and its album, and the answer's name for it.
+    assert tracks(union)["t_looked_up"] == {
+        "track_id": "t_looked_up",
+        "track_uri": "spotify:track:t_looked_up",
+        "isrc": "ZZINV3100002",
+        "track_name": "Invented lookup name of t_looked_up",
+        "album_id": "album_looked_up",
+        "duration_ms": 222_000,
+    }
+    found = catalogue(union)
+    # Its album is a row of dim_album, its artists rows of dim_artist, and it is in both
+    # bridges: the track's own artist on the track, and the album's own on the album.
+    assert ("album_looked_up", "Invented album_looked_up", "single", 2011) in found["albums"]
+    assert ("artist_looked_up", "Invented looked-up artist") in found["artists"]
+    assert ("artist_on_looked_up_album", "Invented looked-up album artist") in found["artists"]
+    assert ("t_looked_up", "artist_looked_up", 0) in found["on_tracks"]
+    assert {row for row in found["on_albums"] if row[0] == "album_looked_up"} == {
+        ("album_looked_up", "artist_on_looked_up_album", 0)
+    }
+    # It is the export's track all the same: no play of it is the API's.
+    assert {row["fetched_at"] for row in plays_of(union["staged"], "t_looked_up")} == {None}
+    staged = read(
+        union["warehouse"],
+        "select source, epoch_us(fetched_at) as fetched_at from staging.stg_tracks "
+        "where track_id = 't_looked_up'",
+    )
+    assert staged == [{"source": "lookup", "fetched_at": None}]
+
+
+def test_a_relinked_answer_describes_the_track_the_export_plays_and_nothing_is_keyed_on_its_id(
+    union,
+):
+    known = tracks(union)
+    found = catalogue(union)
+
+    # The plays carry the ID that was asked for, and the track is under that ID.
+    assert only(union["staged"], "t_relinked")["track_id"] == "t_relinked"
+    assert known["t_relinked"] == {
+        "track_id": "t_relinked",
+        "track_uri": "spotify:track:t_relinked",
+        "isrc": "ZZINV3100002",
+        "track_name": "Invented lookup name of t_relinked_answered_as",
+        "album_id": "album_looked_up",
+        "duration_ms": 222_000,
+    }
+    assert ("t_relinked", "artist_looked_up", 0) in found["on_tracks"]
+    # The answer's own ID is no track and is on no bridge row.
+    assert "t_relinked_answered_as" not in known
+    assert "t_relinked_answered_as" not in {row[0] for row in found["on_tracks"]}
+    uris = {row["track_uri"] for row in known.values()}
+    assert "spotify:track:t_relinked_answered_as" not in uris
+
+
+def test_a_track_the_api_and_a_lookup_both_describe_keeps_what_the_api_says_and_its_credits(union):
+    row = tracks(union)["t_both"]
+    found = catalogue(union)
+
+    assert row["track_name"] == "Invented API name of t_both"
+    assert row["album_id"] == "album_invented"
+    # Its credits are the API's too, from the same copy as its row.
+    assert {credit for credit in found["on_tracks"] if credit[0] == "t_both"} == {
+        ("t_both", "artist_invented", 0)
+    }
+    staged = read(
+        union["warehouse"], "select source from staging.stg_tracks where track_id = 't_both'"
+    )
+    assert staged == [{"source": "api"}]
+
+
+def test_a_track_with_a_not_found_answer_or_none_stays_a_name_with_no_bridge_rows(union):
+    known = tracks(union)
+    found = catalogue(union)
+    sources = {
+        row["track_id"]: row["source"]
+        for row in read(union["warehouse"], "select track_id, source from staging.stg_tracks")
+    }
+
+    # t_not_found has a not-found answer, and t_export_only has none yet.
+    for track_id in ("t_not_found", "t_export_only"):
+        assert known[track_id] == {
+            "track_id": track_id,
+            "track_uri": f"spotify:track:{track_id}",
+            "isrc": None,
+            "track_name": f"Invented export name of {track_id}",
+            "album_id": None,
+            "duration_ms": None,
+        }
+        assert sources[track_id] == "export"
+        assert track_id not in {row[0] for row in found["on_tracks"]}
+    # 'export' means exactly that: a name and nothing else. Every such track has no ISRC,
+    # no album and no credit, and every other track is the API's or a lookup's.
+    for track_id, source in sources.items():
+        name_only = (
+            known[track_id]["isrc"] is None
+            and known[track_id]["album_id"] is None
+            and track_id not in {row[0] for row in found["on_tracks"]}
+        )
+        assert name_only == (source == "export"), track_id
+    assert set(sources.values()) == {"api", "lookup", "export"}
+    # And no test fails on them: the build passed.
+    assert not_passed(union["target"]) == {}
 
 
 # Where the match lives: in stg_plays itself, as a union and window functions. Staging has
