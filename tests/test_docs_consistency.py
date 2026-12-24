@@ -10114,30 +10114,84 @@ def test_each_folder_of_ingestion_is_a_package_that_holds_a_docstring_and_no_cod
     for source in ("api", "export", "lookups"):
         tree = ast.parse(_read(f"ingestion/{source}/__init__.py"))
         assert len(tree.body) == 1 and ast.get_docstring(tree), source
-    # A moved file is imported under its folder's name, and says so itself.
+    # Each file is imported under its folder's name, and from the place the layout gives
+    # it: a name that found some other file would be a second copy of the module.
     for path in _ingestion_files():
         dotted = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-        assert importlib.import_module(dotted).__name__ == dotted
+        module = importlib.import_module(dotted)
+        assert Path(module.__file__).resolve() == ROOT / path, dotted
+
+
+# The nine files that moved, by the name each had in the flat folder.
+MOVED_MODULES = [
+    name.removesuffix(".py")
+    for folder, names in INGESTION_LAYOUT.items()
+    if folder
+    for name in names
+    if name != "__init__.py"
+]
+# `ingestion.<name>` in an import or a command, and `ingestion/<name>.py` as a file.
+OLD_PATH = re.compile(r"\bingestion[./](" + "|".join(MOVED_MODULES) + r")\b")
+# An import of names from the root: all on one line, or a list in brackets over several.
+FROM_THE_ROOT = re.compile(r"\bfrom[ \t]+ingestion[ \t]+import[ \t]*(\([^)]*\)|[^\n]*)")
+
+
+def _old_paths_in(text: str) -> list[str]:
+    """Every place a text names a moved file as it was named in the flat folder.
+
+    Two spellings: the path itself, dotted or slashed, and an import of the name from the
+    root, alone or in a list (`from ingestion import a, b`), where no path is spelled. A
+    name imported from its folder, or a file that stayed in the root, is not one.
+    """
+    found = [match.group(0) for match in OLD_PATH.finditer(text)]
+    # A line that ends in a backslash carries on, so it is read as one line.
+    for match in FROM_THE_ROOT.finditer(text.replace("\\\n", " ")):
+        names = re.sub(r"#[^\n]*", "", match.group(1)).strip("()")
+        for part in names.split(","):
+            # The name itself: before any `as`, and before what closes a code span in a doc.
+            name = re.match(r"\s*(\w*)", part).group(1)
+            if name in MOVED_MODULES:
+                found.append(f"from ingestion import {name}")
+    return found
 
 
 def test_no_tracked_file_names_a_moved_file_by_its_old_path():
-    # The nine files that moved, as they were named in the flat folder: `ingestion.<name>`
-    # in an import or a command, `ingestion/<name>.py` as a file. The names are put
-    # together here, so this file doesn't spell an old path either.
-    moved = [
-        name.removesuffix(".py")
-        for folder, names in INGESTION_LAYOUT.items()
-        if folder
-        for name in names
-        if name != "__init__.py"
-    ]
-    assert len(moved) == 9
-    old_path = re.compile(r"\bingestion[./](" + "|".join(moved) + r")\b")
-    # The check can tell an old path from a new one and from a file that stayed.
+    assert len(MOVED_MODULES) == 9
+    # The check can tell an old path from a new one and from a file that stayed. The old
+    # spellings are put together here, so this file doesn't hold one either.
+    root = "ingestion"
     for old in (".auth", "/load_export.py", ".enrich_tracks", ".lambda_handler.handler"):
-        assert old_path.search("ingestion" + old), old
+        assert _old_paths_in(root + old), old
     for kept in ("ingestion.api.auth", "ingestion/export/load_export.py", "ingestion.load_api"):
-        assert not old_path.search(kept), kept
+        assert not _old_paths_in(kept), kept
+    # An import from the root spells no path, and is caught for each of the nine: alone,
+    # under another name, inside a longer list, in a list over several lines, on a line
+    # that carries on, indented, and in a doc's code span.
+    for name in MOVED_MODULES:
+        for names in (
+            name,
+            f"{name} as other",
+            f"load_api, {name}",
+            f"{name}, raw_zone",
+            f"(\n    fake_api,\n    {name},  # a comment\n)",
+            f"load_api, \\\n    {name}",
+        ):
+            for written in (f"from {root} import {names}", f"    from {root}  import {names}`."):
+                assert _old_paths_in(written) == [f"from ingestion import {name}"], written
+    # What is true today is not caught: the root's own files, and a moved file imported
+    # from its folder.
+    for true in (
+        "from ingestion import load_api",
+        "from ingestion import compare_sources, load_api, warehouse_path",
+        "from ingestion import fake_api, raw_zone",
+        "from ingestion import (\n    fake_api,\n    raw_zone,\n)",
+        "from ingestion.export import upload_export",
+        "from ingestion.api import sync_recently_played as sync",
+        "from ingestion.lookups import fake_tracks, load_tracks",
+        "from ingestion import load_api\nfrom ingestion.export import fake_export",
+        "`make load` runs the loader. An import names the folder.",
+    ):
+        assert not _old_paths_in(true), true
 
     tracked = subprocess.run(
         ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
@@ -10149,8 +10203,7 @@ def test_no_tracked_file_names_a_moved_file_by_its_old_path():
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         read += 1
-        found = old_path.search(text)
-        assert not found, f"{name}: {found.group(0)}"
+        assert not _old_paths_in(text), f"{name}: {_old_paths_in(text)[0]}"
     assert read > 100
 
 
