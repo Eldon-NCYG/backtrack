@@ -8004,10 +8004,12 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
     assert "- **Date:** 2026-12-23" in header
     # It changes no older ADR: none had picked a version of Evidence.
     assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
-    # A later ADR may link to this one. None may claim in its header to be changed by it.
+    # So no other ADR carries a `Changed by` pointer to it. A later ADR may link to this
+    # one, or change it and say so on its own `Changes` line.
     for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
         if path.name != ADR_0030:
-            assert not [line for line in _header(path.name) if ADR_0030 in line], path.name
+            pointers = [line for line in _header(path.name) if line.startswith("- **Changed by:**")]
+            assert not [line for line in pointers if ADR_0030 in line], path.name
     # No reason of mine about my time or my work is given: the repo is public, and that is
     # not its business.
     for personal in (
@@ -8180,7 +8182,8 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
     assert "Where is each song's first play worked out" in still_open
     assert "([phase 4](../docs/phases/phase-4-dashboard.md#open-questions))" in still_open
     # No doc pins a version that the ADR doesn't: the versions live in the ADR until the
-    # Evidence project is set up.
+    # Evidence project is set up. The change that sets it up moves this pin to the docs
+    # that then name the versions.
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         assert "40.1.8" not in text and "2.0.1-r.2" not in text, path.relative_to(ROOT)
