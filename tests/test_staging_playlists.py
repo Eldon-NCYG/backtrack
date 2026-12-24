@@ -893,6 +893,6 @@ def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api"}
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
     assert crafted["raw_before"]["playlists_api"][1] == len(CRAFTED_ANSWERS)
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]

@@ -1,11 +1,14 @@
 """Load the raw zone into the warehouse: `make load`.
 
-It reads one raw zone folder and rebuilds two tables in a DuckDB file, in the schema `raw`:
+It reads one raw zone folder and rebuilds three tables in a DuckDB file, in the schema `raw`:
 
 - raw.plays_api: one row for every play in every saved response. The sync keeps no cursor
   (ADR 0006), so a play is in each response until 50 newer plays push it out. Every copy
   is kept here, with the file it came from, and stg_plays removes the repeats (ADR 0021).
 - raw.playlists_api: one row for every saved playlist answer (ADR 0008).
+- raw.plays_export: one row for every record of the newest delivery of the export (ADR
+  0003). Its code is in ingestion/load_export.py, which this file calls: the export has
+  no entry point of its own.
 
 Which raw zone it reads:
 
@@ -15,33 +18,41 @@ Which raw zone it reads:
   real plays never meet.
 
 The real plays are in the S3 bucket, where the sync lands them. RAW_ROOT is this laptop's
-copy of the bucket's API files (ADR 0022), and a real load tops it up first:
+copy of the bucket's API files and of the export's (ADR 0022), and a real load tops it up
+first:
 
 - RAW_BUCKET set: the bucket's files that aren't in RAW_ROOT yet, or are here with another
   size, are downloaded to their places. Then the folder is loaded as before. It asks S3
   for two things only, a listing and an object, which is all the read role allows. It
-  never deletes: a file only on this laptop stays, and loads.
+  never deletes: a file only on this laptop stays, and loads. The API's files are topped
+  up first, then the export's, each with its own size cap and its own line.
 - RAW_BUCKET empty, or OFFLINE=1 (`make load OFFLINE=1`): no top-up and no AWS client. The
   copy already here is loaded, and the first line printed says so.
 
-The top-up runs before the warehouse is opened, so one that fails leaves the tables as
-they were. Files it had already fetched stay, and the next run finds them here.
+Both top-ups run before the warehouse is opened, so one that fails leaves the tables as
+they were. Files it had already fetched stay, and the next run finds them here. A
+delivery of the export that was only part copied is marked, and no load reads it until
+a top-up has finished it (ingestion/load_export.py).
 
 Python finds the files and reads their names. DuckDB reads the files and unpacks them, in
-the same JSON SQL that staging uses. Both tables are replaced in one transaction, so a
-load that fails leaves them as they were, and a second run gives the same rows apart from
-loaded_at.
+the same JSON SQL that staging uses. All three tables are replaced in one transaction, so
+a load that fails leaves them as they were, and a second run gives the same rows apart
+from loaded_at.
 
 A failure is one line and a non-zero exit, never a traceback.
 """
 
 import contextlib
+import functools
 import os
 import re
 import sys
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import duckdb
 from botocore.exceptions import (
@@ -66,6 +77,11 @@ from ingestion.sync_recently_played import (
     short,
 )
 
+if TYPE_CHECKING:
+    # For the annotations only. At run time the export's loader imports this file, so
+    # this file imports it inside the functions that call it.
+    from ingestion.load_export import Profile
+
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
 MAX_USER_ID = 2**31 - 1
 
@@ -82,15 +98,17 @@ DAY_FOLDER = "dt="
 PLAYED = "%Y-%m-%dT%H:%M:%S.%gZ"
 FETCHED = "%Y-%m-%dT%H:%M:%SZ"
 
-# The part of the bucket the top-up lists: the folder the API's two folders share, not all
-# of raw/. Phase 3 lands the export, which is far larger, under raw/ too, and this loader
-# doesn't read it.
+# The part of the bucket the API's top-up lists: the folder the API's two folders share,
+# not all of raw/. The export is under raw/ too, and far larger: its own top-up lists it
+# (ingestion/load_export.py), with its own size cap.
 API_PREFIX = (S3_ROOT / SOURCE_DIR.parent).as_posix() + "/"
 KEY_ROOT = S3_ROOT.as_posix() + "/"
 
 # What a real load prints first when it doesn't top up.
 OFFLINE_LINE = "Top-up skipped (OFFLINE=1): loading the local copy as it is."
 NO_BUCKET_LINE = "No RAW_BUCKET set: loading the local copy only."
+# What the API's top-up prints when it has finished, with its three counts.
+TOP_UP_LINE = "Top-up: {} files in the bucket, {} already here, {} fetched."
 
 # The top-up's failures. None quotes AWS: its messages hold the bucket's name and the
 # role's ARN, and both hold the account ID.
@@ -110,6 +128,13 @@ NO_PROFILE = f"AWS_PROFILE {NOT_SET_UP}"
 OR_OFFLINE = ", or run `make load OFFLINE=1` to load the copy already here."
 # What S3 and STS each call a sign-in that has run out.
 EXPIRED_CODES = ("ExpiredToken", "ExpiredTokenException")
+
+# Two of the load's own failures, which the export's loader gives in the same words.
+OTHER_FILES = (
+    "DuckDB read other files than the ones found: a file went missing during the load, or "
+    "RAW_ROOT has a glob character such as * or ?."
+)
+NOT_JSON = "is not valid JSON."
 
 
 class LoadError(Exception):
@@ -137,6 +162,21 @@ class Listed:
     key: str  # its name in the bucket
     size: int  # in bytes, as the bucket lists it
     path: Path  # its place on this machine, under RAW_ROOT
+
+
+@dataclass(frozen=True)
+class Part:
+    """One part of the bucket a top-up copies down: the API's files, or the export's."""
+
+    prefix: str  # the keys it lists
+    place: Callable[[Path, str], Path | None]  # where a key belongs here, or None to pass it over
+    max_bytes: int  # the most one file may be
+    too_big: str  # the line for a file over that
+    line: str  # what it prints when it has finished, with its three counts
+    # The file that marks a folder's copy as incomplete while one of its files, at this
+    # place here, is still to come. None for a file whose folder is never marked, and
+    # None for a part that marks nothing: the API's.
+    mark: Callable[[Path, Path], Path | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -297,18 +337,17 @@ def read_by_find(parts: list[str]) -> re.Pattern | None:
     return None
 
 
-def place(raw_root: Path, key: str) -> Path | None:
-    """Where a key of the bucket belongs under RAW_ROOT: the key minus `raw/`.
+def inside(raw_root: Path, key: str, prefix: str) -> Path | None:
+    """Where a key under one prefix of the bucket belongs under RAW_ROOT: the key minus `raw/`.
 
-    None for a key the loader has no use for: a folder marker, or a file that isn't .json.
-    A key that would land anywhere but inside RAW_ROOT stops the load, and so does one
-    that `find` would refuse once it was here: fetched, it would stop every later load,
-    OFFLINE=1 too, until it was deleted by hand. The key is never printed: it is a file's
-    name, and that holds a fetch time. Nothing but a LoadError comes out of here.
+    None for a key no loader has a use for: a folder marker, or a file that isn't .json.
+    A key that would land anywhere but inside RAW_ROOT stops the load. The key is never
+    printed: it is a file's name. Nothing but a LoadError comes out of here. Both
+    top-ups place their keys with it, the API's and the export's.
     """
     # Only what was asked for. The listing's Prefix is not the only thing keeping the
     # rest of raw/ out.
-    if not key.startswith(API_PREFIX):
+    if not key.startswith(prefix):
         raise LoadError(OUTSIDE_LAYOUT)
     if key.endswith("/") or not key.endswith(".json"):
         return None
@@ -321,37 +360,57 @@ def place(raw_root: Path, key: str) -> Path | None:
     path = raw_root.joinpath(*parts)
     try:
         # A link inside RAW_ROOT could still lead a well-formed key out of it.
-        inside = path.resolve().is_relative_to(raw_root.resolve())
+        stays_inside = path.resolve().is_relative_to(raw_root.resolve())
     except (ValueError, OSError, RuntimeError):
         # A place that can't be followed to its end, such as a link that loops.
-        inside = False
-    if not inside:
+        stays_inside = False
+    if not stays_inside:
         raise LoadError(OUTSIDE_LAYOUT)
+    return path
+
+
+def place(raw_root: Path, key: str) -> Path | None:
+    """Where a key of the API's part of the bucket belongs under RAW_ROOT, or None.
+
+    As `inside` says, and one thing more: a key that `find` would refuse once it was here
+    stops the load. Fetched, it would stop every later load, OFFLINE=1 too, until it was
+    deleted by hand. The key is never printed: its name holds a fetch time.
+    """
+    path = inside(raw_root, key, API_PREFIX)
+    if path is None:
+        return None
+    parts = key.removeprefix(KEY_ROOT).split("/")
     name = read_by_find(parts)
     if name is not None and fetch_named(name, parts[-1]) is None:
         raise LoadError(NOT_A_FETCH)
     return path
 
 
-def list_bucket(client, bucket: str, raw_root: Path) -> list[Listed]:
-    """Every .json file the bucket holds for this loader, each with its place here.
+# What the top-up copies down for the API. Its cap is the sync's own cost guard: a real
+# response is far smaller.
+API_FILES = Part(
+    prefix=API_PREFIX, place=place, max_bytes=MAX_BYTES, too_big=TOO_BIG, line=TOP_UP_LINE
+)
+
+
+def list_bucket(client, bucket: str, raw_root: Path, part: Part) -> list[Listed]:
+    """Every .json file the bucket holds in one part, each with its place here.
 
     The whole listing is read and checked before anything is downloaded, so a key that
-    is refused, or a file over the size cap, stops the load with nothing written.
+    is refused, or a file over the part's size cap, stops the load with nothing written.
     """
     with aws_errors():
-        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=API_PREFIX)
+        pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=part.prefix)
         objects = [
             (each["Key"], each["Size"]) for page in pages for each in page.get("Contents", [])
         ]
     listed = []
     for key, size in objects:
-        path = place(raw_root, key)
+        path = part.place(raw_root, key)
         if path is None:
             continue
-        if size > MAX_BYTES:
-            # A cost guard, the sync's own: a real response is far smaller.
-            raise LoadError(TOO_BIG)
+        if size > part.max_bytes:
+            raise LoadError(part.too_big)
         listed.append(Listed(key, size, path))
     return listed
 
@@ -393,50 +452,99 @@ def fetch(client, bucket: str, wanted: Listed) -> None:
     save(wanted.path, data)
 
 
-def copy_down(raw_root: Path, bucket: str, region: str) -> str:
-    """Fetch the bucket's files that aren't in RAW_ROOT yet. Returns the line to print.
+def set_mark(mark: Path) -> None:
+    """Leave the file that says a folder's copy is incomplete, making the folder if need be."""
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+    except OSError as problem:
+        raise LoadError(
+            f"Could not mark a copy as incomplete ({type(problem).__name__})."
+        ) from None
+
+
+def clear_mark(mark: Path) -> None:
+    """Take the mark off a folder whose copy is whole. No mark there is no failure."""
+    try:
+        mark.unlink(missing_ok=True)
+    except OSError as problem:
+        raise LoadError(
+            f"Could not take the mark off a copy that is whole ({type(problem).__name__})."
+        ) from None
+
+
+def copy_down(client, bucket: str, raw_root: Path, part: Part) -> str:
+    """Fetch one part's files that aren't in RAW_ROOT yet. Returns the line to print.
 
     A file here with the listed size is left alone. One that is missing, or here with
     another size, is fetched: the bucket is write-once (ADR 0012), so its copy is the true
-    one. Nothing here is ever deleted, and a file the bucket doesn't list isn't touched.
+    one. Nothing of the bucket's here is ever deleted, and a file the bucket doesn't list
+    isn't touched.
+
+    A part may mark a folder while files of it are still to come: the export's marks a
+    delivery, whose files are no use until all of them are here. The mark is a file in
+    that folder. Every folder with a file to come is marked before anything is fetched,
+    and a mark goes once the last of its folder's files is here, so a top-up that stops
+    in between leaves it behind, and the load refuses the folder. The API's part marks
+    nothing.
     """
-    with aws_errors():
-        # Inside the handler: a profile that isn't set up fails here, before any call.
-        client = s3_client(region)
-    listed = list_bucket(client, bucket, raw_root)
+    listed = list_bucket(client, bucket, raw_root, part)
     missing = [
         each
         for each in listed
         if not (each.path.is_file() and each.path.stat().st_size == each.size)
     ]
+    marks = {each.key: part.mark(raw_root, each.path) for each in listed} if part.mark else {}
+    # How many files each mark is still waiting for.
+    waiting = Counter(marks[each.key] for each in missing if marks.get(each.key))
+    # A copy that is whole carries no mark, whatever an earlier run left on it.
+    for mark in dict.fromkeys(marks.values()):
+        if mark is not None and mark not in waiting:
+            clear_mark(mark)
+    # Every folder with a file still to come is marked before the first download, so a
+    # top-up that stops anywhere leaves none of them looking whole.
+    for mark in waiting:
+        set_mark(mark)
     for each in missing:
         fetch(client, bucket, each)
-    already_here = len(listed) - len(missing)
-    return (
-        f"Top-up: {len(listed)} files in the bucket, {already_here} already here, "
-        f"{len(missing)} fetched."
-    )
+        mark = marks.get(each.key)
+        if mark is not None:
+            waiting[mark] -= 1
+            if not waiting[mark]:
+                clear_mark(mark)
+    return part.line.format(len(listed), len(listed) - len(missing), len(missing))
 
 
-def top_up(zone: Zone) -> str | None:
+def top_up(zone: Zone, say: Callable[[str], None]) -> None:
     """Bring a real zone's RAW_ROOT up to date with the bucket, unless told not to.
 
-    Returns the line to print before the load: what was fetched, or why nothing was.
-    None for the fake zone, which has no bucket.
+    Two parts are copied down through one client: the API's files, then the export's.
+    Each line is said as soon as there is one: what a part fetched, or why nothing was.
+    So a line shows even if what comes after it fails. The fake zone has no bucket, and
+    nothing is said for it.
     """
+    # Imported here, not at the top: the export's loader is built on this file's helpers.
+    from ingestion import load_export
+
     offline = read_offline()
     if zone.name == "fake":
-        return None
+        return
     if offline:
-        return OFFLINE_LINE
+        say(OFFLINE_LINE)
+        return
     bucket = os.environ.get("RAW_BUCKET", "").strip()
     if not bucket:
-        return NO_BUCKET_LINE
+        say(NO_BUCKET_LINE)
+        return
     region = require_aws("AWS_REGION")
     # boto3 reads AWS_PROFILE itself. It must be set, so the load can never fall back to
     # another account's default sign-in.
     require_aws("AWS_PROFILE")
-    return copy_down(zone.raw_root, bucket, region)
+    with aws_errors():
+        # Inside the handler: a profile that isn't set up fails here, before any call.
+        client = s3_client(region)
+    for part in (API_FILES, load_export.EXPORT_FILES):
+        say(copy_down(client, bucket, zone.raw_root, part))
 
 
 def fetch_time(stamp: str) -> datetime | None:
@@ -539,10 +647,7 @@ def read_files(con: duckdb.DuckDBPyConnection, files: list[RawFile], table: str)
     (delivered,) = con.execute("select count(*) from delivered").fetchone()
     (matched,) = con.execute(f"select count(*) from {table}").fetchone()
     if delivered != len(files) or matched != len(files):
-        raise LoadError(
-            "DuckDB read other files than the ones found: a file went missing during the "
-            "load, or RAW_ROOT has a glob character such as * or ?."
-        )
+        raise LoadError(OTHER_FILES)
 
 
 def first_file_where(con: duckdb.DuckDBPyConnection, table: str, condition: str) -> str | None:
@@ -556,7 +661,7 @@ def check_json(con: duckdb.DuckDBPyConnection, table: str, shape: str, problem: 
     """Stop at the first file that isn't valid JSON, or isn't the shape it should be."""
     bad = first_file_where(con, table, "not json_valid(content)")
     if bad:
-        raise LoadError(f"{bad} is not valid JSON.")
+        raise LoadError(f"{bad} {NOT_JSON}")
     bad = first_file_where(con, table, f"({shape}) is distinct from true")
     if bad:
         raise LoadError(f"{bad} {problem}")
@@ -746,8 +851,14 @@ def summarise(con: duckdb.DuckDBPyConnection, files: int) -> Summary:
     )
 
 
-def load(zone: Zone) -> Summary:
-    """Rebuild both raw tables from the zone's files, in one transaction."""
+def load(zone: Zone) -> "tuple[Summary, Profile]":
+    """Rebuild the three raw tables from the zone's files, in one transaction.
+
+    Returns the API's summary and the export's profile.
+    """
+    # Imported here, as in `top_up`.
+    from ingestion import load_export
+
     plays = find(zone.raw_root, SOURCE_DIR, PLAYS_NAME)
     if not plays:
         if zone.name == "fake":
@@ -757,6 +868,9 @@ def load(zone: Zone) -> Summary:
             "run `make fake`, then `make load FAKE=1`."
         )
     playlists = find(zone.raw_root, PLAYLIST_DIR, PLAYLIST_NAME)
+    # The export's newest delivery, or None when the zone holds none yet. Found before
+    # the warehouse is opened, as the API's files are.
+    delivery = load_export.find(zone.raw_root)
 
     con = connect(zone.warehouse)
     try:
@@ -781,7 +895,10 @@ def load(zone: Zone) -> Summary:
                 "is not a JSON object.",
             )
             build_playlists(con, zone.user_id)
+            # Last, so a file the export's loader refuses rolls the API's tables back too.
+            load_export.build(con, delivery, zone.user_id)
             summary = summarise(con, len(plays))
+            profile = load_export.profile(con, delivery)
             con.execute("commit")
         except BaseException:
             # Clearing up must not hide what went wrong.
@@ -790,7 +907,7 @@ def load(zone: Zone) -> Summary:
             raise
     finally:
         con.close()
-    return summary
+    return summary, profile
 
 
 def report(zone: Zone, summary: Summary) -> list[str]:
@@ -818,13 +935,15 @@ def report(zone: Zone, summary: Summary) -> list[str]:
 
 
 def main() -> None:
+    # Imported here, as in `top_up`.
+    from ingestion import load_export
+
     try:
         zone = choose_zone()
-        topped_up = top_up(zone)
-        if topped_up:
-            # Printed before the load starts, so it shows even if the load then fails.
-            print(topped_up, flush=True)
-        lines = report(zone, load(zone))
+        # Each line is printed before the load starts, so it shows even if the load then fails.
+        top_up(zone, functools.partial(print, flush=True))
+        summary, profile = load(zone)
+        lines = report(zone, summary) + load_export.report(profile)
     except LoadError as problem:
         print(f"Load failed: {problem}", file=sys.stderr)
         sys.exit(1)
@@ -839,4 +958,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # `python -m` runs this file under the name __main__, and the export's loader imports
+    # it as ingestion.load_api: two copies, each with a LoadError of its own. So the copy
+    # everything else imports is the one that runs, and a failure it raises is one it catches.
+    from ingestion.load_api import main as run
+
+    run()
