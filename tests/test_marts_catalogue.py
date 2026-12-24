@@ -7,10 +7,12 @@ last.
 Two warehouses are read here, both in temp folders and neither with a real play in it:
 
 - the fake week (`built`, from conftest.py). Every copy of a fake track is the same, so an
-  artist has one name everywhere and it can't show which credit `dim_artist` keeps.
+  artist has one name everywhere and it can't show which credit `dim_artist` keeps. Its
+  fake export has a few tracks the fake API never returned: each is a row of `dim_track`
+  with a name and nothing else, and no row in a bridge (ADR 0032).
 - a crafted one (`crafted`): a copy of the fake warehouse whose raw.plays_api is emptied and
   filled with invented rows. An artist is credited under a different name on each credit, so
-  the name in `dim_artist` says which credit it came from.
+  the name in `dim_artist` says which credit it came from. Its raw.plays_export is emptied.
 
 Every crafted track and album has at least one artist, so the crafted build passes. The
 tracks and albums with none are added one at a time, to copies, to show the build stop.
@@ -35,7 +37,7 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api
+from ingestion import fake_api, fake_export
 
 # The five tables, each with exactly the columns it should have, in order.
 COLUMNS = {
@@ -422,6 +424,10 @@ def crafted(built, tmp_path_factory):
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
     con.execute("delete from raw.plays_api")
+    # The crafted rows are the API's alone. The fake export the copy came with is emptied
+    # too, so stg_plays holds these plays and no others: tests/test_staging_union.py has
+    # the two sources together.
+    con.execute("delete from raw.plays_export")
     add_plays(con, crafted_rows())
     con.close()
     raw_before = raw_snapshot(warehouse)
@@ -461,15 +467,31 @@ def failed_tests(target):
 
 @pytest.fixture(scope="module")
 def fake_week():
-    """Each fake track as the API "sent" it, by ID. Every copy of a fake track is the same."""
+    """Each fake track as the API "sent" it, by ID. Every copy of a fake track is the same.
+
+    `named_only` is the tracks only the fake export has, by ID, each with the name its
+    newest record gives it.
+    """
     tracks = {}
-    for _, response in fake_api.build_responses(seed=1, days=7):
+    responses = fake_api.build_responses(seed=1, days=7)
+    for _, response in responses:
         for item in response["items"]:
             body = item["track"]
             assert tracks.setdefault(body["id"], body) == body
     albums = {body["album"]["id"]: body["album"] for body in tracks.values()}
     assert len(tracks) > 20 and len(albums) > 10
-    return {"tracks": tracks, "albums": albums}
+
+    named_only = {}
+    # The files come oldest first, and so do their records, so the last name wins.
+    for _, records in fake_export.build_export(1, responses):
+        for record in records:
+            uri = record["spotify_track_uri"]
+            if uri is not None and uri.removeprefix("spotify:track:") not in tracks:
+                named_only[uri.removeprefix("spotify:track:")] = record[
+                    "master_metadata_track_name"
+                ]
+    assert len(named_only) == 6
+    return {"tracks": tracks, "albums": albums, "named_only": named_only}
 
 
 # AC1: five tables in `marts`, with exactly these columns, no user_id, and the rows of the
@@ -563,16 +585,28 @@ def test_the_crafted_track_and_album_read_every_column(crafted):
 
 
 def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake_week):
+    # Until the union dim_track held the API's tracks alone. A track only the fake export
+    # has is now a row too (ADR 0032): its ID, its URI and its name, and nothing else.
     tracks = sorted(
-        (
-            body["id"],
-            body["uri"],
-            body["external_ids"]["isrc"],
-            body["name"],
-            body["album"]["id"],
-            body["duration_ms"],
-        )
-        for body in fake_week["tracks"].values()
+        [
+            *(
+                (
+                    body["id"],
+                    body["uri"],
+                    body["external_ids"]["isrc"],
+                    body["name"],
+                    body["album"]["id"],
+                    body["duration_ms"],
+                )
+                for body in fake_week["tracks"].values()
+            ),
+            *(
+                (track_id, f"spotify:track:{track_id}", None, name, None, None)
+                for track_id, name in fake_week["named_only"].items()
+            ),
+        ],
+        # A track ID is there once, so nothing after it is compared: a None can't be.
+        key=lambda row: row[0],
     )
     albums = sorted(
         (
@@ -593,6 +627,36 @@ def test_every_fake_track_and_album_holds_what_the_generator_gave_it(built, fake
     # The week's three awkward albums are in the table: a compilation, and one with no cover.
     assert [row for row in found if row[2] == "compilation"]
     assert [row for row in found if row[5] is None]
+
+
+def test_a_fake_track_only_the_export_has_is_in_dim_track_and_in_no_bridge(built, fake_week):
+    only_export = sorted(fake_week["named_only"])
+    listed = ", ".join(f"'{track_id}'" for track_id in only_export)
+
+    # One row each in dim_track, so every play of one finds its track.
+    assert query(
+        built["warehouse"],
+        f"select track_id from marts.dim_track where track_id in ({listed}) order by track_id",
+    ) == [(track_id,) for track_id in only_export]
+    played = query(
+        built["warehouse"],
+        f"select count(*) from marts.fct_plays where track_id in ({listed})",
+    )
+    assert played[0][0] >= len(only_export)
+    # The export has no artist IDs, so the bridge has no row for one, and dim_artist gains
+    # no artist: every artist is one the fake API credited.
+    assert query(
+        built["warehouse"],
+        f"select count(*) from marts.bridge_track_artist where track_id in ({listed})",
+    ) == [(0,)]
+    credited = {
+        artist["id"]
+        for body in fake_week["tracks"].values()
+        for artist in [*body["artists"], *body["album"]["artists"]]
+    }
+    assert {
+        row[0] for row in query(built["warehouse"], "select artist_id from marts.dim_artist")
+    } == credited
 
 
 def test_a_bridge_holds_a_tracks_artists_in_spotifys_order_from_position_0(crafted):
@@ -944,8 +1008,11 @@ def test_each_position_0_test_reads_its_dimension_and_its_bridge_and_passes(buil
     name = POSITION_0_TESTS[model]
     node = manifest(built["target"])["nodes"][f"test.backtrack.{name}"]
     assert "test_metadata" not in node  # a singular test: a .sql file, not a generic test
+    # The track's test reads stg_tracks too since the union (ADR 0032): its source column
+    # says which tracks only the export has, and those have no credits to count.
+    also_reads = [model_id("stg_tracks")] if model == "dim_track" else []
     assert sorted(node["depends_on"]["nodes"]) == sorted(
-        [model_id(model), model_id(BRIDGES[model])]
+        [model_id(model), model_id(BRIDGES[model]), *also_reads]
     )
     for target in (built["target"], crafted["first_target"]):
         assert statuses(target)[f"test.backtrack.{name}"] == "pass"
@@ -991,12 +1058,18 @@ def test_each_position_0_test_returns_too_few_and_too_many_and_nothing_else(mode
     # for stand-in tables.
     bridge = BRIDGES[model]
     text = (TRANSFORM / "tests" / f"{POSITION_0_TESTS[model]}.sql").read_text()
-    assert text.count("{{") == 2
-    sql = text.replace(f"{{{{ ref('{model}') }}}}", "dimension_stand_in").replace(
-        f"{{{{ ref('{bridge}') }}}}", "bridge_stand_in"
+    # The track's test has a third ref since the union, to stg_tracks (ADR 0032). Here no
+    # track is the export's, so the stand-in is empty and the test is as strict as it was:
+    # the tracks it leaves out are in the test after this one.
+    assert text.count("{{") == (3 if model == "dim_track" else 2)
+    sql = (
+        text.replace(f"{{{{ ref('{model}') }}}}", "dimension_stand_in")
+        .replace(f"{{{{ ref('{bridge}') }}}}", "bridge_stand_in")
+        .replace("{{ ref('stg_tracks') }}", "staging_stand_in")
     )
     assert "{{" not in sql
     con = duckdb.connect()
+    con.execute("create table staging_stand_in (track_id varchar, source varchar)")
     con.execute(f"create table dimension_stand_in ({key} varchar)")
     con.execute(
         f"create table bridge_stand_in ({key} varchar, artist_id varchar, artist_position integer)"
@@ -1029,6 +1102,57 @@ def test_each_position_0_test_returns_too_few_and_too_many_and_nothing_else(mode
     con.close()
 
     assert returned == ["no_credits", "only_later_positions", "two_at_position_0"]
+
+
+def test_the_tracks_position_0_test_leaves_out_only_an_export_track_with_no_credits_at_all():
+    # A track only the export has has a name and no artist IDs, so no row in the bridge
+    # (ADR 0032). It is left out of the check while that is so, and no longer: an export
+    # track with any credit, and an API track with none, are held to the rule.
+    text = (TRANSFORM / "tests" / f"{POSITION_0_TESTS['dim_track']}.sql").read_text()
+    sql = (
+        text.replace("{{ ref('dim_track') }}", "dimension_stand_in")
+        .replace("{{ ref('bridge_track_artist') }}", "bridge_stand_in")
+        .replace("{{ ref('stg_tracks') }}", "staging_stand_in")
+    )
+    assert "{{" not in sql
+    con = duckdb.connect()
+    con.execute("create table staging_stand_in (track_id varchar, source varchar)")
+    con.execute("create table dimension_stand_in (track_id varchar)")
+    con.execute(
+        "create table bridge_stand_in (track_id varchar, artist_id varchar, "
+        "artist_position integer)"
+    )
+    con.execute(
+        """
+        insert into staging_stand_in values
+            ('export_no_credits', 'export'),
+            ('export_one_artist', 'export'),
+            ('export_only_later_positions', 'export'),
+            ('export_two_at_position_0', 'export'),
+            ('api_no_credits', 'api'),
+            ('api_one_artist', 'api')
+        """
+    )
+    con.execute("insert into dimension_stand_in select track_id from staging_stand_in")
+    con.execute(
+        """
+        insert into bridge_stand_in values
+            ('export_one_artist', 'artist_a', 0),
+            ('export_only_later_positions', 'artist_a', 1),
+            ('export_two_at_position_0', 'artist_a', 0),
+            ('export_two_at_position_0', 'artist_b', 0),
+            ('api_one_artist', 'artist_a', 0)
+        """
+    )
+
+    returned = sorted(row[0] for row in con.execute(sql).fetchall())
+    con.close()
+
+    assert returned == [
+        "api_no_credits",
+        "export_only_later_positions",
+        "export_two_at_position_0",
+    ]
 
 
 # AC5: building twice gives the same rows, and `make all` twice in a row passes.
