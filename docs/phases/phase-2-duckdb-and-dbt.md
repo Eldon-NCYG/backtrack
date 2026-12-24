@@ -36,4 +36,4 @@ From a fresh clone, `make setup && make fake && make all` builds every model fro
 
 ## Open questions
 
-- Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly, and phase 3 needs the answer to match plays across the two sources. See [data-sources.md](../data-sources.md).
+- Does `played_at` mark the start or the end of a play? It shifts session boundaries slightly, and phase 3 needs the answer to match plays across the two sources. See [data-sources.md](../data-sources.md). **Answered** in phase 3: the end, as the export's `ts` is. The session rule is unchanged ([ADR 0032](../adr/0032-one-row-per-play-from-the-api-and-the-export.md)).

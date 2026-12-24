@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-15
 - **Changes:** [ADR 0005](0005-cloud-sync-in-phase-1.md) and [ADR 0006](0006-sync-keeps-no-cursor.md). The repeats are removed in `stg_plays`, not by `make load`, and the key of a play holds in the fake data, with real data still to confirm it. The rest of both stands.
+- **Changed by:** [ADR 0032](0032-one-row-per-play-from-the-api-and-the-export.md). `stg_plays` reads the export too. It removes the export's repeats by a rule of their own, and a play both sources have becomes one row under the export's time. Raw still keeps every copy, and the API's repeats are removed as before.
 
 ## Context
 

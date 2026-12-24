@@ -39,6 +39,7 @@ ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
 ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
+ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -47,6 +48,8 @@ ADR_0020_POINTER = f"- **Changed by:** [ADR 0020]({ADR_0020}). "
 ADR_0027_POINTER = f"- **Changed by:** [ADR 0027]({ADR_0027}). "
 # And for ADR 0028, which points ADRs 0005 and 0017 at the laptop's upload role.
 ADR_0028_POINTER = f"- **Changed by:** [ADR 0028]({ADR_0028}). "
+# And for ADR 0032, which points ADRs 0011, 0021 and 0024 at the union of the two sources.
+ADR_0032_POINTER = f"- **Changed by:** [ADR 0032]({ADR_0032}). "
 # The roadmap ADR 0019 set, with phases 2 and 3 swapped by ADR 0020: each phase's row in
 # the roadmap, in order, and its spec.
 ROADMAP = (
@@ -2754,9 +2757,21 @@ def _header_before_adr_0028(name: str) -> list[str]:
 
     ADR 0028 added one to the foot of the headers of ADRs 0005 and 0017. The tests of
     the ADRs before it check where their own pointers sit, so they read the header
-    without that line, and ADR 0028's test checks the line itself.
+    without that line, and ADR 0028's test checks the line itself. ADR 0032's pointers
+    came later still, so they are left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0028_POINTER)]
+    older = _header_before_adr_0032(name)
+    return [line for line in older if not line.startswith(ADR_0028_POINTER)]
+
+
+def _header_before_adr_0032(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0032, which put its pointer in last.
+
+    ADR 0032 added one to the foot of the headers of ADRs 0011, 0021 and 0024. The tests
+    of the ADRs before it check where their own pointers sit, so they read the header
+    without that line, and ADR 0032's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0032_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -5373,10 +5388,11 @@ SESSION_MODELS = {
         "play, a `user_id`, `played_at` and `track_id`, with the session the play is in.",
         ["user_id", "played_at", "track_id", "session_id", "session_started_at"],
     ),
+    # `skips` came with the union (ADR 0032), and so did the last four of fct_plays.
     "fct_sessions": (
         "One listening session",
         "listening session, a `session_id`.",
-        ["session_id", "user_id", "started_at", "ended_at", "date_nz", "tracks_played"],
+        ["session_id", "user_id", "started_at", "ended_at", "date_nz", "tracks_played", "skips"],
     ),
     "fct_plays": (
         "One play",
@@ -5392,11 +5408,16 @@ SESSION_MODELS = {
             "context_uri",
             "playlist_id",
             "source",
+            "ms_played",
+            "skipped",
+            "is_stream",
+            "is_counted",
         ],
     ),
 }
-# How the star schema draws the two facts. The columns marked here as phase 3's are drawn
-# ahead of what is built: the API doesn't return them, and the export does.
+# How the star schema draws the two facts. Until the union the columns the export brings
+# were drawn ahead of what was built. They are built now, with `is_counted` beside them
+# (ADR 0032), so each fact is drawn as built.
 FCT_PLAYS_DRAWN = [
     "int user_id",
     "timestamptz played_at",
@@ -5407,6 +5428,7 @@ FCT_PLAYS_DRAWN = [
     "int ms_played",
     "bool is_stream",
     "bool skipped",
+    "bool is_counted",
     "string source",
     "string context_type",
     "string context_uri",
@@ -5421,7 +5443,13 @@ FCT_SESSIONS_DRAWN = [
     "int tracks_played",
     "int skips",
 ]
-DRAWN_AHEAD = {"fct_plays": ["ms_played", "is_stream", "skipped"], "fct_sessions": ["skips"]}
+# What the diagram draws that is not built yet: nothing, on either fact, since the union.
+# It was `ms_played`, `is_stream` and `skipped` on fct_plays and `skips` on fct_sessions.
+DRAWN_AHEAD = {"fct_plays": [], "fct_sessions": []}
+CAME_WITH_THE_EXPORT = {
+    "fct_plays": ["ms_played", "is_stream", "skipped", "is_counted"],
+    "fct_sessions": ["skips"],
+}
 # The last three models of phase 2, in the order they were built: the grain the data model's
 # table gives each and the step it names, what one row of each is as its paragraph says it,
 # and its columns as built, in order.
@@ -5483,10 +5511,12 @@ DIM_PLAYLIST_DRAWN = [
 # built (phase 3, step 5). The union is the next step, so it took that place. The real
 # export's first load stood beside it until the load was run: that is done, the docs say
 # so in the sentence above this one (REAL_EXPORT_LOADED), and the track lookups' first
-# real run took its place (phase 3, step 7).
+# real run took its place (phase 3, step 7). The union is built now (phase 3, step 6, ADR
+# 0032), on fake data, so what took its place is its first real build: no real `make all`
+# has run on the two sources together.
 STILL_TO_COME_IN_PHASE_3 = (
-    "The track lookups' first real run and the union of the two sources in `stg_plays` are "
-    "still to come"
+    "The track lookups' first real run and the first real build of the two sources together "
+    "are still to come"
 )
 # What the same two docs say of the real export's load, word for word, just before it.
 REAL_EXPORT_LOADED = (
@@ -5544,10 +5574,22 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # The choice, with the model's own columns, and the two ways it was not made.
     columns = _staging_columns("stg_plays")
     assert columns[:4] == ["user_id", "played_at", "date_nz", "track_id"]
-    assert len(columns) == 11
+    # The ADR lists the eleven columns the model had when it was written. The union added
+    # three, between `source` and `fetched_at` (ADR 0032, which this ADR's header points
+    # to): the model's columns are the ADR's eleven and those three, and no other.
+    assert len(columns) == 14
+    from_the_export = ["ms_played", "skipped", "is_stream"]
+    assert columns[9:12] == from_the_export
+    as_decided = [name for name in columns if name not in from_the_export]
+    assert len(as_decided) == 11
     decision = _section(adr, "## Decision")
     (listed,) = [line for line in decision.splitlines() if line.startswith("`stg_plays` holds")]
-    assert _names_in(listed.partition("these columns:")[2].partition(".")[0]) == columns
+    assert _names_in(listed.partition("these columns:")[2].partition(".")[0]) == as_decided
+    assert (
+        f"{ADR_0032_POINTER}`stg_plays` reads the export as well as the API: `source` is "
+        "`api` or `export`, and `ms_played`, `skipped` and `is_stream` join the eleven "
+        "columns listed below. It still holds the play only, on the same key."
+    ) in header
     for fact in (
         "`stg_plays` holds the play only.",
         "their own staging models in step 4",
@@ -6024,9 +6066,18 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         "`is_weekend` is true on Saturday and Sunday",
         "Nothing in it reads the clock or the session's time zone",
         f"it has no `user_id` ([ADR 0025](adr/{ADR_0025})).",
-        "Phase 3 has to revisit where it ends, because export plays have no fetch time.",
+        # Until the union this said "Phase 3 has to revisit where it ends, because export
+        # plays have no fetch time." Phase 3 did, and the doc now says what it found.
+        f"Phase 3 left both ends' rules as they were ([ADR 0032](adr/{ADR_0032})).",
+        "The first play is the export's once the export is loaded, so the table starts "
+        "years earlier.",
+        "A play only the export has carries no `fetched_at`, so it never moves the last day, "
+        "and a play both sources have keeps the API's.",
+        "A warehouse with export plays and no API play at all would have no last day and "
+        "no rows",
     ):
         assert said in built, said
+    assert "has to revisit" not in built
     # After the catalogue's marts, and before the last three models, which were still to
     # come when it was built. Nothing is still to come now.
     assert (
@@ -6156,16 +6207,36 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         "Exactly 30 minutes is the same session.",
         "Plays are put in order by `played_at`, then `track_id`, within one user",
         "two users never share one",
-        "It is an intermediate model: the rule is written once, and both facts read it.",
+        # Until the union both facts read int_sessions. fct_sessions is now made from
+        # fct_plays (ADR 0032), so the doc says how each fact gets the one rule.
+        "It is an intermediate model: the rule is written once, and both facts have it. "
+        "`fct_plays` reads it, and `fct_sessions` is made from `fct_plays`.",
+        "Every play is in a session, whether or not it counts as a play.",
     ):
         assert said in bullets["int_sessions"], said
     for said in (
         "`started_at` and `ended_at` are the session's first and last `played_at`",
         "`date_nz` is its first play's day",
         "It has no length in minutes",
+        # What the union changed (ADR 0032): the count is the counted plays, the skips are
+        # there, and what `played_at` marks is no longer open.
+        "A session is made of every play in it, counted or not.",
+        "`tracks_played` is how many of them count, and can be 0.",
+        "`skips` is how many the export says were skipped, and null when no play of the "
+        "session says",
+        "`played_at` marks the end of a play",
     ):
         assert said in bullets["fct_sessions"], said
-    for said in ("It has exactly the plays of `stg_plays`", "It has no `play_id`"):
+    assert "still open" not in bullets["fct_sessions"]
+    for said in (
+        "It has exactly the plays of `stg_plays`",
+        "It has no `play_id`",
+        f"`is_counted` says whether the play counts as a play ([ADR 0032](adr/{ADR_0032}))",
+        "true for a play only the API has",
+        "true when it ran 30 seconds or more and was not skipped",
+        "A skipped or a short play is a row here with `is_counted` false, and no count "
+        "includes it.",
+    ):
         assert said in bullets["fct_plays"], said
 
     # The ID: what it is made of, why not the text, how long it lasts, and the known limit.
@@ -6201,6 +6272,12 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         "one when `fct_plays` doesn't have exactly the plays of `stg_plays`",
         "one when a play's `album_id` differs from its track's in `dim_track` "
         "([ADR 0007](adr/0007-album-as-its-own-dimension.md)).",
+        # What the union added (ADR 0032).
+        "That last test leaves out a play only the export has: it carries no `album_id` until "
+        "the track lookups give it one (phase 3, step 8).",
+        "On `fct_plays`, `source` and the three flags (`skipped`, `is_stream` and `is_counted`) "
+        "each have an `accepted_values` test, and `source` and `is_counted` are tested "
+        "`not_null`.",
     ):
         assert said in models, said
     for name in (
@@ -6227,6 +6304,9 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         assert [line.strip() for line in entities[model].splitlines()] == drawn, model
         columns = [line.split()[1] for line in drawn]
         assert sorted(columns) == sorted([*SESSION_MODELS[model][2], *DRAWN_AHEAD[model]]), model
+        # The export's columns are drawn, and built: none is ahead of the model any more.
+        assert set(CAME_WITH_THE_EXPORT[model]) <= set(SESSION_MODELS[model][2]), model
+        assert DRAWN_AHEAD[model] == [], model
     assert "string session_id FK" in FCT_PLAYS_DRAWN
     assert "string session_id PK" in FCT_SESSIONS_DRAWN
     assert "date date_nz FK" in FCT_SESSIONS_DRAWN
@@ -6243,11 +6323,14 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
     ):
         assert joins.count(join) == 1, join
     assert joins == _er_joins(_section(_read("README.md"), "## Data model"))
+    # Until the union the doc said the two facts were drawn ahead, and that these columns
+    # "come with phase 3's export". They came, so it says the facts are built as drawn.
     assert (
-        "So is `dim_date`. The two facts are drawn ahead too: `ms_played`, `is_stream` and "
-        "`skipped` on `fct_plays`, and `skips` on `fct_sessions`, come with phase 3's export. "
-        "Their other columns are built as drawn."
+        "So is `dim_date`. The two facts are built as drawn: `ms_played`, `is_stream`, "
+        "`skipped` and `is_counted` on `fct_plays`, and `skips` on `fct_sessions`, came with "
+        f"phase 3's export ([ADR 0032](adr/{ADR_0032}))."
     ) in data_model
+    assert "The two facts are drawn ahead" not in data_model
 
     # The README and the architecture name the three as built too, with the ADR beside them,
     # and neither lists a model as still to come: the last three follow, as built.
@@ -6369,8 +6452,13 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     # from, and the test that adds the plays back up, with its file.
     for said in (
         "a table in `marts`",
-        "It holds every track played in the month, not only the top few.",
-        "`plays` is the track's rows in `fct_plays` for that user and month.",
+        # Until the union every play counted, so these two said "every track played in the
+        # month" and "the track's rows in `fct_plays`". A count is the counted rows now
+        # (ADR 0032), and the doc says what that leaves out.
+        "It holds every track with a counted play in the month, not only the top few.",
+        "`plays` is the track's counted rows in `fct_plays` for that user and month: the rows "
+        f"where `is_counted` is true ([ADR 0032](adr/{ADR_0032})).",
+        "A track whose plays that month were all skipped or short has no row.",
         "1 for the most played: tied tracks share a rank and the next rank is skipped.",
         "The month is `dim_date`'s `year_month`, reached through the play's `date_nz`, so it "
         "is the New Zealand month and is never worked out from `played_at`.",
@@ -6378,7 +6466,9 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
         "draw it.",
         "Its key is tested as one expression over the three columns, every column is tested "
         "`not_null`, a `relationships` test checks `track_id` against `dim_track`",
-        "one more test checks that a user's `plays` add up to that user's rows in `fct_plays`.",
+        # "that user's rows" until the union: the counted ones now.
+        "one more test checks that a user's `plays` add up to that user's counted rows in "
+        "`fct_plays`.",
         # What that test protects, and what it doesn't: in a whole build two other tests
         # fail first and dbt skips the mart, so the doc doesn't say this one catches those.
         "On a build that passes, that test passing is the proof the totals hold.",
@@ -6443,9 +6533,11 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     assert joins.count("fct_plays }o--o| dim_playlist : playlist_id") == 1
     assert "mart_monthly_top" not in joins
     assert joins == _er_joins(_section(_read("README.md"), "## Data model"))
+    # The sentence before these two was "Their other columns are built as drawn." until
+    # the union built the facts' last columns (ADR 0032). It now ends on that ADR.
     assert (
-        "Their other columns are built as drawn. `dim_playlist` is built as drawn. "
-        "`mart_monthly_top` is a summary counted from the star, so it is not drawn."
+        f"came with phase 3's export ([ADR 0032](adr/{ADR_0032})). `dim_playlist` is built as "
+        "drawn. `mart_monthly_top` is a summary counted from the star, so it is not drawn."
     ) in data_model
     assert "`dim_playlist` is still to come" not in data_model
 
@@ -6466,7 +6558,8 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
             "one row per track per user per New Zealand month, with its plays and its rank"
             in place
         )
-        assert "the rows of `fct_plays`" in place
+        # "the rows of `fct_plays`" until the union: the mart counts the counted rows now.
+        assert "the counted rows of `fct_plays`" in place
         assert (
             place.index("`int_sessions`, `fct_sessions` and `fct_plays` are built too.")
             < place.index(f"{LAST_THREE_NAMED} are built too.")
@@ -6825,14 +6918,19 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # more, both picks made on 2026-12-22 that change no ADR: which fields are dropped
     # (and, picked on 2026-12-23, how a cleaned file is written), and what happens to
     # the download. The track lookups' pull request answered the two on the lookups
-    # (ADR 0031), and that ADR's test reads those answers. The other three still stand.
+    # (ADR 0031), and that ADR's test reads those answers. The other three stood until the
+    # union answered them (ADR 0032): the export's earliest `ts`, its duplicates and what
+    # `played_at` marks. That ADR's test reads those answers. So 6 of 9 were answered, at
+    # places 0, 1, 2, 3, 6 and 7, and now all 9 are.
     answered = [line for line in questions if "**Answered:**" in line]
-    assert len(answered) == 6
-    assert [questions.index(line) for line in answered] == [0, 1, 2, 3, 6, 7]
+    assert len(answered) == 9
+    assert [questions.index(line) for line in answered] == [0, 1, 2, 3, 4, 5, 6, 7, 8]
     assert answered[0] == layout
     dropped, original, role = answered[1:4]
-    for lookups in answered[4:]:
+    for lookups in answered[6:8]:
         assert lookups.endswith(f"([ADR 0031](../adr/{ADR_0031})).")
+    for union in (answered[4], answered[5], answered[8]):
+        assert union.endswith(f"([ADR 0032](../adr/{ADR_0032})).")
     assert role.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
     assert dropped.startswith(
         "- Is any other field dropped too, such as the user agent or `conn_country`? "
@@ -6923,26 +7021,33 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # that a later piece of phase 3 is built. The uploader was one of these pieces until
     # it was built, and the export's table and its loader until they were, and the track
     # lookups and their table until they were (phase 3, step 7: their own test reads
-    # where the docs say so). The one still to come is held here: the union, with the
-    # marts' rebuild on it. The upload permission is held too, as before: it is applied,
-    # which is not the word for a piece of the pipeline that is written and tested.
+    # where the docs say so). The union was held here too until it was built (phase 3, step
+    # 6, ADR 0032: its own test reads where the docs say so). What is still to come is held
+    # here: the marts' rebuild on the track lookups, and a build of the whole history, which
+    # no doc may call built or done. The upload permission is held too, as before: it is
+    # applied, which is not the word for a piece of the pipeline that is written and tested.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
-        for piece in ("upload permission", "union", "rebuild", "whole history"):
+        for piece in ("upload permission", "rebuild", "whole history"):
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
-    # The export's table is said to be built where the model is described, and every doc
-    # that says so still has the union to come.
+    # The export's table is said to be built where the model is described. Until the union
+    # that paragraph ended "No model reads it yet: the union with the API's plays in
+    # `stg_plays` is still to come (phase 3, step 6)." A model reads it now, and the
+    # paragraph says which, at the same step.
     data_model = " ".join(_read("docs/data-model.md").split())
     assert "`raw.plays_export` is built: `make load` builds it as a full refresh" in data_model
     assert (
-        "No model reads it yet: the union with the API's plays in `stg_plays` is still to "
-        "come (phase 3, step 6)."
+        "`stg_plays` reads it: its music records join the API's plays there (phase 3, step 6, "
+        f"[ADR 0032](adr/{ADR_0032}))."
     ) in data_model
+    assert "No model reads it yet: the union" not in data_model
     assert (ROOT / "ingestion" / "load_export.py").is_file()
-    # And no model does read it: nothing dbt is given names the table.
+    # Until the union nothing dbt is given named the table. Now exactly these do: the
+    # source's declaration, the two staging models that read it (and their .yml, which
+    # describes them), and the test of its key. No mart and no macro reads raw.
     read_by_dbt = [
         path
         for folder in ("models", "macros", "tests")
@@ -6950,8 +7055,15 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         if path.is_file() and path.suffix in (".sql", ".yml")
     ]
     assert len(read_by_dbt) > 20
-    for path in read_by_dbt:
-        assert "plays_export" not in path.read_text(encoding="utf-8"), path.name
+    assert sorted(
+        path.name for path in read_by_dbt if "plays_export" in path.read_text(encoding="utf-8")
+    ) == [
+        "_sources.yml",
+        "_staging.yml",
+        "assert_raw_plays_export_key_is_unique.sql",
+        "stg_plays.sql",
+        "stg_tracks.sql",
+    ]
     # Until the real upload neither the README nor the architecture said the export was
     # uploaded, and until its first load neither said it was loaded. Each now says the
     # export is up, in these words, and that it is loaded, once, in the words of
@@ -7265,8 +7377,35 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
             *("3", "5"),  # "the profile in phase 3, step 5 checks it"
             "23",  # the fake export has "these same 23 fields"
             "30",  # the fake export holds "a play under 30 seconds"
+            # Two more since the union (ADR 0032), both the rule for a counted play and
+            # neither a count of anything: the fake week's shared plays each "ran 30
+            # seconds or more", and the fake week holds "a play under 30 seconds that the
+            # fake API never returned".
+            *("30", "30"),
         ]
     )
+    # The section says what the fake export holds for the union, as rules and never as a
+    # number of records: what the two sources share, what only one has, and the repeats.
+    fake = _section(export, "### The fake export")
+    for said in (
+        "so the union can prove the export wins where the two overlap.",
+        f"The overlap follows what the real one showed ([ADR 0032](adr/{ADR_0032})):",
+        "The fake export stops before the fake API's week does, so the week's last plays are "
+        "the API's alone.",
+        "a skipped play and a play under 30 seconds that the fake API never returned, and "
+        "whole plays from a gap in the fake sync.",
+        "One play of the week is recorded twice at the same `ts`, with two listen times, and "
+        "the longer one is the one to keep.",
+        "tied on `ms_played`, so only the file name and the position can pick between them.",
+        "Both mark the end of a play, so the `ts` is at or just before the `played_at`, less "
+        "than a second apart.",
+        "That was an assumption when the fake export was first built, and the real overlap "
+        "confirmed it.",
+    ):
+        assert said in fake, said
+    # Until the union this section said the `ts` rule was an assumption "the union has to
+    # revisit". It was revisited, so that is gone.
+    assert "has to revisit" not in export
     # No month is named anywhere in it, so no date is written in words, with or without
     # its day, its year, an ordinal or an "of".
     assert not re.findall(MONTH_NAME, _prose(export))
@@ -7304,7 +7443,10 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
     ):
         assert phrase in fake, phrase
     (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
+    # It was "an assumption, and the union has to revisit it" until the real overlap was
+    # compared. The line still says it was one, and now that it was confirmed.
     assert "an assumption" in overlap
+    assert "the real overlap confirmed it" in overlap
     # The rule the doc gives is the one the function follows: the end, cut, not rounded.
     assert "read as the play's end and cut to whole seconds" in overlap
     assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"
@@ -8080,7 +8222,10 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
 
     # The phase's table: steps 2 and 4 are done, step 3 is built as before, and step 5,
     # the load, is built and done: its first run on the real export was the next thing
-    # until it was run. Step 7 is built and its first real run is the next thing.
+    # until it was run. Step 7 is built and its first real run is the next thing. Step 6,
+    # the union, is built since (ADR 0032), and its first real build is the next thing:
+    # its own test reads the rest of its cell. So step 5's cell, which ended "The union
+    # (step 6) follows.", now says the union is built on the table.
     scope = _section(_read(PHASE_3), "## Scope")
     cells = {n: _table_row(scope, str(n))[2] for n in range(1, 9)}
     assert cells[2].endswith(
@@ -8094,8 +8239,9 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
     assert cells[5].endswith(
         "Tested on the fake export. **Done:** the real export is loaded into "
         "`raw.plays_export`, its row count and date range equalled the dry run's, and I "
-        "deleted the download by hand. The union (step 6) follows."
+        "deleted the download by hand. The union (step 6) is built on it."
     )
+    assert "The union (step 6) follows." not in cells[5]
     assert "**Next:**" not in cells[5]
     assert cells[7].endswith(
         "Tested on fake data, with Spotify stubbed. **Next:** the first real run of "
@@ -8103,8 +8249,9 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
     )
     marks = {n: re.findall(r"\*\*(Built|Done|Next):\*\*", cell) for n, cell in cells.items()}
     # Step 7, the track lookups, is built since: its own test reads the rest of its cell.
+    # So is step 6, which had no mark until the union was built.
     assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Built", "Done"]} | {
-        6: [],
+        6: ["Built", "Next"],
         7: ["Built", "Next"],
         8: [],
     }
@@ -8223,25 +8370,47 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
     assert "The first real run of `make enrich` is still to come" in _read("docs/data-model.md")
     assert "no track of mine has been looked up" in _read("README.md")
 
-    # Nor does any doc say the union is built, or that `stg_plays` reads the export.
-    union = re.compile(
-        r"(?:\bunion,? (?:is|was|has been) (?:now |already )?(?:built|done)\b"
-        r"|`stg_plays` now (?:unions|reads the export|holds the export)"
-        r"|\bexport plays are (?:now )?in `stg_plays`)",
+    # Until the union was built (phase 3, step 6, ADR 0032) no doc said it was, or that
+    # `stg_plays` reads the export, and the README and the architecture each said "the
+    # union of the two sources in `stg_plays` are still to come". It is built now, on fake
+    # data only, so what no doc may say has moved on with it: that the first real build
+    # of the two sources together has run. When it is run, these sentences are no longer
+    # true and move with it.
+    real_build = re.compile(
+        r"(?:first real build,? (?:is|was|has been) (?:now |already )?(?:done|made|run)\b"
+        r"|\b(?:made|ran|did) the first real build\b"
+        r"|(?<!no )real `make all` (?:has|have) (?:now |already )?(?:been )?(?:run|passed)\b"
+        r"|\bwhole history (?:is|was|has been) (?:now |already )?(?:built|loaded)\b"
+        r"|\bunion (?:is|was|has been) (?:now |already )?(?:built|run) on (?:my|the) real\b"
+        r"|\b(?:my|the real) export(?:'s)? plays are (?:now )?in `(?:stg|fct)_plays`)",
         re.IGNORECASE,
     )
     for said in (
-        "The union is built.",
-        "The union has been done.",
-        "`stg_plays` now unions the two sources.",
-        "`stg_plays` now reads the export too.",
+        "The first real build is done.",
+        "The first real build has been run.",
+        "I ran the first real build on that day.",
+        "A real `make all` has passed on it.",
+        "The whole history is built.",
+        "The union is built on my real plays.",
+        "My export's plays are now in `fct_plays`.",
     ):
-        assert union.search(said), said
+        assert real_build.search(said), said
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert not union.search(text), path.relative_to(ROOT)
+        assert not real_build.search(text), path.relative_to(ROOT)
+    assert not real_build.search(" ".join(_read(f"docs/adr/{ADR_0032}").split()))
+    # Each doc that says the union is built says, in the same words, that its first real
+    # build is still to come.
+    to_come = "first real build of the whole history is still to come: no real `make all` has run"
+    for rel in ("README.md", "docs/architecture.md", "docs/data-model.md", f"docs/adr/{ADR_0032}"):
+        said = " ".join(_read(rel).split())
+        assert re.search(r"\bunion\b[^.]* is built\b", said), rel
+        assert to_come in said, rel
     for rel in ("README.md", "docs/architecture.md"):
-        assert "the union of the two sources in `stg_plays` are still to come" in _read(rel), rel
+        assert "the union of the two sources in `stg_plays` are still to come" not in _read(rel)
+        assert STILL_TO_COME_IN_PHASE_3 in _read(rel), rel
+
+
 
 def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_export():
     # The repo is public, and these passages are about my real export and my AWS account.
@@ -8413,11 +8582,13 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"\d{12}", adr)
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
-    # The index lists it, last.
+    # The index lists it. It was the last line until ADR 0032 was written, which follows
+    # it: so it is the line before the last now, and ADR 0032's test reads the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-2].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-1], piece
+        assert piece in index[-2], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -8719,3 +8890,383 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         text = path.read_text(encoding="utf-8")
         for wrong in ("raw/spotify_api/tracks", "spotify_tracks/", "s3://"):
             assert wrong not in text, f"{path.relative_to(ROOT)}: {wrong}"
+
+
+# What every doc that says the union is built says beside it, word for word: it has only
+# run on fake data so far.
+UNION_ON_FAKE_DATA = (
+    "The first real build of the whole history is still to come: no real `make all` has run "
+    "on it."
+)
+
+
+def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0032}")
+    assert adr.startswith(
+        "# 0032: A play both sources have is one row, the export's duplicates collapse, and a "
+        "counted play is 30 seconds or more and not skipped\n"
+    )
+    header = _header(ADR_0032)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-24" in header
+    # It changes three older ADRs, names them, and says what of each still stands.
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    assert changes.startswith(
+        "- **Changes:** [ADR 0011](0011-count-plays-not-minutes.md), "
+        "[ADR 0021](0021-staging-removes-the-repeats.md) and "
+        f"[ADR 0024]({ADR_0024})."
+    )
+    assert changes.endswith(
+        "Plays are still counted and not minutes, raw still keeps every copy, and `stg_plays` "
+        "still holds the play only, on the same key."
+    )
+
+    # The context: the three questions, and what the real overlap answered, as rules and
+    # shares only.
+    context = _section(adr, "## Context")
+    for fact in (
+        "When are an API play and an export record the same play, and which copy is kept?",
+        "What happens to a record the export holds twice?",
+        "What counts as a play, now that the export records skipped and short plays?",
+        "Before picking, I measured the real overlap, read-only, on 2026-12-24.",
+        "The answers are written here as rules and shares. No count, date or track of mine "
+        "is in this repo.",
+        "**1. `played_at` marks the end of a play.**",
+        "It lines up with the export's `ts`, not with `ts` minus `ms_played`.",
+        "A tolerance of 1 second holds at least 99% of the matches found within 120 seconds.",
+        "No record is inside the tolerance of two API plays, but some API play has two "
+        "records inside it.",
+        "**2. The export holds duplicates.**",
+        "the largest `ms_played` is tied in more than 1% of those groups.",
+        "**3. The API lists a play when 30 seconds or more were played and it was not "
+        "skipped.**",
+        '"30 seconds or more" alone agrees on under 90%',
+        "so the sync had gaps the export fills.",
+    ):
+        assert fact in context, fact
+
+    # The decision: the three picks, where the match is built, and what goes with it.
+    decision = _section(adr, "## Decision")
+    for fact in (
+        "**1. Match play by play.** An API play and an export record are the same play when "
+        "the user and the track ID are the same and the API's `played_at` is within 1 second "
+        "of the export's `ts`.",
+        "Either may be the later one, and exactly 1 second is a match.",
+        "- `source` is `export`, and `played_at` is the export's `ts`.",
+        "- `ms_played`, `skipped` and `is_stream` are the export's.",
+        "- `context_type`, `context_uri`, `playlist_id` and `album_id` are the API's, because "
+        "the export has no context and no album ID.",
+        "A play only one source has is kept as it is.",
+        "A record matches at most one play, and a play at most one record.",
+        "When two are equally near, an API play picks the earlier record and a record picks "
+        "the later play.",
+        "**2. The export's duplicates collapse to one row.** Records equal in every field "
+        "become one.",
+        "the one with the largest `ms_played` is kept, then the one in the file whose name "
+        "sorts first, then the one earliest in its file.",
+        "The key stays `user_id`, `played_at` and `track_id`.",
+        "**3. A counted play is 30 seconds or more and not skipped.** Every music record of "
+        "the export stays in `fct_plays`, and `fct_plays.is_counted` says whether it counts:",
+        "- true for a play only the API has. The API lists a play only when it counts.",
+        "- for a play the export has, true when `ms_played` is 30,000 or more and `skipped` is "
+        "not true.",
+        "`fct_sessions.tracks_played` and `mart_monthly_top.plays` count the rows where "
+        "`is_counted` is true.",
+        "A session is still made of every row, counted or not, and `fct_sessions.skips` "
+        "counts its skipped plays.",
+        "**The match is built in `stg_plays`, with no join.**",
+        "(`union all`) and window functions",
+        "Staging's rule, no joins, stands.",
+        "is a podcast episode or an audiobook chapter, and is filtered out in `stg_plays`.",
+        "`fetched_at` is the API's fetch time whenever the API has the play, and null for a "
+        "play only the export has.",
+        "`dim_date` has no new rule. It starts on the export's first day, and it still ends "
+        "on the day of the last sync.",
+        "The session rule is unchanged",
+    ):
+        assert fact in decision, fact
+
+    # Why: the picks were mine and the reasons the recommendation's, and the ADR says so.
+    why = _section(adr, "## Why")
+    assert why.lstrip().startswith(
+        "I picked all three on 2026-12-24, the recommended option each time, and gave no "
+        "reason of my own. The recommendation's reasons:"
+    )
+    assert [line.split("**")[1] for line in why.splitlines() if line.startswith("- **")] == [
+        "Pick 1.",
+        "Pick 2.",
+        "Pick 3.",
+        "No join.",
+    ]
+
+    # The ways it was not made, with the join the match could have been.
+    alternatives = _section(adr, "## Alternatives considered")
+    assert [
+        line.split("**")[1] for line in alternatives.splitlines() if line.startswith("- **")
+    ] == [
+        "Cut over by date:",
+        "Match, but keep the API's `played_at`:",
+        "Match in an intermediate model, with a join:",
+        "Keep every record and widen the key",
+        "Drop short and skipped plays in staging:",
+        "Count every row:",
+        "Count 30 seconds or more, skipped or not:",
+    ]
+
+    # What follows, starting with what has not been done.
+    consequences = _section(adr, "## Consequences")
+    first = next(line for line in consequences.splitlines() if line.startswith("- "))
+    assert first == f"- The union is built and tested on fake data. {UNION_ON_FAKE_DATA}"
+    for fact in (
+        "`played_at` of a play both sources have moves to the export's second, so its key in "
+        "`stg_plays` and `fct_plays` changes on the first build after the export is loaded.",
+        "A play only the export has has no `album_id`, and its track has no artists, until "
+        "the track lookups are read into the catalogue (phase 3, step 8).",
+        "A warehouse with export plays and no API play at all has no last day in `dim_date`",
+        "One track longer than 30 minutes still splits a session in two.",
+    ):
+        assert fact in consequences, fact
+
+    # Nothing real in it: the one date is the day of the measurements and the picks, no
+    # other year, no track, no bucket, no address and no em dash. A share is always a
+    # bound ("at least", "under", "between", "more than", "at most"), never a figure.
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-24"}
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert not re.findall(MONTH_NAME, _prose(adr))
+    for banned in ("arn:aws", "backtrack-raw-", "s3://", "spotify:track:", "http", "\u2014"):
+        assert banned not in adr, banned
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    share = r"\d+(?:\.\d+)?%"
+    bounded = rf"(?i)\b(?:at least|under|more than|at most|between|and|on|to) {share}"
+    assert len(re.findall(share, adr)) == len(re.findall(bounded, adr)) > 0
+
+    # The three ADRs it changes point here from the last line of their headers, each with
+    # what changed and what still stands, and no other ADR does.
+    pointers = {
+        "0011-count-plays-not-minutes.md": (
+            "The overlap was compared: the API lists a play when 30 seconds or more were "
+            "played and it was not skipped. So a number counts the counted rows of `fct_plays` "
+            "(`is_counted`), not every row, and a skipped or a short play stays in `fct_plays` "
+            "uncounted. Plays are still counted, not minutes."
+        ),
+        "0021-staging-removes-the-repeats.md": (
+            "`stg_plays` reads the export too. It removes the export's repeats by a rule of "
+            "their own, and a play both sources have becomes one row under the export's time. "
+            "Raw still keeps every copy, and the API's repeats are removed as before."
+        ),
+        ADR_0024: (
+            "`stg_plays` reads the export as well as the API: `source` is `api` or `export`, "
+            "and `ms_played`, `skipped` and `is_stream` join the eleven columns listed below. "
+            "It still holds the play only, on the same key."
+        ),
+    }
+    for name, said in pointers.items():
+        older = _header(name)
+        assert "- **Status:** accepted" in older, name
+        assert older[-1] == ADR_0032_POINTER + said, name
+        assert len([line for line in older if line.startswith(ADR_0032_POINTER)]) == 1, name
+    pointed = sorted(
+        path.name
+        for path in (ROOT / "docs" / "adr").glob("0*.md")
+        if any(line.startswith(ADR_0032_POINTER) for line in _header(path.name))
+    )
+    assert pointed == sorted(pointers)
+    # The session rule did not move, so ADR 0026 has no pointer and is as written.
+    assert ADR_0026 not in pointed
+
+    # The index lists it, last, with the three picks.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-1] == (
+        f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
+        "A play both have, the same track within 1 second, is one row with the export's time "
+        "and listen time and the API's context. The export's duplicates collapse to one row, "
+        "and a counted play is 30 seconds or more and not skipped."
+    )
+
+    # The phase 3 spec: step 6 is built, on fake data, and its first real build is next.
+    phase_3 = _read(PHASE_3)
+    step = _table_row(_section(phase_3, "## Scope"), "6")
+    assert step[1] == "The union"
+    assert step[2].startswith(
+        "`stg_plays` becomes the export and the API unioned, and the export wins where they "
+        "overlap."
+    )
+    for piece in (
+        "**Built:** `stg_plays` reads `raw.plays_export` beside `raw.plays_api` and has one "
+        f"row per music play ([ADR 0032](../adr/{ADR_0032})).",
+        "An API play and an export record of the same track within 1 second are one play: "
+        "the row keeps the export's time, `ms_played` and `skipped`, and the API's context "
+        "and album.",
+        "A play only one source has is kept.",
+        "The export's duplicates collapse to one row, the longest listen first.",
+        "A counted play is 30 seconds or more and not skipped (`fct_plays.is_counted`)",
+        "`fct_sessions` gains `skips`.",
+        "A track only the export has is a name-only row of `dim_track`, so every play finds "
+        "its track.",
+        "Tested on fake data: the fake export now holds each case, and `make all` passes 129 "
+        "dbt checks.",
+    ):
+        assert piece in step[2], piece
+    assert step[2].endswith(
+        "**Next:** the first real build of the whole history, which is still to come: no "
+        "real `make all` has run on it."
+    )
+    # Its three open questions are answered where they were asked, each still ahead of its
+    # answer, and each answer ends on the ADR.
+    questions = [
+        line
+        for line in _section(phase_3, "## Open questions").splitlines()
+        if line.startswith("- ")
+    ]
+    for asked, answer in (
+        (
+            "- What does the export's earliest `ts` look like? That decides the start of "
+            "`dim_date`.",
+            "it needs no rule of its own. `dim_date` starts on the New Zealand day of the "
+            "first play in `stg_plays`",
+        ),
+        (
+            "- Are there exact duplicate plays (same `ts` and track) in the export? Check "
+            "during profiling and decide how `stg_plays` handles them.",
+            "yes, of two kinds, both rare. Records equal in every field collapse to one row.",
+        ),
+        (
+            "- Does `played_at` mark the start or the end of a play? The union needs the "
+            "answer to match plays across the two sources "
+            "([phase 2's question](phase-2-duckdb-and-dbt.md#open-questions)).",
+            "the end. It lines up with the export's `ts`, which is when a play stopped, and "
+            "not with `ts` minus `ms_played`.",
+        ),
+    ):
+        (line,) = [line for line in questions if line.startswith(asked)]
+        assert line.startswith(f"{asked} **Answered:** {answer}"), asked
+        assert line.count("**Answered:**") == 1
+        assert line.endswith(f"([ADR 0032](../adr/{ADR_0032})).")
+        # No share and no date of the real export in an answer: those are the ADR's.
+        assert "%" not in line and not re.search(r"\d{4}-\d{2}-\d{2}", line)
+    # Phase 2 asked the last of them first, and is answered in place too.
+    (asked_first,) = [
+        line
+        for line in _section(_read(PHASE_2), "## Open questions").splitlines()
+        if line.startswith("- Does `played_at` mark the start or the end of a play?")
+    ]
+    assert asked_first.endswith(
+        "**Answered** in phase 3: the end, as the export's `ts` is. The session rule is "
+        f"unchanged ([ADR 0032](../adr/{ADR_0032}))."
+    )
+
+    # data-sources.md: both sources' times are the play's end, and its two questions on
+    # the overlap are answered in place, with no share.
+    sources = _read("docs/data-sources.md")
+    assert _table_row(sources, "Play time") == [
+        "Play time",
+        "`played_at` (the play's end, to the millisecond)",
+        "`ts` (the play's end, to the second)",
+    ]
+    asked = [
+        line
+        for line in _section(sources, "## Open questions").splitlines()
+        if line.startswith("- ")
+    ]
+    (end, short) = [line for line in asked if "**Answered:**" in line and ADR_0032 in line]
+    assert end.startswith(
+        "- Does API `played_at` mark the start or the end of a play? The docs only say when "
+        "the track was played."
+    )
+    assert (
+        "**Answered:** the end. I compared the plays both sources have on 2026-12-24, and "
+        "`played_at` lines up with the export's `ts`, not with `ts` minus `ms_played`."
+    ) in end
+    assert short.startswith(
+        "- Does the API leave out very short plays that the export keeps? Check the same "
+        "way. **Answered:** yes, and skipped plays too, however long they ran."
+    )
+    assert (
+        "So a counted play is 30 seconds or more and not skipped, and every other music "
+        "record stays in `fct_plays` uncounted"
+    ) in short
+    for line in (end, short):
+        assert line.count("**Answered:**") == 1
+        assert line.endswith(f"([ADR 0032](adr/{ADR_0032})).")
+        assert "%" not in line
+
+    # The data model: what `stg_plays` holds, rule by rule, and that the match has no join.
+    data_model = _read("docs/data-model.md")
+    for said in (
+        "`stg_plays` holds the two sources together: the API's plays and the export's music "
+        f"records, one row per play ([ADR 0032](adr/{ADR_0032})). The rules:",
+        "- **A play both sources have is one row.** An API play and an export record are the "
+        "same play when the user and the track ID are the same and the API's `played_at` is "
+        "within 1 second of the export's `ts`, either way, exactly 1 second included. Both "
+        "times mark the end of the play.",
+        "- **A play only one source has is kept.**",
+        "- **A record matches at most one play, and a play at most one record.**",
+        "- **The export's duplicates collapse.** Records equal in every field become one.",
+        "- **Podcasts and audiobooks are filtered out:** a record with no track URI is not a "
+        "music play.",
+        "The match has no join: the two sources are put one under the other and window "
+        "functions look along each user's plays of one track, in time order. The union is "
+        f"built and tested on fake data. {UNION_ON_FAKE_DATA}",
+        "`stg_plays` reads it: its music records join the API's plays there (phase 3, step "
+        f"6, [ADR 0032](adr/{ADR_0032})).",
+        "`stg_tracks` reads `raw.plays_export` too, for the tracks only the export has "
+        f"([ADR 0032](adr/{ADR_0032})).",
+        "Every model above reads the union now: the calendar, the sessions, the facts and "
+        "the monthly top tracks cover both sources.",
+    ):
+        assert said in data_model, said
+    # The model's own columns are the ones the doc lists for it, in order.
+    (holds,) = [line for line in data_model.splitlines() if line.startswith("`stg_plays` is built")]
+    listed = holds.partition("It holds the play only: ")[2].partition(". ")[0]
+    assert _names_in(listed) == _staging_columns("stg_plays")
+    # No doc still says the union, or its answers, are to come.
+    for path in _non_adr_docs():
+        if "retros" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "the union of the two sources in `stg_plays` are still to come",
+            "the union has to revisit",
+            "`played_at` is still open",
+            "No model reads `raw.plays_export` yet",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+    # The README and the architecture: built, how, and what is still to come, in the same
+    # words as the ADR.
+    run_it = _section(_read("README.md"), "## Run it")
+    (union,) = [line for line in run_it.splitlines() if line.startswith("The union of the two")]
+    assert union.startswith(
+        "The union of the two sources is built (phase 3): `stg_plays` holds the API's plays "
+        "and the export's music records together, one row per play "
+        f"([ADR 0032](docs/adr/{ADR_0032}))."
+    )
+    for piece in (
+        "An API play and an export record of the same track within 1 second are one play, "
+        "kept with the export's time and listen time and the API's playlist.",
+        "a play counts when it ran 30 seconds or more and was not skipped: a skipped or a "
+        "short play stays in `fct_plays`, and no count includes it.",
+    ):
+        assert piece in union, piece
+    assert union.endswith(f"It is built and tested on fake data. {UNION_ON_FAKE_DATA}")
+    assert (
+        "Since the union, each of them covers both sources, and `make build` passes 129 "
+        "checks on the fake data: 112 tests and the 17 models."
+    ) in run_it
+    assert "`dbt build` tests the API's two raw tables and the export's" in run_it
+    (transform,) = [
+        line
+        for line in _read("docs/architecture.md").splitlines()
+        if line.startswith("5. **Transform.**")
+    ]
+    for piece in (
+        "phase 3, step 6, `stg_plays` reads the export's raw table too, declared as a third "
+        "source, and holds the two sources together",
+        f"([ADR 0032](adr/{ADR_0032})).",
+        "The match is a union and window functions, with no join, so staging's rule stands.",
+        "Every model after `stg_plays` covers both sources.",
+        "The union is built and tested on fake data, and the first real build of the whole "
+        "history is still to come: no real `make all` has run on it.",
+    ):
+        assert piece in transform, piece
