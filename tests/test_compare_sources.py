@@ -513,6 +513,70 @@ def test_compare_stops_when_the_models_are_not_built_yet(fake_zone, capsys):
     assert fingerprint(fake_zone) == before
 
 
+def test_compare_stops_when_a_play_in_the_overlap_is_missing_from_fct_plays(fake_zone, capsys):
+    # stg_plays is a view and fct_plays a table. After a `make load` with no `make build`
+    # the view shows the new plays and the table doesn't have them yet, so a count joined
+    # across the two would be short and look fine.
+    make_warehouse(
+        FAKE_WAREHOUSE,
+        [
+            (0, "t_first", "both", True),
+            (5, "t_loaded_since_the_build", "export", True),
+            (9, "t_last", "both", True),
+        ],
+    )
+    con = duckdb.connect(str(FAKE_WAREHOUSE))
+    con.execute("delete from marts.fct_plays where track_id = 't_loaded_since_the_build'")
+    con.close()
+
+    code, out, err = compared(capsys)
+
+    # No numbers at all: a short count is worse than none.
+    assert (code, out) == (1, "")
+    assert err == (
+        "Compare stopped: The marts are older than the load: a play in the overlap is not in "
+        "fct_plays. Run `make build`, then `make compare` again.\n"
+    )
+    assert not re.search(r"\d", err)
+
+
+def test_a_play_missing_from_fct_plays_outside_the_overlap_does_not_stop_compare(
+    fake_zone, capsys
+):
+    # Plays synced after the last build are newer than the export's last play, so they are
+    # outside the window and in no count.
+    make_warehouse(
+        FAKE_WAREHOUSE,
+        [
+            (-9, "t_before", "export", True),
+            (0, "t_first", "both", True),
+            (9, "t_last", "export", False),
+            (20, "t_synced_since_the_build", "api", True),
+        ],
+    )
+    con = duckdb.connect(str(FAKE_WAREHOUSE))
+    con.execute(
+        "delete from marts.fct_plays where track_id in ('t_before', 't_synced_since_the_build')"
+    )
+    con.close()
+
+    assert compared(capsys) == (0, expected_output(1, 0, 0, 1), "")
+
+
+def test_compare_stops_on_one_line_when_the_warehouse_is_not_a_duckdb_file(fake_zone, capsys):
+    FAKE_WAREHOUSE.parent.mkdir(parents=True)
+    FAKE_WAREHOUSE.write_bytes(b"not a warehouse, only some bytes " * 200)
+    before = fingerprint(fake_zone)
+
+    code, out, err = compared(capsys)
+
+    assert (code, out) == (1, "")
+    # The kind of error only: DuckDB's own message names the file's path.
+    assert err == "Compare stopped: Could not open the warehouse (IOException).\n"
+    assert str(fake_zone) not in err and "listening" not in err
+    assert fingerprint(fake_zone) == before
+
+
 def test_compare_stops_on_one_line_when_the_warehouse_is_open_for_writing_elsewhere(
     fake_zone, capsys
 ):

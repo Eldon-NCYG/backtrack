@@ -98,7 +98,8 @@ all:    ## load the raw zone, then build the models
 # only the API has, and how many only the export has, counted and not counted apart. It
 # reads the models `make build` built, in the warehouse the same rule picks (fake with no
 # .env, and `make compare FAKE=1` works too), opened read-only. It prints counts and
-# shares only: no track, no ID and no date.
+# shares only: no track, no ID and no date. After a `make load` with no `make build` the
+# marts lack the new plays: it then stops with no numbers and says to run `make build`.
 compare: ## print how the two sources compare where they overlap, in counts only (reads the warehouse, writes nothing)
 	$(PY) -m ingestion.compare_sources
 
