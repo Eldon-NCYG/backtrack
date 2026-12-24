@@ -7303,7 +7303,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
 
     # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
     # and the file names the command nowhere else. `make enrich` came after it, with the
-    # track lookups, and their own test reads its line.
+    # track lookups, and their own test reads its line. `make compare` came after that,
+    # with the comparison of the two sources (phase 3, step 8).
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7314,6 +7315,7 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "package",
         "upload",
         "enrich",
+        "compare",
         "load",
         "build",
         "test",
@@ -8904,8 +8906,15 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     )
     assert line in lines
     assert lines[lines.index(line) - 1].startswith("make upload ")
-    assert lines[lines.index(line) + 1].startswith("make load ")
+    # `make load` was the next line until `make compare` took its place (phase 3, step 8):
+    # the comparison's line is next, and the load's is the one after it.
+    assert lines[lines.index(line) + 1] == (
+        "make compare   # how the two sources compare where they overlap: plays both have, "
+        "only the API has, only the export has; counts only, writes nothing"
+    )
+    assert lines[lines.index(line) + 2].startswith("make load ")
     assert instructions.count("make enrich") == 1
+    assert instructions.count("make compare") == 1
 
     # No setting was added for the lookups: the template names none of theirs.
     template = _read(".env.example")
