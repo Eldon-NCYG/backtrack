@@ -35,6 +35,8 @@ It uses the upload permission (phase 3, step 2), which is applied, and needs its
 
 Keep the download until the export has been loaded and its row count and date range match the dry run's (phase 3, step 5). It still holds `ip_addr`, so it is deleted after that, by hand.
 
+`make load` is that load. With the read-only profile it tops up the local copy of the raw zone with the export's files, then builds `raw.plays_export` from the newest delivery and prints its row count, its date range and a profile of it: the podcast share, the nulls by field and the exact duplicates. `make load OFFLINE=1` skips the top-up and loads the copy that is already here. If a top-up stops part-way through a delivery, the copy here is marked as incomplete (a file named `incomplete.mark` in the delivery's folder) and no load reads it: run `make load` again without `OFFLINE=1`, and the top-up finishes the copy and takes the mark away.
+
 To try any of this without real plays, add `FAKE=1`: `make upload FAKE=1`, `make upload FAKE=1 CONFIRM=1` and `make upload FAKE=1 CHECK=1` work on the fake export `make fake` wrote and the fake raw zone, and never reach AWS.
 
 ## If the upload was wrong
@@ -43,6 +45,8 @@ A wrong delivery date, a file that should not have gone up, or a check that fail
 
 1. I remove the delivery's folder from the bucket myself, by hand, in the console, with the admin sign-in. The bucket keeps versions, so this means deleting every version of each object in the folder, not only the object: a plain delete leaves the old version behind.
 2. Then the upload again, under the same date: dry run, confirm, check.
+
+`make load` only adds to its local copy of the raw zone, so a delivery it has already copied down stays on the laptop. If a wrong delivery was copied down, I delete its folder from the local copy (`RAW_ROOT`) by hand as well, before the next load: the loader reads the newest delivery it finds there.
 
 This is the one exception to "never delete from the raw zone". No coding agent ever does it, and no role the pipeline uses can.
 
