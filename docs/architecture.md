@@ -93,7 +93,7 @@ The export names a track by its URI and three names, with no ISRC, no album ID a
 - **One answer a track.** A track has at most one answer, and an answer carries no fetch time, so there is no newest copy to pick among lookups.
 - **Into the warehouse.** `make load` reads the answers into `raw.tracks` (`ingestion/load_tracks.py`), with no top-up: nothing is listed or fetched from the bucket for them. With no answers yet the table is built empty. An answer that is not one JSON object stops the load with all four tables as they were.
 
-`make fake` writes fake answers for the fake export's own tracks into the fake raw zone: most are answered, one is not found and one is not looked up yet. The first real run is still to come: no track of mine has been looked up, and my `raw.tracks` is empty. The catalogue's four staging models read the found answers in `raw.tracks` (phase 3, step 8, [ADR 0033](adr/0033-the-catalogue-reads-the-track-lookups.md)).
+`make fake` writes fake answers for the fake export's own tracks into the fake raw zone: most are answered, one is not found and one is not looked up yet. The first real run has happened. It stopped by design when Spotify answered that the app's quota was used up (a 429 with `QUOTA_EXCEEDED`). The answers it saved are kept, and `make load` has loaded them into my `raw.tracks`. The rest are looked up in later runs of `make enrich CONFIRM=1`, one after each wait Spotify asks for, and each run picks up where the last stopped. Until then a track not looked up yet stays a name-only row (`stg_tracks.source` is `export`). The catalogue's four staging models read the found answers in `raw.tracks` (phase 3, step 8, [ADR 0033](adr/0033-the-catalogue-reads-the-track-lookups.md)).
 
 ## Phase by phase
 
