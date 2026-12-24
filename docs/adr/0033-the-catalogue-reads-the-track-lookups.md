@@ -86,7 +86,7 @@ The test that a play's album matches its track's leaves no play out any more. A 
 
 ## Consequences
 
-- The catalogue is built and tested on fake data. The first real lookups are not loaded yet, so on my real warehouse `raw.tracks` holds no answer and every track only the export has is still a name. The first real build of the whole history is still to come.
+- The catalogue is built and tested on fake data. The first real lookups are loaded, so on my real warehouse `raw.tracks` holds the answers saved so far, and a track not looked up yet is still a name. The first real build of the whole history has run: a real `make all` passed, every model and every test, on those answers.
 - `stg_tracks.source` has a third value, `lookup`. `export` now means exactly "a name and nothing else": a track not looked up yet, or one Spotify didn't have.
 - A track that is looked up after a build changes from `export` to `lookup` on the next one, and gains its album and its bridge rows. Nothing keeps the old row: the marts are made again whole.
 - A track the lookups answered and a later sync then carries changes from `lookup` to `api`. Its details can change with it, where the two copies differ.
