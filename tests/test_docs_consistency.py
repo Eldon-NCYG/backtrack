@@ -8267,11 +8267,12 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_i
     )
     marks = {n: re.findall(r"\*\*(Built|Done|Next):\*\*", cell) for n, cell in cells.items()}
     # Step 7, the track lookups, is built since: its own test reads the rest of its cell.
-    # So is step 6, which had no mark until the union was built.
+    # So is step 6, which had no mark until the union was built, and step 8, which had
+    # none until the catalogue read the lookups (ADR 0033): ADR 0033's test reads its cell.
     assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Built", "Done"]} | {
         6: ["Built", "Next"],
         7: ["Built", "Next"],
-        8: [],
+        8: ["Built", "Next"],
     }
     # What the step asks of the upload is as it was, ahead of the mark.
     for phrase in (
@@ -9340,3 +9341,259 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "history is still to come: no real `make all` has run on it.",
     ):
         assert piece in transform, piece
+
+
+# What every doc that says phase 3's models are built says beside it, word for word: on
+# fake data only so far.
+PHASE_3_ON_FAKE_DATA = (
+    "The first real build of the whole history and the load of the first real lookups are "
+    "still to come."
+)
+
+
+def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0033}")
+    assert adr.startswith(
+        "# 0033: The catalogue reads the track lookups: the API's copy wins, then a lookup's "
+        "answer, then the export's name\n"
+    )
+    header = _header(ADR_0033)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-24" in header
+    # It changes ADR 0032, names it, and says what of it still stands.
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    assert changes.startswith(f"- **Changes:** [ADR 0032]({ADR_0032}).")
+    assert changes.endswith(
+        "The union in `stg_plays`, its key and the rule for a counted play stand."
+    )
+
+    # The context: what was fixed already, and the five questions.
+    context = _section(adr, "## Context")
+    for fact in (
+        "The `id` inside the answer can be another one, when Spotify has relinked the track.",
+        "An answer carries no fetch time: `raw.tracks` has no `fetched_at`.",
+        "Staging has no joins",
+        "Which one is kept?",
+        "Under which ID is a relinked answer read?",
+        "An album can be in the API's plays and in several answers. Which copy is kept?",
+        "What becomes of a track with no answer yet, or a not-found one?",
+        "Where does a play only the export has get its album?",
+    ):
+        assert fact in context, fact
+
+    # The decision: the five picks, and how the pick between the sources is built.
+    decision = _section(adr, "## Decision")
+    for fact in (
+        "**1. The API's copy wins, then a lookup's answer, then the export's name.**",
+        "- the API's newest copy, when a play the API returned carries the track. `source` is "
+        "`api`.",
+        "- otherwise the lookup's answer, when Spotify had the track. `source` is `lookup`.",
+        "- otherwise the name on the export's newest record, with no ISRC, no length and no "
+        "album. `source` is `export`.",
+        "The track's credits come from the same copy as its row",
+        "**2. A lookup's row is keyed on the ID that was asked for.** That is "
+        "`raw.tracks.track_id`, the ID the export's plays carry.",
+        "The `id` and the `uri` inside the answer are never read",
+        "no row of any model is keyed on the other ID",
+        "**3. An album keeps the API's copy, and otherwise one answer's.**",
+        "the answer whose file name sorts last is kept",
+        "The album's credits come from the same copy as its row.",
+        "**4. A track with no answer, or a not-found one, stays a name.**",
+        "the test that a track has one primary artist leaves out an `export` track while the "
+        "bridge holds nothing for it, and no other track",
+        "**5. A play only the export has takes the album of its track, in `fct_plays`.** "
+        "`stg_plays` is unchanged: the export gives no album ID, and staging has no joins.",
+        "`fct_plays` joins each play to its track in `stg_tracks`, on the track ID",
+        "A play the API has keeps the album its own row says, with an export record or "
+        "without.",
+        "A play of a track that has an album must carry it, and only a play of a track with "
+        "no album may have none.",
+        "(`union all`), with a number beside each row, `source_rank`: 1 for the API and 2 for "
+        "a lookup.",
+        "The macro that keeps the newest copy, `keep_newest_copy`, sorts on that number first.",
+        "There is no join.",
+        "`raw.tracks` is declared as a dbt source, the fourth.",
+        "A row read from an answer has no `fetched_at`, in all four models.",
+        "so the API's name for an artist wins over a lookup's",
+        "A found answer is a track whether or not a play points at it.",
+    ):
+        assert fact in decision, fact
+
+    # Why, with the rule that was not used and the reason.
+    why = _section(adr, "## Why")
+    for fact in (
+        "**Not \"the newest copy wins\".** That is the rule among the API's copies, and it "
+        "needs a fetch time on each. An answer has none.",
+        "The lookups only ask about tracks the API never carried",
+        "**The ID asked for.** It is the ID the plays carry.",
+        "**From `stg_tracks`, not `dim_track`.**",
+    ):
+        assert fact in why, fact
+    alternatives = [
+        line.partition("**")[2].partition("**")[0]
+        for line in _section(adr, "## Alternatives considered").splitlines()
+        if line.startswith("- **")
+    ]
+    assert alternatives == [
+        "Add a fetch time to `raw.tracks`",
+        "A lookup's answer over the API's copy.",
+        "Key a relinked answer on its own `id`.",
+        "Join the answers on in an intermediate model.",
+        "Fill the album in `stg_plays`.",
+        "Leave the play's album empty and reach the album through `dim_track`.",
+        "Leave out a found answer no play points at.",
+    ]
+
+    # What follows, starting with what has not been done.
+    consequences = _section(adr, "## Consequences")
+    first = next(line for line in consequences.splitlines() if line.startswith("- "))
+    assert first == (
+        "- The catalogue is built and tested on fake data. The first real lookups are not "
+        "loaded yet, so on my real warehouse `raw.tracks` holds no answer and every track "
+        "only the export has is still a name. The first real build of the whole history is "
+        "still to come."
+    )
+    for fact in (
+        "`stg_tracks.source` has a third value, `lookup`.",
+        "A relinked track is one track here, under the old ID.",
+        "the two IDs are not merged. Nothing handles this.",
+        "A play only the export has follows its track.",
+        "`dbt build` has 6 more tests, all on `raw.tracks`: 118 tests and 17 models, "
+        "`PASS=135`.",
+    ):
+        assert fact in consequences, fact
+
+    # Nothing real in it: the one date is the day it was written, no other year, no track,
+    # no bucket, no address, no share and no em dash.
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-24"}
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert not re.findall(MONTH_NAME, _prose(adr))
+    for banned in ("arn:aws", "backtrack-raw-", "s3://", "http", "%", "\u2014"):
+        assert banned not in adr, banned
+    assert not re.search(r"/Users/|/home/", adr)
+    assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0033, "").replace(ADR_0032, ""))
+    assert "notion" not in adr.lower()
+
+    # ADR 0032 points here from the last line of its header, with what changed and what
+    # still stands, and no other ADR does. Its two lines on the album say so in place.
+    older = _header(ADR_0032)
+    assert older[-1] == ADR_0033_POINTER + (
+        "A track only the export has is no longer always a name: with a found lookup answer "
+        "it has its ISRC, its length, its album and its artists, and its rows in the bridges. "
+        "`stg_tracks.source` is `api`, `lookup` or `export`. A play only the export has "
+        "carries the album of its track in `fct_plays`, and the test that a play's album "
+        "matches its track's leaves no play out. The union, its key and the rule for a "
+        "counted play stand."
+    )
+    pointed = sorted(
+        path.name
+        for path in (ROOT / "docs" / "adr").glob("0*.md")
+        if any(line.startswith(ADR_0033_POINTER) for line in _header(path.name))
+    )
+    assert pointed == [ADR_0032]
+    union_adr = _read(f"docs/adr/{ADR_0032}")
+    for said in (
+        f"Changed by [ADR 0033]({ADR_0033}): that play now carries the album of its track in "
+        "`fct_plays`, and the album test leaves no play out.",
+        f"The models read them now ([ADR 0033]({ADR_0033})), and the first real lookups are "
+        "not loaded yet.",
+    ):
+        assert said in union_adr, said
+
+    # The index lists it, last.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-1] == (
+        f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
+        "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
+        "name, and a lookup's row is keyed on the ID that was asked for."
+    )
+
+    # The phase 3 spec: step 8 is built, on fake data, and its first real build is next.
+    step = _table_row(_section(_read(PHASE_3), "## Scope"), "8")
+    assert step[1] == "Marts rebuilt"
+    assert step[2].startswith("The marts from phase 2, rebuilt on the whole history:")
+    for piece in (
+        "**Built:** the catalogue's four staging models read the lookups' found answers in "
+        "`raw.tracks`",
+        "under the ID that was asked for.",
+        "The API's copy of a track wins, then a lookup's answer, then the export's name "
+        f"([ADR 0033](../adr/{ADR_0033})).",
+        "A play only the export has takes the album of its track in `fct_plays`.",
+        "A track with no answer yet, or a not-found one, stays a name-only row of `dim_track` "
+        "with no bridge rows, and no test fails on it.",
+        "`make compare` (`ingestion/compare_sources.py`) prints, for the window both sources "
+        "cover, how many plays both have, how many only the API has and how many only the "
+        "export has, counted and not counted apart.",
+        "It prints counts and shares only, and writes nothing.",
+        "Tested on fake data: `make all` passes 135 dbt checks.",
+    ):
+        assert piece in step[2], piece
+    assert step[2].endswith(
+        "**Next:** the first real build of the whole history and the load of the first real "
+        "lookups, which are still to come: no real `make all` has run on it."
+    )
+    assert (ROOT / "ingestion" / "compare_sources.py").is_file()
+
+    # The data model: the rules, the three sources of a track, and the album on the fact.
+    data_model = _read("docs/data-model.md")
+    for said in (
+        "All four read the track lookups' found answers in `raw.tracks` as well "
+        f"([ADR 0033](adr/{ADR_0033})).",
+        "- **The API's copy wins, then a lookup's answer, then the export's name.**",
+        "- **A lookup's row is keyed on the ID that was asked for,** `raw.tracks.track_id`",
+        "- **An album keeps the API's copy too.**",
+        "- **A track and its credits come from one copy, and so do an album and its "
+        "credits,**",
+        "`source` is `api` for a track the API has returned, `lookup` for a track read from a "
+        "lookup's answer and `export` for a track known only by the name the export gives it.",
+        "`album_id` is the play's own for a play the API has, and its track's for a play only "
+        "the export has, since the export gives no album ID",
+        "That is every model of phase 3, built and tested on fake data. "
+        f"{PHASE_3_ON_FAKE_DATA}",
+    ):
+        assert said in data_model, said
+
+    # The README and the architecture: built, on fake data, with `make compare`, and what
+    # is still to come in the same words.
+    run_it = _section(_read("README.md"), "## Run it")
+    (rebuilt,) = [line for line in run_it.splitlines() if line.startswith("The marts are rebuilt")]
+    for piece in (
+        "The marts are rebuilt on both sources and the lookups (phase 3):",
+        f"([ADR 0033](docs/adr/{ADR_0033})).",
+        "A track with no answer yet, or one Spotify didn't have, stays a name with no album "
+        "and no artists.",
+        "`make compare` prints how the two sources compare in the window both cover",
+        "opened read-only, and prints counts and shares only: no track, no ID and no date.",
+    ):
+        assert piece in rebuilt, piece
+    assert rebuilt.endswith(
+        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_FAKE_DATA}"
+    )
+    assert (
+        "make compare    # how the two sources compare where they overlap, in counts and "
+        "shares (reads the warehouse `make build` built, writes nothing)"
+    ) in run_it
+    (transform,) = [
+        line
+        for line in _read("docs/architecture.md").splitlines()
+        if line.startswith("5. **Transform.**")
+    ]
+    for piece in (
+        "Since step 8 the catalogue's four staging models read the track lookups' found "
+        "answers too, in `raw.tracks`, declared as a fourth source",
+        f"A play only the export has takes the album of its track in `fct_plays` "
+        f"([ADR 0033](adr/{ADR_0033})).",
+        "`make compare` (`ingestion/compare_sources.py`) prints how the two sources compare in "
+        "the window both cover, from the first play the API has to the last play the export "
+        "has",
+        "opened read-only, and prints counts and shares only.",
+        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_FAKE_DATA}",
+    ):
+        assert piece in transform, piece
+
+    # The target the docs name is the Makefile's, and it runs the module the docs name.
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "\ncompare: ## " in makefile
+    assert "\t$(PY) -m ingestion.compare_sources\n" in makefile
+    # The phase line stays at 3: the first real build is what finishes the phase.
+    assert "**Current phase: 3 (export backfill).**" in _read("CLAUDE.md")
