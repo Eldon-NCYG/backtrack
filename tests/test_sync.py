@@ -2002,29 +2002,40 @@ def _raw_zone_without_the_export(source: str) -> str:
     """raw_zone.py's code with what the export's layout added taken out again.
 
     ADR 0027 added three things, which the sync never uses: the `EXPORT_DIR` constant, the
-    `export_path` function, and `date` beside `datetime` in an import. Each must be there
-    to be taken out, so this fails if one is renamed or goes missing. Anything else that
-    changed stays in, and the fingerprint then shows it.
+    `export_path` function, and `date` beside `datetime` in an import. ADR 0031 added four
+    more for the track lookups' answers, which the sync never uses either: the constants
+    `TRACK_DIR`, `TRACK_FOUND` and `TRACK_NOT_FOUND`, and the `track_path` function. Each
+    must be there to be taken out, so this fails if one is renamed or goes missing.
+    Anything else that changed stays in, and the fingerprint then shows it.
     """
     tree = ast.parse(source)
     taken_out = []
     kept = []
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "export_path":
-            taken_out.append("export_path")
+        if isinstance(node, ast.FunctionDef) and node.name in ("export_path", "track_path"):
+            taken_out.append(node.name)
             continue
         if (
             isinstance(node, ast.Assign)
             and len(node.targets) == 1
-            and ast.unparse(node.targets[0]) == "EXPORT_DIR"
+            and ast.unparse(node.targets[0])
+            in ("EXPORT_DIR", "TRACK_DIR", "TRACK_FOUND", "TRACK_NOT_FOUND")
         ):
-            taken_out.append("EXPORT_DIR")
+            taken_out.append(ast.unparse(node.targets[0]))
             continue
         if isinstance(node, ast.ImportFrom) and node.module == "datetime":
             taken_out += [alias.name for alias in node.names if alias.name == "date"]
             node.names = [alias for alias in node.names if alias.name != "date"]
         kept.append(node)
-    assert sorted(taken_out) == ["EXPORT_DIR", "date", "export_path"]
+    assert sorted(taken_out) == [
+        "EXPORT_DIR",
+        "TRACK_DIR",
+        "TRACK_FOUND",
+        "TRACK_NOT_FOUND",
+        "date",
+        "export_path",
+        "track_path",
+    ]
     tree.body = kept
     return ast.unparse(tree)
 
@@ -2045,14 +2056,17 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     }
     # Files added since, which the clean-up didn't touch: `make load` (phase 2, step 2),
     # the path printer dbt's build uses (phase 2, step 1), the fake export (phase 3,
-    # step 1), the export's uploader (phase 3, step 3) and the export's part of the load
-    # (phase 3, step 5). None is in the function's zip.
+    # step 1), the export's uploader (phase 3, step 3), the export's part of the load
+    # (phase 3, step 5), and the track lookups' part of the load and their fake answers
+    # (phase 3, step 7). None is in the function's zip.
     added_since = [
         "load_api.py",
         "warehouse_path.py",
         "fake_export.py",
         "upload_export.py",
         "load_export.py",
+        "load_tracks.py",
+        "fake_tracks.py",
     ]
     # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
     # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
@@ -2065,8 +2079,9 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     for name, fingerprint in before_the_clean_up.items():
         source = (folder / name).read_text(encoding="utf-8")
         if name == "raw_zone.py":
-            # It gained the export's place in a raw zone (ADR 0027), on purpose. With that
-            # taken out again, it is still the file the sync was deployed with.
+            # It gained the export's place in a raw zone (ADR 0027) and the track lookups'
+            # (ADR 0031), on purpose. With both taken out again, it is still the file the
+            # sync was deployed with.
             source = _raw_zone_without_the_export(source)
         now = _what_the_code_does(source)
         assert now == fingerprint, (

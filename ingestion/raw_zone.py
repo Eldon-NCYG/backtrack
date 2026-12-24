@@ -12,6 +12,12 @@ SOURCE_DIR = Path("spotify_api/recently_played")
 PLAYLIST_DIR = Path("spotify_api/playlists")
 # The lifetime export's audio files, outside `spotify_api/`, which is all the API's loader lists.
 EXPORT_DIR = Path("spotify_export/streaming_history")
+# The answers to the track lookups (`make enrich`). They are in my laptop's raw zone only,
+# and never in the bucket (ADR 0031). A track Spotify has is in one folder, and a track
+# it no longer has is in the other, so the folder says which.
+TRACK_DIR = Path("spotify_api/tracks")
+TRACK_FOUND = "found"
+TRACK_NOT_FOUND = "not_found"
 
 # The raw zone's root inside the S3 bucket. The function's role may only add objects under
 # this prefix (infra/modules/sync/sync_function.tf), so every key the sync uploads starts here.
@@ -36,3 +42,13 @@ def export_path(root: Path, delivered: date, name: str) -> Path:
     in a zone that is write-once (ADR 0027).
     """
     return root / EXPORT_DIR / f"delivered={delivered:%Y-%m-%d}" / name
+
+
+def track_path(root: Path, track_id: str, found: bool) -> Path:
+    """Where one track lookup's answer lives: a file per track, named for the ID asked for.
+
+    The ID in the answer can be another one, so the name is the only record of what was
+    asked. The folder says whether Spotify had the track, and the file is its answer as
+    it was sent, either way.
+    """
+    return root / TRACK_DIR / (TRACK_FOUND if found else TRACK_NOT_FOUND) / f"{track_id}.json"

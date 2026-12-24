@@ -234,7 +234,13 @@ def test_make_fake_then_make_load_with_no_env_file_builds_the_three_tables_in_th
         "select table_schema, table_name from information_schema.tables order by all",
     )
     # The export's table is the third: `make fake` lands a fake export, and it is loaded.
-    assert tables == [("raw", "playlists_api"), ("raw", "plays_api"), ("raw", "plays_export")]
+    # The track lookups' is the fourth: `make fake` writes fake answers too.
+    assert tables == [
+        ("raw", "playlists_api"),
+        ("raw", "plays_api"),
+        ("raw", "plays_export"),
+        ("raw", "tracks"),
+    ]
     assert query(warehouse, "select count(*) from raw.plays_api") == [(len(items_of(WEEK)),)]
     assert query(warehouse, "select count(*) from raw.playlists_api") == [(len(ANSWERS),)]
     records = sum(len(records) for _, records in fake_export.build_export(1, WEEK))
@@ -265,10 +271,12 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_
     code, without_it, err = load(capsys)
 
     assert (code, err) == (0, "")
-    # The API's report is its ten lines, the same both times. Only what follows differs.
+    # The API's report is its ten lines, the same both times. Only what follows differs:
+    # the export's lines, then the one line about the fake answers to the track lookups.
     assert with_the_export.splitlines()[:10] == without_it.splitlines()[:10]
-    assert without_it.splitlines()[10:] == [NO_EXPORT]
+    assert without_it.splitlines()[10:] == [NO_EXPORT, FAKE_TRACKS]
     assert with_the_export.splitlines()[10].startswith("Export files read: ")
+    assert with_the_export.splitlines()[-1] == FAKE_TRACKS
     assert (plays_rows(), playlist_rows()) == rows
     # The counts are the API week's own, as before the export was there.
     assert summary(with_the_export)["Rows in raw.plays_api"] == str(len(items_of(WEEK)))
@@ -277,8 +285,9 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_
     tables = query(
         FAKE_WAREHOUSE, "select table_name from information_schema.tables order by table_name"
     )
-    # With the export gone from the zone, its table is still there, and empty.
-    assert tables == [("playlists_api",), ("plays_api",), ("plays_export",)]
+    # With the export gone from the zone, its table is still there, and empty. The track
+    # lookups' table is the fourth.
+    assert tables == [("playlists_api",), ("plays_api",), ("plays_export",), ("tracks",)]
     assert query(FAKE_WAREHOUSE, "select count(*) from raw.plays_export") == [(0,)]
 
 
@@ -965,8 +974,10 @@ def test_the_output_has_the_zone_the_counts_the_range_and_the_checks(fake_week, 
         "Possible gaps: 0",
         "Key check, responses with the same played_at and track ID twice: 0",
         # `fake_week` holds the API's files only. The export's lines are tested with
-        # the export, in tests/test_load_export.py.
+        # the export, in tests/test_load_export.py, and the track lookups' line with
+        # their answers, in tests/test_load_tracks.py.
         NO_EXPORT,
+        NO_TRACKS,
     ]
 
 
@@ -1099,6 +1110,10 @@ EXPORT_PREFIX = "raw/spotify_export/"
 NO_EXPORT_IN_BUCKET = "Export top-up: 0 files in the bucket, 0 already here, 0 fetched."
 # What the report ends with when the raw zone holds no export.
 NO_EXPORT = "No export in the raw zone yet: raw.plays_export is empty."
+# And what it ends with when the raw zone holds no answer to a track lookup, and when it
+# holds the fake ones `make fake` writes.
+NO_TRACKS = "No track answers in the raw zone yet: raw.tracks is empty."
+FAKE_TRACKS = "Rows in raw.tracks: 5 (4 found, 1 not found)"
 # The kind of text AWS puts in an error message. None of it may be printed.
 AWS_MESSAGE = (
     "User: arn:aws:sts::000000000000:assumed-role/test-read/laptop is not authorized to "
@@ -1403,13 +1418,14 @@ def test_the_line_before_the_report_counts_the_buckets_files_those_here_and_thos
     lines = out.splitlines()
     assert lines[0] == "Top-up: 33 files in the bucket, 29 already here, 4 fetched."
     # The export's top-up says its own line next, then the report follows as it was,
-    # with the export's one line after it: this bucket holds no export.
+    # with the export's one line after it: this bucket holds no export. The track
+    # lookups' one line is last: there are no answers here.
     assert lines[1] == NO_EXPORT_IN_BUCKET
     assert lines[2] == "Loaded the real raw zone into data/listening.duckdb"
     assert lines[3].startswith("Plays files read: 32 (")
-    assert lines[-2] == "Key check, responses with the same played_at and track ID twice: 0"
-    assert lines[-1] == NO_EXPORT
-    assert len(lines) == 13
+    assert lines[-3] == "Key check, responses with the same played_at and track ID twice: 0"
+    assert lines[-2:] == [NO_EXPORT, NO_TRACKS]
+    assert len(lines) == 14
 
 
 def test_a_bucket_with_no_files_yet_fetches_nothing_and_the_local_copy_loads(bucket, capsys):
@@ -2156,9 +2172,10 @@ def test_a_fake_load_makes_no_aws_client_even_with_the_buckets_settings(
     assert (code, err) == (0, "")
     assert no_real_aws == []
     # No line about the bucket either: a fake load prints its report and nothing before
-    # it. The report is the API's ten lines, then the export's one: no export is here.
+    # it. The report is the API's ten lines, then the export's one and the track
+    # lookups' one: no export is here, and no answers.
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert out.splitlines()[10:] == [NO_EXPORT]
+    assert out.splitlines()[10:] == [NO_EXPORT, NO_TRACKS]
     assert BUCKET not in out
 
 
@@ -2178,8 +2195,8 @@ def test_a_real_load_with_no_bucket_set_says_so_and_makes_no_aws_client(
     lines = out.splitlines()
     assert lines[0] == "No RAW_BUCKET set: loading the local copy only."
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
-    # One line before the report, the API's ten, then the export's one.
-    assert lines[11:] == [NO_EXPORT]
+    # One line before the report, the API's ten, then the export's one and the lookups'.
+    assert lines[11:] == [NO_EXPORT, NO_TRACKS]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
 
 
@@ -2198,8 +2215,9 @@ def test_offline_1_skips_the_top_up_says_so_and_makes_no_aws_client(
     lines = out.splitlines()
     assert lines[0] == "Top-up skipped (OFFLINE=1): loading the local copy as it is."
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
-    # One line for both top-ups, the API's ten lines, then the export's one.
-    assert lines[11:] == [NO_EXPORT]
+    # One line for both top-ups, the API's ten lines, then the export's one and the
+    # lookups'.
+    assert lines[11:] == [NO_EXPORT, NO_TRACKS]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
     assert BUCKET not in out
 
@@ -2230,7 +2248,7 @@ def test_offline_changes_nothing_about_a_fake_load(fake_week, monkeypatch, capsy
 
     assert (code, err) == (0, "")
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert out.splitlines()[10:] == [NO_EXPORT]
+    assert out.splitlines()[10:] == [NO_EXPORT, NO_TRACKS]
 
 
 # Top-up AC8: files only on the laptop are never deleted or changed, and they load.
