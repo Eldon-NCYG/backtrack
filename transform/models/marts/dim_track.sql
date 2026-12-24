@@ -6,7 +6,14 @@
 --
 -- stg_tracks has already kept one copy of each track, the one fetched last, so there is
 -- nothing left to work out: this model picks the columns the dashboard needs and leaves
--- behind the two that say where the row came from (fetched_at and source_file).
+-- behind the three that say where the row came from (source, fetched_at and
+-- source_file).
+--
+-- A track only the export has is a row here too (ADR 0032). The export gives a track its
+-- URI and its name and nothing else, so that row has no ISRC, no album and no length,
+-- and the track has no rows in bridge_track_artist. It is here so that every play in the
+-- fact finds its track: a dimension that lacked it would drop the play from any query
+-- that joins the two.
 --
 -- ref() names another model, as source() names a raw table. dbt swaps it for the view's
 -- full name, and builds stg_tracks before this.

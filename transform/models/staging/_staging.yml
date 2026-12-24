@@ -12,10 +12,15 @@ models:
   - name: stg_plays
     description: >
       Grain: one row per music play. A play is one `user_id`, `played_at` and `track_id`:
-      two different tracks can carry the same `played_at`. Read from `raw.plays_api`,
-      which holds a play once for every saved response it was in. The repeats are removed
-      here, and so are the rows with no `played_at` or no track ID. Only the play itself
-      is here, as IDs: track, album and artist details get their own staging models.
+      two different tracks can carry the same `played_at`. Read from the two sources
+      together (ADR 0032). `raw.plays_api` holds a play once for every saved response it
+      was in, and `raw.plays_export` holds some records twice: the repeats of both are
+      removed here, and so are the rows with no readable time or track ID, and the
+      export's podcast episodes and audiobook chapters. A play both sources have is one
+      row: the same user and track, with the API's time within a second of the export's.
+      It keeps the export's time, `ms_played` and `skipped` and the API's album and
+      context. A play only one source has is kept as it is. Only the play itself is
+      here, as IDs: track, album and artist details get their own staging models.
     data_tests:
       # The key is three columns, and the built-in unique test takes one. So it is given
       # one expression that joins the three, with a separator no ID contains. epoch_us is
@@ -32,9 +37,9 @@ models:
           - not_null
       - name: played_at
         description: >
-          When the track was played, as the API reports it: an instant, stored in UTC.
-          Whether that is the start or the end of the play is still open: see
-          docs/data-sources.md.
+          When the play ended: an instant, stored in UTC. Both sources mark the end of a
+          play (ADR 0032). A play the export has carries the export's `ts`, to the second.
+          A play only the API has carries the API's `played_at`, to the millisecond.
         data_tests:
           - not_null
       - name: date_nz
@@ -44,16 +49,21 @@ models:
         data_tests:
           - not_null
       - name: track_id
-        description: The track's Spotify ID.
+        description: >
+          The track's Spotify ID. For a play the export has it is read off the end of the
+          record's track URI.
         data_tests:
           - not_null
       - name: album_id
-        description: The Spotify ID of the album the track is on.
+        description: >
+          The Spotify ID of the album the track is on, as the API says. Null for a play
+          only the export has: the export names the album and gives no ID.
       - name: context_type
         description: >
           What the play was started from: a playlist, an album or an artist. Null when the
-          API gives no context. A type not listed here fails the build on purpose, so a new
-          one is added by name.
+          API gives no context, and for a play only the export has: the export has no
+          context. A type not listed here fails the build on purpose, so a new one is
+          added by name.
         data_tests:
           # A null passes: accepted_values only looks at the values that are there.
           - accepted_values:
@@ -66,18 +76,47 @@ models:
           The playlist's Spotify ID, taken from the end of `context_uri`, when
           `context_type` is `playlist`. Null otherwise.
       - name: source
-        description: Which source the play came from. Always `api` until the export joins in.
+        description: >
+          Which source the row's time and file are from: `export` for every play the
+          export has, whether or not the API has it too, and `api` for a play only the
+          API has.
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: ["api"]
+                values: ["api", "export"]
+      - name: ms_played
+        description: >
+          How long the track played, in milliseconds, as the export says. Null for a play
+          only the API has: the API gives no listen time.
+      - name: skipped
+        description: >
+          Whether the export says the play was skipped. Null for a play only the API has,
+          and for a record that doesn't say.
+        data_tests:
+          # `quote: false` compares with the values true and false, not with the texts.
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
+      - name: is_stream
+        description: >
+          The 30-second flag: true when `ms_played` is 30,000 or more, false when it is
+          less. Null when `ms_played` is, so for every play only the API has.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
       - name: fetched_at
         description: >
-          When the sync fetched the response this row was kept from (UTC): the last
-          response the play was in.
+          When the sync fetched the response the API's copy of the play was kept from
+          (UTC): the last response the play was in. Null for a play only the export has,
+          which no sync fetched.
       - name: source_file
-        description: The path in the raw zone of the response this row was kept from.
+        description: >
+          The path in the raw zone of the file the row's time came from: the export's
+          file for a play the export has, the response for a play only the API has.
 
   # Only the key and last_fetched_at are tested not_null: the loader fills them from the
   # answer file's name, always. Everything else is what Spotify sent, and a playlist can
@@ -141,7 +180,9 @@ models:
 
   # The catalogue: tracks, albums and the artists credited on each. All four are read out
   # of the plays in raw.plays_api, from the same rows stg_plays reads, and none has a
-  # user_id: a track is the same track whoever plays it (ADR 0025).
+  # user_id: a track is the same track whoever plays it (ADR 0025). stg_tracks also reads
+  # raw.plays_export, for the name of a track only the export has (ADR 0032). The other
+  # three read the API's plays only: the export has no album ID and no artist IDs.
   #
   # Only the keys are tested not_null. A real track should always have a name and an
   # album, but nothing here promises it until a build on real data has shown it.
@@ -150,8 +191,10 @@ models:
       Grain: one row per track. A track is one `track_id`. Read from `raw.plays_api`,
       where every play carries its whole track, so a track is there once for every copy of
       every play of it. The copy fetched last is kept, picked the way `stg_plays` picks
-      its copy of a play. Only the track itself is here: its album is an ID, and its
-      artists are in `stg_track_artists`.
+      its copy of a play. A track only the export has is read from `raw.plays_export`
+      and has a URI and a name and nothing else: the name of its newest record. A track
+      both sources have keeps what the API says. Only the track itself is here: its album
+      is an ID, and its artists are in `stg_track_artists`.
     columns:
       - name: track_id
         description: The track's Spotify ID.
@@ -163,21 +206,38 @@ models:
           The track's Spotify URI, `spotify:track:` and then its ID. The export names a
           track by its URI.
       - name: track_name
-        description: The track's name.
+        description: >
+          The track's name. For a track only the export has, the name its newest record
+          gives.
       - name: isrc
         description: >
           The recording's International Standard Recording Code, which stays the same
-          across releases of one recording.
+          across releases of one recording. Null for a track only the export has.
       - name: duration_ms
-        description: The track's length in milliseconds. Not how long it was played for.
+        description: >
+          The track's length in milliseconds. Not how long it was played for. Null for a
+          track only the export has.
       - name: album_id
-        description: The Spotify ID of the album the kept copy says the track is on.
+        description: >
+          The Spotify ID of the album the kept copy says the track is on. Null for a track
+          only the export has.
+      - name: source
+        description: >
+          Where the row came from: `api` for a track the API has returned, `export` for a
+          track known only by the name the export gives it.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["api", "export"]
       - name: fetched_at
         description: >
           When the sync fetched the response this row was kept from (UTC): the last
-          response the track was in.
+          response the track was in. Null for a track only the export has.
       - name: source_file
-        description: The path in the raw zone of the response this row was kept from.
+        description: >
+          The path in the raw zone of the response this row was kept from, or, for a
+          track only the export has, of the export file its newest record is in.
 
   - name: stg_albums
     description: >

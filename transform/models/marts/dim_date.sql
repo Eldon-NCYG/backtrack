@@ -5,7 +5,8 @@
 -- chart of plays per day shows a zero there instead of skipping the day. Each row also
 -- carries the day's week, month and weekday, so no query has to work them out again.
 --
--- It starts on the New Zealand day of the first play. date_nz in stg_plays is that day
+-- It starts on the New Zealand day of the first play, whichever source has it: the
+-- export's first play, once the export is loaded. date_nz in stg_plays is that day
 -- already, worked out with the zone named.
 --
 -- It ends on the New Zealand day of the last sync that was loaded, not of the last play,
@@ -18,8 +19,15 @@
 -- the newest response, and the newest fetched_at in stg_plays is the last sync's time.
 -- One narrow case is left out: a last response with no readable play (an empty one, or
 -- only rows with no played_at or no track ID) is not in stg_plays, so the table ends at
--- the sync before it. Phase 3 has to revisit this, because export plays have no fetch
--- time.
+-- the sync before it.
+--
+-- The export joined in phase 3 (ADR 0032) and the rule stayed as it was. A play only the
+-- export has carries no fetch time, so it can move the first day back and never the last
+-- day. A play both sources have keeps the API's fetch time in stg_plays, so the newest
+-- play the API returned still carries the last sync's time, whether or not the export
+-- has that play too. One limit comes with it: a warehouse with export plays and no API
+-- play at all has no last day, and so no rows. It can't happen in this project, where
+-- the sync was running before the export was asked for.
 --
 -- Nothing here reads the clock or the session's time zone, so the same plays give the
 -- same table on any machine, on any day. With no plays at all there is no first day, and
