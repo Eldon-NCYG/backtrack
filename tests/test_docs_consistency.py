@@ -7146,7 +7146,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         ) in said, path
 
 
-def test_the_docs_say_the_uploader_is_built_and_what_of_phase_3_is_still_to_come():
+def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_come():
     from ingestion import upload_export
 
     # The architecture and the README: built, how it runs, and what was left. There were
@@ -8267,12 +8267,12 @@ def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
     assert not re.search(r"\d{12}", changes)
 
 
-def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_is_to_come():
+def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_has_happened():
     # The real export went up on the day the role was applied, and its check passed. It
     # is loaded since: the row count and date range equalled the dry run's, and the
     # download is deleted. The README, the architecture and the phase's spec say so. They
     # said what was left too, the track lookups' first real run and the first real build of
-    # the union, until both happened: now they say that, and this test's name is the older.
+    # the union, until both happened: now they say that.
     up = (
         f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
         "and checked with `make upload CHECK=1`."
