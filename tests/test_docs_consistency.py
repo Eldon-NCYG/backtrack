@@ -8606,13 +8606,29 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     )[0]
     (plan_step,) = [line for line in steps.splitlines() if line.startswith("3. ")]
     (after_pr_7,) = [line for line in runbook.splitlines() if line.startswith("After PR 7,")]
-    # The two paragraphs that say how the lookups' first real run ended.
-    (lookups_paragraph,) = [line for line in run_it if line.startswith("The track lookups are")]
-    (lookups_line,) = [
-        line
-        for line in _section(_read("docs/architecture.md"), "## The track lookups").splitlines()
-        if line.startswith("`make fake` writes fake answers")
-    ]
+
+    def one(lines: list[str], start: str) -> str:
+        """The one line that begins with `start`: a whole paragraph, bullet or flow step."""
+        (found,) = [line for line in lines if line.startswith(start)]
+        return found
+
+    # Every passage that says what happened on my real data once the export was loaded: the
+    # lookups' first real run, the load of its answers and the first real build. Each is
+    # read whole, the paragraph, the bullet or the table cell from its first word to its
+    # last, so a count can't come in ahead of the sentence that says what happened, or
+    # after it. Each ADR's consequences are read as one passage, so a bullet added beside
+    # the ones there now is read too.
+    architecture = _read("docs/architecture.md")
+    lookups_paragraph = one(run_it, "The track lookups are built")
+    lookups_line = one(
+        _section(architecture, "## The track lookups").splitlines(),
+        "`make fake` writes fake answers",
+    )
+    data_model = _read("docs/data-model.md").splitlines()
+    consequences = {
+        name: _section(_read(f"docs/adr/{name}"), "## Consequences")
+        for name in (ADR_0031, ADR_0032, ADR_0033)
+    }
     the_day = ("23", "2026")
     passages = {
         "the README": (
@@ -8634,19 +8650,88 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         # Steps 6, 7 and 8 each ended on a "**Next:**" until the lookups' first real run and
         # the first real build. Each is done, and its passage holds no number of the run or
         # of the build: no count of tracks or of plays, no day and no length of the run.
-        "phase 3, step 6": (_from(_table_row(scope, "6")[2], "**Done:**"), []),
+        # The only numbers from the real run are the two 429s, the status Spotify answered.
+        # The three cells are read whole, what the step asks and what was built included.
+        "phase 3, step 6": (
+            _table_row(scope, "6")[2],
+            [
+                *("30", "1", "30"),  # "30-second stream flag", "within 1 second", "30 seconds"
+                "129",  # the dbt checks `make all` passed on fake data at this step
+            ],
+        ),
         "phase 3, step 7": (
-            _from(_table_row(scope, "7")[2], "**Done:**"),
-            ["429"],  # "a 429 with `QUOTA_EXCEEDED`", the status Spotify answered
+            _table_row(scope, "7")[2],
+            ["429", "429"],  # "backs off on a 429", and the one Spotify answered the run with
         ),
-        "phase 3, step 8": (_from(_table_row(scope, "8")[2], "**Done:**"), []),
-        "the README, the lookups' first real run": (
-            _from(lookups_paragraph, "The first real run has happened."),
-            ["429"],
+        "phase 3, step 8": (
+            _table_row(scope, "8")[2],
+            ["2", "135"],  # "The marts from phase 2", "passes 135 dbt checks" on fake data
         ),
-        "the architecture, the lookups' first real run": (
-            _from(lookups_line, "The first real run has happened."),
+        "the README, the track lookups": (
+            lookups_paragraph,
+            # "(phase 3)", "stops itself on a 429", and the 429 Spotify answered the run with
+            ["3", "429", "429"],
+        ),
+        "the README, the union": (
+            one(run_it, "The union of the two sources is built"),
+            ["3", "1", "30"],  # "(phase 3)", "within 1 second", "30 seconds or more"
+        ),
+        "the README, the marts rebuilt": (
+            one(run_it, "The marts are rebuilt"),
+            ["3", "3"],  # "(phase 3)", "every model of phase 3"
+        ),
+        "the architecture, the track lookups": (
+            lookups_line,
             ["429", "3", "8"],  # "(phase 3, step 8", where the catalogue reads the answers
+        ),
+        "the architecture, the transform step": (
+            one(flow, "5. **Transform.**"),
+            [
+                *("5", "2", "2"),  # the step's own number, "from phase 2", "of phase 2"
+                "0",  # "position-0 artist"
+                *("50", "50", "30"),  # "the last 50 plays", "more than 50", "30 minutes"
+                *("3", "6", "30"),  # "phase 3, step 6", "30 seconds or more"
+                *("8", "3"),  # "Since step 8", "every model of phase 3"
+            ],
+        ),
+        "the data model, `raw.tracks`": (
+            one(data_model, "`raw.tracks` is built"),
+            ["404", "3", "8"],  # "answered 404 for", "(phase 3, step 8"
+        ),
+        "the data model, the match": (one(data_model, "The match has no join"), []),
+        "the data model, the match's limits": (
+            "\n".join(
+                [
+                    one(data_model, "Two known limits of the match"),
+                    one(data_model, "- When an API play has two records of the same track"),
+                    one(data_model, "- The match is one round of nearest picks."),
+                ]
+            ),
+            ["1"],  # "within 1 second of it"
+        ),
+        "the data model, the catalogue": (
+            one(data_model, "This is built and tested on fake data."),
+            [],
+        ),
+        "the data model, phase 3's models": (
+            one(data_model, "From phase 3, step 6, `stg_plays` unions the two sources"),
+            ["3", "6", "8", "3"],  # "phase 3, step 6", "From step 8", "every model of phase 3"
+        ),
+        "ADR 0031's consequences": (
+            consequences[ADR_0031],
+            ["3", "404", "429"],  # "The phase 3 spec's", "A 404 is remembered", "a 429 with"
+        ),
+        "ADR 0032's consequences": (
+            consequences[ADR_0032],
+            [
+                "30",  # "One track longer than 30 minutes"
+                *("3", "8"),  # "(phase 3, step 8)"
+                *("1", "1", "1"),  # "within 1 second", of one record, of a play, in a chain
+            ],
+        ),
+        "ADR 0033's consequences": (
+            consequences[ADR_0033],
+            ["6", "118", "17"],  # "6 more tests", "118 tests and 17 models", on fake data
         ),
         "the AWS runbook, applied": (
             _bullet(_upload_role_section(runbook), "Applied."),
