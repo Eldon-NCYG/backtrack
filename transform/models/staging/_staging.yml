@@ -214,7 +214,9 @@ models:
       - name: track_name
         description: >
           The track's name. For a track known only by the export's name, the name its
-          newest record gives.
+          newest record gives. When the kept copy's name is null or blank, as in an answer
+          for a track Spotify has pulled, it is the export's name too, if the export
+          names the track, and null otherwise (ADR 0033).
       - name: isrc
         description: >
           The recording's International Standard Recording Code, which stays the same
@@ -223,7 +225,7 @@ models:
       - name: duration_ms
         description: >
           The track's length in milliseconds. Not how long it was played for. Null for a
-          track known only by the export's name.
+          track known only by the export's name, and when the kept copy says 0.
       - name: album_id
         description: >
           The Spotify ID of the album the kept copy says the track is on. Null for a track

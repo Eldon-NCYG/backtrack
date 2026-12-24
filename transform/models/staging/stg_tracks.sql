@@ -18,6 +18,13 @@
 -- The third is the row of a track not looked up yet, or one Spotify answered "not found"
 -- for. Without it, a play in stg_plays would point at a track no table holds.
 --
+-- One column can still come from the export when the row is the API's or a lookup's: the
+-- name. Spotify can answer for a track it has since pulled with its fields empty. When
+-- the kept copy's name is null or blank, the track takes the name its newest export
+-- record gives it, if the export names it, and has no name otherwise. Every other column
+-- stays the kept copy's, and `source` still says whose row it is. A length of 0 in such
+-- an answer is read as no length.
+--
 -- As in stg_plays, the sources are stacked with `union all` and a window function keeps
 -- one row of each track, so there is no join.
 --
@@ -146,8 +153,9 @@ described_tracks as (
         track ->> 'name' as track_name,
         -- The recording's international code. It sits one level down, in external_ids.
         track -> 'external_ids' ->> 'isrc' as isrc,
-        -- `->>` gives text, so a number is cast back to one.
-        cast(track ->> 'duration_ms' as integer) as duration_ms,
+        -- `->>` gives text, so a number is cast back to one. No track is 0 milliseconds
+        -- long: an answer with its fields emptied says 0, and nullif reads that as null.
+        nullif(cast(track ->> 'duration_ms' as integer), 0) as duration_ms,
         -- The album the kept copy says the track is on. The album's own details are in
         -- stg_albums.
         track -> 'album' ->> 'id' as album_id,
@@ -250,7 +258,24 @@ all_sources as (
 select
     track_id,
     track_uri,
-    track_name,
+    -- The row's own name, unless it is null or blank: then the name the export gives the
+    -- track, read off the export's row of the same track before that row is dropped
+    -- below. A window function is worked out over every row of the track, and `qualify`
+    -- filters afterwards, so the export's name is still in reach here. A track has at
+    -- most one export row, so max() over it is just that row's name. nullif(trim(...), '')
+    -- is null for a name that is null, empty or nothing but spaces, so a track neither
+    -- names has null.
+    case
+        when nullif(trim(track_name), '') is not null then track_name
+        else max(
+            case
+                when source = 'export' and nullif(trim(track_name), '') is not null
+                    then track_name
+            end
+        ) over (
+            partition by track_id
+        )
+    end as track_name,
     isrc,
     duration_ms,
     album_id,

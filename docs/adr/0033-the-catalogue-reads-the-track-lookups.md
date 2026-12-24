@@ -60,6 +60,7 @@ The test that a play's album matches its track's leaves no play out any more. A 
 - `raw.tracks` is declared as a dbt source, the fourth. Its key, `track_id`, has the built-in `unique` and `not_null` tests, and each other column has `not_null`.
 - A row read from an answer has no `fetched_at`, in all four models. Its `source_file` is the answer's file.
 - `dim_artist` keeps the name on the credit fetched last. A credit from an answer has no fetch time and comes after every credit that has one, so the API's name for an artist wins over a lookup's. Among credits with no fetch time the rest of the order decides, as it does for a tie: a track's credit before an album's, then the highest track or album ID.
+- A blank name falls back to the export's. Spotify can answer for a track it has pulled with its fields empty. When the kept copy's name is null or blank, the track takes the name its newest export record gives it, when the export names it, and has no name otherwise. Every other column stays the kept copy's, and `source` still says whose row it is. A length of 0 is read as no length.
 - A found answer is a track whether or not a play points at it. The lookups only ask about a track the export plays, so this is a track whose every record has no readable time, which `stg_plays` drops. It is a row of `dim_track` with no play.
 - The album in a found answer is an album whether or not the answer's track is kept. An answer for a track the API has returned since loses to the API's copy, and its album is still read, as the album on an older copy of a play is.
 

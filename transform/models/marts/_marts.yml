@@ -60,7 +60,8 @@ models:
       - name: track_name
         description: >
           The track's name. For a track only the export has that no lookup has
-          answered, the name its newest record gives.
+          answered, the name its newest record gives, and so too when the answer's name
+          is blank. Null when neither names the track.
       - name: album_id
         description: >
           The Spotify ID of the album the track is on. Null when the track has no album,
