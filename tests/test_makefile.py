@@ -5,6 +5,8 @@ silently ignored. These tests run the real Makefile in a temporary folder, with 
 target added that prints one variable.
 """
 
+import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -231,3 +233,54 @@ def test_when_the_load_fails_make_all_never_builds(tmp_path, jobs):
 
     assert result.returncode != 0
     assert log.read_text().splitlines() == ["load"]
+
+
+# Every module a target runs, by the target that runs it. A recipe that ran another
+# module would still be a working command, so each line is held as it is written.
+RUNS = {
+    "auth": "ingestion.api.auth",
+    "fake": "ingestion.fake_api",
+    "sync": "ingestion.api.sync_recently_played",
+    "upload": "ingestion.export.upload_export",
+    "enrich": "ingestion.lookups.enrich_tracks",
+    "load": "ingestion.load_api",
+    "compare": "ingestion.compare_sources",
+}
+
+
+def _recipe(target: str) -> list[str]:
+    """The recipe lines under one target of the real Makefile, as they are written."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    (start,) = [number for number, line in enumerate(makefile) if line.startswith(f"{target}:")]
+    recipe = []
+    for line in makefile[start + 1 :]:
+        if not line.startswith("\t"):
+            break
+        recipe.append(line)
+    return recipe
+
+
+@pytest.mark.parametrize("target", sorted(RUNS))
+def test_each_target_that_runs_a_module_runs_that_module_and_nothing_else(target):
+    assert _recipe(target) == [f"\t$(PY) -m {RUNS[target]}"]
+
+
+def test_make_build_asks_the_path_printer_for_the_warehouse():
+    assert _recipe("build")[0] == '\twarehouse="$$($(PY) -m ingestion.warehouse_path)" && \\'
+    assert len(_recipe("build")) == 2
+
+
+def test_no_other_line_of_the_makefile_runs_a_module():
+    # Every `$(PY) -m` in a recipe, so a new target that runs a module needs a pin here.
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    ran = [
+        module
+        for line in makefile
+        if line.startswith("\t")
+        for module in re.findall(r"\$\(PY\) -m ([\w.]+)", line)
+    ]
+
+    assert sorted(ran) == sorted([*RUNS.values(), "ingestion.warehouse_path", "pytest"])
+    # Each one is a module that exists, under the name the recipe gives it.
+    for module in ran:
+        assert importlib.util.find_spec(module) is not None, module
