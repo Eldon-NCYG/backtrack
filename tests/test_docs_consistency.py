@@ -6662,9 +6662,18 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     assert "> Status: **Phase 4 (dashboard)** in progress." in readme
     assert "> Status: **Phase 3 (export backfill)** in progress." not in readme
     # However it is worded, no sentence of the README names phase 2 or phase 3 as the one in
-    # progress.
+    # progress, alone or in a list of phases.
+    in_progress = re.compile(r"(?i)\bphases? (?:[1-5](?:, | and ))*[23]\b.*\bin progress")
+    for said in (
+        "> Status: **Phase 3 (export backfill)** in progress.",
+        "Phase 2 is in progress.",
+        "Phases 2 and 3 are in progress.",
+        "Phases 1, 2 and 3 are still in progress.",
+    ):
+        assert in_progress.search(said), said
+    assert not in_progress.search("> Status: **Phase 4 (dashboard)** in progress.")
     for sentence in re.split(r"(?<=[.!?])\s+", readme):
-        assert not re.search(r"(?i)phase [23]\b.*\bin progress", sentence), sentence
+        assert not in_progress.search(sentence), sentence
 
 
 def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_it():
@@ -8466,12 +8475,18 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         assert looked_up.search(" ".join(_read(rel).split())), rel
     # No doc still says the run is to come, that no track of mine has been looked up, or
     # that my `raw.tracks` is empty. The three ADRs of phase 3's last steps are read too.
+    # "Not yet", however it is put: "is still to come", "is yet to run", "has not happened
+    # yet", "has not been made", "has yet to be run".
+    not_yet = (
+        r"(?:(?:is|are) (?:still|yet) to (?:come|happen|run|be (?:made|run))"
+        r"|(?:has|have) (?:not|yet to) (?:yet )?(?:happen(?:ed)?|run|be(?:en)? (?:made|run)))"
+    )
     still_to_look_up = re.compile(
-        r"(?:first real run(?: of `make enrich(?: CONFIRM=1)?`)?,? (?:which )?(?:is|are) "
-        r"still to come"
-        r"|first real run and the first real build\b[^.]*\bare still to come"
+        r"(?:first real run(?: of `make enrich(?: CONFIRM=1)?`)?,? (?:which )?" + not_yet
+        + r"|first real run and the first real build\b[^.]*\bare still to come"
         r"|\bno track of mine has been looked up\b"
         r"|\bfirst real lookups,? (?:which )?(?:is|are) (?:not loaded yet|still to come)"
+        r"|\bfirst real lookups,? (?:which )?have not (?:yet )?been loaded\b"
         r"|\bload of the first real lookups\b[^.]*\bstill to come"
         r"|\bmy `raw\.tracks` is empty\b"
         r"|\bon my real warehouse the table is empty\b"
@@ -8491,8 +8506,15 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         "are still to come.",
         STILL_TO_COME_IN_PHASE_3 + ".",
         LOOKUPS_FIRST_REAL_RUN_TO_COME,
+        "The first real run has not happened yet.",
+        "The first real run has not been made.",
+        "The first real run of `make enrich CONFIRM=1` has yet to be run.",
+        "The first real run is yet to come.",
+        "The first real lookups have not been loaded.",
     ):
         assert still_to_look_up.search(said), said
+    assert not still_to_look_up.search(LOOKUPS_FIRST_REAL_RUN)
+    assert not still_to_look_up.search(LOOKUPS_STEP_DONE)
     last_steps_adrs = [ROOT / "docs" / "adr" / name for name in (ADR_0031, ADR_0032, ADR_0033)]
     for path in [*_non_adr_docs(), *last_steps_adrs]:
         text = " ".join(path.read_text(encoding="utf-8").split())
@@ -8559,7 +8581,10 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         assert real_build.search(" ".join(_read(rel).split())), rel
     # No doc still says the build is to come, or that no real `make all` has run.
     still_to_build = re.compile(
-        r"(?:first real build\b[^.]*\bstill to come|\bno real `make all` has run\b)",
+        r"(?:first real build\b[^.]*\bstill to come"
+        r"|first real build(?: of the whole history)?,? (?:which )?" + not_yet
+        + r"|\bno real `make all` has run\b"
+        r"|real `make all` has not (?:yet )?(?:run|passed|been run)\b)",
         re.IGNORECASE,
     )
     for said in (
@@ -8570,8 +8595,14 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         "are still to come.",
         STILL_TO_COME_IN_PHASE_3 + ".",
         "No real `make all` has run on it.",
+        "The first real build has not happened yet.",
+        "The first real build of the whole history has not been run.",
+        "The first real build is yet to run.",
+        "A real `make all` has not run on it yet.",
     ):
         assert still_to_build.search(said), said
+    assert not still_to_build.search(UNION_ON_REAL_DATA)
+    assert not still_to_build.search(PHASE_3_ON_REAL_DATA)
     for path in [*_non_adr_docs(), *last_steps_adrs]:
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert not still_to_build.search(text), path.relative_to(ROOT)
