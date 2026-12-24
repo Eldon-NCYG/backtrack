@@ -729,7 +729,11 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
     records = _records(files)
     in_the_api_too = len(_api_plays())
     assert 0 < in_the_api_too < len(records)
+    # The last two lines are about the fake answers to the track lookups
+    # (tests/test_fake_tracks.py). The export's four come before them.
     printed = capsys.readouterr().out.splitlines()
+    assert printed[-2].startswith("Wrote 5 fake track answers to ")
+    printed = printed[:-2]
     assert printed[-4:-1] == [
         f"Wrote {len(files)} fake export files to data/fake/export",
         f"Export records: {len(records)}, of which {in_the_api_too} are the API's plays too",
@@ -740,7 +744,7 @@ def test_main_writes_the_fake_download_beside_the_fake_raw_zone(tmp_path, monkey
         "Wrote 6 fake export files to data/fake/export",
         "Export records: 393, of which 248 are the API's plays too",
     ]
-    # And the last line: the cleaned copy the fake raw zone got.
+    # And the export's last line: the cleaned copy the fake raw zone got.
     assert printed[-1] == (
         "Landed 6 cleaned fake export files, with ip_addr dropped, in "
         "data/fake/raw/spotify_export/streaming_history/delivered=2026-11-20"
@@ -760,7 +764,8 @@ def _cleaned(records: list[dict]) -> bytes:
 def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypatch, capsys):
     # Byte for byte: the API's part of the fake raw zone holds what the two API writers
     # alone write. With the pinned fingerprints in test_fake_api.py, that is the files as
-    # they were. The cleaned export beside them is in a folder of its own.
+    # they were. The cleaned export beside them is in a folder of its own, and so are the
+    # fake answers to the track lookups, which are set aside here.
     monkeypatch.chdir(tmp_path)
     alone = tmp_path / "alone"
     fake_api.write_responses(alone, build_responses(SEED, DAYS))
@@ -769,10 +774,16 @@ def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypat
     _run_main(monkeypatch)
 
     raw = _tree(tmp_path / "data" / "fake" / "raw")
-    api = {name: body for name, body in raw.items() if name.startswith("spotify_api/")}
+    lookups = {name for name in raw if name.startswith(f"{raw_zone.TRACK_DIR.as_posix()}/")}
+    assert len(lookups) == 5
+    api = {
+        name: body
+        for name, body in raw.items()
+        if name.startswith("spotify_api/") and name not in lookups
+    }
     assert api == _tree(alone)
     assert _tree(alone)
-    assert all(name.startswith(f"{LANDED_IN}/") for name in raw.keys() - api.keys())
+    assert all(name.startswith(f"{LANDED_IN}/") for name in raw.keys() - api.keys() - lookups)
 
 
 def test_main_lands_the_cleaned_export_in_the_fake_raw_zone_by_the_uploaders_own_functions(
@@ -840,8 +851,9 @@ def test_a_second_run_in_the_same_folder_writes_the_same_files_again(
 
     assert _tree(tmp_path / "data" / "fake") == first
     # The landing folder was cleared first, so every file landed new: none was "already
-    # there", which in a write-once zone would have kept an earlier run's bytes.
-    assert capsys.readouterr().out.splitlines()[-1].startswith("Landed 6 cleaned fake export files")
+    # there", which in a write-once zone would have kept an earlier run's bytes. It is
+    # the export's last line, with the two about the track lookups' answers after it.
+    assert capsys.readouterr().out.splitlines()[-3].startswith("Landed 6 cleaned fake export files")
 
 
 def test_running_again_leaves_no_export_file_from_the_earlier_run(tmp_path, monkeypatch, capsys):

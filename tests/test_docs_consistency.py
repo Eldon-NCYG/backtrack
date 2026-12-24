@@ -38,6 +38,7 @@ ADR_0025 = "0025-listening-tables-carry-user-id.md"
 ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
+ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -4976,15 +4977,21 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
     loading = _section(architecture, "## From the bucket to the warehouse").splitlines()
     steps = [line for line in loading if re.match(r"\d\. ", line)]
     # Five steps since ADR 0022, which put the top-up second. The last saved two tables
-    # until the export's part of the load was built (phase 3, step 5), and saves three now.
+    # until the export's part of the load was built (phase 3, step 5), three until the
+    # track lookups' part was (phase 3, step 7), and saves four now.
     assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
         "Signs in",
         "Tops up the local copy.",
         "Reads the files",
         "Turns them into rows.",
-        "Saves three tables.",
+        "Saves four tables.",
     ]
     assert "Saves two tables." not in architecture
+    assert "Saves three tables." not in architecture
+    assert "all three tables" not in architecture
+    for table in ("`raw.plays_api`", "`raw.playlists_api`", "`raw.plays_export`", "`raw.tracks`"):
+        assert table in steps[4], table
+    assert "in one transaction, so a load that fails changes nothing" in steps[4]
     assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[3]
     assert "open question" not in steps[3]
     for piece in (
@@ -5473,10 +5480,18 @@ DIM_PLAYLIST_DRAWN = [
 ]
 # What the architecture and the README say is still to come of phase 3, word for word.
 # `raw.plays_export` was the last of the three until the export's part of the load was
-# built (phase 3, step 5). The union is the next step, so it took that place.
+# built (phase 3, step 5). The union is the next step, so it took that place. The real
+# export's first load stood beside it until the load was run: that is done, the docs say
+# so in the sentence above this one (REAL_EXPORT_LOADED), and the track lookups' first
+# real run took its place (phase 3, step 7).
 STILL_TO_COME_IN_PHASE_3 = (
-    "The real export's first load and the union of the two sources in `stg_plays` are still "
-    "to come"
+    "The track lookups' first real run and the union of the two sources in `stg_plays` are "
+    "still to come"
+)
+# What the same two docs say of the real export's load, word for word, just before it.
+REAL_EXPORT_LOADED = (
+    "The real export is loaded into `raw.plays_export`: its row count and date range "
+    "equalled the dry run's, and the download is deleted from my laptop."
 )
 
 # The models phase 2 has not built yet, which each doc listed after "Still to come" until
@@ -5660,8 +5675,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
     # four staging models and its five marts, dim_date, the sessions and the two facts, and
     # the last three. Phase 2 has no model still to come, so what was left was phase 3's
-    # two raw tables. The export's is built now (phase 3, step 5), which leaves the
-    # lookups' table.
+    # two raw tables. The export's is built now (phase 3, step 5), and so is the lookups'
+    # (phase 3, step 7), so the table names no model that is still to come.
     models = re.findall(
         r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
     )
@@ -5669,6 +5684,7 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         "raw.plays_api",
         "raw.playlists_api",
         "raw.plays_export",
+        "raw.tracks",
         "stg_plays",
         *CATALOGUE_STAGING,
         *CATALOGUE_MARTS,
@@ -5676,15 +5692,25 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         *SESSION_MODELS,
         *LAST_THREE,
     }
-    assert built < set(models)
+    assert built == set(models)
     not_built = [model for model in models if model not in built]
-    assert sorted(not_built) == sorted([*STILL_TO_COME, "raw.tracks"])
-    assert not_built == ["raw.tracks"]
+    assert sorted(not_built) == sorted(STILL_TO_COME)
+    assert not_built == []
     assert _said_to_be_built(data_model, "raw.plays_export")
-    for path in _non_adr_docs():
-        text = path.read_text(encoding="utf-8")
-        for model in not_built:
-            assert not _said_to_be_built(text, model), f"{path.relative_to(ROOT)}: {model}"
+    assert _said_to_be_built(data_model, "raw.tracks")
+    # Built as a raw table, and read by no model yet: nothing says the marts use it.
+    assert "No model reads it yet" in data_model.split("`raw.tracks` is built", 1)[1].split("\n")[0]
+    # While a model in the table was still to come, a loop here read every doc and failed
+    # one that called it built. The last such model was `raw.tracks`. Nothing is left for
+    # the loop to read for, so it is gone, and what it guarded is held the other way
+    # round: the docs say the lookups' table and `make enrich` are built, each where it
+    # is described. The pieces of phase 3 that are not built (the union, the marts'
+    # rebuild) are no model in this table, and the export's own tests hold those.
+    assert "`raw.tracks` is built: `make load` builds it as a full refresh" in data_model
+    assert "The track lookups are built (phase 3)." in _read("README.md")
+    lookups_step = _table_row(_section(_read(PHASE_3), "## Scope"), "7")[2]
+    assert "**Built:** `make enrich` (`ingestion/enrich_tracks.py`)" in lookups_step
+    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
     # The check itself can tell a claim from a plan.
     assert _said_to_be_built("`fct_plays` is built: a table.", "fct_plays")
     assert _said_to_be_built("The first mart, `fct_plays`, is built.", "fct_plays")
@@ -6798,11 +6824,15 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # and that ADR's test reads that answer. The uploader's pull request answered two
     # more, both picks made on 2026-12-22 that change no ADR: which fields are dropped
     # (and, picked on 2026-12-23, how a cleaned file is written), and what happens to
-    # the download. The other five still stand.
+    # the download. The track lookups' pull request answered the two on the lookups
+    # (ADR 0031), and that ADR's test reads those answers. The other three still stand.
     answered = [line for line in questions if "**Answered:**" in line]
-    assert len(answered) == 4
+    assert len(answered) == 6
+    assert [questions.index(line) for line in answered] == [0, 1, 2, 3, 6, 7]
     assert answered[0] == layout
-    dropped, original, role = answered[1:]
+    dropped, original, role = answered[1:4]
+    for lookups in answered[4:]:
+        assert lookups.endswith(f"([ADR 0031](../adr/{ADR_0031})).")
     assert role.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
     assert dropped.startswith(
         "- Is any other field dropped too, such as the user agent or `conn_country`? "
@@ -6834,7 +6864,8 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     # upload permission was written and not applied (ADR 0028), then the uploader was
     # built, then the permission was applied and the real export went up, and now the
     # export's part of the load is built: `raw.plays_export` left the list of what is
-    # still to come, and the real export's first load and the union took its place. So
+    # still to come, and the real export's first load and the union took its place. The
+    # first load is done since, and the track lookups' first real run stands there. So
     # the sentence is pinned in parts: what `make fake` writes and the upload permission,
     # here, and what is built and what is still to come, word for word, in the test of
     # the uploader's docs below.
@@ -6856,12 +6887,13 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     ) in load_step
 
     # The README says what `make fake` writes, and that `make load` loads the export.
-    # Until the export's part of the load was built it said nothing loads it.
+    # Until the export's part of the load was built it said nothing loads it. The line
+    # gained the fake track answers when `make fake` did (phase 3, step 7).
     readme = _read("README.md")
     run_it = _section(readme, "## Run it")
     assert (
-        "make fake       # no Spotify app yet? generate fake API responses and a fake "
-        "export (kept apart from real data)"
+        "make fake       # no Spotify app yet? generate fake API responses, a fake "
+        "export and fake track answers (kept apart from real data)"
     ) in run_it.splitlines()
     (fake_line,) = [line for line in run_it.splitlines() if line.startswith("`make fake` also")]
     assert fake_line.startswith(
@@ -6889,14 +6921,15 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 
     # No doc that describes the plan says the fake export sits in the fake raw zone, or
     # that a later piece of phase 3 is built. The uploader was one of these pieces until
-    # it was built, and the export's table and its loader until they were. The ones still
-    # to come are held here: the union and the lookups. The upload permission is held too,
-    # as before: it is applied, which is not the word for a piece of the pipeline that is
-    # written and tested.
+    # it was built, and the export's table and its loader until they were, and the track
+    # lookups and their table until they were (phase 3, step 7: their own test reads
+    # where the docs say so). The one still to come is held here: the union, with the
+    # marts' rebuild on it. The upload permission is held too, as before: it is applied,
+    # which is not the word for a piece of the pipeline that is written and tested.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "inside the fake-data raw zone" not in text, path.relative_to(ROOT)
-        for piece in ("upload permission", "union", r"`raw\.tracks`", "track lookups"):
+        for piece in ("upload permission", "union", "rebuild", "whole history"):
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
@@ -6919,12 +6952,15 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     assert len(read_by_dbt) > 20
     for path in read_by_dbt:
         assert "plays_export" not in path.read_text(encoding="utf-8"), path.name
-    # Nor do the README or the architecture say the export itself is loaded. Until the
-    # real upload this held "uploaded" too. Each now says the export is up, in these words.
+    # Until the real upload neither the README nor the architecture said the export was
+    # uploaded, and until its first load neither said it was loaded. Each now says the
+    # export is up, in these words, and that it is loaded, once, in the words of
+    # REAL_EXPORT_LOADED.
     for path in ("README.md", "docs/architecture.md"):
         said = " ".join(_read(path).split())
         done = r"export (?:is|was|has been) (?:now |already )?loaded\b"
-        assert not re.search(done, said), path
+        assert len(re.findall(done, said)) == 1, path
+        assert REAL_EXPORT_LOADED in said, path
         assert (
             "real export is in the raw zone: uploaded on 23 December 2026 with `ip_addr` "
             "dropped, and checked with `make upload CHECK=1`."
@@ -7136,7 +7172,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
     from ingestion import upload_export
 
     # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
-    # and the file names the command nowhere else.
+    # and the file names the command nowhere else. `make enrich` came after it, with the
+    # track lookups, and their own test reads its line.
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7146,6 +7183,7 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "sync",
         "package",
         "upload",
+        "enrich",
         "load",
         "build",
         "test",
@@ -8011,32 +8049,38 @@ def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
     assert not re.search(r"\d{12}", changes)
 
 
-def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_to_come():
-    # The real export went up on the day the role was applied, and its check passed. The
-    # README, the architecture and the phase's spec say so, and say what is left.
+def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_is_to_come():
+    # The real export went up on the day the role was applied, and its check passed. It
+    # is loaded since: the row count and date range equalled the dry run's, and the
+    # download is deleted. The README, the architecture and the phase's spec say so, and
+    # say what is left: the track lookups' first real run, and the union.
     up = (
         f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
         "and checked with `make upload CHECK=1`."
     )
     run_it = _section(_read("README.md"), "## Run it").splitlines()
     (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
-    assert f", and the {up} {STILL_TO_COME_IN_PHASE_3} (phase 3)." in fake_line
-    assert fake_line.endswith(f"{STILL_TO_COME_IN_PHASE_3} (phase 3).")
+    assert f", and the {up} {REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3} (phase 3)." in (
+        fake_line
+    )
+    assert fake_line.endswith(f"{REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3} (phase 3).")
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     assert load_step.endswith(
         f"The {up} The export's part of the load is built too: `make load` builds "
         "`raw.plays_export` from the newest delivery in the raw zone, fake or real, as a full "
-        f"refresh. {STILL_TO_COME_IN_PHASE_3}."
+        f"refresh. {REAL_EXPORT_LOADED} {STILL_TO_COME_IN_PHASE_3}."
     )
-    # What was still to come before the upload is in neither.
+    # What was still to come before the upload, and before the load, is in neither.
     for text in (fake_line, load_step):
         assert "the real upload" not in text
         assert "not yet applied" not in text
+        assert "The real export's first load" not in text
+        assert "first load and the union" not in text
 
     # The phase's table: steps 2 and 4 are done, step 3 is built as before, and step 5,
-    # the load, is built and its first run on the real export is the next thing. No later
-    # step carries a mark.
+    # the load, is built and done: its first run on the real export was the next thing
+    # until it was run. Step 7 is built and its first real run is the next thing.
     scope = _section(_read(PHASE_3), "## Scope")
     cells = {n: _table_row(scope, str(n))[2] for n in range(1, 9)}
     assert cells[2].endswith(
@@ -8048,13 +8092,21 @@ def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_
         "date, and the check passed."
     )
     assert cells[5].endswith(
-        "Tested on the fake export. **Next:** the real export's first load. Once its row count "
-        "and date range match the dry run's, I delete the download by hand, and the union "
-        "(step 6) follows."
+        "Tested on the fake export. **Done:** the real export is loaded into "
+        "`raw.plays_export`, its row count and date range equalled the dry run's, and I "
+        "deleted the download by hand. The union (step 6) follows."
+    )
+    assert "**Next:**" not in cells[5]
+    assert cells[7].endswith(
+        "Tested on fake data, with Spotify stubbed. **Next:** the first real run of "
+        "`make enrich CONFIRM=1`, which is still to come: no track of mine has been looked up."
     )
     marks = {n: re.findall(r"\*\*(Built|Done|Next):\*\*", cell) for n, cell in cells.items()}
-    assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Built", "Next"]} | {
-        n: [] for n in (6, 7, 8)
+    # Step 7, the track lookups, is built since: its own test reads the rest of its cell.
+    assert marks == {1: [], 2: ["Done"], 3: ["Built"], 4: ["Done"], 5: ["Built", "Done"]} | {
+        6: [],
+        7: ["Built", "Next"],
+        8: [],
     }
     # What the step asks of the upload is as it was, ahead of the mark.
     for phrase in (
@@ -8073,12 +8125,27 @@ def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_
         "The real upload is done once (phase 3, step 4). Mine has landed and passed its check."
     ) in upload_it
 
-    # The loader is built now, so the sentences that said it was not have moved with it:
-    # there is a loader for the export, and the docs say the table is built. What is not
-    # done is the real export's first load, and no doc says it is. The phase's question on
-    # deleting the download says "once ... the export is loaded", which is a condition and
-    # not a claim, so the check reads for the real export by name. When the load is done,
-    # these sentences are no longer true and move with it.
+    # The export runbook says mine is loaded too, and the phase's answer on the download
+    # says it is deleted.
+    assert (
+        "It still holds `ip_addr`, so it is deleted after that, by hand. My real export has "
+        "been loaded, the two matched, and its download is deleted."
+    ) in upload_it
+    (original,) = [
+        line
+        for line in _section(_read(PHASE_3), "## Open questions").splitlines()
+        if line.startswith("- What happens to the downloaded original")
+    ]
+    assert original.endswith(
+        "Until then it stayed on the laptop, because it was the only way to put a wrong "
+        "upload right. Both have happened, and it is deleted "
+        "([the runbook](../runbooks/request-spotify-export.md))."
+    )
+
+    # The real export's first load is done, and every doc that tells the export's story
+    # says so, by name: "once ... the export is loaded" is a condition and not a claim,
+    # so the check reads for the real export. Until the load was run this same check
+    # held that no doc said so.
     assert (ROOT / "ingestion" / "load_export.py").is_file()
     loaded = re.compile(
         r"(?:\breal export,? (?:is|was|has been) (?:now |already )?loaded\b"
@@ -8095,10 +8162,86 @@ def test_the_docs_say_the_export_is_in_the_raw_zone_and_its_first_load_is_still_
         "I loaded the real export on that day.",
     ):
         assert loaded.search(said), said
+    for rel in (
+        "README.md",
+        "docs/architecture.md",
+        PHASE_3,
+        "docs/data-model.md",
+        "docs/runbooks/request-spotify-export.md",
+    ):
+        assert loaded.search(" ".join(_read(rel).split())), rel
+    assert "The real export is loaded into it." in _read("docs/data-model.md")
+    # No doc still says the load is to come.
+    still_to_load = re.compile(
+        r"(?:real export's first load|first load,? (?:is|are) still to come"
+        r"|real export (?:is|has) not (?:been )?loaded|export is not loaded yet)",
+        re.IGNORECASE,
+    )
+    for said in (
+        "The real export's first load and the union are still to come.",
+        "The first load is still to come.",
+        "The real export has not been loaded.",
+    ):
+        assert still_to_load.search(said), said
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
-        assert not loaded.search(text), path.relative_to(ROOT)
+        assert not still_to_load.search(text), path.relative_to(ROOT)
 
+    # What is not done is the track lookups' first real run, and no doc says it is: none
+    # says a real track has been looked up, or that `raw.tracks` holds a real answer.
+    # When the run is made, these sentences are no longer true and move with it.
+    looked_up = re.compile(
+        r"(?:first real run,? (?:is|was|has been) (?:now |already )?(?:done|made|run)\b"
+        r"|\b(?:made|ran|did) the first real run\b"
+        r"|\breal tracks? (?:is|are|was|were|has been|have been) (?:now |already )?looked up\b"
+        r"|\blooked up (?:my|the|every|each) (?:real )?tracks?\b"
+        r"|\breal answers?\b"
+        r"|`raw\.tracks` (?:now )?(?:holds|has) (?:my|the|every|real)\b"
+        r"|\blookups? (?:has|have|was|were) (?:now |already )?(?:been )?run\b)",
+        re.IGNORECASE,
+    )
+    for said in (
+        "The first real run is done.",
+        "The first real run has been made.",
+        "I made the first real run on that day.",
+        "My real tracks have been looked up.",
+        "`make enrich CONFIRM=1` looked up every track only the export has.",
+        "`raw.tracks` holds my real answers.",
+        "`raw.tracks` now holds the answers for my tracks.",
+        "The track lookups have been run.",
+        "The lookups were run overnight.",
+    ):
+        assert looked_up.search(said), said
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not looked_up.search(text), path.relative_to(ROOT)
+    assert not looked_up.search(" ".join(_read(f"docs/adr/{ADR_0031}").split()))
+    # Each doc that says the lookups are built says their first real run is still to come.
+    to_come = "first real run is still to come"
+    for rel in ("README.md", "docs/architecture.md", f"docs/adr/{ADR_0031}"):
+        assert to_come in " ".join(_read(rel).split()), rel
+    assert "The first real run of `make enrich` is still to come" in _read("docs/data-model.md")
+    assert "no track of mine has been looked up" in _read("README.md")
+
+    # Nor does any doc say the union is built, or that `stg_plays` reads the export.
+    union = re.compile(
+        r"(?:\bunion,? (?:is|was|has been) (?:now |already )?(?:built|done)\b"
+        r"|`stg_plays` now (?:unions|reads the export|holds the export)"
+        r"|\bexport plays are (?:now )?in `stg_plays`)",
+        re.IGNORECASE,
+    )
+    for said in (
+        "The union is built.",
+        "The union has been done.",
+        "`stg_plays` now unions the two sources.",
+        "`stg_plays` now reads the export too.",
+    ):
+        assert union.search(said), said
+    for path in _non_adr_docs():
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not union.search(text), path.relative_to(ROOT)
+    for rel in ("README.md", "docs/architecture.md"):
+        assert "the union of the two sources in `stg_plays` are still to come" in _read(rel), rel
 
 def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_export():
     # The repo is public, and these passages are about my real export and my AWS account.
@@ -8130,8 +8273,10 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
             [*the_day, "3"],  # "the uploader (step 3)"
         ),
         "phase 3, step 4": (_from(_table_row(scope, "4")[2], "**Done:**"), [*the_day]),
+        # Step 5's passage began at "**Next:**" until the real export's first load was
+        # run. It is done, and the passage holds no number of that load: no count, no date.
         "phase 3, step 5": (
-            _from(_table_row(scope, "5")[2], "**Next:**"),
+            _from(_table_row(scope, "5")[2], "**Done:**"),
             ["6"],  # "the union (step 6)"
         ),
         "the AWS runbook, applied": (
@@ -8186,3 +8331,391 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         "Mine has landed and passed its check.",
     ):
         assert sentence in upload_it, sentence
+
+
+def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it():
+    from ingestion import enrich_tracks, load_tracks
+    from ingestion.raw_zone import TRACK_DIR, TRACK_FOUND, TRACK_NOT_FOUND, track_path
+
+    adr = _read(f"docs/adr/{ADR_0031}")
+    assert adr.startswith(
+        "# 0031: The track lookups' answers land on my laptop only, "
+        "and the long run may go at any time\n"
+    )
+    header = _header(ADR_0031)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-24" in header
+    # It changes no earlier ADR: it is an exception to the loader contract, said as one.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    for heading in ("## Context", "## Decision", "## Why", "## Alternatives considered"):
+        assert f"\n{heading}\n" in adr, heading
+    assert adr.rstrip().count("\n## Consequences\n") == 1
+
+    # The two picks, each with the option not picked, and whose pick it was.
+    decision = _section(adr, "## Decision")
+    found_file = track_path(Path(), "<track id>", found=True).as_posix()
+    gone_file = track_path(Path(), "<track id>", found=False).as_posix()
+    assert (found_file, gone_file) == (
+        "spotify_api/tracks/found/<track id>.json",
+        "spotify_api/tracks/not_found/<track id>.json",
+    )
+    assert (TRACK_DIR.as_posix(), TRACK_FOUND, TRACK_NOT_FOUND) == (
+        "spotify_api/tracks",
+        "found",
+        "not_found",
+    )
+    pause = enrich_tracks.PAUSE_SECONDS
+    for piece in (
+        "**The answers land in the raw zone on my laptop, and nowhere else.**",
+        "Nothing is uploaded, and `make enrich` makes no AWS client.",
+        "**One file per track, named for the ID that was asked for.**",
+        f"`{found_file}`",
+        f"`{gone_file}`",
+        "Each file is the response body as Spotify sent it.",
+        "**This is an exception to the loader contract.**",
+        "A lookup can be asked again at any time. A play can't.",
+        "**`make load` reads the folder into `raw.tracks`, with no top-up.**",
+        "**The long run may go at any time, slowly.**",
+        f"`make enrich CONFIRM=1` pauses {pause} seconds between requests.",
+        "Without `CONFIRM=1` it is a dry run.",
+        "the third in a row stops the run",
+        "(a 429 whose body says `QUOTA_EXCEEDED`) stops it at once, with no retry",
+        f"a wait of more than {enrich_tracks.MAX_RETRY_AFTER} seconds",
+        "A saved answer is never asked for twice.",
+    ):
+        assert piece in decision, piece
+    assert (pause, enrich_tracks.MAX_429S, enrich_tracks.MAX_RETRY_AFTER) == (2, 3, 300)
+    why = _section(adr, "## Why")
+    assert "I picked both on 2026-12-24, each from two options." in why
+    assert "I took the recommended option each time and gave no reason of my own." in why
+    alternatives = [
+        line
+        for line in _section(adr, "## Alternatives considered").splitlines()
+        if line.startswith("- ")
+    ]
+    assert len(alternatives) == 2
+    assert alternatives[0].startswith("- **S3, through one more prefix on the upload role:**")
+    assert alternatives[1].startswith(
+        "- **Only in the sync's quiet hours, 2 am to 8 am Auckland:**"
+    )
+    consequences = _section(adr, "## Consequences")
+    for piece in (
+        "`ingestion/raw_zone.py` gains the folder and the path of an answer.",
+        "That file is in the sync's Lambda zip",
+        "What the sync does is unchanged.",
+        "the lookups get no permission in AWS",
+        "An answer carries no fetch time",
+    ):
+        assert piece in consequences, piece
+    # Nothing real in it: no bucket's name, account, ARN or track.
+    for banned in ("arn:aws", "backtrack-raw-", "s3://", "spotify:track:", "\u2014"):
+        assert banned not in adr, banned
+    assert not re.search(r"\d{12}", adr)
+    assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
+
+    # The index lists it, last.
+    index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
+    assert index[-1].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
+        assert piece in index[-1], piece
+
+    # The phase 3 spec: step 7 is built, and its two questions are answered where they
+    # were asked, each still ahead of its answer.
+    phase_3 = _read(PHASE_3)
+    step = _table_row(_section(phase_3, "## Scope"), "7")
+    assert step[1] == "Track lookups"
+    assert step[2].startswith(
+        "`make enrich` calls Spotify `GET /tracks/{id}` for each track that only the export has,"
+    )
+    for piece in (
+        "It is separate from the sync, and backs off on a 429",
+        "**Built:** `make enrich` (`ingestion/enrich_tracks.py`) is a dry run",
+        "`make enrich CONFIRM=1` looks them up.",
+        "in the raw zone on my laptop only, one file per track "
+        f"([ADR 0031](../adr/{ADR_0031})).",
+        "`make load` builds `raw.tracks` from the answers (`ingestion/load_tracks.py`), "
+        "in the same transaction as the other three raw tables.",
+        "`make fake` writes fake answers.",
+        "Tested on fake data, with Spotify stubbed.",
+    ):
+        assert piece in step[2], piece
+    assert step[2].endswith(
+        "**Next:** the first real run of `make enrich CONFIRM=1`, which is still to come: "
+        "no track of mine has been looked up."
+    )
+    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
+    assert (ROOT / "ingestion" / "load_tracks.py").is_file()
+    questions = [
+        line
+        for line in _section(phase_3, "## Open questions").splitlines()
+        if line.startswith("- ")
+    ]
+    (lands,) = [line for line in questions if line.startswith("- Where do the lookups'")]
+    (hours,) = [line for line in questions if line.startswith("- Should the first long lookup")]
+    assert lands.startswith(
+        "- Where do the lookups' responses land? The laptop can read the bucket and add the "
+        "export's files to it, and nothing else, so landing them in the S3 raw zone needs an "
+        "upload permission like step 2's. The other choice is the warehouse's `raw` schema "
+        "alone. **Answered:** in the raw zone on my laptop only, in a folder of their own, "
+        "`spotify_api/tracks/`, one file per track."
+    )
+    assert "A lookup can be asked again at any time and a play can't" in lands
+    assert hours.startswith(
+        "- Should the first long lookup run go during the sync's quiet hours, from 2 am to "
+        "8 am Auckland time ([ADR 0018](../adr/0018-sync-pauses-from-2-to-8-am.md)), so it "
+        "can't use up the quota the sync needs? **Answered:** no. It may go at any time, "
+        f"slowly: a {pause} second pause between requests, and it stops itself on a 429."
+    )
+    for answer in (lands, hours):
+        assert answer.count("**Answered:**") == 1
+        assert answer.endswith(f"([ADR 0031](../adr/{ADR_0031})).")
+    how = _section(phase_3, "## How the track lookups work")
+    for piece in (
+        "The answers are files in the raw zone on my laptop, and not in the bucket "
+        f"([ADR 0031](../adr/{ADR_0031})).",
+        "`spotify_api/tracks/found/<track id>.json`",
+        "`spotify_api/tracks/not_found/<track id>.json`",
+        "A 404 is an answer too, so that track is not asked for again.",
+        "Checked against Spotify's docs on 2026-11-29, and again on 2026-12-24",
+        "stop at the third 429 in a row",
+        "On `QUOTA_EXCEEDED` they stop at once and never retry by themselves",
+        f"The lookups pause {pause} seconds between requests",
+        "In my terminal they print counts and nothing else",
+    ):
+        assert piece in how, piece
+
+    # data-sources.md: the docs check, dated, with what it found.
+    sources = _read("docs/data-sources.md")
+    lookups = _section(sources, "## Spotify Web API: track lookups (phase 3)")
+    said = _section(sources, "### What the docs say")
+    assert said.lstrip().startswith("Checked against Spotify's developer docs on 2026-12-24.")
+    for piece in (
+        '`GET /v1/tracks/{id}` ("Get Track"): "Get Spotify catalog information for a single '
+        'track identified by its unique Spotify ID."',
+        'The batch endpoints ("Get Several ...") were removed in February 2026.',
+        "the country associated with the user account will take priority over this parameter",
+        "\"can only call endpoints that don't access user information, such as search and "
+        'artist, album and track metadata"',
+        "This project reuses the user token the sync already has.",
+        "`album` (`id`, `name`, `album_type`, `total_tracks`, `images`, `release_date`, "
+        "`artists`), `artists` (`id`, `name`), `duration_ms`, `external_ids` (`isrc`, `ean`, "
+        "`upc`), `is_playable` and `restrictions`",
+        "The reference marks `external_ids` and `available_markets` as Deprecated.",
+        "The February 2026 changelog removed `available_markets`, `linked_from` and "
+        "`popularity` from the Track object.",
+        "It removed `external_ids` too, and that was reverted in March 2026.",
+        "So an answer can still carry the ISRC.",
+        "That is why each answer is saved under the ID that was asked for.",
+        "A rate limit and a quota error both return HTTP 429 with a `Retry-After` header.",
+        "A quota error's body holds `\"reason\": \"QUOTA_EXCEEDED\"`. "
+        "A rate limit's has no `reason`.",
+        '"Personal apps are subject to a quota system that limits the total number of '
+        'requests made across all apps belonging to a single developer account."',
+        "\"stop sending requests to the affected endpoints and don't retry automatically. "
+        "Wait until the time specified in the Retry-After header has passed, which can be "
+        'much longer than for a rate limit."',
+        "The quota's size is not published, and the lookups share it with the sync.",
+        "Checked on 2026-12-24 against the project's recent recently-played responses, as a "
+        "yes-or-no check of field names only.",
+        "A track in them still carries `external_ids.isrc`, `album.id` and `artists`.",
+        "None carries `linked_from`.",
+        f"or {enrich_tracks.DEFAULT_WAIT} seconds when the header is missing or isn't a whole "
+        "number of seconds",
+        f"The wait is never shorter than the {pause} second pause.",
+        "The third in a row stops the run.",
+        f"a wait of more than {enrich_tracks.MAX_RETRY_AFTER} seconds",
+        "Each of these stops says how long Spotify asked for, when it said.",
+        "A 401 gets one new access token, and the same track is asked for again. A second "
+        "401 for that track stops the run.",
+        "An answer is saved only if it is one JSON object in UTF-8, which is what the load "
+        "can read.",
+        "It prints the status or the kind of error, never the body.",
+        f"It pauses {pause} seconds between requests.",
+    ):
+        assert piece in lookups, piece
+    assert enrich_tracks.DEFAULT_WAIT == 30
+    assert enrich_tracks.TRACK_URL == "https://api.spotify.com/v1/tracks/"
+    assert f"[ADR 0031](adr/{ADR_0031})" in lookups
+    # The earlier check keeps its own date, and points at the newer one.
+    limits = _section(sources, "### Access and limits")
+    assert "Checked against Spotify's developer docs on 2026-11-25." in limits
+    assert "Checked again on 2026-12-24 for the track lookups" in limits
+    # The section's only dates are the day of the check and the months of the changelog.
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", lookups)) == {"2026-12-24"}
+
+    # The data model: the table's row, and what the table holds.
+    data_model = _read("docs/data-model.md")
+    row = _table_row(_section(data_model, "## Phase 2 and 3 models"), "`raw.tracks`")
+    assert row[1:] == [
+        "One lookup answer per track that only the export has",
+        "Phase 3, step 7",
+    ]
+    (built,) = [
+        line for line in data_model.splitlines() if line.startswith("`raw.tracks` is built")
+    ]
+    for piece in (
+        "`make load` builds it as a full refresh, with one row per answer `make enrich` has saved",
+        f"([ADR 0031](adr/{ADR_0031}))",
+        "The answer is kept whole as JSON in `answer`.",
+        "`track_id` (the ID that was asked for, from the file's name",
+        "`found` (false for a track Spotify answered 404 for, from the file's folder)",
+        "`source_file` and `loaded_at`",
+        "It has no `user_id`",
+        "No model reads it yet",
+    ):
+        assert piece in built, piece
+    assert "`make load` builds the two API raw tables, the export's and the track lookups'." in (
+        data_model
+    )
+    # The line the load prints names the table the docs name.
+    assert load_tracks.TRACKS_LINE.startswith("Rows in raw.tracks: ")
+
+    # The architecture: the lookups' own section, the fourth table, and the arrow's caveat.
+    architecture = _read("docs/architecture.md")
+    section = _section(architecture, "## The track lookups")
+    for piece in (
+        "`make enrich` (`ingestion/enrich_tracks.py`, phase 3) asks Spotify for each track "
+        "that only the export has, one request per track.",
+        "It prints how many tracks have no answer yet and an estimate of the time, and makes "
+        "no request.",
+        "`make enrich CONFIRM=1` looks them up.",
+        "The track IDs among the export's music plays in `raw.plays_export` that "
+        "`raw.plays_api` never carried, and that have no answer file yet.",
+        f"`{found_file}`",
+        f"`{gone_file}`",
+        "Nothing goes to the bucket, and `make enrich` makes no AWS client.",
+        "This is the one exception to the loader contract",
+        f"([ADR 0031](adr/{ADR_0031}))",
+        f"It pauses {pause} seconds between requests.",
+        "stops at the third 429 in a row, and stops at once when Spotify says the quota is "
+        "used up",
+        "A stop on a 429 says how long Spotify asked for.",
+        "A token that has run out (a 401) is renewed once.",
+        "It prints no track name, track ID or ISRC",
+        "Its code is not in the Lambda function's zip.",
+        "`make load` reads the answers into `raw.tracks` (`ingestion/load_tracks.py`), with "
+        "no top-up",
+        "With no answers yet the table is built empty.",
+        "An answer that is not one JSON object stops the load with all four tables as they "
+        "were.",
+        "most are answered, one is not found and one is not looked up yet",
+        "No model reads `raw.tracks` yet (phase 3, step 8).",
+    ):
+        assert piece in section, piece
+    overview = _section(architecture, "## Overview")
+    assert (
+        "the track lookups' answers land in the raw zone's copy on my laptop and never "
+        f"reach the bucket ([ADR 0031](adr/{ADR_0031}))."
+    ) in overview
+
+    # The three diagrams draw `make enrich` into the raw zone's box, which says S3. They
+    # are left as they are, and each has the note right beside it: the first paragraph
+    # under the diagram in the README and in the architecture, and the line that links
+    # the editable one.
+    for rel, note in (
+        (
+            "README.md",
+            "The track lookups' answers stay on my laptop and never reach the bucket "
+            f"([ADR 0031](docs/adr/{ADR_0031})).",
+        ),
+        (
+            "docs/architecture.md",
+            "One arrow is simpler than what is built: the track lookups' answers land in "
+            "the raw zone's copy on my laptop and never reach the bucket "
+            f"([ADR 0031](adr/{ADR_0031})).",
+        ),
+    ):
+        lines = _read(rel).splitlines()
+        drawn = lines.index("    ENRJ --> RAW")
+        assert 'RAW[("Raw zone<br/>S3 bucket")]' in [line.strip() for line in lines]
+        closes = drawn + lines[drawn:].index("```")
+        after = [line for line in lines[closes + 1 :] if line.strip()]
+        assert after[0].startswith("Each box names the phase that builds it"), rel
+        assert note in after[0], rel
+    (editable,) = [
+        line for line in architecture.splitlines() if line.startswith("Editable diagram: ")
+    ]
+    assert architecture.splitlines().index(editable) == 2
+    assert (
+        "It draws the arrow from `make enrich` to the raw zone as the diagram below does, "
+        "and the same note holds for it: the track lookups' answers stay on my laptop and "
+        f"never reach the bucket ([ADR 0031](adr/{ADR_0031}))."
+    ) in editable
+    labels = _diagram_labels(_read("docs/architecture.excalidraw"))
+    assert any(label.startswith("make enrich") for label in labels)
+
+    # One answer a track, and no fetch time: the ADR and the data model both say there is
+    # no newest copy to pick among lookups.
+    one_answer = (
+        "A track has at most one answer, and an answer carries no fetch time, so there is "
+        "no newest copy to pick among lookups."
+    )
+    assert one_answer in built
+    assert one_answer in section
+    assert (
+        "A track has at most one answer: one file, in one of the two folders. An answer "
+        "carries no fetch time, in its name or beside it. So there is no newest copy to "
+        "pick among lookups, as there is among the API's plays."
+    ) in consequences
+    assert "fetched_at" not in built
+    (warehouse,) = [
+        line
+        for line in _section(architecture, "## Flow").splitlines()
+        if line.startswith("4. **Warehouse.**")
+    ]
+    assert "and `raw.tracks`, every answer the track lookups have saved." in warehouse
+
+    # The README: the command, and the paragraph that says what it does.
+    readme = _read("README.md")
+    run_it = _section(readme, "## Run it")
+    assert (
+        "make enrich     # dry run of the track lookups: how many tracks only the export has "
+        "still have no answer (not needed to try the project)"
+    ) in run_it.splitlines()
+    (paragraph,) = [
+        line for line in run_it.splitlines() if line.startswith("The track lookups are built")
+    ]
+    for piece in (
+        "`make enrich` is a dry run: it prints how many tracks have no answer yet and an "
+        "estimate of the time, and makes no request.",
+        "`make enrich CONFIRM=1` looks them up, slowly, and stops itself on a 429.",
+        "a saved answer is never asked for twice",
+        "in the raw zone on my laptop only, never in the bucket "
+        f"([ADR 0031](docs/adr/{ADR_0031}))",
+        "`make load` reads the answers into `raw.tracks`",
+        "It prints counts only: no track name, track ID or ISRC.",
+        "`make fake` writes fake answers for the fake export's own tracks",
+        "The first real run is still to come: no track of mine has been looked up, and my "
+        "`raw.tracks` is empty.",
+    ):
+        assert piece in paragraph, piece
+    assert (
+        "The track lookups' answers stay on my laptop and never reach the bucket "
+        f"([ADR 0031](docs/adr/{ADR_0031}))."
+    ) in readme
+
+    # CLAUDE.md's Commands block: one line for the command, after the upload's, and the
+    # file names the command nowhere else.
+    instructions = _read("CLAUDE.md")
+    block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    lines = block.splitlines()
+    line = (
+        "make enrich    # dry run of the track lookups: how many tracks only the export has "
+        "still have no answer; `CONFIRM=1` looks them up"
+    )
+    assert line in lines
+    assert lines[lines.index(line) - 1].startswith("make upload ")
+    assert lines[lines.index(line) + 1].startswith("make load ")
+    assert instructions.count("make enrich") == 1
+
+    # No setting was added for the lookups: the template names none of theirs.
+    template = _read(".env.example")
+    for name in ("ENRICH", "PAUSE", "TRACKS"):
+        assert name not in template, name
+
+    # Every doc that names the lookups' files names them by the layout, and no doc names
+    # another place for them.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for wrong in ("raw/spotify_api/tracks", "spotify_tracks/", "s3://"):
+            assert wrong not in text, f"{path.relative_to(ROOT)}: {wrong}"

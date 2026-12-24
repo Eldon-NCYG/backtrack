@@ -1802,7 +1802,7 @@ def test_fct_sessions_takes_its_day_from_the_first_play_and_adds_no_duration():
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export"}
+    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 

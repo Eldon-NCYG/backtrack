@@ -1,6 +1,6 @@
 """Load the raw zone into the warehouse: `make load`.
 
-It reads one raw zone folder and rebuilds three tables in a DuckDB file, in the schema `raw`:
+It reads one raw zone folder and rebuilds four tables in a DuckDB file, in the schema `raw`:
 
 - raw.plays_api: one row for every play in every saved response. The sync keeps no cursor
   (ADR 0006), so a play is in each response until 50 newer plays push it out. Every copy
@@ -9,6 +9,8 @@ It reads one raw zone folder and rebuilds three tables in a DuckDB file, in the 
 - raw.plays_export: one row for every record of the newest delivery of the export (ADR
   0003). Its code is in ingestion/load_export.py, which this file calls: the export has
   no entry point of its own.
+- raw.tracks: one row for every answer the track lookups have saved (`make enrich`). Its
+  code is in ingestion/load_tracks.py, which this file calls too.
 
 Which raw zone it reads:
 
@@ -32,10 +34,11 @@ first:
 Both top-ups run before the warehouse is opened, so one that fails leaves the tables as
 they were. Files it had already fetched stay, and the next run finds them here. A
 delivery of the export that was only part copied is marked, and no load reads it until
-a top-up has finished it (ingestion/load_export.py).
+a top-up has finished it (ingestion/load_export.py). The track lookups' answers are on
+this laptop only (ADR 0031), so no top-up lists or fetches them.
 
 Python finds the files and reads their names. DuckDB reads the files and unpacks them, in
-the same JSON SQL that staging uses. All three tables are replaced in one transaction, so
+the same JSON SQL that staging uses. All four tables are replaced in one transaction, so
 a load that fails leaves them as they were, and a second run gives the same rows apart
 from loaded_at.
 
@@ -66,7 +69,7 @@ from botocore.exceptions import (
 )
 
 from ingestion.fake_api import FAKE_RAW_ROOT
-from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR
+from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, TRACK_DIR
 from ingestion.sync_recently_played import (
     DATA_ZONE,
     FAKE_ZONE,
@@ -78,9 +81,10 @@ from ingestion.sync_recently_played import (
 )
 
 if TYPE_CHECKING:
-    # For the annotations only. At run time the export's loader imports this file, so
-    # this file imports it inside the functions that call it.
+    # For the annotations only. At run time the export's loader and the lookups' import
+    # this file, so this file imports them inside the functions that call them.
     from ingestion.load_export import Profile
+    from ingestion.load_tracks import Counted
 
 FAKE_WAREHOUSE = FAKE_ZONE / "listening.duckdb"
 MAX_USER_ID = 2**31 - 1
@@ -369,17 +373,32 @@ def inside(raw_root: Path, key: str, prefix: str) -> Path | None:
     return path
 
 
+def in_lookups_folder(parts: list[str]) -> bool:
+    """True if a file at this place in a raw zone is in the track lookups' folder.
+
+    Case is folded as in `read_by_find`: on a Mac a key spelt `Tracks` lands in that folder.
+    """
+    depth = len(TRACK_DIR.parts)
+    return len(parts) > depth and folded(Path(*parts[:depth])) == folded(TRACK_DIR)
+
+
 def place(raw_root: Path, key: str) -> Path | None:
     """Where a key of the API's part of the bucket belongs under RAW_ROOT, or None.
 
-    As `inside` says, and one thing more: a key that `find` would refuse once it was here
-    stops the load. Fetched, it would stop every later load, OFFLINE=1 too, until it was
-    deleted by hand. The key is never printed: its name holds a fetch time.
+    As `inside` says, and two things more. A key that `find` would refuse once it was
+    here stops the load. Fetched, it would stop every later load, OFFLINE=1 too, until it
+    was deleted by hand. The key is never printed: its name holds a fetch time.
+
+    And a key in the track lookups' folder is passed over. The lookups' answers are on
+    this laptop only (ADR 0031): the bucket should hold none, and one it did hold is
+    never fetched, so nothing from the bucket can become an answer.
     """
     path = inside(raw_root, key, API_PREFIX)
     if path is None:
         return None
     parts = key.removeprefix(KEY_ROOT).split("/")
+    if in_lookups_folder(parts):
+        return None
     name = read_by_find(parts)
     if name is not None and fetch_named(name, parts[-1]) is None:
         raise LoadError(NOT_A_FETCH)
@@ -851,13 +870,13 @@ def summarise(con: duckdb.DuckDBPyConnection, files: int) -> Summary:
     )
 
 
-def load(zone: Zone) -> "tuple[Summary, Profile]":
-    """Rebuild the three raw tables from the zone's files, in one transaction.
+def load(zone: Zone) -> "tuple[Summary, Profile, Counted]":
+    """Rebuild the four raw tables from the zone's files, in one transaction.
 
-    Returns the API's summary and the export's profile.
+    Returns the API's summary, the export's profile and the track answers' count.
     """
     # Imported here, as in `top_up`.
-    from ingestion import load_export
+    from ingestion import load_export, load_tracks
 
     plays = find(zone.raw_root, SOURCE_DIR, PLAYS_NAME)
     if not plays:
@@ -871,6 +890,8 @@ def load(zone: Zone) -> "tuple[Summary, Profile]":
     # The export's newest delivery, or None when the zone holds none yet. Found before
     # the warehouse is opened, as the API's files are.
     delivery = load_export.find(zone.raw_root)
+    # The track lookups' answers, found before the warehouse is opened too.
+    answers = load_tracks.find(zone.raw_root)
 
     con = connect(zone.warehouse)
     try:
@@ -897,8 +918,11 @@ def load(zone: Zone) -> "tuple[Summary, Profile]":
             build_playlists(con, zone.user_id)
             # Last, so a file the export's loader refuses rolls the API's tables back too.
             load_export.build(con, delivery, zone.user_id)
+            # And an answer the lookups' loader refuses rolls back all the others.
+            load_tracks.build(con, answers)
             summary = summarise(con, len(plays))
             profile = load_export.profile(con, delivery)
+            counted = load_tracks.count(con)
             con.execute("commit")
         except BaseException:
             # Clearing up must not hide what went wrong.
@@ -907,7 +931,7 @@ def load(zone: Zone) -> "tuple[Summary, Profile]":
             raise
     finally:
         con.close()
-    return summary, profile
+    return summary, profile, counted
 
 
 def report(zone: Zone, summary: Summary) -> list[str]:
@@ -936,14 +960,14 @@ def report(zone: Zone, summary: Summary) -> list[str]:
 
 def main() -> None:
     # Imported here, as in `top_up`.
-    from ingestion import load_export
+    from ingestion import load_export, load_tracks
 
     try:
         zone = choose_zone()
         # Each line is printed before the load starts, so it shows even if the load then fails.
         top_up(zone, functools.partial(print, flush=True))
-        summary, profile = load(zone)
-        lines = report(zone, summary) + load_export.report(profile)
+        summary, profile, counted = load(zone)
+        lines = report(zone, summary) + load_export.report(profile) + load_tracks.report(counted)
     except LoadError as problem:
         print(f"Load failed: {problem}", file=sys.stderr)
         sys.exit(1)
