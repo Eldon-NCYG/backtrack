@@ -2,13 +2,13 @@
 
 **Goal:** a dashboard over my whole listening history, first on my laptop, then public and kept fresh with no manual steps.
 
-[Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and [phase 3](phase-3-export-backfill.md) adds the export to them ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). Step 1 is the dashboard itself, and a place I could stop. It is built beside phase 3, not after it ([ADR 0029](../adr/0029-the-dashboard-starts-beside-phase-3.md)): until phase 3 rebuilds the marts on the whole history, its pages show the plays since the first sync only, with no skips and every song new to me. Steps 2 to 5 are the extras.
+[Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and [phase 3](phase-3-export-backfill.md) adds the export to them, so the dashboard is built once, on the whole history ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). Step 1 is the dashboard itself, and a place I could stop. Steps 2 to 5 are the extras.
 
 ## Scope
 
 | Step | Deliverable | Acceptance criteria |
 |---|---|---|
-| 1 | Dashboard | Evidence running locally with the pages in [the dashboard plan](../../dashboard/README.md): Overview, Charts, the artist, song and playlist pages, Habits and Data health. Once phase 3 has rebuilt the marts on the whole history, the period picker reaches back to my first play, which gives the time machine and eras. Every number counts plays, not minutes ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). The data health page shows the sync's runs and possible gaps, and when a playlist answer was last saved beside when a play last came from a playlist. README updated. |
+| 1 | Dashboard | Evidence running locally with the pages in [the dashboard plan](../../dashboard/README.md): Overview, Charts, the artist, song and playlist pages, Habits and Data health. The period picker reaches back to my first play, which gives the time machine and eras. Every number counts plays, not minutes ([ADR 0011](../adr/0011-count-plays-not-minutes.md)). The data health page shows the sync's runs and possible gaps, and when a playlist answer was last saved beside when a play last came from a playlist. README updated. |
 | 2 | Genres and weather | Artist genres and images (Spotify `GET /artists/{id}` first, MusicBrainz by ISRC where Spotify has none), hourly weather from Open-Meteo, `dim_artist` as a dbt snapshot, and the Genres page. More `make enrich` steps ([how the extras work](#how-the-extras-work)). |
 | 3 | Cloud warehouse | The warehouse on MotherDuck. |
 | 4 | Orchestration | Dagster runs load, enrich and build on a schedule, with retries, backfills and failure alerts. |

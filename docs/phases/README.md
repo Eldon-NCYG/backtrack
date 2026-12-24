@@ -12,8 +12,6 @@ No phase plans other people, a front end for them, or other music services ([ADR
 
 DuckDB and dbt come before the export, which Spotify can take up to 30 days to deliver ([ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)).
 
-The dashboard's pages, phase 4's step 1, are built beside phase 3, not after it ([ADR 0029](../adr/0029-the-dashboard-starts-beside-phase-3.md)).
-
 The phase 1 sync pauses from 2 am to 8 am, Auckland time ([ADR 0018](../adr/0018-sync-pauses-from-2-to-8-am.md)).
 
 The specs: [phase 1](phase-1-scheduled-sync.md), [phase 2](phase-2-duckdb-and-dbt.md), [phase 3](phase-3-export-backfill.md), [phase 4](phase-4-dashboard.md) and [phase 5](phase-5-photos-and-timeline.md).
