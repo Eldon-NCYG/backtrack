@@ -8150,7 +8150,8 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
     # The index lists the two side by side, in order. Later ADRs follow them.
     entries = re.findall(r"^- \[(\d{4})\]", _read(ADR_INDEX), re.MULTILINE)
     assert entries == sorted(entries)
-    assert entries[entries.index("0029") + 1] == "0030"
+    assert "0029" in entries
+    assert entries[entries.index("0029") :][:2] == ["0029", "0030"]
 
     # The phase 4 spec's question is answered where it was asked, in one bullet, and
     # nothing is left to decide "at the start of phase 4".
