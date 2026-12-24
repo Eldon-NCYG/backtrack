@@ -36,8 +36,9 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, fake_export, load_api, warehouse_path
+from ingestion import fake_api, load_api, warehouse_path
 from ingestion.api.sync_recently_played import MAX_BYTES
+from ingestion.export import fake_export
 from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, playlist_path, raw_path
 
 ROOT = Path(__file__).resolve().parents[1]

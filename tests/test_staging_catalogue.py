@@ -30,7 +30,8 @@ import duckdb
 import pytest
 from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
-from ingestion import fake_api, fake_export, fake_tracks
+from ingestion import fake_api, fake_tracks
+from ingestion.export import fake_export
 
 # The four models, each with exactly the columns it should have, in order. stg_tracks
 # gained `source` with the union (ADR 0032): it says which tracks only the export has.

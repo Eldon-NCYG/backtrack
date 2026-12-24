@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api, fake_export, raw_zone
+from ingestion import fake_api, raw_zone
+from ingestion.export import fake_export
 from ingestion.fake_api import build_playlist_answers, build_responses
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,8 +216,9 @@ def test_nothing_else_in_ingestion_spells_the_exports_place():
     layout = (ROOT / "ingestion" / "raw_zone.py").read_text(encoding="utf-8")
     assert "spotify_export" in layout
     assert "delivered=" in layout
-    others = sorted(set((ROOT / "ingestion").glob("*.py")) - {ROOT / "ingestion" / "raw_zone.py"})
-    assert ROOT / "ingestion" / "fake_export.py" in others
+    # Every file under ingestion/, in each source's folder too (ADR 0034).
+    others = sorted(set((ROOT / "ingestion").rglob("*.py")) - {ROOT / "ingestion" / "raw_zone.py"})
+    assert ROOT / "ingestion" / "export" / "fake_export.py" in others
     for path in others:
         text = path.read_text(encoding="utf-8")
         for spelling in ("spotify_export", "delivered="):
@@ -1149,7 +1151,7 @@ def test_main_writes_the_same_api_files_as_before_the_export(tmp_path, monkeypat
 def test_main_lands_the_cleaned_export_in_the_fake_raw_zone_by_the_uploaders_own_functions(
     tmp_path, monkeypatch, capsys
 ):
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     monkeypatch.chdir(tmp_path)
     calls = []

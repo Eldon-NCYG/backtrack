@@ -47,8 +47,9 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from ingestion import fake_export, fake_tracks
-from ingestion.fake_export import FAKE_EXPORT_DIR
+from ingestion import fake_tracks
+from ingestion.export import fake_export
+from ingestion.export.fake_export import FAKE_EXPORT_DIR
 from ingestion.raw_zone import (
     EXPORT_DIR,
     PLAYLIST_DIR,
@@ -496,7 +497,7 @@ def main() -> None:
     # The fake raw zone gets the cleaned copy, landed by the uploader's own functions:
     # the same cleaning, proof and landing `make upload FAKE=1 CONFIRM=1` does. Imported
     # here, not at the top: the uploader reads this file's FAKE_RAW_ROOT.
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     try:
         landed_in, landed, _ = upload_export.land_fake()

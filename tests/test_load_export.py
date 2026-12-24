@@ -28,8 +28,9 @@ from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, fake_export, load_api, load_export, upload_export
+from ingestion import fake_api, load_api
 from ingestion.api.sync_recently_played import MAX_BYTES
+from ingestion.export import fake_export, load_export, upload_export
 from ingestion.raw_zone import EXPORT_DIR, S3_ROOT, export_path, playlist_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1442,7 +1443,7 @@ def test_an_audio_file_under_the_exports_folder_in_another_letter_case_is_fetche
 def test_the_exports_loader_asks_s3_for_nothing_itself():
     # The read role allows a listing and an object. The export's top-up makes both
     # through the API loader's own functions, so this file names no call at all.
-    source = (ROOT / "ingestion" / "load_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")
 
     assert re.findall(r"\bclient\.(\w+)\(", source) == []
     used = {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
@@ -2505,7 +2506,7 @@ def test_the_load_prints_on_the_terminal_and_writes_nothing_but_the_warehouse(
 
 
 def test_the_exports_loader_keeps_no_log_and_writes_no_file_of_its_own():
-    source = (ROOT / "ingestion" / "load_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
 
     imported = set()
@@ -2550,7 +2551,7 @@ def test_make_load_still_has_one_entry_point_the_api_loaders():
 
     (target,) = [line for line in makefile if line.startswith("load:")]
     assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.load_api"
-    assert not any("ingestion.load_export" in line for line in makefile)
+    assert not any("ingestion.export.load_export" in line for line in makefile)
     # The export's file can't be run by itself.
-    source = (ROOT / "ingestion" / "load_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")
     assert "__main__" not in source

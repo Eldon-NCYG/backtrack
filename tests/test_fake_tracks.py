@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api, fake_export, fake_tracks, load_tracks
+from ingestion import fake_api, fake_tracks, load_tracks
+from ingestion.export import fake_export
 from ingestion.raw_zone import EXPORT_DIR, PLAYLIST_DIR, SOURCE_DIR, TRACK_DIR, track_path
 
 # The default fake week, its export and its answers, built once.

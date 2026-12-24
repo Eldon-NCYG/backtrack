@@ -7121,7 +7121,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         f"[ADR 0032](adr/{ADR_0032}))."
     ) in data_model
     assert "No model reads it yet: the union" not in data_model
-    assert (ROOT / "ingestion" / "load_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "load_export.py").is_file()
     # Until the union nothing dbt is given named the table. Now exactly these do: the
     # source's declaration, the two staging models that read it (and their .yml, which
     # describes them), and the test of its key. No mart and no macro reads raw.
@@ -7157,7 +7157,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 
 
 def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_come():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     # The architecture and the README: built, how it runs, and what was left. There were
     # three things left until the upload permission was applied and the real export
@@ -7212,7 +7212,7 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
         "Its records and their fields keep their order.",
         "The file is written back as compact JSON, so it holds what was delivered and is "
         "not byte for byte the delivered file.",
-        "**Built:** `make upload` (`ingestion/upload_export.py`), with `CONFIRM=1` to "
+        "**Built:** `make upload` (`ingestion/export/upload_export.py`), with `CONFIRM=1` to "
         "upload, `CHECK=1` to read the upload back and `FAKE=1` to work on the fake export.",
         "The delivery date is typed (`EXPORT_DELIVERED`)",
         "a date earlier than the newest play in the files stops the run",
@@ -7230,19 +7230,19 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
         "**Done:** uploaded on 23 December 2026 with `make upload CONFIRM=1`, under its "
         "delivery date, and the check passed."
     )
-    assert (ROOT / "ingestion" / "upload_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "upload_export.py").is_file()
     assert upload_export.DROPPED == "ip_addr"
 
     # The data sources doc: the fake raw zone's copy is the cleaned one.
     assert (
         "The fake raw zone gets the cleaned copy: `make fake` then lands each file there "
         "with `ip_addr` dropped, using the uploader's own cleaning and its proof of it "
-        "(`ingestion/upload_export.py`)."
+        "(`ingestion/export/upload_export.py`)."
     ) in _read("docs/data-sources.md").splitlines()
 
 
 def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     runbook = _read("docs/runbooks/request-spotify-export.md")
     assert runbook.startswith("# Runbook: request the Spotify export, and upload it\n")
@@ -7296,7 +7296,7 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
         "Rows",
         "Date range:",
     ]
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     for label in labels:
         assert label.rstrip(":") in source, label
     assert "`raw/spotify_export/streaming_history/delivered=<the date you set>/`" in bullets
@@ -7368,7 +7368,7 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
 
 
 def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settings():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
     # and the file names the command nowhere else. `make enrich` came after it, with the
@@ -7422,7 +7422,8 @@ EXPORT_FIELD_TYPES = {
 
 
 def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_same():
-    from ingestion import fake_api, fake_export
+    from ingestion import fake_api
+    from ingestion.export import fake_export
 
     sources = _read("docs/data-sources.md")
     export = _section(sources, "## Spotify extended streaming history (export, phase 3)")
@@ -7528,7 +7529,7 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
         "beside the fake raw zone, never in it",
         "a made-up `ip_addr`",
         "192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24",
-        "`ingestion/fake_export.py`",
+        "`ingestion/export/fake_export.py`",
     ):
         assert phrase in fake, phrase
     (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
@@ -7997,7 +7998,7 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
     # The export's top-up marks a delivery while it copies it down, and a load refuses a
     # newest delivery that still carries the mark. Both docs that describe the top-up say
     # so, name the file the code names, and say what to run.
-    loader = _read("ingestion/load_export.py")
+    loader = _read("ingestion/export/load_export.py")
     (mark,) = re.findall(r'^INCOMPLETE = "([^"]+)"$', loader, re.MULTILINE)
     assert not mark.endswith(".json")
     assert "Run `make load` again without OFFLINE=1." in loader
@@ -8394,7 +8395,7 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     # says so, by name: "once ... the export is loaded" is a condition and not a claim,
     # so the check reads for the real export. Until the load was run this same check
     # held that no doc said so.
-    assert (ROOT / "ingestion" / "load_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "load_export.py").is_file()
     loaded = re.compile(
         r"(?:\breal export,? (?:is|was|has been) (?:now |already )?loaded\b"
         r"|first (?:real )?load,? (?:is|was|has been) (?:now |already )?(?:done|run)\b"

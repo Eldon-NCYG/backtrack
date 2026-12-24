@@ -42,7 +42,8 @@ from pathlib import Path
 
 import duckdb
 
-from ingestion import load_api, upload_export
+from ingestion import load_api
+from ingestion.export import upload_export
 from ingestion.raw_zone import EXPORT_DIR, S3_ROOT
 
 # The part of the bucket the export's top-up lists: everything the upload role may write.

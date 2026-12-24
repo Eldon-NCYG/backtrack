@@ -65,7 +65,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from ingestion import fake_export, load_api
+from ingestion import load_api
 from ingestion.api.sync_recently_played import (
     DATA_ZONE,
     FAKE_ZONE,
@@ -75,6 +75,7 @@ from ingestion.api.sync_recently_played import (
     S3_READ_SECONDS,
     show_where_on_my_laptop,
 )
+from ingestion.export import fake_export
 from ingestion.fake_api import FAKE_RAW_ROOT
 from ingestion.raw_zone import S3_ROOT, export_path
 
