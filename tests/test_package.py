@@ -7,6 +7,7 @@ run for real, on a made-up package in a temporary folder.
 """
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -164,6 +165,56 @@ def test_the_zip_holds_the_packages_and_the_syncs_files_in_order_and_nothing_lef
     assert {entry.date_time for entry in entries} == {(2000, 1, 1, 0, 0, 0)}
     assert {entry.extra for entry in entries} == {b""}
     assert {oct(entry.external_attr >> 16) for entry in entries} == {"0o100644"}
+
+
+def test_the_handler_loads_from_the_package_tree_and_from_no_other_file_of_ingestion(tmp_path):
+    # What Lambda does first: import the handler's module from the unzipped package. A
+    # fresh Python does it here, started apart (-I) so neither this repo nor the folder
+    # it runs in is on its path: the tree comes first, then the packages installed here,
+    # which stand in for the lambda group's. Importing defines the handler and calls
+    # nothing, so no request is made.
+    build_with_a_stand_in_installer(tmp_path, 1_000_000_000, 0o600, "UTC")
+    tree = (tmp_path / "build" / "package").resolve()
+    code = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import ingestion.api.lambda_handler\n"
+        "loaded = {\n"
+        "    name: module.__file__\n"
+        "    for name, module in sys.modules.items()\n"
+        "    if name == 'ingestion' or name.startswith('ingestion.')\n"
+        "}\n"
+        "print(json.dumps(loaded))\n"
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(tree)],
+        cwd=elsewhere,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    loaded = json.loads(result.stdout)
+    assert sorted(loaded) == [
+        "ingestion",
+        "ingestion.api",
+        "ingestion.api.auth",
+        "ingestion.api.lambda_handler",
+        "ingestion.api.sync_recently_played",
+        "ingestion.raw_zone",
+    ]
+    # Each from the tree, at the path the zip gives it, and none from this repo: the six
+    # files the zip takes, and no other.
+    for name, file in loaded.items():
+        assert Path(file).resolve().is_relative_to(tree), name
+        assert Path(file).resolve() != (ROOT / Path(file).resolve().relative_to(tree)), name
+    assert sorted(
+        Path(file).resolve().relative_to(tree).as_posix() for file in loaded.values()
+    ) == sorted(SOURCES.split())
 
 
 def test_no_file_in_the_zip_imports_a_package_the_zip_does_not_hold():
