@@ -19,8 +19,8 @@ Which export, and where it lands:
   date, into the fake raw zone. No AWS client is ever made, and no setting can point a
   fake run anywhere else.
 
-The two can't mix. A real run refuses files in data/fake, by the loader's own rule for
-what the fake zone is, and a fake run refuses a link that leads out of it.
+The two can't mix. A real run refuses files in data/fake, by the one rule for what the
+fake zone is (`zones.in_fake_zone`), and a fake run refuses a link that leads out of it.
 
 Only the audio files go up (ADR 0027). Video files, the PDF and anything else beside
 them are left out and counted. A hidden file, one whose name starts with a dot, is left
@@ -312,7 +312,8 @@ class Bucket:
     def read(self, name: str) -> bytes:
         with aws(self.setting, "read the bucket"):
             answer = self.client.get_object(Bucket=self.bucket, Key=self.where + name)
-            # closing(), as the loader does: it keeps botocore's own length check.
+            # closing(), as the copy-down does (`raw_bucket.fetch`): it keeps botocore's
+            # own length check.
             with contextlib.closing(answer["Body"]) as body:
                 return body.read()
 

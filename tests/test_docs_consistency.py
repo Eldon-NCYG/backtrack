@@ -10632,6 +10632,7 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
         "is caught up by the next one: every run saves the last 50 plays "
         "([ADR 0006](0006-sync-keeps-no-cursor.md)).",
         "Every `make` target keeps its name, its flags and its output.",
+        "Since the split, `make load` and `make fake` run the two runners (below).",
         "`load_api.py` ran the whole of `make load`",
         "`fake_api.py` ran the whole of `make fake`",
         "a runner in the root, `load.py` and `fake.py`, and the API's own part in `api/`",
@@ -10658,8 +10659,9 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     # same.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
     assert index[-1] == (
-        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync, "
-        "`export/` and `lookups/`, and what all three share stays in the root. A move only: "
+        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
+        "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
+        "stays in the root. A move only: "
         "the Lambda function's handler path gains `api`, and every `make` target is as it was."
     )
     map_line = (

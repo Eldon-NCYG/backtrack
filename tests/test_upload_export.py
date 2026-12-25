@@ -2136,7 +2136,7 @@ def test_real_and_fake_are_kept_apart_by_the_loaders_own_rule():
     assert not defined & {"in_fake_zone", "read_flag", "require_aws", "aws_errors", "folded"}
     assert upload_export.FAKE_RAW_ROOT is make_fake.FAKE_RAW_ROOT is make_load.FAKE_RAW_ROOT
     assert make_load.FAKE_RAW_ROOT is zones.FAKE_RAW_ROOT
-    # The loader's own flag and settings still say what they said.
+    # The top-up's own lines for a sign-in and a profile still say what they said.
     assert raw_bucket.SIGN_IN == (
         "The AWS sign-in has expired or is missing. Run `aws login --profile backtrack-admin`, "
         "then `make load` again. `make load OFFLINE=1` loads the copy already here."

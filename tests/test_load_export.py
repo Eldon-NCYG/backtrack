@@ -575,8 +575,9 @@ def test_a_file_where_the_exports_folder_should_be_stops_the_load(real_zone, cap
 
 
 def test_a_delivery_folder_that_is_a_link_stops_the_load(real_zone, capsys):
-    # The API's loader has no rule for a link it finds in the raw zone. The export's has:
-    # a delivery is a folder of the raw zone itself, never a link to one somewhere else.
+    # `raw_files.find`, which finds the API's files, has no rule for a link in the raw
+    # zone. The export's loader has: a delivery is a folder of the raw zone itself, never a
+    # link to one somewhere else.
     kept = Path("kept")
     land(kept)
     delivery = export_path(REAL_RAW_ROOT, DELIVERED, "x").parent
@@ -1445,7 +1446,8 @@ def test_an_audio_file_under_the_exports_folder_in_another_letter_case_is_fetche
 
 def test_the_exports_loader_asks_s3_for_nothing_itself():
     # The read role allows a listing and an object. The export's top-up makes both
-    # through the API loader's own functions, so this file names no call at all.
+    # through the copy-down's functions (ingestion/raw_bucket.py), so this file names no
+    # call at all.
     source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")
 
     assert re.findall(r"\bclient\.(\w+)\(", source) == []
@@ -2105,8 +2107,8 @@ def test_a_file_that_is_not_text_stops_the_load_and_names_only_the_kind_of_error
 )
 def test_a_path_duckdb_reads_as_a_glob_stops_the_load_and_no_other_file_is_read(folder, pattern):
     # No name `find` gives has a glob character, and RAW_ROOT's are caught at the API's
-    # files first. The check is made on the export's all the same, as the API's loader
-    # makes it on its own: one path, one file, and that file.
+    # files first. The check is made on the export's all the same, as
+    # `raw_files.read_files` makes it on the API's: one path, one file, and that file.
     Path("Streaming_History_Audio_2030.json").write_bytes(as_text(minus_ip(RECORDS[:3])))
     if "*" in pattern:
         Path("Streaming_History_Audio_2031.json").write_bytes(as_text(minus_ip(RECORDS[3:6])))
@@ -2145,8 +2147,9 @@ def test_a_broken_api_file_leaves_the_exports_table_as_it_was_too(real_zone, cap
 
 
 def test_run_as_a_program_a_file_holding_ip_addr_is_one_plain_line_and_no_traceback(fake_zone):
-    # `python -m` runs the loader's file under another name than the one the export's
-    # loader imports it by. The failure must still be read as the loader's own.
+    # `python -m` runs the runner's file under the name `__main__`. The failure the
+    # export's loader raises must still be one the runner catches: both take `LoadError`
+    # from ingestion/zones.py, so there is one copy of it.
     name = FILES[0][0]
     landed = export_path(zones.FAKE_RAW_ROOT, fake_export.FAKE_DELIVERED, name)
     landed.write_bytes(as_text(FILES[0][1]))
