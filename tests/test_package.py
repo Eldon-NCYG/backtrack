@@ -18,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # The files of ingestion/ the function runs: the sync's folder and the two files of the
-# root it needs (ADR 0034). fake_api.py is not one of them.
+# root it needs (ADR 0034). The API's loader and its fake are in that folder too, and
+# are not among them.
 SOURCES = (
     "ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__init__.py "
     "ingestion/api/auth.py ingestion/api/lambda_handler.py "
@@ -318,7 +319,10 @@ def test_every_file_the_handler_needs_is_copied_and_nothing_else():
             to_read.extend(ingestion_imports(ROOT / name))
 
     assert needed == set(SOURCES.split())
-    assert "ingestion/fake_api.py" not in needed
+    # The API's loader and its fake are in the sync's folder and run on my laptop only.
+    for laptop_only in ("ingestion/api/load_api.py", "ingestion/api/fake_api.py"):
+        assert (ROOT / laptop_only).is_file(), laptop_only
+        assert laptop_only not in needed, laptop_only
 
 
 def test_the_lambda_group_asks_for_requests_and_boto3_as_the_project_does():

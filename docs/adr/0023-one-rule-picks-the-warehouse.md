@@ -5,7 +5,7 @@
 
 ## Context
 
-Two tools now open the warehouse: the loader writes `raw.plays_api` and `raw.playlists_api`, and dbt reads them and builds on top. Only the loader knew which DuckDB file to use. Fake data has a warehouse of its own, `data/fake/listening.duckdb`, and real plays go to the file `WAREHOUSE` names (the phase 2 spec's load step and [architecture](../architecture.md) describe the split; no earlier ADR states it). The loader's rule, `choose_zone()` in `ingestion/load_api.py`, picks between them and refuses a path that isn't inside `data/`.
+Two tools now open the warehouse: the loader writes `raw.plays_api` and `raw.playlists_api`, and dbt reads them and builds on top. Only the loader knew which DuckDB file to use. Fake data has a warehouse of its own, `data/fake/listening.duckdb`, and real plays go to the file `WAREHOUSE` names (the phase 2 spec's load step and [architecture](../architecture.md) describe the split; no earlier ADR states it). The loader's rule, `choose_zone()` in `ingestion/zones.py`, picks between them and refuses a path that isn't inside `data/`.
 
 dbt needs to be told the file too. A **profile** is dbt's connection file: it says which database to open. A profile has one or more **targets**, named sets of connection settings, and a run uses one of them. For DuckDB the profile holds a file path and no secret ([dbt docs](https://docs.getdbt.com/docs/local/profiles.yml)).
 

@@ -9,8 +9,9 @@ DBT := .venv/bin/dbt
 # Python 3.12 on arm64 Linux, so its packages are fetched for that, not for this machine.
 LAMBDA_PYTHON := 3.12
 LAMBDA_PLATFORM := aarch64-manylinux2014
-# The files of ingestion/ the function runs: the sync's folder, api/, and the two files of
-# the root it needs. fake_api.py stays out: only `make fake` uses it.
+# The files of ingestion/ the function runs: the sync's four files in api/, and the two
+# files of the root it needs. The API's loader and its fake are in api/ too and stay out:
+# only my laptop runs them.
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__init__.py \
 	ingestion/api/auth.py ingestion/api/lambda_handler.py ingestion/api/sync_recently_played.py
 
@@ -23,7 +24,7 @@ auth:   ## one-off: authorise the Spotify app and save a refresh token to .env
 	$(PY) -m ingestion.api.auth
 
 fake:   ## generate fake API responses, a fake export and fake track answers under data/fake/ (never touches real plays)
-	$(PY) -m ingestion.fake_api
+	$(PY) -m ingestion.fake
 
 sync:   ## pull my last 50 plays from Spotify into the raw zone (needs .env)
 	$(PY) -m ingestion.api.sync_recently_played
@@ -82,7 +83,7 @@ enrich: ## dry run of the track lookups: how many tracks have no answer yet (CON
 # two, the export's, raw.plays_export (ingestion/export/load_export.py is called from
 # here), and the track lookups', raw.tracks (ingestion/lookups/load_tracks.py is too).
 load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
-	$(PY) -m ingestion.load_api
+	$(PY) -m ingestion.load
 
 # The same fake-or-real rule as `make load`, and `make build FAKE=1` works too. dbt is never
 # run bare: the path printer asks the loader's own rule which warehouse file to use, so dbt

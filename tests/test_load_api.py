@@ -36,7 +36,10 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api, warehouse_path
+from ingestion import fake as make_fake
+from ingestion import load as make_load
+from ingestion import warehouse_path, zones
+from ingestion.api import fake_api, load_api
 from ingestion.api.sync_recently_played import MAX_BYTES
 from ingestion.export import fake_export
 from ingestion.raw_zone import PLAYLIST_DIR, S3_ROOT, SOURCE_DIR, playlist_path, raw_path
@@ -112,7 +115,7 @@ def no_real_aws(request, monkeypatch):
 
         return refused
 
-    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(make_load, "s3_client", refuse("make_load.s3_client"))
     monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
     monkeypatch.setattr(boto3, "resource", refuse("boto3.resource"))
     monkeypatch.setattr(boto3, "Session", refuse("boto3.Session"))
@@ -127,8 +130,8 @@ def no_real_aws(request, monkeypatch):
 @pytest.fixture
 def fake_week(folder):
     """The default fake week, written where `make fake` writes it."""
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK)
-    fake_api.write_playlist_answers(fake_api.FAKE_RAW_ROOT, ANSWERS)
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, WEEK)
+    fake_api.write_playlist_answers(zones.FAKE_RAW_ROOT, ANSWERS)
     return folder
 
 
@@ -144,7 +147,7 @@ def real_zone(folder, monkeypatch):
 def load(capsys) -> tuple[int, str, str]:
     """Run the loader as `make load` does. Returns the exit code, stdout and stderr."""
     try:
-        load_api.main()
+        make_load.main()
         code = 0
     except SystemExit as stop:
         code = stop.code
@@ -258,10 +261,10 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_
     # export there or not, and the lines about them are the same.
     from ingestion.raw_zone import EXPORT_DIR
 
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake"])
+    make_fake.main()
     capsys.readouterr()
-    landed = fake_api.FAKE_RAW_ROOT / EXPORT_DIR
+    landed = zones.FAKE_RAW_ROOT / EXPORT_DIR
     assert list(landed.rglob("Streaming_History_Audio_*.json"))
 
     code, with_the_export, err = load(capsys)
@@ -303,7 +306,7 @@ def test_with_no_raw_root_the_fake_zone_is_loaded(fake_week, capsys):
 def test_fake_1_loads_the_fake_zone_even_when_raw_root_and_warehouse_are_set(
     real_zone, monkeypatch, capsys
 ):
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK)
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, WEEK)
     monkeypatch.setenv("FAKE", "1")
 
     code, out, err = load(capsys)
@@ -436,7 +439,7 @@ def test_an_item_with_a_null_context_or_no_track_id_still_gets_its_row(folder, c
         {"track": no_id, "played_at": "2026-11-02T10:00:01.000Z", "context": None},
         {"track": track, "context": None},
     ]
-    write_plays(fake_api.FAKE_RAW_ROOT, datetime(2026, 11, 2, 11, tzinfo=UTC), items)
+    write_plays(zones.FAKE_RAW_ROOT, datetime(2026, 11, 2, 11, tzinfo=UTC), items)
 
     code, out, err = load(capsys)
 
@@ -490,7 +493,7 @@ def test_two_tracks_with_the_same_played_at_are_two_plays(fake_week, capsys):
 def test_the_key_check_counts_a_response_that_holds_the_same_play_twice(folder, capsys):
     fetched_at, response = copy.deepcopy(WEEK[100])
     response["items"].insert(1, copy.deepcopy(response["items"][0]))
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, [WEEK[99], (fetched_at, response)])
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, [WEEK[99], (fetched_at, response)])
 
     code, out, _ = load(capsys)
 
@@ -519,7 +522,7 @@ def with_repeats(pair: tuple[datetime, dict], positions: list[int]) -> tuple[dat
 def test_the_key_check_counts_responses_not_repeated_pairs(folder, capsys, repeats, counted):
     responses = [with_repeats(WEEK[index], repeats.get(index, [])) for index in (99, 100)]
     assert all(len(WEEK[index][1]["items"]) >= 2 for index in (99, 100))
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, responses)
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, responses)
 
     code, out, _ = load(capsys)
 
@@ -644,8 +647,8 @@ def test_a_run_that_fails_part_way_leaves_the_earlier_tables_as_they_were(fake_w
     # A new plays file, which the first table would take, then a broken playlist answer,
     # which stops the load after that table is replaced.
     later = WEEK[-1][0] + timedelta(hours=1)
-    write_plays(fake_api.FAKE_RAW_ROOT, later, WEEK[-1][1]["items"])
-    broken = playlist_path(fake_api.FAKE_RAW_ROOT, later, PLAYLISTS[0]["id"])
+    write_plays(zones.FAKE_RAW_ROOT, later, WEEK[-1][1]["items"])
+    broken = playlist_path(zones.FAKE_RAW_ROOT, later, PLAYLISTS[0]["id"])
     broken.write_text("{not json", encoding="utf-8")
 
     err = a_load_failure(*load(capsys))
@@ -664,8 +667,8 @@ def test_partial_and_non_json_files_are_ignored_and_an_empty_response_counts_as_
 ):
     first_fetch, empty = WEEK[0]
     assert empty["items"] == []
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, [WEEK[0], WEEK[100]])
-    day = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[100][0]).parent
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, [WEEK[0], WEEK[100]])
+    day = raw_path(zones.FAKE_RAW_ROOT, WEEK[100][0]).parent
     (day / "20261105T100000Z.json.4242.partial").write_text("{half a fi", encoding="utf-8")
     (day / "notes.txt").write_text("not a response", encoding="utf-8")
     (day / "20261105T110000Z.json.gz").write_bytes(b"\x1f\x8b")
@@ -682,7 +685,7 @@ def test_partial_and_non_json_files_are_ignored_and_an_empty_response_counts_as_
 
 @pytest.mark.parametrize("body", ['{"items": [', ""], ids=["cut short", "zero bytes"])
 def test_a_file_that_is_not_valid_json_stops_the_load_and_is_named(fake_week, capsys, body):
-    bad = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[50][0])
+    bad = raw_path(zones.FAKE_RAW_ROOT, WEEK[50][0])
     bad.write_text(body, encoding="utf-8")
     assert bad.stat().st_size == len(body)
 
@@ -698,7 +701,7 @@ def test_a_file_that_is_not_valid_json_stops_the_load_and_is_named(fake_week, ca
     ids=["no items", "null items", "items not a list", "a list", "a string"],
 )
 def test_a_file_with_no_items_list_stops_the_load_and_is_named(fake_week, capsys, body):
-    bad = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[50][0])
+    bad = raw_path(zones.FAKE_RAW_ROOT, WEEK[50][0])
     bad.write_text(body, encoding="utf-8")
 
     err = a_load_failure(*load(capsys))
@@ -708,7 +711,7 @@ def test_a_file_with_no_items_list_stops_the_load_and_is_named(fake_week, capsys
 
 def test_a_playlist_answer_that_is_not_a_json_object_stops_the_load_and_is_named(fake_week, capsys):
     fetched_at, playlist_id, _ = ANSWERS[3]
-    playlist_path(fake_api.FAKE_RAW_ROOT, fetched_at, playlist_id).write_text("[]")
+    playlist_path(zones.FAKE_RAW_ROOT, fetched_at, playlist_id).write_text("[]")
 
     err = a_load_failure(*load(capsys))
 
@@ -727,7 +730,7 @@ def test_a_playlist_answer_that_is_not_a_json_object_stops_the_load_and_is_named
 def test_a_json_file_not_named_for_its_fetch_stops_the_load_and_is_named(
     fake_week, capsys, folder_name, name
 ):
-    day = fake_api.FAKE_RAW_ROOT / "spotify_api" / folder_name / "dt=2026-11-01"
+    day = zones.FAKE_RAW_ROOT / "spotify_api" / folder_name / "dt=2026-11-01"
     day.mkdir(parents=True, exist_ok=True)
     (day / name).write_text('{"items": []}', encoding="utf-8")
 
@@ -740,8 +743,8 @@ def test_a_json_file_not_named_for_its_fetch_stops_the_load_and_is_named(
 @pytest.mark.parametrize("what", ["no folder", "no plays files"])
 def test_no_raw_zone_or_no_files_says_to_run_make_fake(folder, capsys, what):
     if what == "no plays files":
-        fake_api.write_playlist_answers(fake_api.FAKE_RAW_ROOT, ANSWERS)
-        (fake_api.FAKE_RAW_ROOT / "spotify_api" / "recently_played").mkdir(parents=True)
+        fake_api.write_playlist_answers(zones.FAKE_RAW_ROOT, ANSWERS)
+        (zones.FAKE_RAW_ROOT / "spotify_api" / "recently_played").mkdir(parents=True)
 
     err = a_load_failure(*load(capsys))
 
@@ -763,7 +766,7 @@ def test_a_real_zone_with_no_files_says_how_to_try_the_fake_one(real_zone, capsy
 
 def test_run_as_a_program_with_no_raw_zone_it_prints_one_line_and_no_traceback(tmp_path):
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.load_api"],
+        [sys.executable, "-m", "ingestion.load"],
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
         capture_output=True,
@@ -795,7 +798,7 @@ def test_a_file_list_duckdb_reads_differently_stops_the_load(real_zone, monkeypa
 
 
 def test_a_folder_named_like_a_plays_file_is_not_a_file_and_is_ignored(fake_week, capsys):
-    folder_like_a_file = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[-1][0] + timedelta(minutes=1))
+    folder_like_a_file = raw_path(zones.FAKE_RAW_ROOT, WEEK[-1][0] + timedelta(minutes=1))
     folder_like_a_file.mkdir()
     (folder_like_a_file / "inside.json").write_text('{"items": []}', encoding="utf-8")
 
@@ -828,8 +831,8 @@ def test_a_full_response_sharing_no_play_with_earlier_ones_is_a_possible_gap(fol
     first, second = full_pair()
     # An empty response in between still counts as the fetch before the gap.
     between = first[0] + timedelta(minutes=30)
-    write_plays(fake_api.FAKE_RAW_ROOT, between, [])
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, [first, second])
+    write_plays(zones.FAKE_RAW_ROOT, between, [])
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, [first, second])
 
     code, out, _ = load(capsys)
 
@@ -842,8 +845,8 @@ def test_a_full_response_sharing_no_play_with_earlier_ones_is_a_possible_gap(fol
 
 def test_a_short_response_whose_plays_are_all_new_is_not_a_gap(folder, capsys):
     first, second = full_pair()
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, [first])
-    write_plays(fake_api.FAKE_RAW_ROOT, second[0], second[1]["items"][:49])
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, [first])
+    write_plays(zones.FAKE_RAW_ROOT, second[0], second[1]["items"][:49])
 
     code, out, _ = load(capsys)
 
@@ -853,7 +856,7 @@ def test_a_short_response_whose_plays_are_all_new_is_not_a_gap(folder, capsys):
 
 def test_the_first_response_is_not_a_gap(folder, capsys):
     _, second = full_pair()
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, [second])
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, [second])
 
     code, out, _ = load(capsys)
 
@@ -890,10 +893,10 @@ def test_a_real_load_into_the_fake_warehouse_is_refused(real_zone, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "raw_root", [str(fake_api.FAKE_RAW_ROOT), "data/FAKE/raw", "data/fAkE/raw"]
+    "raw_root", [str(zones.FAKE_RAW_ROOT), "data/FAKE/raw", "data/fAkE/raw"]
 )
 def test_a_real_load_from_the_fake_raw_zone_is_refused(real_zone, monkeypatch, capsys, raw_root):
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK[:10])
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, WEEK[:10])
     monkeypatch.setenv("RAW_ROOT", raw_root)
 
     err = a_load_failure(*load(capsys))
@@ -908,7 +911,7 @@ def test_a_real_load_from_the_repos_own_fake_raw_zone_is_refused(
 ):
     # Run from another folder, data/fake is a different place: the repo's own fake raw
     # zone must still be refused, given as a full path.
-    raw_root = load_api.REPO_FAKE_ZONE.parent / folder_name / "raw"
+    raw_root = zones.REPO_FAKE_ZONE.parent / folder_name / "raw"
     assert not raw_root.resolve().is_relative_to(Path.cwd())
     monkeypatch.setenv("RAW_ROOT", str(raw_root))
 
@@ -984,7 +987,7 @@ def test_the_output_has_the_zone_the_counts_the_range_and_the_checks(fake_week, 
 
 def test_timestamps_are_utc_whatever_the_machines_time_zone(fake_week):
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.load_api"],
+        [sys.executable, "-m", "ingestion.load"],
         cwd=fake_week,
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "TZ": "Pacific/Auckland"},
         capture_output=True,
@@ -1074,7 +1077,7 @@ def test_a_warehouse_duckdb_cannot_open_is_one_line_and_a_non_zero_exit(
 def test_a_duckdb_error_names_only_its_kind_never_what_the_file_holds(fake_week, capsys):
     # DuckDB won't read a file that isn't UTF-8 as text, and its message names the file.
     # What the loader prints names only the kind of error: no path, and no content.
-    bad = raw_path(fake_api.FAKE_RAW_ROOT, WEEK[50][0])
+    bad = raw_path(zones.FAKE_RAW_ROOT, WEEK[50][0])
     bad.write_bytes(b'{"items": [{"played_at": "SECRET-PLAY-\xff\xfe"}]}')
 
     code, out, err = load(capsys)
@@ -1256,7 +1259,7 @@ def bucket(real_zone, stubbed_s3, monkeypatch):
         stubbed_s3.regions.append(region)
         return stubbed_s3.client
 
-    monkeypatch.setattr(load_api, "s3_client", s3_client)
+    monkeypatch.setattr(make_load, "s3_client", s3_client)
     return stubbed_s3
 
 
@@ -1741,7 +1744,7 @@ def test_an_object_exactly_at_the_size_cap_is_fetched(bucket, monkeypatch, capsy
     # The cap is 5 MB. Lowered here to this file's size, so the test needn't hold 5 MB.
     # The top-up reads the cap from its part, so that is what is lowered.
     at_the_cap = dataclasses.replace(load_api.API_FILES, max_bytes=len(data))
-    monkeypatch.setattr(load_api, "API_FILES", at_the_cap)
+    monkeypatch.setattr(make_load, "API_FILES", at_the_cap)
     bucket.holds(new)
 
     code, out, err = load(capsys)
@@ -1755,7 +1758,7 @@ def test_an_object_one_byte_over_a_lowered_size_cap_is_refused(bucket, monkeypat
     new = in_the_bucket(WEEK[30:31])
     ((key, data),) = new.items()
     one_under = dataclasses.replace(load_api.API_FILES, max_bytes=len(data) - 1)
-    monkeypatch.setattr(load_api, "API_FILES", one_under)
+    monkeypatch.setattr(make_load, "API_FILES", one_under)
     bucket.lists([(key, len(data))])
 
     err = a_load_failure(*load(capsys))
@@ -1806,12 +1809,21 @@ def test_the_one_prefix_listed_covers_both_folders_the_loader_reads_and_not_all_
 def test_the_loaders_code_asks_s3_for_a_listing_and_an_object_and_nothing_else():
     # The read role allows ListBucket and GetObject. download_file would also call
     # HeadObject, and nothing here may ever write to or delete from the bucket.
-    source = (ROOT / "ingestion" / "load_api.py").read_text()
+    # The loader is five files (ADR 0034): the runner, the copy-down from the bucket, the
+    # rule for the zone, the reader of raw files and the API's own part.
+    names = ("load.py", "raw_bucket.py", "zones.py", "raw_files.py", "api/load_api.py")
+    sources = [(ROOT / "ingestion" / name).read_text() for name in names]
+    source = "\n".join(sources)
 
     assert sorted(set(re.findall(r"\bclient\.(\w+)\(", source))) == ["get_object", "get_paginator"]
     assert re.findall(r"get_paginator\(([^)]*)\)", source) == ['"list_objects_v2"']
-    # Whatever the client is called, no method of these names is used anywhere in the file.
-    used = {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
+    # Whatever the client is called, no method of these names is used anywhere in the files.
+    used = {
+        node.attr
+        for each in sources
+        for node in ast.walk(ast.parse(each))
+        if isinstance(node, ast.Attribute)
+    }
     never = {
         "download_file",
         "download_fileobj",
@@ -2018,7 +2030,7 @@ def test_a_client_that_cannot_be_made_is_one_line_and_leaves_the_tables_alone(
     def no_client(region):
         raise problem
 
-    monkeypatch.setattr(load_api, "s3_client", no_client)
+    monkeypatch.setattr(make_load, "s3_client", no_client)
 
     code, out, err = load(capsys)
 
@@ -2304,7 +2316,7 @@ def printed_path(capsys) -> tuple[int, str, str]:
 
 
 def test_the_path_printer_prints_the_fake_warehouse_as_an_absolute_path(fake_week, capsys):
-    load_api.main()
+    make_load.main()
     capsys.readouterr()
 
     code, out, err = printed_path(capsys)
@@ -2315,9 +2327,9 @@ def test_the_path_printer_prints_the_fake_warehouse_as_an_absolute_path(fake_wee
 
 
 def test_fake_1_makes_the_path_printer_print_the_fake_warehouse(real_zone, monkeypatch, capsys):
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK)
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, WEEK)
     monkeypatch.setenv("FAKE", "1")
-    load_api.main()
+    make_load.main()
     capsys.readouterr()
 
     code, out, err = printed_path(capsys)
@@ -2327,7 +2339,7 @@ def test_fake_1_makes_the_path_printer_print_the_fake_warehouse(real_zone, monke
 
 
 def test_the_path_printer_prints_the_real_warehouse_as_an_absolute_path(real_zone, capsys):
-    load_api.main()
+    make_load.main()
     capsys.readouterr()
 
     code, out, err = printed_path(capsys)
@@ -2350,8 +2362,8 @@ def test_the_path_printer_prints_the_real_warehouse_as_an_absolute_path(real_zon
 def test_the_path_printer_refuses_what_the_loader_refuses(real_zone, monkeypatch, capsys, setting):
     for name, value in setting.items():
         monkeypatch.setenv(name, value)
-    with pytest.raises(load_api.LoadError) as refusal:
-        load_api.choose_zone()
+    with pytest.raises(zones.LoadError) as refusal:
+        zones.choose_zone()
 
     code, out, err = printed_path(capsys)
 
@@ -2383,7 +2395,7 @@ def test_the_path_printer_stops_when_the_real_warehouse_is_not_there_and_makes_n
 
 
 def test_the_path_printer_never_opens_the_warehouse(fake_week, monkeypatch, capsys):
-    load_api.main()
+    make_load.main()
     capsys.readouterr()
     warehouse = fake_week / FAKE_WAREHOUSE
     before = warehouse.read_bytes()
@@ -2406,7 +2418,7 @@ def test_an_unexpected_error_in_the_path_printer_is_one_line_with_no_traceback(
     def broken():
         raise KeyError("secret-name")
 
-    monkeypatch.setattr(load_api, "choose_zone", broken)
+    monkeypatch.setattr(zones, "choose_zone", broken)
 
     code, out, err = printed_path(capsys)
 

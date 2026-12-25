@@ -19,8 +19,8 @@ def built(tmp_path_factory):
     its warehouse: one that needs to change the rows copies the file first.
     """
     work = tmp_path_factory.mktemp("dbt")
-    python_module("ingestion.fake_api", work)
-    python_module("ingestion.load_api", work)
+    python_module("ingestion.fake", work)
+    python_module("ingestion.load", work)
     warehouse = work / "data" / "fake" / "listening.duckdb"
     before = duckdb_files_under(TRANSFORM)
     listing = transform_listing()

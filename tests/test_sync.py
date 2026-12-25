@@ -32,7 +32,8 @@ from botocore.awsrequest import AWSResponse
 from botocore.exceptions import EndpointConnectionError, NoCredentialsError
 from botocore.stub import Stubber
 
-from ingestion import fake_api, raw_zone
+from ingestion import raw_zone
+from ingestion.api import fake_api
 from ingestion.api import sync_recently_played as sync
 from ingestion.api.sync_recently_played import SyncError
 from ingestion.raw_zone import raw_path
@@ -2075,9 +2076,15 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
     # (phase 3, step 5), the track lookups, their part of the load and their fake
     # answers (phase 3, step 7), and the comparison of the two sources (phase 3, step 8).
     # None is in the function's zip, but for the sync's folder's own `__init__.py` (ADR
-    # 0034): one docstring and no code, as each source's folder has.
+    # 0034): one docstring and no code, as each source's folder has. `make load` is five
+    # files since it was split (ADR 0034): the runner, the three modules every loader
+    # shares, and the API's own part.
     added_since = [
-        "load_api.py",
+        "load.py",
+        "zones.py",
+        "raw_bucket.py",
+        "raw_files.py",
+        "api/load_api.py",
         "warehouse_path.py",
         "export/fake_export.py",
         "export/upload_export.py",
@@ -2090,10 +2097,11 @@ def test_the_clean_up_changed_only_comments_and_docstrings_under_ingestion():
         "export/__init__.py",
         "lookups/__init__.py",
     ]
-    # Files changed on purpose since, so their pins are gone. fake_api.py: its albums gained
-    # the fields a real one carries (phase 2, step 4). It is not in the function's zip, and
-    # its own tests pin what it writes.
-    changed_since = ["fake_api.py"]
+    # Files changed on purpose since, so their pins are gone. The fake generator: its albums
+    # gained the fields a real one carries (phase 2, step 4), and it was split into the
+    # runner of `make fake` and the API's own part (ADR 0034). Neither is in the function's
+    # zip, and their own tests pin what they write.
+    changed_since = ["fake.py", "api/fake_api.py"]
     folder = Path(__file__).resolve().parents[1] / "ingestion"
     assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.py")) == (
         sorted([*before_the_clean_up, *added_since, *changed_since])
