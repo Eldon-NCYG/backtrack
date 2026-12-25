@@ -26,7 +26,7 @@ import requests
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
 
 # The function setting that says where its parameters live in Parameter Store, such as
 # /backtrack/sync. Each parameter's own name goes on the end, after a slash.

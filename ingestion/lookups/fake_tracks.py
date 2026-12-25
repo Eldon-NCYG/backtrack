@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from ingestion.fake_export import fake_id
+from ingestion.export.fake_export import fake_id
 from ingestion.raw_zone import track_path
 
 TRACK_URI_START = "spotify:track:"

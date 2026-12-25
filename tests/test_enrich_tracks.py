@@ -24,9 +24,11 @@ import duckdb
 import pytest
 import requests
 
-from ingestion import enrich_tracks as enrich
-from ingestion import fake_api, fake_tracks, load_api, load_tracks, upload_export
-from ingestion import sync_recently_played as sync
+from ingestion import fake_api, load_api
+from ingestion.api import sync_recently_played as sync
+from ingestion.export import upload_export
+from ingestion.lookups import enrich_tracks as enrich
+from ingestion.lookups import fake_tracks, load_tracks
 from ingestion.raw_zone import TRACK_DIR, export_path, raw_path, track_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -819,7 +821,8 @@ def test_the_lookups_make_no_aws_client_and_name_nothing_of_aws(
     assert no_real_aws == []
     assert answers_here() == {A: True, B: True, C: True}
     # The code itself: no AWS library is imported, and no name of the bucket's is read.
-    tree = ast.parse((ROOT / "ingestion" / "enrich_tracks.py").read_text(encoding="utf-8"))
+    source = (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
     imported = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -1792,9 +1795,12 @@ def lambda_sources(folder: Path) -> list[str]:
 def test_the_lambda_zip_never_takes_the_lookups_and_nothing_in_it_imports_them(tmp_path):
     sources = lambda_sources(tmp_path)
 
-    assert len(sources) == 5
+    assert len(sources) == 6
+    # Nothing of the lookups' folder, and no file of their names wherever it is.
+    assert not [source for source in sources if source.startswith("ingestion/lookups/")]
     for module in ("enrich_tracks", "load_tracks", "fake_tracks"):
-        assert f"ingestion/{module}.py" not in sources
+        assert f"ingestion/lookups/{module}.py" not in sources
+        assert not [source for source in sources if source.endswith(f"/{module}.py")]
     # Nothing the function runs imports the lookups, their loader or their fake answers.
     for source in sources:
         for imported in imports_of(ROOT / source):
@@ -1805,7 +1811,7 @@ def test_the_lambda_zip_never_takes_the_lookups_and_nothing_in_it_imports_them(t
 def test_the_sync_never_asks_for_a_track(monkeypatch):
     # The sync's own code names two endpoints and the token's, and Get Track is none of them.
     for name in ("sync_recently_played.py", "lambda_handler.py", "auth.py"):
-        code = (ROOT / "ingestion" / name).read_text(encoding="utf-8")
+        code = (ROOT / "ingestion" / "api" / name).read_text(encoding="utf-8")
         assert "/v1/tracks" not in code, name
         assert "enrich" not in code, name
     assert enrich.TRACK_URL == TRACK_URL
@@ -1831,8 +1837,8 @@ def test_make_enrich_runs_the_lookups_dry_unless_confirm_1_is_given(tmp_path):
     confirmed_run = _make(tmp_path, "enrich", "CONFIRM=1")
 
     assert dry.returncode == 0, dry.stderr
-    assert dry.stdout.strip() == "-m ingestion.enrich_tracks CONFIRM=unset FAKE=unset"
-    assert confirmed_run.stdout.strip() == "-m ingestion.enrich_tracks CONFIRM=1 FAKE=unset"
+    assert dry.stdout.strip() == "-m ingestion.lookups.enrich_tracks CONFIRM=unset FAKE=unset"
+    assert confirmed_run.stdout.strip() == "-m ingestion.lookups.enrich_tracks CONFIRM=1 FAKE=unset"
 
 
 def test_make_enrich_is_a_phony_target_with_help_text_and_no_other_target_runs_it():
@@ -1842,10 +1848,10 @@ def test_make_enrich_is_a_phony_target_with_help_text_and_no_other_target_runs_i
     assert "enrich" in phony.split()
     (target,) = [line for line in makefile if line.startswith("enrich:")]
     assert "## " in target and "CONFIRM=1" in target
-    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.enrich_tracks"
+    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.lookups.enrich_tracks"
     # The one line that runs it: `make sync`, `make load` and `make all` never do.
     assert [line for line in makefile if "enrich_tracks" in line and not line.startswith("#")] == [
-        "\t$(PY) -m ingestion.enrich_tracks"
+        "\t$(PY) -m ingestion.lookups.enrich_tracks"
     ]
     assert not any("$(MAKE)" in line and "enrich" in line for line in makefile)
 
@@ -1853,7 +1859,7 @@ def test_make_enrich_is_a_phony_target_with_help_text_and_no_other_target_runs_i
 def test_run_as_a_module_it_prints_one_line_and_no_traceback_when_it_fails(tmp_path):
     # As `make enrich` runs it, in a folder with no warehouse and no .env.
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.enrich_tracks"],
+        [sys.executable, "-m", "ingestion.lookups.enrich_tracks"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
