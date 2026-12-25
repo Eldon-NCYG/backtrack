@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from ingestion import fake_api, raw_zone
-from ingestion import sync_recently_played as sync
+from ingestion.api import sync_recently_played as sync
 from ingestion.fake_api import (
     build_playlist_answers,
     build_responses,
@@ -819,7 +819,8 @@ def _playlist_files_the_plays_on_disk_call_for(root: Path) -> set[Path]:
 
 def _lookup_files(fake_root: Path, seed: int, days: int) -> set[Path]:
     """Where `make fake` writes its fake answers to the track lookups, for a seed and days."""
-    from ingestion import fake_export, fake_tracks
+    from ingestion.export import fake_export
+    from ingestion.lookups import fake_tracks
     from ingestion.raw_zone import track_path
 
     responses = build_responses(seed, days)

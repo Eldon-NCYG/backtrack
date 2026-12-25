@@ -7,6 +7,7 @@ run for real, on a made-up package in a temporary folder.
 """
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -16,10 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The files of ingestion/ the function runs. fake_api.py is not one of them.
+# The files of ingestion/ the function runs: the sync's folder and the two files of the
+# root it needs (ADR 0034). fake_api.py is not one of them.
 SOURCES = (
-    "ingestion/__init__.py ingestion/auth.py ingestion/lambda_handler.py "
-    "ingestion/raw_zone.py ingestion/sync_recently_played.py"
+    "ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__init__.py "
+    "ingestion/api/auth.py ingestion/api/lambda_handler.py "
+    "ingestion/api/sync_recently_played.py"
 )
 RECIPE = [
     # Start from nothing, so a file from an earlier build can't ride along.
@@ -35,7 +38,10 @@ RECIPE = [
     # What the installer leaves behind that names the machine it ran on.
     "rm -rf build/package/bin build/package/.lock",
     "find build/package -name RECORD -delete",
-    f"cp {SOURCES} build/package/ingestion/",
+    # Each of the sync's files into the folder it has in the repo, so the zip has
+    # ingestion/api/ too. A copy that fails stops the build.
+    f"for file in {SOURCES}; do mkdir -p build/package/$(dirname $file) && "
+    "cp $file build/package/$file || exit 1; done",
     # The same permissions, times and order every time, so the same bytes from one machine.
     "chmod -R u=rwX,go=rX build/package",
     "TZ=UTC find build/package -exec touch -t 200001010000 {} +",
@@ -88,8 +94,8 @@ def build_with_a_stand_in_installer(folder: Path, age: int, mode: int, zone: str
     and `zone` is the machine's time zone. Returns the bytes of the zip.
     """
     commands = dry_run(folder)
-    (folder / "ingestion").mkdir(exist_ok=True)
     for name in SOURCES.split():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes((ROOT / name).read_bytes())
     # Left by an earlier build. The first step must clear it away.
     (folder / "build" / "package" / "stale").mkdir(parents=True, exist_ok=True)
@@ -161,6 +167,56 @@ def test_the_zip_holds_the_packages_and_the_syncs_files_in_order_and_nothing_lef
     assert {oct(entry.external_attr >> 16) for entry in entries} == {"0o100644"}
 
 
+def test_the_handler_loads_from_the_package_tree_and_from_no_other_file_of_ingestion(tmp_path):
+    # What Lambda does first: import the handler's module from the unzipped package. A
+    # fresh Python does it here, started apart (-I) so neither this repo nor the folder
+    # it runs in is on its path: the tree comes first, then the packages installed here,
+    # which stand in for the lambda group's. Importing defines the handler and calls
+    # nothing, so no request is made.
+    build_with_a_stand_in_installer(tmp_path, 1_000_000_000, 0o600, "UTC")
+    tree = (tmp_path / "build" / "package").resolve()
+    code = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import ingestion.api.lambda_handler\n"
+        "loaded = {\n"
+        "    name: module.__file__\n"
+        "    for name, module in sys.modules.items()\n"
+        "    if name == 'ingestion' or name.startswith('ingestion.')\n"
+        "}\n"
+        "print(json.dumps(loaded))\n"
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(tree)],
+        cwd=elsewhere,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    loaded = json.loads(result.stdout)
+    assert sorted(loaded) == [
+        "ingestion",
+        "ingestion.api",
+        "ingestion.api.auth",
+        "ingestion.api.lambda_handler",
+        "ingestion.api.sync_recently_played",
+        "ingestion.raw_zone",
+    ]
+    # Each from the tree, at the path the zip gives it, and none from this repo: the six
+    # files the zip takes, and no other.
+    for name, file in loaded.items():
+        assert Path(file).resolve().is_relative_to(tree), name
+        assert Path(file).resolve() != (ROOT / Path(file).resolve().relative_to(tree)), name
+    assert sorted(
+        Path(file).resolve().relative_to(tree).as_posix() for file in loaded.values()
+    ) == sorted(SOURCES.split())
+
+
 def test_no_file_in_the_zip_imports_a_package_the_zip_does_not_hold():
     # On my laptop every package is installed, so an import of one the lambda group
     # doesn't bring would pass every other test and fail when Lambda loads the file.
@@ -199,33 +255,62 @@ def test_every_target_the_makefile_has_is_in_the_instructions_list_of_commands()
 
 def test_git_ignores_the_build_folder():
     # The zip holds nothing private, but it is 20 MB of other people's code.
-    for path in ("build/sync.zip", "build/package/ingestion/lambda_handler.py"):
+    for path in ("build/sync.zip", "build/package/ingestion/api/lambda_handler.py"):
         result = subprocess.run(["git", "check-ignore", "--quiet", path], cwd=ROOT)
         assert result.returncode == 0, path
+
+
+def files_of(module: str) -> set[str]:
+    """The files Python reads to import one dotted name under ingestion/.
+
+    A folder's `__init__.py` for each folder on the way, then the module's own file. A
+    name that is neither a folder nor a file here, such as a function imported from a
+    module, has no file.
+    """
+    found = set()
+    parts = module.split(".")
+    for depth in range(1, len(parts) + 1):
+        path = "/".join(parts[:depth])
+        if (ROOT / path).is_dir():
+            found.add(f"{path}/__init__.py")
+        elif (ROOT / f"{path}.py").is_file():
+            found.add(f"{path}.py")
+    return found
 
 
 def ingestion_imports(path: Path) -> set[str]:
     """The files of ingestion/ that one of its files imports, wherever the import is."""
     found = set()
     for node in ast.walk(ast.parse(path.read_text())):
-        if isinstance(node, ast.ImportFrom) and node.module == "ingestion":
-            found.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("ingestion."):
-            found.add(node.module.split(".")[1])
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "ingestion" or module.startswith("ingestion."):
+                found |= files_of(module)
+                for alias in node.names:
+                    found |= files_of(f"{module}.{alias.name}")
         elif isinstance(node, ast.Import):
-            found.update(
-                alias.name.split(".")[1]
-                for alias in node.names
-                if alias.name.startswith("ingestion.")
-            )
-    return {f"ingestion/{name}.py" for name in found}
+            for alias in node.names:
+                if alias.name.startswith("ingestion."):
+                    found |= files_of(alias.name)
+    return found
+
+
+def test_an_import_is_followed_to_its_file_and_to_each_folders_init():
+    assert files_of("ingestion.api.auth") == {
+        "ingestion/__init__.py",
+        "ingestion/api/__init__.py",
+        "ingestion/api/auth.py",
+    }
+    assert files_of("ingestion.raw_zone") == {"ingestion/__init__.py", "ingestion/raw_zone.py"}
+    # A name imported from a module is not a file.
+    assert files_of("ingestion.raw_zone.S3_ROOT") == files_of("ingestion.raw_zone")
 
 
 def test_every_file_the_handler_needs_is_copied_and_nothing_else():
     # Followed from the handler through each file it imports. One left out of the zip
     # would pass every test on my laptop and fail to import in Lambda.
     needed = {"ingestion/__init__.py"}
-    to_read = ["ingestion/lambda_handler.py"]
+    to_read = ["ingestion/api/lambda_handler.py"]
     while to_read:
         name = to_read.pop()
         if name not in needed:

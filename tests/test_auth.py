@@ -9,8 +9,8 @@ from urllib.request import urlopen
 
 import pytest
 
-from ingestion import auth
-from ingestion.auth import SCOPE, build_authorize_url, read_callback, save_to_env_file
+from ingestion.api import auth
+from ingestion.api.auth import SCOPE, build_authorize_url, read_callback, save_to_env_file
 
 STATE = "expected-state"
 

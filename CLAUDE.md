@@ -124,7 +124,7 @@ make all       # load + build
 ## Folder map
 
 ```
-ingestion/     Python loaders (one per source) and the fake data generator
+ingestion/     Python loaders, one folder per source (api/, export/, lookups/), with what they share in the root
 transform/     dbt project: staging, intermediate, marts, tests (phase 2)
 dashboard/     Evidence site (phase 4)
 infra/         Terraform for the AWS resources (phase 1, step 2)

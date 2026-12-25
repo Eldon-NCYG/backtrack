@@ -6,7 +6,7 @@
 # secret is ever in this repo, in a plan or in the state file.
 
 # One block makes all four: for_each runs it once for each name in the list. The
-# names are the ones ingestion/lambda_handler.py asks for, and a test compares the
+# names are the ones ingestion/api/lambda_handler.py asks for, and a test compares the
 # two lists.
 resource "aws_ssm_parameter" "sync" {
   for_each = toset([

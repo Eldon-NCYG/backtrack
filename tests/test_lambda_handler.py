@@ -26,9 +26,10 @@ import requests
 from botocore.exceptions import EndpointConnectionError, NoCredentialsError
 from botocore.stub import Stubber
 
-from ingestion import fake_api, lambda_handler
-from ingestion import sync_recently_played as sync
-from ingestion.lambda_handler import HandlerError, HeartbeatError, SettingsError, SyncFailed
+from ingestion import fake_api
+from ingestion.api import lambda_handler
+from ingestion.api import sync_recently_played as sync
+from ingestion.api.lambda_handler import HandlerError, HeartbeatError, SettingsError, SyncFailed
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -747,14 +748,14 @@ def test_the_handler_imports_only_what_the_package_holds():
     # new import here would fail in Lambda and pass on my laptop, where everything is installed.
     allowed = {"boto3", "botocore", "requests", "ingestion"}
 
-    imports = imported_by(ROOT / "ingestion" / "lambda_handler.py")
+    imports = imported_by(ROOT / "ingestion" / "api" / "lambda_handler.py")
 
     assert imports - set(sys.stdlib_module_names) <= allowed
     assert {"boto3", "requests", "ingestion"} <= imports
 
 
 def test_importing_the_handler_does_nothing_but_define_it():
-    tree = ast.parse((ROOT / "ingestion" / "lambda_handler.py").read_text())
+    tree = ast.parse((ROOT / "ingestion" / "api" / "lambda_handler.py").read_text())
 
     for node in tree.body:
         is_docstring = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
