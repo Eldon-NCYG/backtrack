@@ -687,6 +687,39 @@ def test_the_tz_variable_sets_duckdbs_session_time_zone(zone):
     assert result.stdout.strip() == zone, result.stderr
 
 
+@pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Pacific/Auckland"])
+def test_run_dbt_gives_the_build_the_time_zone_it_is_asked_for(zone, tmp_path, monkeypatch):
+    # The other half of the test above. run_dbt is what every "built under" test in these
+    # files builds with. If it stopped handing the zone on, each of those builds would run
+    # in the machine's own zone and the tests would still pass. So the environment run_dbt
+    # gives dbt is caught here, and a DuckDB started with it is asked for its zone.
+    environments = []
+
+    def caught(command, **given):
+        environments.append(given["env"])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", caught)
+    run_dbt(tmp_path, tmp_path / "not_built.duckdb", "zone", time_zone=zone)
+    run_dbt(tmp_path, tmp_path / "not_built.duckdb", "none")
+    monkeypatch.undo()
+    asked_for, machines_own = environments
+    # With no zone asked for there is no TZ, so dbt runs in the machine's zone.
+    assert "TZ" not in machines_own
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import duckdb; "
+            "print(duckdb.connect().execute(\"select current_setting('TimeZone')\").fetchone()[0])",
+        ],
+        env=asked_for,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == zone, result.stderr
+
+
 def test_date_nz_is_the_same_built_under_utc_and_under_los_angeles(crafted):
     expected = {f"track_nz_{case}": day for case, (_, day) in NZ_DAYS.items()}
     for rows in (crafted["rows_first"], crafted["rows_second"]):
