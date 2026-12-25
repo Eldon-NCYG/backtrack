@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api
+from ingestion import fake as make_fake
+from ingestion import zones
+from ingestion.api import fake_api
 from ingestion.export import fake_export
 from ingestion.lookups import fake_tracks, load_tracks
 from ingestion.raw_zone import EXPORT_DIR, PLAYLIST_DIR, SOURCE_DIR, TRACK_DIR, track_path
@@ -45,8 +47,8 @@ OWN = played_only_in_the_export(RECORDS, API_TRACKS)
 def made(tmp_path, monkeypatch, capsys):
     """`make fake` run once in an empty folder. Gives what it printed."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake"])
+    make_fake.main()
     return capsys.readouterr().out
 
 
@@ -60,7 +62,7 @@ def digests(folder: Path) -> dict[str, str]:
 
 def on_disk(found: bool) -> dict[str, dict]:
     """The answers `make fake` wrote in one of the two folders, by the ID in the name."""
-    folder = track_path(fake_api.FAKE_RAW_ROOT, "x", found).parent
+    folder = track_path(zones.FAKE_RAW_ROOT, "x", found).parent
     return {
         path.stem: json.loads(path.read_text(encoding="utf-8"))
         for path in sorted(folder.glob("*.json"))
@@ -259,16 +261,16 @@ def test_make_fake_writes_each_answer_where_the_layout_puts_it(made):
     assert not_found == {a.track_id: a.answer for a in ANSWERS if not a.found}
     assert (len(found), len(not_found)) == (4, 1)
     # Nothing else is in the lookups' folder.
-    files = [path for path in (fake_api.FAKE_RAW_ROOT / TRACK_DIR).rglob("*") if path.is_file()]
+    files = [path for path in (zones.FAKE_RAW_ROOT / TRACK_DIR).rglob("*") if path.is_file()]
     assert len(files) == 5
     # And the loader finds exactly these.
-    assert [(a.track_id, a.found) for a in load_tracks.find(fake_api.FAKE_RAW_ROOT)] == sorted(
+    assert [(a.track_id, a.found) for a in load_tracks.find(zones.FAKE_RAW_ROOT)] == sorted(
         (a.track_id, a.found) for a in ANSWERS
     )
 
 
 def test_an_answers_file_keeps_text_that_is_not_ascii_as_text(made):
-    folder = track_path(fake_api.FAKE_RAW_ROOT, "x", found=True).parent
+    folder = track_path(zones.FAKE_RAW_ROOT, "x", found=True).parent
     texts = [path.read_bytes() for path in sorted(folder.glob("*.json"))]
 
     assert all(text.endswith(b"}\n") and b"\r" not in text for text in texts)
@@ -288,10 +290,10 @@ def test_make_fake_says_how_many_answers_it_wrote_and_how_many_tracks_wait(made)
 def test_two_runs_give_the_same_files_and_leave_the_other_fake_files_alone(made, capsys):
     first = digests(Path("data/fake"))
     # A stale answer from a run with other settings must not linger.
-    stale = track_path(fake_api.FAKE_RAW_ROOT, "InventedStaleTrack0001", found=False)
+    stale = track_path(zones.FAKE_RAW_ROOT, "InventedStaleTrack0001", found=False)
     stale.write_text("{}")
 
-    fake_api.main()
+    make_fake.main()
 
     second = digests(Path("data/fake"))
     assert second == first
@@ -312,9 +314,9 @@ def test_the_answers_take_nothing_from_the_other_generators(tmp_path, monkeypatc
     fake_api.write_responses(without / "raw", WEEK)
     fake_api.write_playlist_answers(without / "raw", fake_api.build_playlist_answers(1, 7))
     fake_export.write_export(without / "export", EXPORT)
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
+    monkeypatch.setattr(sys, "argv", ["fake"])
 
-    fake_api.main()
+    make_fake.main()
 
     made = digests(Path("data/fake"))
     expected = digests(without)
@@ -326,13 +328,13 @@ def test_make_fake_refuses_to_clear_a_lookups_folder_that_is_a_link(tmp_path, mo
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "kept.json").write_text("{}")
-    target = fake_api.FAKE_RAW_ROOT / TRACK_DIR
+    target = zones.FAKE_RAW_ROOT / TRACK_DIR
     target.parent.mkdir(parents=True)
     target.symlink_to(elsewhere, target_is_directory=True)
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
+    monkeypatch.setattr(sys, "argv", ["fake"])
 
     with pytest.raises(SystemExit) as stopped:
-        fake_api.main()
+        make_fake.main()
 
     assert "is a symlink" in str(stopped.value)
     assert (elsewhere / "kept.json").exists()

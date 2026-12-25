@@ -40,7 +40,7 @@ from dbt_runs import (
 )
 from fake_union import expected_plays
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 
 MODEL = "model.backtrack.stg_plays"
 # The three columns the export brings (ms_played, skipped, is_stream) joined the eleven

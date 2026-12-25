@@ -21,15 +21,16 @@ Nothing in the layout said which file belongs to which job, or which files go in
 
 ```
 ingestion/
-  __init__.py  raw_zone.py  load_api.py  warehouse_path.py  fake_api.py  compare_sources.py
-  api/      __init__.py  auth.py  sync_recently_played.py  lambda_handler.py
+  __init__.py  raw_zone.py  zones.py  raw_bucket.py  raw_files.py  load.py  fake.py  warehouse_path.py  compare_sources.py
+  api/      __init__.py  auth.py  sync_recently_played.py  lambda_handler.py  load_api.py  fake_api.py
   export/   __init__.py  fake_export.py  upload_export.py  load_export.py
   lookups/  __init__.py  enrich_tracks.py  load_tracks.py  fake_tracks.py
 ```
 
-- `api/` is the sync: its files go into the function's zip, with `ingestion/__init__.py` and `ingestion/raw_zone.py` from the root. The `Makefile` names the zip's files one by one, so a file added to `api/` later is not deployed unless that list names it.
+- `api/` is the sync: its files go into the function's zip, with `ingestion/__init__.py` and `ingestion/raw_zone.py` from the root. The `Makefile` names the zip's files one by one, so a file added to `api/` later is not deployed unless that list names it. The API's part of the load and its fake are two such files.
 - `export/` and `lookups/` run on my laptop only.
-- It is a move and nothing else. No file is renamed, no file is split, and no file does anything it didn't do before: a moved file changes in its import lines, and the sync in one number more, how many folders up from its own file the repo is.
+- The folders were made by a move and nothing else: no file was renamed, no file was split, and no file does anything it didn't do before. A moved file changes in its import lines, and the sync in one number more, how many folders up from its own file the repo is.
+- Two files of the root were split afterwards, in a pull request of their own, because each did two jobs under one name (see Consequences). That is a move too: every function, class and constant keeps its name and its body.
 - `tests/` keeps its flat layout.
 
 ## Why
@@ -50,4 +51,5 @@ ingestion/
 - `make package` copies each of the sync's files into the folder it has in the repo, so the zip holds `ingestion/api/` too. It holds six files of `ingestion/` now, with `ingestion/api/__init__.py`, and is still built the same way every time.
 - Every `make` target keeps its name, its flags and its output. Each runs the same file under its new path.
 - An import names the folder: `from ingestion.api import sync_recently_played`, `from ingestion.export import upload_export`, `from ingestion.lookups import load_tracks`.
-- Two names in the root are misleading. `load_api.py` runs the whole of `make load`, the export's part and the lookups' included, and `fake_api.py` runs the whole of `make fake`. The next pull request splits each one: a runner that stays in the root, and the API's own part in `api/`. Those two parts run on my laptop only and stay out of the zip.
+- Two names in the root were misleading: `load_api.py` ran the whole of `make load`, the export's part and the lookups' included, and `fake_api.py` ran the whole of `make fake`. Each is split in two: a runner in the root, `load.py` and `fake.py`, and the API's own part in `api/`, under the old name. `make load` and `make fake` run the runners, and print what they printed. The two parts in `api/` run on my laptop only and stay out of the zip, so the split needs no `terraform apply`.
+- `load_api.py` also held what every loader shares. That is three files of the root now, each with one job: `zones.py` is the rule that picks the fake zone or the real one ([ADR 0023](0023-one-rule-picks-the-warehouse.md)), `raw_bucket.py` is what a call to AWS needs first and the copy-down from the bucket, and `raw_files.py` finds raw files and reads them into the warehouse. None of the three imports a loader, so no file imports a file that imports it, and every import is at the top of its file.

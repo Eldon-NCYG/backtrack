@@ -33,7 +33,7 @@ from test_marts_sessions import add_plays, failed_tests, micros, query, run_dbt_
 # How the staging tests write crafted answers and read the staging view.
 from test_staging_playlists import answer, replace_answers, staged
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 
 MODEL = "dim_playlist"
 MODEL_ID = f"model.backtrack.{MODEL}"

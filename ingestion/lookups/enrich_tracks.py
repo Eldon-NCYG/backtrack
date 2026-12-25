@@ -73,7 +73,7 @@ from pathlib import Path
 import duckdb
 import requests
 
-from ingestion import load_api, warehouse_path
+from ingestion import warehouse_path, zones
 from ingestion.api.sync_recently_played import TIMEOUT_SECONDS, SyncError, get_access_token
 from ingestion.lookups import load_tracks
 from ingestion.raw_zone import track_path
@@ -443,8 +443,8 @@ def ask_each(
 
 def run(say: Say) -> None:
     """One run, dry or not. Raises EnrichError if it can't start and Stopped if it can't finish."""
-    confirm = load_api.read_flag("CONFIRM")
-    zone = load_api.choose_zone()
+    confirm = zones.read_flag("CONFIRM")
+    zone = zones.choose_zone()
     if confirm and zone.name == "fake":
         raise EnrichError(FAKE_REFUSED)
     warehouse = zone.warehouse.resolve()
@@ -493,7 +493,7 @@ def main() -> None:
     except Stopped as problem:
         print(f"Enrich stopped: {problem}", file=sys.stderr)
         sys.exit(1)
-    except (EnrichError, load_api.LoadError) as problem:
+    except (EnrichError, zones.LoadError) as problem:
         print(f"Enrich failed: {problem}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

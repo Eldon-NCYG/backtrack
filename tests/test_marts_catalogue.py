@@ -40,7 +40,7 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 from ingestion.export import fake_export
 from ingestion.lookups import fake_tracks
 

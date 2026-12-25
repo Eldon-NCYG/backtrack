@@ -38,7 +38,7 @@ from pathlib import Path
 
 import duckdb
 
-from ingestion import load_api
+from ingestion import zones
 from ingestion.warehouse_path import warehouse_path
 
 LOCKED = "The warehouse is open in another program. Close it, then run `make compare` again."
@@ -175,7 +175,7 @@ def report(overlap: Overlap) -> list[str]:
 def main() -> None:
     try:
         found = read_overlap(warehouse_path())
-    except (CompareError, load_api.LoadError) as problem:
+    except (CompareError, zones.LoadError) as problem:
         print(f"Compare stopped: {problem}", file=sys.stderr)
         sys.exit(1)
     except Exception as problem:
