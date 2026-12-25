@@ -279,8 +279,28 @@ def files_of(module: str) -> set[str]:
     return found
 
 
+def relative_imports(path: Path) -> list[int]:
+    """The line of every relative import in a file, such as `from ..export import x`.
+
+    A relative import names no `ingestion` module, so nothing here could follow it.
+    """
+    tree = ast.parse(path.read_text())
+    return sorted(
+        node.lineno for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level
+    )
+
+
 def ingestion_imports(path: Path) -> set[str]:
-    """The files of ingestion/ that one of its files imports, wherever the import is."""
+    """The files of ingestion/ that one of its files imports, wherever the import is.
+
+    Every import must spell its module out from `ingestion`. A relative import stops the
+    test that asked: followed no further, it would hide a file from every rule built on this.
+    """
+    relative = relative_imports(path)
+    assert not relative, (
+        f"{path}: line {relative[0]} is a relative import, which the import rules can't "
+        "follow. Spell the module out from `ingestion`."
+    )
     found = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.ImportFrom):
@@ -305,6 +325,32 @@ def test_an_import_is_followed_to_its_file_and_to_each_folders_init():
     assert files_of("ingestion.raw_zone") == {"ingestion/__init__.py", "ingestion/raw_zone.py"}
     # A name imported from a module is not a file.
     assert files_of("ingestion.raw_zone.S3_ROOT") == files_of("ingestion.raw_zone")
+
+
+def test_a_relative_import_is_refused_and_never_passed_over(tmp_path):
+    spelled_out = tmp_path / "spelled_out.py"
+    spelled_out.write_text("import os\n\nfrom ingestion.export import load_export\n")
+    assert relative_imports(spelled_out) == []
+    assert "ingestion/export/load_export.py" in ingestion_imports(spelled_out)
+
+    # Each way a relative import is written, at the top of a file and inside a function.
+    for number, written in enumerate(
+        (
+            "from ..export import load_export\n",
+            "from . import zones\n",
+            "from .zones import LoadError\n",
+            "def late():\n    from ..lookups import load_tracks\n",
+        )
+    ):
+        relative = tmp_path / f"relative_{number}.py"
+        relative.write_text(f"import os\n\n{written}")
+        assert len(relative_imports(relative)) == 1, written
+        try:
+            ingestion_imports(relative)
+        except AssertionError as refused:
+            assert "is a relative import" in str(refused), written
+        else:
+            raise AssertionError(f"a relative import was passed over: {written!r}")
 
 
 def test_every_file_the_handler_needs_is_copied_and_nothing_else():
