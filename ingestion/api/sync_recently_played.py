@@ -41,7 +41,7 @@ import requests
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from ingestion.auth import PLAYLIST_URL, RECENTLY_PLAYED_URL, TOKEN_URL, error_name
+from ingestion.api.auth import PLAYLIST_URL, RECENTLY_PLAYED_URL, TOKEN_URL, error_name
 from ingestion.raw_zone import S3_ROOT, playlist_path, raw_path
 
 PAGE_SIZE = 50  # the most plays the API will return
@@ -91,7 +91,7 @@ FAKE_ZONE = Path("data/fake")
 # The only folder a local raw zone may be in, relative to where the sync runs. Git ignores
 # it, so real plays can't be committed from there.
 DATA_ZONE = Path("data")
-REPO_FAKE_ZONE = Path(__file__).resolve().parents[1] / "data" / "fake"
+REPO_FAKE_ZONE = Path(__file__).resolve().parents[2] / "data" / "fake"
 
 # Heads the frames printed for a bug on my laptop.
 WHERE = "Where it happened (most recent call last):"

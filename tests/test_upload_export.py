@@ -32,8 +32,9 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, fake_export, load_api, raw_zone, upload_export
-from ingestion import sync_recently_played as sync
+from ingestion import fake_api, load_api, raw_zone
+from ingestion.api import sync_recently_played as sync
+from ingestion.export import fake_export, upload_export
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1221,7 +1222,7 @@ def test_s3_for_names_its_profile_itself_and_retries_as_the_sync_does(monkeypatc
 def test_the_uploaders_code_puts_lists_and_gets_and_never_uses_a_managed_transfer():
     # One put_object per file: upload_file switches to a multipart upload above 8 MB, and
     # the role's rule and the bucket's write-once design are built on single uploads.
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
 
     used = {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
     assert {"put_object", "get_object", "get_paginator"} <= used
@@ -1418,12 +1419,12 @@ def test_the_syncs_own_upload_still_fails_on_a_first_try_412(stubbed):
         sync.upload(stubbed.client, BUCKET, "raw/spotify_api/x.json", b"{}")
 
     assert str(failure.value) == sync.ALREADY_SAVED
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     assert "sync_recently_played.upload" not in source
     imported = [
         alias.name
         for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.ImportFrom) and node.module == "ingestion.sync_recently_played"
+        if isinstance(node, ast.ImportFrom) and node.module == "ingestion.api.sync_recently_played"
         for alias in node.names
     ]
     assert "upload" not in imported and "uploader" not in imported
@@ -2114,7 +2115,7 @@ def test_a_fake_run_through_a_folder_that_is_a_link_out_of_the_fake_zone_is_refu
 def test_real_and_fake_are_kept_apart_by_the_loaders_own_rule():
     # Reused, not rewritten: the same function says what is in the fake zone, the same
     # one reads a flag, and the fake raw zone is the one the loader reads.
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     tree_ = ast.parse(source)
     from_the_loader = {
         node.attr
@@ -2220,7 +2221,7 @@ def test_on_my_laptop_an_unexpected_error_also_says_where_and_still_not_its_text
 
 
 def test_the_uploader_keeps_no_log_and_writes_only_through_the_fake_raw_zones_save():
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     tree_ = ast.parse(source)
 
     imported = set()
@@ -2243,10 +2244,11 @@ def test_the_uploader_is_not_in_the_lambda_zip_and_nothing_in_it_imports_the_upl
 
     assert sources.replace("\\\n", " ").split() == [
         "ingestion/__init__.py",
-        "ingestion/auth.py",
-        "ingestion/lambda_handler.py",
         "ingestion/raw_zone.py",
-        "ingestion/sync_recently_played.py",
+        "ingestion/api/__init__.py",
+        "ingestion/api/auth.py",
+        "ingestion/api/lambda_handler.py",
+        "ingestion/api/sync_recently_played.py",
     ]
     for name in sources.replace("\\\n", " ").split():
         assert "upload_export" not in (ROOT / name).read_text(encoding="utf-8"), name
@@ -2280,7 +2282,7 @@ def test_make_upload_runs_the_uploader_dry_with_the_settings_in_env(tmp_path):
     (tmp_path / ".env").write_text("EXPORT_DELIVERED=2031-02-03\nUPLOAD_PROFILE=some-profile\n")
 
     assert make_upload(tmp_path) == (
-        "-m ingestion.upload_export FAKE=unset CONFIRM=unset CHECK=unset "
+        "-m ingestion.export.upload_export FAKE=unset CONFIRM=unset CHECK=unset "
         "EXPORT_DELIVERED=2031-02-03 UPLOAD_PROFILE=some-profile"
     )
 
@@ -2296,7 +2298,7 @@ def test_make_upload_runs_the_uploader_dry_with_the_settings_in_env(tmp_path):
 )
 def test_the_flags_on_the_command_line_reach_the_uploader(tmp_path, arguments, said):
     assert make_upload(tmp_path, *arguments) == (
-        f"-m ingestion.upload_export {said} EXPORT_DELIVERED=unset UPLOAD_PROFILE=unset"
+        f"-m ingestion.export.upload_export {said} EXPORT_DELIVERED=unset UPLOAD_PROFILE=unset"
     )
 
 
@@ -2308,7 +2310,7 @@ def test_upload_is_a_phony_target_with_help_text_that_says_it_is_dry_by_default(
     (target,) = [line for line in makefile if line.startswith("upload:")]
     assert "## " in target
     assert "dry run" in target
-    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.upload_export"
+    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.export.upload_export"
     comment = []
     for line in reversed(makefile[: makefile.index(target)]):
         if not line.startswith("#"):
@@ -2321,7 +2323,7 @@ def test_upload_is_a_phony_target_with_help_text_that_says_it_is_dry_by_default(
 
 def test_run_as_a_program_with_nothing_set_it_prints_one_line_and_no_traceback(tmp_path):
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.upload_export"],
+        [sys.executable, "-m", "ingestion.export.upload_export"],
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
         capture_output=True,

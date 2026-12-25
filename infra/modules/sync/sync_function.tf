@@ -130,8 +130,8 @@ resource "aws_lambda_function" "sync" {
   description   = "Pulls recent plays from the Spotify API into the raw zone, then pings the heartbeat."
   role          = aws_iam_role.sync_function.arn
 
-  # Where Lambda starts: the function `handler` in ingestion/lambda_handler.py.
-  handler = "ingestion.lambda_handler.handler"
+  # Where Lambda starts: the function `handler` in ingestion/api/lambda_handler.py.
+  handler = "ingestion.api.lambda_handler.handler"
 
   # The Python and the chip `make package` fetched the packages for (the Makefile's
   # LAMBDA_PYTHON and LAMBDA_PLATFORM). arm64 is also the cheaper of Lambda's two.
