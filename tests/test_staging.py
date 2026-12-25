@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pytest
@@ -44,11 +45,13 @@ from ingestion import fake_api
 
 MODEL = "model.backtrack.stg_plays"
 # The three columns the export brings (ms_played, skipped, is_stream) joined the eleven
-# with the union (ADR 0032).
+# with the union (ADR 0032). hour_nz is the fifteenth, straight after date_nz: the
+# dashboard's listening clock reads it (phase 4).
 COLUMNS = [
     "user_id",
     "played_at",
     "date_nz",
+    "hour_nz",
     "track_id",
     "album_id",
     "context_type",
@@ -62,6 +65,7 @@ COLUMNS = [
     "source_file",
 ]
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+NZ = ZoneInfo("Pacific/Auckland")
 
 
 def microseconds(moment):
@@ -69,6 +73,14 @@ def microseconds(moment):
     return (datetime.fromisoformat(moment.replace("Z", "+00:00")) - EPOCH) // timedelta(
         microseconds=1
     )
+
+
+def nz_hour(played_at):
+    """The New Zealand hour of the day of an instant, by Python's time zone data.
+
+    `played_at` is microseconds since 1970, as `staged` reads it.
+    """
+    return (EPOCH + timedelta(microseconds=played_at)).astimezone(NZ).hour
 
 
 def staged(warehouse, time_zone="UTC"):
@@ -81,6 +93,7 @@ def staged(warehouse, time_zone="UTC"):
             user_id,
             epoch_us(played_at),
             cast(date_nz as varchar),
+            hour_nz,
             track_id,
             album_id,
             context_type,
@@ -154,6 +167,23 @@ NZ_DAYS = {
         "2026-04-05T12:30:00.000Z",
         "2026-04-06",
     ),
+}
+
+# played_at in UTC, and the Pacific/Auckland hour of the day it falls in, from 0 to 23. Each
+# hour is written by hand, and a test holds it to Python's time zone data.
+NZ_HOURS = {
+    # December is UTC+13, so 11:00 UTC is midnight.
+    "a-millisecond-before-midnight-is-hour-23": ("2026-12-10T10:59:59.999Z", 23),
+    "midnight-is-hour-0": ("2026-12-10T11:00:00.000Z", 0),
+    # The clocks went back at 14:00 UTC on 4 April 2026: 3 am on 5 April became 2 am, so
+    # the hour from 2 to 3 happened twice. UTC+13 before, UTC+12 after.
+    "half-an-hour-before-the-clocks-go-back-is-hour-2": ("2026-04-04T13:30:00.000Z", 2),
+    "half-an-hour-after-the-clocks-go-back-is-hour-2-again": ("2026-04-04T14:30:00.000Z", 2),
+    "an-hour-later-still-is-hour-3": ("2026-04-04T15:30:00.000Z", 3),
+    # The clocks went forward at 14:00 UTC on 26 September 2026: 2 am on 27 September became
+    # 3 am, so that day has no hour 2. UTC+12 before, UTC+13 after.
+    "half-an-hour-before-the-clocks-go-forward-is-hour-1": ("2026-09-26T13:30:00.000Z", 1),
+    "half-an-hour-after-the-clocks-go-forward-is-hour-3": ("2026-09-26T14:30:00.000Z", 3),
 }
 
 # What a play was started from, and what stg_plays should say about it:
@@ -298,6 +328,9 @@ def crafted_rows():
     for case, (played_at, _) in NZ_DAYS.items():
         rows.append((1, FIRST_FILE, position, play(played_at, f"track_nz_{case}")))
         position += 1
+    for case, (played_at, _) in NZ_HOURS.items():
+        rows.append((1, FIRST_FILE, position, play(played_at, f"track_hour_{case}")))
+        position += 1
     for case, (context, *_) in CONTEXTS.items():
         rows.append(
             (1, FIRST_FILE, position, play("2026-12-05T08:00:00.000Z", f"track_{case}", context))
@@ -320,6 +353,7 @@ CRAFTED_KEYS = sorted(
         (1, "track_played_twice"),
         (1, "track_millisecond"),
         *[(1, f"track_nz_{case}") for case in NZ_DAYS],
+        *[(1, f"track_hour_{case}") for case in NZ_HOURS],
         *[(1, f"track_{case}") for case in CONTEXTS],
     ]
 )
@@ -439,10 +473,12 @@ def test_stg_plays_has_one_row_for_each_readable_key_in_the_fake_warehouse(built
 
 def test_the_fake_warehouses_rows_are_the_ones_python_works_out_from_the_two_sources(built):
     # AC1 on the fake data: the source, the three export columns, the album, the context
-    # and the fetch time of every play, beside what Python makes of the generators.
+    # and the fetch time of every play, beside what Python makes of the generators. The
+    # New Zealand hour too, since phase 4.
     columns = (
         "user_id",
         "played_at",
+        "hour_nz",
         "track_id",
         "album_id",
         "context_type",
@@ -667,6 +703,113 @@ def test_date_nz_is_the_same_read_under_any_session_time_zone(crafted, zone):
     assert rows == crafted["rows_first"]
 
 
+# hour_nz is the Pacific/Auckland hour of the day, and does not change with the session
+# time zone (phase 4: the dashboard's listening clock reads it).
+
+
+def test_each_hour_written_by_hand_is_the_one_pythons_time_zone_data_gives():
+    assert [hour for _, hour in NZ_HOURS.values()] == [23, 0, 2, 2, 3, 1, 3]
+    for case, (played_at, hour) in NZ_HOURS.items():
+        assert nz_hour(microseconds(played_at)) == hour, case
+    utc_hours = {
+        case: datetime.fromisoformat(played_at.replace("Z", "+00:00")).hour
+        for case, (played_at, _) in NZ_HOURS.items()
+    }
+    # No case has the same hour in UTC, so an hour read in UTC is wrong for every one.
+    assert [case for case, (_, hour) in NZ_HOURS.items() if utc_hours[case] == hour] == []
+    # A fixed 13 hours ahead of UTC is right in December, and wrong after the clocks went
+    # back in April and before they went forward in September.
+    thirteen_ahead_is_wrong = [
+        case for case, (_, hour) in NZ_HOURS.items() if (utc_hours[case] + 13) % 24 != hour
+    ]
+    assert thirteen_ahead_is_wrong == [
+        "half-an-hour-after-the-clocks-go-back-is-hour-2-again",
+        "an-hour-later-still-is-hour-3",
+        "half-an-hour-before-the-clocks-go-forward-is-hour-1",
+    ]
+    # And a fixed 12 hours ahead is wrong for the other four.
+    assert sorted(
+        case for case, (_, hour) in NZ_HOURS.items() if (utc_hours[case] + 12) % 24 != hour
+    ) == sorted(set(NZ_HOURS) - set(thirteen_ahead_is_wrong))
+
+
+@pytest.mark.parametrize("case", list(NZ_HOURS), ids=list(NZ_HOURS))
+def test_hour_nz_is_the_pacific_auckland_hour(crafted, case):
+    played_at, hour = NZ_HOURS[case]
+    row = only(crafted["rows_first"], f"track_hour_{case}")
+    assert row["played_at"] == microseconds(played_at)
+    assert row["hour_nz"] == hour
+
+
+def test_the_hour_that_happens_twice_is_hour_2_both_times_and_the_missing_hour_is_never_given(
+    crafted,
+):
+    hours = {
+        row["played_at"]: row["hour_nz"]
+        for row in crafted["rows_first"]
+        if row["track_id"].startswith("track_hour_")
+    }
+    # An hour apart, either side of the clocks going back: the same hour of the day.
+    assert hours[microseconds("2026-04-04T13:30:00.000Z")] == 2
+    assert hours[microseconds("2026-04-04T14:30:00.000Z")] == 2
+    # An hour apart, either side of the clocks going forward: two hours of the day apart.
+    assert hours[microseconds("2026-09-26T13:30:00.000Z")] == 1
+    assert hours[microseconds("2026-09-26T14:30:00.000Z")] == 3
+    # A millisecond apart, either side of midnight: the last hour of one day and the first
+    # of the next, as date_nz says too.
+    last, first = (
+        only(crafted["rows_first"], f"track_hour_{case}")
+        for case in ("a-millisecond-before-midnight-is-hour-23", "midnight-is-hour-0")
+    )
+    assert first["played_at"] - last["played_at"] == 1_000
+    assert (last["date_nz"], last["hour_nz"]) == ("2026-12-10", 23)
+    assert (first["date_nz"], first["hour_nz"]) == ("2026-12-11", 0)
+
+
+def test_every_plays_hour_nz_is_the_hour_python_works_out_from_its_played_at(built, crafted):
+    fake = staged(built["warehouse"])
+    for rows in (crafted["rows_first"], crafted["rows_second"], fake):
+        assert rows
+        for row in rows:
+            assert row["hour_nz"] == nz_hour(row["played_at"]), row["track_id"]
+            assert 0 <= row["hour_nz"] <= 23
+    # The fake week has plays in many hours of the day, and November is UTC+13 there, so
+    # none of them is the hour in UTC.
+    assert len({row["hour_nz"] for row in fake}) > 6
+    for row in fake:
+        assert row["hour_nz"] != (EPOCH + timedelta(microseconds=row["played_at"])).hour
+
+
+def test_hour_nz_is_the_same_built_under_utc_and_under_los_angeles(crafted):
+    expected = {f"track_hour_{case}": hour for case, (_, hour) in NZ_HOURS.items()}
+    for rows in (crafted["rows_first"], crafted["rows_second"]):
+        found = {r["track_id"]: r["hour_nz"] for r in rows if r["track_id"] in expected}
+        assert found == expected
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Pacific/Auckland", "Asia/Tokyo"])
+def test_hour_nz_is_the_same_read_under_any_session_time_zone(crafted, zone):
+    # A view runs its query when it is read, so the reader's time zone counts too.
+    expected = {f"track_hour_{case}": hour for case, (_, hour) in NZ_HOURS.items()}
+    rows = staged(crafted["warehouse"], zone)
+    assert {r["track_id"]: r["hour_nz"] for r in rows if r["track_id"] in expected} == expected
+    assert [r["hour_nz"] for r in rows] == [r["hour_nz"] for r in crafted["rows_first"]]
+    assert rows == crafted["rows_first"]
+
+
+def test_hour_nz_is_an_integer(built, crafted):
+    # Not the BIGINT that extract() gives by itself: a whole number like user_id and ms_played.
+    for warehouse in (built["warehouse"], crafted["warehouse"]):
+        types = dict(
+            query(
+                warehouse,
+                "select column_name, data_type from information_schema.columns "
+                "where table_schema = 'staging' and table_name = 'stg_plays'",
+            )
+        )
+        assert types["hour_nz"] == "INTEGER"
+
+
 # Criterion 7: played_at is a timestamptz and the same instant as in raw.
 
 
@@ -859,6 +1002,39 @@ def test_each_flag_has_an_accepted_values_test_for_true_and_false(built, column)
     assert quote is False
 
 
+def test_hour_nz_has_an_accepted_values_test_for_the_hours_0_to_23_as_numbers(built):
+    values = accepted_values(built["target"], "hour_nz")
+    by_hand = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    assert values == by_hand == list(range(24))
+    # Whole numbers in the .yml: not the texts '0' to '23', and not true and false.
+    assert all(type(value) is int for value in values)
+    (quote,) = [
+        node["test_metadata"]["kwargs"].get("quote")
+        for node in manifest(built["target"])["nodes"].values()
+        if node.get("test_metadata", {}).get("name") == "accepted_values"
+        and node["test_metadata"]["kwargs"].get("column_name") == "hour_nz"
+        and node["depends_on"]["nodes"] == [MODEL]
+    ]
+    # Compared as the numbers 0 to 23, not as the texts '0' to '23'.
+    assert quote is False
+
+
+def test_both_hour_nz_tests_pass_on_the_plays_either_side_of_midnight_and_the_clock_changes(
+    crafted,
+):
+    for target in (crafted["first_target"], crafted["second_target"]):
+        found = {
+            uid.split(".")[2]: status
+            for uid, status in statuses(target).items()
+            if "_stg_plays_hour_nz" in uid
+        }
+        assert sorted(name.partition("_stg_plays_hour_nz")[0] for name in found) == [
+            "accepted_values",
+            "not_null",
+        ]
+        assert set(found.values()) == {"pass"}
+
+
 def test_context_type_has_an_accepted_values_test_for_the_three_known_types(built):
     assert accepted_values(built["target"], "context_type") == ["playlist", "album", "artist"]
 
@@ -917,12 +1093,13 @@ def test_the_key_has_the_built_in_unique_test_on_an_expression_of_its_three_colu
     assert statuses(built["target"])[unique["unique_id"]] == "pass"
 
 
-def test_not_null_is_on_each_key_column_and_on_date_nz_and_source(built):
+def test_not_null_is_on_each_key_column_and_on_date_nz_hour_nz_and_source(built):
+    # hour_nz joined the five in phase 4.
     columns = {
         node["test_metadata"]["kwargs"]["column_name"]
         for node in model_tests(built["target"], "not_null")
     }
-    assert columns == {"user_id", "played_at", "track_id", "date_nz", "source"}
+    assert columns == {"user_id", "played_at", "track_id", "date_nz", "hour_nz", "source"}
 
 
 @pytest.mark.parametrize("zone", ["UTC", "Pacific/Auckland"])
@@ -1099,6 +1276,9 @@ def test_the_documented_columns_are_the_columns_the_view_has(built):
     model = manifest(built["target"])["nodes"][MODEL]
     actual = [row[0] for row in query(built["warehouse"], "describe staging.stg_plays")]
     assert list(model["columns"]) == actual == COLUMNS
+    # Fifteen since phase 4, with the hour straight after the day it is the hour of.
+    assert len(actual) == 15
+    assert actual[:5] == ["user_id", "played_at", "date_nz", "hour_nz", "track_id"]
 
 
 def test_each_models_description_states_its_grain(built):

@@ -6,7 +6,8 @@ The session rule: a play starts a new session when it is the user's first, or wh
 30 minutes separate its `played_at` from the play before. A session's ID is the md5 of its
 user, a `|` and its first play's instant as a whole number of microseconds.
 
-Two warehouses are read here, both in temp folders and neither with a real play in it:
+Two warehouses are read by most tests here, both in temp folders and neither with a real play
+in it:
 
 - the fake week (`built`, from conftest.py). It has one user and no two plays at one instant,
   so it can't show that two users are kept apart or how a tie is sorted.
@@ -14,6 +15,10 @@ Two warehouses are read here, both in temp folders and neither with a real play 
   filled with invented rows, built under three session time zones. Its three users are 1, 2
   and 11, and every play below is labelled, by hand, with the session it should be in.
   Its raw.plays_export is emptied, so every play in it is one only the API has.
+
+A third (`hours`) holds test_staging.py's crafted plays, built under the same three zones.
+Only the tests of `fct_plays.hour_nz` read it: it has the plays either side of New Zealand
+midnight and of the two clock changes.
 
 The fake week has a fake export too since the union (ADR 0032), so its facts hold plays of
 both sources: the export's listen time and flags, which plays count, and a session's skips
@@ -51,6 +56,11 @@ from dbt_runs import (
 # The check that a model never asks the time or the zone is test_marts_dim_date.py's.
 from test_marts_dim_date import CLOCKS, split_sql
 
+# The plays either side of New Zealand midnight and of the two clock changes, each with its
+# hour written by hand, are test_staging.py's, and so is the way its crafted rows are loaded.
+from test_staging import NZ_HOURS, replace_plays
+from test_staging import crafted_rows as staging_crafted_rows
+
 INT = "int_sessions"
 SESSIONS = "fct_sessions"
 PLAYS = "fct_plays"
@@ -79,6 +89,8 @@ TYPES = {
         "user_id": "INTEGER",
         "played_at": "TIMESTAMP WITH TIME ZONE",
         "date_nz": "DATE",
+        # The New Zealand hour of the day, carried from stg_plays since phase 4.
+        "hour_nz": "INTEGER",
         "track_id": "VARCHAR",
         "album_id": "VARCHAR",
         "session_id": "VARCHAR",
@@ -125,6 +137,35 @@ HALF_AN_HOUR = 30 * 60 * 1_000_000  # in microseconds
 # The session time zones the crafted warehouse is built under, in this order. dbt gets each
 # one in the TZ variable, which DuckDB takes as the session's zone (test_staging.py shows it).
 ZONES = ["UTC", "America/Los_Angeles", "Pacific/Auckland"]
+# The functions DuckDB has for taking a part of a time, such as the hour, out of an instant,
+# or for working one out from a count of seconds. With no zone named, each one that is given
+# an instant reads the session's time zone. epoch_us is not one of them: the models use it
+# for the whole instant as a number, which is the same in every zone.
+PARTS_OF_A_TIME = (
+    "extract",
+    "date_part",
+    "datepart",
+    "date_trunc",
+    "datetrunc",
+    "date_diff",
+    "datediff",
+    "date_sub",
+    "datesub",
+    "time_bucket",
+    "hour",
+    "minute",
+    "epoch",
+    "epoch_ms",
+)
+
+
+def parts_of_a_time(code):
+    """Each call in `code`, as split_sql gives it, to one of the functions above, in order.
+
+    The whole name is matched, so `regexp_extract(` is not `extract(` and `epoch_us(` is
+    not `epoch(`.
+    """
+    return re.findall(rf"(?<![a-z0-9_])({'|'.join(PARTS_OF_A_TIME)})\(", code)
 
 # How each relation is read here: every instant as whole microseconds, so no row depends on
 # the zone the test reads it in.
@@ -132,14 +173,20 @@ SELECTS = {
     INT: "user_id, epoch_us(played_at), track_id, session_id, epoch_us(session_started_at)",
     SESSIONS: "session_id, user_id, epoch_us(started_at), epoch_us(ended_at), date_nz, "
     "tracks_played, skips",
-    PLAYS: "user_id, epoch_us(played_at), date_nz, track_id, album_id, session_id, "
+    PLAYS: "user_id, epoch_us(played_at), date_nz, hour_nz, track_id, album_id, session_id, "
     "context_type, context_uri, playlist_id, source, ms_played, skipped, is_stream, is_counted",
 }
 # fct_plays without its session and without is_counted: the columns stg_plays has too.
 STAGED = (
-    "user_id, epoch_us(played_at), date_nz, track_id, album_id, context_type, context_uri, "
-    "playlist_id, source, ms_played, skipped, is_stream"
+    "user_id, epoch_us(played_at), date_nz, hour_nz, track_id, album_id, context_type, "
+    "context_uri, playlist_id, source, ms_played, skipped, is_stream"
 )
+# Where a column sits in a row read with SELECTS[PLAYS], and in one read with STAGED. Both
+# moved one along from track_id on when hour_nz came in after date_nz (phase 4).
+P_USER, P_PLAYED_AT, P_DAY, P_HOUR, P_TRACK, P_ALBUM, P_SESSION = range(7)
+P_SOURCE, P_MS_PLAYED, P_SKIPPED, P_IS_STREAM, P_IS_COUNTED = range(10, 15)
+S_USER, S_PLAYED_AT, S_DAY, S_HOUR, S_TRACK, S_ALBUM = range(6)
+S_SOURCE, S_MS_PLAYED, S_SKIPPED, S_IS_STREAM = range(9, 13)
 
 
 def model_id(model):
@@ -176,6 +223,11 @@ def micros(text):
 def nz_day(microseconds):
     """The New Zealand calendar day of an instant, by Python's time zone data."""
     return (EPOCH + timedelta(microseconds=microseconds)).astimezone(NZ).date()
+
+
+def nz_hour(microseconds):
+    """The New Zealand hour of the day of an instant, by Python's time zone data."""
+    return (EPOCH + timedelta(microseconds=microseconds)).astimezone(NZ).hour
 
 
 def utc_day(microseconds):
@@ -223,22 +275,24 @@ def session_rows_in_python(staged):
     A session is made of every play, counted or not. `tracks_played` is its counted plays,
     and `skips` its skipped ones, or None when no play in it says whether it was skipped.
     """
-    by_key = {(row[0], row[1], row[3]): row for row in staged}
+    by_key = {(row[S_USER], row[S_PLAYED_AT], row[S_TRACK]): row for row in staged}
     rows = []
     for (user_id, start), plays in sessions_in_python(
-        (row[0], row[1], row[3]) for row in staged
+        (row[S_USER], row[S_PLAYED_AT], row[S_TRACK]) for row in staged
     ).items():
         first = min(plays)
         its_rows = [by_key[(user_id, played_at, track_id)] for played_at, track_id in plays]
-        skipped = [row[10] for row in its_rows if row[10] is not None]
+        skipped = [row[S_SKIPPED] for row in its_rows if row[S_SKIPPED] is not None]
         rows.append(
             (
                 python_id(user_id, start),
                 user_id,
                 start,
                 max(plays)[0],
-                by_key[(user_id, first[0], first[1])][2],
-                sum(counts(row[8], row[9], row[10]) for row in its_rows),
+                by_key[(user_id, first[0], first[1])][S_DAY],
+                sum(
+                    counts(row[S_SOURCE], row[S_MS_PLAYED], row[S_SKIPPED]) for row in its_rows
+                ),
                 sum(skipped) if skipped else None,
             )
         )
@@ -616,7 +670,9 @@ def test_a_session_can_run_longer_than_30_minutes_when_no_gap_is(crafted):
     assert row["tracks_played"] == 4
     assert row["ended_at"] - row["started_at"] == 3 * twenty_five_minutes > 2 * HALF_AN_HOUR
     # And fct_plays gives the four that session, and no other play has it.
-    in_session = sorted(play[1] for play in crafted[PLAYS] if play[5] == row["session_id"])
+    in_session = sorted(
+        play[P_PLAYED_AT] for play in crafted[PLAYS] if play[P_SESSION] == row["session_id"]
+    )
     assert in_session == moments
 
 
@@ -688,14 +744,16 @@ def test_the_labels_written_by_hand_are_the_sessions_the_rule_gives_in_python():
 def test_int_sessions_has_exactly_the_plays_of_stg_plays(built, crafted):
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         keys = [(row[0], row[1], row[2]) for row in rows_of(warehouse, INT)]
-        assert keys == sorted((row[0], row[1], row[3]) for row in staged_plays(warehouse))
+        assert keys == sorted(
+            (row[S_USER], row[S_PLAYED_AT], row[S_TRACK]) for row in staged_plays(warehouse)
+        )
         assert len(keys) == len(set(keys)) > 10
     assert len(crafted[INT]) == len(CRAFTED_PLAYS)
 
 
 def test_the_fake_weeks_sessions_are_the_ones_the_rule_gives_in_python(built):
     staged = staged_plays(built["warehouse"])
-    by_rule = sessions_in_python((row[0], row[1], row[3]) for row in staged)
+    by_rule = sessions_in_python((row[S_USER], row[S_PLAYED_AT], row[S_TRACK]) for row in staged)
     # The fake week has sessions of more than one play and more than a handful of them.
     assert len(by_rule) > 5
     assert max(len(plays) for plays in by_rule.values()) > 1
@@ -873,7 +931,7 @@ def test_session_id_is_the_md5_python_makes_of_the_user_a_bar_and_the_starts_mic
         assert re.fullmatch(r"[0-9a-f]{32}", session_id)
     for user_id, _, _, session_id, started in build[INT]:
         assert session_id == python_id(user_id, started)
-    assert {row[5] for row in build[PLAYS]} == {row[0] for row in build[SESSIONS]}
+    assert {row[P_SESSION] for row in build[PLAYS]} == {row[0] for row in build[SESSIONS]}
 
 
 def test_session_ids_are_the_same_built_under_utc_los_angeles_and_auckland(crafted):
@@ -1030,7 +1088,7 @@ def test_a_new_play_that_moves_a_start_or_joins_two_sessions_changes_those_ids_o
     assert was["1 first"] in ids
     assert was["1 after the gap"] not in ids
     # And the plays point at the sessions that are there now.
-    assert {row[5] for row in rows_of(warehouse, PLAYS)} == ids
+    assert {row[P_SESSION] for row in rows_of(warehouse, PLAYS)} == ids
 
 
 # AC5: fct_sessions has one row per session, with its first and last played_at, its count
@@ -1105,8 +1163,11 @@ def test_a_session_that_crosses_new_zealand_midnight_has_its_first_plays_day(cra
     assert (row["started_at"], row["ended_at"]) == (first, last)
     assert row["date_nz"] == date(2027, 1, 1)
     # Its two plays are on two days, and the session takes the first play's.
-    days = {play[1]: play[2] for play in crafted[PLAYS] if play[5] == row["session_id"]}
+    in_session = [play for play in crafted[PLAYS] if play[P_SESSION] == row["session_id"]]
+    days = {play[P_PLAYED_AT]: play[P_DAY] for play in in_session}
     assert days == {first: date(2027, 1, 1), last: date(2027, 1, 2)}
+    # Ten to midnight is in the last hour of its day, and ten past in the first of the next.
+    assert {play[P_PLAYED_AT]: play[P_HOUR] for play in in_session} == {first: 23, last: 0}
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -1226,7 +1287,7 @@ def test_is_counted_is_true_for_an_api_play_and_30_seconds_unskipped_for_an_expo
         fact = rows_of(warehouse, PLAYS)
         assert fact
         for row in fact:
-            source, ms_played, skipped, is_stream, is_counted = row[9:]
+            source, ms_played, skipped, is_stream, is_counted = row[P_SOURCE:]
             assert is_counted is counts(source, ms_played, skipped), row
             if source == "api":
                 assert (ms_played, skipped, is_stream) == (None, None, None)
@@ -1235,24 +1296,27 @@ def test_is_counted_is_true_for_an_api_play_and_30_seconds_unskipped_for_an_expo
     fake = rows_of(built["warehouse"], PLAYS)
     # The fake week has each kind: an API-only play, a counted export play, a skipped one
     # of 30 seconds or more, and a short one.
-    assert [row for row in fake if row[9] == "api"]
-    assert [row for row in fake if row[9] == "export" and row[13]]
-    assert [row for row in fake if row[11] and row[12] and not row[13]]
-    assert [row for row in fake if row[12] is False and not row[13]]
+    assert [row for row in fake if row[P_SOURCE] == "api"]
+    assert [row for row in fake if row[P_SOURCE] == "export" and row[P_IS_COUNTED]]
+    assert [row for row in fake if row[P_SKIPPED] and row[P_IS_STREAM] and not row[P_IS_COUNTED]]
+    assert [row for row in fake if row[P_IS_STREAM] is False and not row[P_IS_COUNTED]]
 
 
 # AC6: fct_plays has exactly the rows of stg_plays, with its columns, and a dbt test fails
 # if the rows differ.
 
 
-def test_fct_plays_has_exactly_its_fourteen_columns(built):
+def test_fct_plays_has_exactly_its_fifteen_columns(built):
     # Ten until the union. ms_played, skipped and is_stream were kept out until the export
-    # brought them, and is_counted is worked out from them (ADR 0032).
+    # brought them, and is_counted is worked out from them (ADR 0032): fourteen. hour_nz is
+    # the fifteenth, straight after date_nz, for the dashboard's listening clock (phase 4).
     actual = [row[0] for row in query(built["warehouse"], "describe marts.fct_plays")]
+    assert len(actual) == 15
     assert actual == [
         "user_id",
         "played_at",
         "date_nz",
+        "hour_nz",
         "track_id",
         "album_id",
         "session_id",
@@ -1290,10 +1354,13 @@ def test_fct_plays_has_exactly_the_rows_of_stg_plays(built, crafted):
         fact = rows_of(warehouse, PLAYS)
         # Without its session and its is_counted, a row is stg_plays's, column for column.
         without_session = sorted(
-            (row[:5] + row[6:-1] for row in fact),
+            (row[:P_SESSION] + row[P_SESSION + 1 : P_IS_COUNTED] for row in fact),
             # Nulls can't be sorted in Python: the key is enough, and it is there once.
-            key=lambda row: (row[0], row[1], row[3]),
+            key=lambda row: (row[S_USER], row[S_PLAYED_AT], row[S_TRACK]),
         )
+        # hour_nz is one of the columns compared: fct_plays carries the hour stg_plays
+        # worked out, play for play.
+        assert STAGED.split(", ")[S_HOUR] == SELECTS[PLAYS].split(", ")[P_HOUR] == "hour_nz"
         # But for one column of one kind of play: a play only the export has has no album
         # in stg_plays, and in fct_plays it has its track's (ADR 0033).
         album_of = dict(query(warehouse, "select track_id, album_id from marts.dim_track"))
@@ -1305,27 +1372,31 @@ def test_fct_plays_has_exactly_the_rows_of_stg_plays(built, crafted):
             )
         )
         expected = [
-            row[:4] + (album_of[row[3]],) + row[5:]
-            if (row[0], row[1], row[3]) in only_the_exports
+            row[:S_ALBUM] + (album_of[row[S_TRACK]],) + row[S_ALBUM + 1 :]
+            if (row[S_USER], row[S_PLAYED_AT], row[S_TRACK]) in only_the_exports
             else row
             for row in staged_plays(warehouse)
         ]
-        assert without_session == sorted(expected, key=lambda row: (row[0], row[1], row[3]))
+        assert without_session == sorted(
+            expected, key=lambda row: (row[S_USER], row[S_PLAYED_AT], row[S_TRACK])
+        )
         assert len(fact) > 10
         # One row for each play, and each has a session.
-        keys = [(row[0], row[1], row[3]) for row in fact]
+        keys = [(row[P_USER], row[P_PLAYED_AT], row[P_TRACK]) for row in fact]
         assert len(set(keys)) == len(keys)
-        assert all(row[5] for row in fact)
+        assert all(row[P_SESSION] for row in fact)
     assert len(crafted[PLAYS]) == len(CRAFTED_PLAYS)
 
 
 def test_a_crafted_play_carries_its_own_album_context_and_playlist(crafted):
-    by_key = {(row[0], row[1], row[3]): row for row in crafted[PLAYS]}
+    by_key = {(row[P_USER], row[P_PLAYED_AT], row[P_TRACK]): row for row in crafted[PLAYS]}
     expected = expected_sessions()
     assert by_key[(1, micros(FIRST_START), "track_a")] == (
         1,
         micros(FIRST_START),
         date(2027, 1, 1),
+        # Midnight UTC on 1 January is 1 pm in New Zealand.
+        13,
         "track_a",
         "album_one",
         expected["1 first"]["session_id"],
@@ -1339,7 +1410,7 @@ def test_a_crafted_play_carries_its_own_album_context_and_playlist(crafted):
         None,
         True,
     )
-    assert by_key[(1, micros("2027-01-01T00:30:00.000Z"), "track_b")][4:9] == (
+    assert by_key[(1, micros("2027-01-01T00:30:00.000Z"), "track_b")][P_ALBUM : P_SOURCE] == (
         "album_one",
         expected["1 first"]["session_id"],
         "album",
@@ -1351,6 +1422,8 @@ def test_a_crafted_play_carries_its_own_album_context_and_playlist(crafted):
         2,
         micros(SHARED_START),
         date(2027, 1, 1),
+        # 3 am UTC is 4 pm in New Zealand.
+        16,
         "track_g",
         "album_two",
         expected["2 shared start"]["session_id"],
@@ -1509,6 +1582,132 @@ def test_the_row_test_returns_a_doubled_a_missing_and_an_unknown_play_and_nothin
     ]
 
 
+# hour_nz (phase 4): fct_plays carries the New Zealand hour of the day stg_plays worked out.
+# fct_plays is a table, so its rows are made by the build, in the build's time zone: the hour
+# has to be right under each of the three.
+
+# One play's hour, as it is read from fct_plays and from stg_plays.
+HOUR_OF_A_PLAY = "user_id, epoch_us(played_at), track_id, hour_nz"
+
+
+def hours_or_nothing(warehouse, relation):
+    """Every play's hour in one relation, sorted, or None if the build left none to read."""
+    try:
+        return query(warehouse, f"select {HOUR_OF_A_PLAY} from {relation} order by all")
+    except duckdb.Error:
+        return None
+
+
+@pytest.fixture(scope="module")
+def hours(built, tmp_path_factory):
+    """test_staging.py's crafted plays, built three times over: once under each zone in ZONES.
+
+    Among them are the plays either side of New Zealand midnight, of the clocks going back
+    and of the clocks going forward (NZ_HOURS), which the sessions' crafted plays lack.
+    After each build, every play's hour is read from fct_plays and from stg_plays.
+    """
+    work = tmp_path_factory.mktemp("crafted-hours")
+    warehouse = work / "crafted.duckdb"
+    shutil.copy(built["warehouse"], warehouse)
+    replace_plays(warehouse, staging_crafted_rows())
+
+    builds = {}
+    for zone in ZONES:
+        # Without the table of the build before, a build that fails to make fct_plays
+        # leaves none, not the one made under another zone.
+        con = duckdb.connect(str(warehouse))
+        con.execute("drop table if exists marts.fct_plays")
+        con.close()
+        result, target = run_dbt(work, warehouse, zone.lower().replace("/", "-"), time_zone=zone)
+        builds[zone] = {
+            "result": result,
+            "target": target,
+            "fact": hours_or_nothing(warehouse, "marts.fct_plays"),
+            "staged": hours_or_nothing(warehouse, "staging.stg_plays"),
+        }
+    return {"warehouse": warehouse, "builds": builds}
+
+
+def test_the_plays_either_side_of_midnight_and_the_clock_changes_build_under_each_zone(hours):
+    assert list(hours["builds"]) == ZONES == ["UTC", "America/Los_Angeles", "Pacific/Auckland"]
+    for zone, build in hours["builds"].items():
+        assert build["result"].returncode == 0, build["result"].stdout
+        assert not_passed(build["target"]) == {}, zone
+        assert statuses(build["target"])[model_id(PLAYS)] == "success", zone
+        # The two tests on the fact's hour ran on these plays, and passed.
+        on_the_hour = {
+            uid.split(".")[2].partition("_fct_plays_hour_nz")[0]: status
+            for uid, status in statuses(build["target"]).items()
+            if "_fct_plays_hour_nz" in uid
+        }
+        assert on_the_hour == {"accepted_values": "pass", "not_null": "pass"}, zone
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_fct_plays_carries_the_new_zealand_hour_stg_plays_gives_built_under_any_zone(hours, zone):
+    build = hours["builds"][zone]
+    # Play for play, the hour in the table is the hour the view gives.
+    assert build["fact"]
+    assert build["fact"] == build["staged"]
+    # And it is the New Zealand hour, by Python's time zone data, for every play.
+    for _user_id, played_at, track_id, hour in build["fact"]:
+        assert hour == nz_hour(played_at), track_id
+    # Midnight and both clock changes are among the fact's plays, each with the hour
+    # written by hand in test_staging.py.
+    assert len(NZ_HOURS) == 7
+    by_track = {track_id: (played_at, hour) for _, played_at, track_id, hour in build["fact"]}
+    for case, (played_at, hour) in NZ_HOURS.items():
+        assert by_track[f"track_hour_{case}"] == (micros(played_at), hour), case
+    assert [by_track[f"track_hour_{case}"][1] for case in NZ_HOURS] == [23, 0, 2, 2, 3, 1, 3]
+
+
+def test_fct_plays_holds_the_same_hours_built_under_utc_los_angeles_and_auckland(hours):
+    under_utc = hours["builds"]["UTC"]["fact"]
+    assert len(under_utc) > len(NZ_HOURS)
+    for zone in ZONES:
+        assert hours["builds"][zone]["fact"] == under_utc, zone
+
+
+def test_an_hour_worked_out_in_the_builds_own_zone_would_be_wrong_under_two_of_the_three(hours):
+    # What fct_plays would hold if it worked the hour out itself with no zone named: the
+    # hour in the session's zone. Right under Auckland, which is why one build there
+    # proves nothing, and wrong for every one of the seven plays under the other two.
+    right = {micros(played_at): hour for played_at, hour in NZ_HOURS.values()}
+    found = {}
+    for zone in ZONES:
+        rows = query(
+            hours["warehouse"],
+            "select epoch_us(played_at), cast(extract(hour from played_at) as integer) "
+            "from marts.fct_plays where track_id like 'track_hour_%'",
+            zone,
+        )
+        found[zone] = dict(rows)
+        assert len(rows) == len(found[zone]) == len(NZ_HOURS)
+    assert found["Pacific/Auckland"] == right
+    for zone in ("UTC", "America/Los_Angeles"):
+        assert [moment for moment, hour in found[zone].items() if hour == right[moment]] == []
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_every_session_plays_hour_is_its_new_zealand_hour_built_under_any_zone(crafted, zone):
+    # The sessions' crafted plays too, under each of their three builds.
+    plays = crafted["builds"][zone][PLAYS]
+    assert len(plays) == len(CRAFTED_PLAYS)
+    for play in plays:
+        assert play[P_HOUR] == nz_hour(play[P_PLAYED_AT]), play
+    staged = {
+        (row[S_USER], row[S_PLAYED_AT], row[S_TRACK]): row[S_HOUR]
+        for row in staged_plays(crafted["warehouse"])
+    }
+    assert {(play[P_USER], play[P_PLAYED_AT], play[P_TRACK]): play[P_HOUR] for play in plays} == (
+        staged
+    )
+    # One play alone at 9 am on 3 January in New Zealand, which is 8 pm on the 2nd in UTC
+    # and noon in Los Angeles.
+    (alone,) = [play for play in plays if play[P_PLAYED_AT] == micros("2027-01-02T20:00:00.000Z")]
+    assert (alone[P_DAY], alone[P_HOUR]) == (date(2027, 1, 3), 9)
+
+
 # AC7: the tests on the three models, as the manifest shows them, and the album test.
 
 
@@ -1555,13 +1754,16 @@ def test_the_three_models_have_these_tests_and_no_others(built):
         # Six more than before the union (ADR 0032): the accepted values of `source` and
         # of the three flags, and not_null on `source` and on `is_counted`, the two columns
         # the models write for every play. ms_played, skipped and is_stream are null for a
-        # play only the API has, so they have no not_null.
+        # play only the API has, so they have no not_null. Two more with hour_nz (phase 4):
+        # every play has an hour, and it is one of the 24.
         PLAYS: [
+            ("accepted_values", "hour_nz"),
             ("accepted_values", "is_counted"),
             ("accepted_values", "is_stream"),
             ("accepted_values", "skipped"),
             ("accepted_values", "source"),
             ("not_null", "date_nz"),
+            ("not_null", "hour_nz"),
             ("not_null", "is_counted"),
             ("not_null", "played_at"),
             ("not_null", "session_id"),
@@ -1583,13 +1785,18 @@ def test_the_three_models_have_these_tests_and_no_others(built):
         )
         for node in generic_tests(built["target"], PLAYS, "accepted_values")
     }
-    # A flag is compared as the values true and false, not as the texts.
+    # A flag is compared as the values true and false, not as the texts, and an hour as
+    # one of the numbers 0 to 23.
+    hours = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    assert hours == list(range(24))
     assert accepted == {
         "source": (["api", "export"], None),
         "skipped": ([True, False], False),
         "is_stream": ([True, False], False),
         "is_counted": ([True, False], False),
+        "hour_nz": (hours, False),
     }
+    assert all(type(value) is int for value in accepted["hour_nz"][0])
     # Every one of them is dbt's own, fails the build when it fails, and passed.
     found = statuses(built["target"])
     ours = [
@@ -1597,8 +1804,8 @@ def test_the_three_models_have_these_tests_and_no_others(built):
         for node in manifest(built["target"])["nodes"].values()
         if node.get("attached_node") in {model_id(model) for model in TYPES}
     ]
-    # 25 until the union: fct_plays gained six.
-    assert len(ours) == 31
+    # 25 until the union: fct_plays gained six. 31 until hour_nz: fct_plays gained two.
+    assert len(ours) == 33
     for node in ours:
         assert node["test_metadata"].get("namespace") is None
         assert node["config"]["severity"].lower() == "error"
@@ -2129,6 +2336,74 @@ def test_no_model_reads_the_clock_or_the_sessions_time_zone(model):
     # An instant is only ever turned into text as its whole number of microseconds.
     for as_text in ("played_at as varchar", "started_at as varchar", "ended_at as varchar"):
         assert as_text not in code, as_text
+    # And none takes a part of a time out of an instant: every way DuckDB has to do it reads
+    # the session's time zone when no zone is named. hour_nz comes from stg_plays as it is.
+    assert parts_of_a_time(code) == []
+
+
+def test_the_check_for_a_part_of_a_time_finds_each_way_of_working_an_hour_out():
+    # What fct_plays would read like if it worked the hour out itself, each way DuckDB has.
+    for worked_out in (
+        "extract(hour from played_at) as hour_nz",
+        "extract (hour from plays.played_at + interval 13 hours) as hour_nz",
+        "hour(played_at) as hour_nz",
+        "hour (plays.played_at) as hour_nz",
+        "date_part('hour', played_at) as hour_nz",
+        "datepart('hour', played_at) as hour_nz",
+        "date_trunc('hour', played_at)",
+        "datetrunc('hour', played_at)",
+        "date_diff('hour', date_nz, played_at) as hour_nz",
+        "datediff('hour', date_nz, played_at) as hour_nz",
+        "date_sub('hour', date_nz, played_at) as hour_nz",
+        "datesub('hour', date_nz, played_at) as hour_nz",
+        "strftime(played_at, '%H') as hour_nz",
+        "played_at::time",
+        "cast(timezone('Pacific/Auckland', played_at) as time)",
+        "played_at at time zone 'Pacific/Auckland'",
+        "epoch(played_at) / 3600 % 24",
+        "epoch_ms(played_at) / 3600000 % 24",
+        "time_bucket(interval 1 hour, played_at)",
+    ):
+        code, _ = split_sql(f"select\n    {worked_out}\nfrom plays")
+        found = parts_of_a_time(code) + [
+            conversion
+            for conversion in ("time zone", "timezone", "strftime", "::")
+            if conversion in code
+        ]
+        assert found, worked_out
+    # Carrying the column is none of them, and nor are the two functions the models do use
+    # whose names end the same way.
+    code, _ = split_sql(
+        "select\n"
+        "    plays.date_nz,\n"
+        "    plays.hour_nz,\n"
+        "    epoch_us (played_at) as played_us,\n"
+        "    regexp_extract(track_uri, ':(.+)$', 1) as track_id\n"
+        "from plays"
+    )
+    assert parts_of_a_time(code) == []
+
+
+def test_fct_plays_carries_hour_nz_from_stg_plays_and_works_out_no_hour_itself():
+    code, _ = model_sql(PLAYS)
+    # Named twice: read from stg_plays in the first CTE, and carried in the final select
+    # straight after the day. Never the name given to something worked out here.
+    assert code.count("hour_nz") == 2
+    assert "played_at, date_nz, hour_nz, track_id," in code
+    assert "plays.played_at, plays.date_nz, plays.hour_nz, plays.track_id," in code
+    assert "as hour_nz" not in code
+    assert "as date_nz" not in code
+    # Only stg_plays names the zone, once for the day and once for the hour.
+    staging, _ = split_sql((TRANSFORM / "models" / "staging" / "stg_plays.sql").read_text())
+    at_auckland = "played_at at time zone 'pacific/auckland'"
+    assert (
+        f"cast({at_auckland} as date) as date_nz, "
+        f"cast(extract(hour from {at_auckland}) as integer) as hour_nz, track_id,"
+    ) in staging
+    assert staging.count("as hour_nz") == 1
+    assert staging.count("time zone") == staging.count(at_auckland) == 2
+    # The one extract() is the hour's, with the zone named inside it.
+    assert parts_of_a_time(staging) == ["extract"]
 
 
 def test_int_sessions_hashes_the_starts_microseconds_and_never_its_text():
