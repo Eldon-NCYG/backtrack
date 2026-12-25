@@ -13,16 +13,23 @@ tests/test_staging_union.py.
 """
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from ingestion import fake_api, fake_export
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+NZ = ZoneInfo("Pacific/Auckland")
 TRACK_URI_START = "spotify:track:"
 
 
 def microseconds(moment: datetime) -> int:
     """An instant as microseconds since 1970: what DuckDB's epoch_us gives."""
     return (moment - EPOCH) // timedelta(microseconds=1)
+
+
+def nz_hour(moment: datetime) -> int:
+    """The New Zealand hour of the day of an instant, by Python's time zone data."""
+    return moment.astimezone(NZ).hour
 
 
 def api_plays(responses) -> dict:
@@ -58,7 +65,8 @@ def expected_plays(seed: int = 1, days: int = 7) -> list[dict]:
 
     `played_at` and `fetched_at` are microseconds since 1970. `fetched_at`, `album_id` and
     the context are None for a play only the export has, and `ms_played`, `skipped` and
-    `is_stream` are None for a play only the API has.
+    `is_stream` are None for a play only the API has. `hour_nz` is the New Zealand hour of
+    the day of the time the play is kept under: the export's for a play the export has.
     """
     responses = fake_api.build_responses(seed, days)
     recorded = export_plays(fake_export.build_export(seed, responses))
@@ -70,6 +78,7 @@ def expected_plays(seed: int = 1, days: int = 7) -> list[dict]:
         play = {
             "user_id": 1,
             "played_at": microseconds(fake_export.parse_played_at(played_at)),
+            "hour_nz": nz_hour(fake_export.parse_played_at(played_at)),
             "track_id": track_id,
             "album_id": item["track"]["album"]["id"],
             "context_type": context.get("type"),
@@ -109,6 +118,7 @@ def from_the_export(record: dict) -> dict:
     is_stream = record["ms_played"] >= 30_000
     return {
         "played_at": microseconds(fake_export.parse_ts(record["ts"])),
+        "hour_nz": nz_hour(fake_export.parse_ts(record["ts"])),
         "source": "export",
         "ms_played": record["ms_played"],
         "skipped": record["skipped"],
