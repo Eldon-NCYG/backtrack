@@ -10426,6 +10426,134 @@ def test_no_tracked_file_names_a_moved_file_by_its_old_path():
     assert read > 100
 
 
+# The function's six files (ADR 0034). The import rule below leaves them alone: they are
+# deployed as they are, and a change to one needs a new zip.
+DEPLOYED_FILES = [
+    "ingestion/__init__.py",
+    "ingestion/api/__init__.py",
+    "ingestion/api/auth.py",
+    "ingestion/api/lambda_handler.py",
+    "ingestion/api/sync_recently_played.py",
+    "ingestion/raw_zone.py",
+]
+# The two files that were split, where the API's part of each is now.
+API_ONLY = ["ingestion/api/fake_api.py", "ingestion/api/load_api.py"]
+
+
+def _imports_below_the_top(source: str) -> list[int]:
+    """The line of every import of an `ingestion` module that is not at the top of a file.
+
+    The top is the docstring and then the imports, one after another, before any other
+    statement. An import inside a function, under `if TYPE_CHECKING:` or under
+    `if __name__ == "__main__":` is below it.
+    """
+    import ast
+
+    def of_ingestion(node: ast.AST) -> bool:
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            return node.level > 0 or module == "ingestion" or module.startswith("ingestion.")
+        if isinstance(node, ast.Import):
+            return any(alias.name.split(".")[0] == "ingestion" for alias in node.names)
+        return False
+
+    tree = ast.parse(source)
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    top = []
+    for node in body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            break
+        top.append(node)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if of_ingestion(node) and not any(node is each for each in top)
+    )
+
+
+def test_every_import_of_an_ingestion_module_is_at_the_top_of_its_file():
+    # The rule can tell the top of a file from each place an import can hide.
+    top = '"""A docstring."""\n\nimport os\n\nfrom ingestion import zones\n'
+    assert _imports_below_the_top(top) == []
+    # An import of something else, inside a function, is not this rule's business.
+    assert _imports_below_the_top(top + "\n\ndef late():\n    import json\n") == []
+    for hidden in (
+        "def late():\n    from ingestion.export import load_export\n",
+        "def late():\n    import ingestion.zones\n",
+        "def late():\n    from . import zones\n",
+        "if TYPE_CHECKING:\n    from ingestion.lookups.load_tracks import Counted\n",
+        'if __name__ == "__main__":\n    from ingestion.load import main\n',
+        "try:\n    from ingestion import raw_files\nexcept ImportError:\n    raise\n",
+        "LIMIT = 1\nfrom ingestion import raw_bucket\n",
+    ):
+        assert len(_imports_below_the_top(f"{top}\n{hidden}")) == 1, hidden
+
+    # The six deployed files are the Makefile's list, and every other file is held to it.
+    sources = re.search(r"^LAMBDA_SOURCES := (.*\\\n.*)$", _read("Makefile"), re.MULTILINE)
+    assert sorted(sources.group(1).replace("\\\n", " ").split()) == DEPLOYED_FILES
+    held = [name for name in _ingestion_files() if name not in DEPLOYED_FILES]
+    assert len(held) == 17
+    for name in held:
+        assert _imports_below_the_top(_read(name)) == [], name
+
+
+def _in_a_cycle(imports: dict[str, set[str]]) -> list[str]:
+    """The files that can't be imported before a file they import: a cycle, and what needs it.
+
+    A file that imports nothing still waiting is taken out, again and again. A file in a
+    cycle is never taken out, and neither is a file that imports one.
+    """
+    waiting = {name: set(needs) - {name} for name, needs in imports.items()}
+    while True:
+        free = [name for name, needs in waiting.items() if not needs & waiting.keys()]
+        if not free:
+            return sorted(waiting)
+        for name in free:
+            del waiting[name]
+
+
+def test_no_file_of_ingestion_imports_a_file_that_imports_it():
+    # Every import counts, wherever it is in its file: one inside a function hides a
+    # cycle from Python, and is still one.
+    from test_package import ingestion_imports
+
+    assert _in_a_cycle({"a": {"b"}, "b": {"c"}, "c": set()}) == []
+    assert _in_a_cycle({"a": {"b"}, "b": {"a"}, "c": set(), "d": {"c"}}) == ["a", "b"]
+
+    imports = {name: ingestion_imports(ROOT / name) for name in _ingestion_files()}
+    assert _in_a_cycle(imports) == []
+    # And nothing imports a runner. `python -m` runs each under the name `__main__`, so
+    # an import of one would make a second copy of it.
+    for name, needs in imports.items():
+        assert not needs & {"ingestion/load.py", "ingestion/fake.py"}, name
+
+
+def test_the_apis_loader_and_its_fake_hold_only_the_apis_part():
+    from test_package import ingestion_imports
+
+    # What all three sources share, which is neither runner: `make load` and `make fake`
+    # call the sources' parts, and no part calls them back.
+    shared = {
+        name
+        for name in _ingestion_files()
+        if name.count("/") == 1 and name not in ("ingestion/load.py", "ingestion/fake.py")
+    }
+    for name in API_ONLY:
+        # Nothing of the export's and nothing of the lookups': a shared name comes from
+        # the root, and the sync's own settings from the sync beside it.
+        imported = ingestion_imports(ROOT / name)
+        assert imported <= shared | set(DEPLOYED_FILES), (name, sorted(imported))
+    # And neither the export nor the lookups import the API's part.
+    others = [
+        name
+        for name in _ingestion_files()
+        if name.startswith(("ingestion/export/", "ingestion/lookups/"))
+    ]
+    assert len(others) == 8
+    for name in others:
+        assert not ingestion_imports(ROOT / name) & set(API_ONLY), name
+
+
 def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     adr = _read(f"docs/adr/{ADR_0034}")
     assert adr.startswith(
