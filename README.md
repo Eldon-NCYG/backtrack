@@ -118,7 +118,7 @@ To use your real data, create a Spotify developer app and authorise it once ([do
 ## Repo layout
 
 ```
-ingestion/     Python loaders and the fake data generator
+ingestion/     Python loaders, one folder per source (api/, export/, lookups/), with what they share in the root
 transform/     dbt project
 dashboard/     Evidence site
 infra/         Terraform for the AWS resources

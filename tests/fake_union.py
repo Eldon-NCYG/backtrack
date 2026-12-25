@@ -14,7 +14,8 @@ tests/test_staging_union.py.
 
 from datetime import UTC, datetime, timedelta
 
-from ingestion import fake_api, fake_export
+from ingestion import fake_api
+from ingestion.export import fake_export
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 TRACK_URI_START = "spotify:track:"

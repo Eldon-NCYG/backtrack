@@ -42,6 +42,7 @@ ADR_0030 = "0030-legacy-evidence-pinned.md"
 ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
 ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
+ADR_0034 = "0034-ingestion-has-one-folder-per-source.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -793,7 +794,7 @@ def test_adr_0012_records_how_the_sync_uploads_and_the_docs_agree():
     # The switch is in the env template, empty, so a laptop never uploads by accident.
     assert re.search(r"^SYNC_TARGET=$", _read(".env.example"), re.MULTILINE)
     # And the code reads the settings the docs name.
-    sync = _read("ingestion/sync_recently_played.py")
+    sync = _read("ingestion/api/sync_recently_played.py")
     for setting in ('"SYNC_TARGET"', '"RAW_BUCKET"', '"AWS_REGION"'):
         assert setting in sync
 
@@ -814,7 +815,7 @@ def test_no_doc_still_names_a_dropped_artist_or_local_time_column():
 
 
 def test_the_docs_and_the_code_name_the_same_spotify_scopes():
-    from ingestion.auth import SCOPE
+    from ingestion.api.auth import SCOPE
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
     sources = _read("docs/data-sources.md")
@@ -939,7 +940,7 @@ def test_runbooks_and_env_template_cover_the_aws_setup():
 
 
 def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameters():
-    from ingestion.lambda_handler import PARAMETERS
+    from ingestion.api.lambda_handler import PARAMETERS
 
     runbook = _read("docs/runbooks/aws-setup.md")
     # The function has its own pull request, after the others, and the count in words is
@@ -1074,7 +1075,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     ):
         assert phrase in after, phrase
     # The line the runbook quotes is the one the sync prints.
-    assert "Sync ok: saved 1 response." in _read("ingestion/sync_recently_played.py")
+    assert "Sync ok: saved 1 response." in _read("ingestion/api/sync_recently_played.py")
 
     plan_again = bullet(order[3])
     assert "A second `terraform plan` must show no changes" in plan_again
@@ -1831,7 +1832,8 @@ def test_env_example_says_the_local_raw_zone_must_be_inside_data():
     assert "Must be a folder inside data/, which git ignores." in template
     assert re.search(r"^RAW_ROOT=data/raw$", template, re.MULTILINE)
     # The same rule, in the words the sync fails with.
-    assert "RAW_ROOT must be a folder inside data/." in _read("ingestion/sync_recently_played.py")
+    sync = _read("ingestion/api/sync_recently_played.py")
+    assert "RAW_ROOT must be a folder inside data/." in sync
 
 
 def test_adr_0013_records_where_the_workflow_secrets_live_and_the_docs_agree():
@@ -2006,7 +2008,7 @@ def test_adr_0014_sets_the_cadence_and_no_doc_still_says_the_sync_is_hourly():
         *_non_adr_docs(),
         *workflows,
         ROOT / ".env.example",
-        ROOT / "ingestion" / "sync_recently_played.py",
+        ROOT / "ingestion" / "api" / "sync_recently_played.py",
     ]
     for path in checked:
         found = stale.search(path.read_text(encoding="utf-8"))
@@ -2140,7 +2142,7 @@ def test_adr_0016_moves_the_schedule_to_eventbridge_and_lambda_and_older_adrs_po
     # Why Lambda need not retry: the sync's own retries, worked out from its settings the
     # way the infra test does. A 429 that names a longer wait is not counted, which is
     # what "at the usual waits" says.
-    from ingestion import sync_recently_played as sync
+    from ingestion.api import sync_recently_played as sync
 
     one_request = (sync.MAX_RETRIES + 1) * sync.TIMEOUT_SECONDS + sum(sync.WAITS)
     one_upload = sync.S3_ATTEMPTS * (sync.S3_CONNECT_SECONDS + sync.S3_READ_SECONDS)
@@ -4490,7 +4492,7 @@ def test_env_example_says_only_the_function_uploads_to_s3():
 
 
 def test_spotify_runbook_keeps_the_credentials_in_two_places_and_a_new_token_in_its_parameter():
-    from ingestion.lambda_handler import SPOTIFY_SETTINGS
+    from ingestion.api.lambda_handler import SPOTIFY_SETTINGS
 
     runbook = _read("docs/runbooks/spotify-api-setup.md")
 
@@ -4574,7 +4576,7 @@ def test_spotify_runbook_keeps_the_credentials_in_two_places_and_a_new_token_in_
 
 
 def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
-    from ingestion import lambda_handler
+    from ingestion.api import lambda_handler
 
     runbook = _read("docs/runbooks/heartbeat-setup.md")
     aws = _read(AWS_RUNBOOK)
@@ -4659,7 +4661,7 @@ def test_heartbeat_runbook_starts_from_the_function_when_the_alert_arrives():
         "the URL in its parameter is wrong",
     ):
         assert phrase in failed, phrase
-    handler = _read("ingestion/lambda_handler.py")
+    handler = _read("ingestion/api/lambda_handler.py")
     assert "Could not read the parameters" in handler
     assert "Missing or empty in Parameter Store" in handler
     assert "The plays are saved, but the heartbeat ping failed" in handler
@@ -5808,8 +5810,8 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert "`raw.tracks` is built: `make load` builds it as a full refresh" in data_model
     assert "The track lookups are built (phase 3)." in _read("README.md")
     lookups_step = _table_row(_section(_read(PHASE_3), "## Scope"), "7")[2]
-    assert "**Built:** `make enrich` (`ingestion/enrich_tracks.py`)" in lookups_step
-    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
+    assert "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`)" in lookups_step
+    assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
     # The check itself can tell a claim from a plan.
     assert _said_to_be_built("`fct_plays` is built: a table.", "fct_plays")
     assert _said_to_be_built("The first mart, `fct_plays`, is built.", "fct_plays")
@@ -7124,7 +7126,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         f"[ADR 0032](adr/{ADR_0032}))."
     ) in data_model
     assert "No model reads it yet: the union" not in data_model
-    assert (ROOT / "ingestion" / "load_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "load_export.py").is_file()
     # Until the union nothing dbt is given named the table. Now exactly these do: the
     # source's declaration, the two staging models that read it (and their .yml, which
     # describes them), and the test of its key. No mart and no macro reads raw.
@@ -7160,7 +7162,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 
 
 def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_come():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     # The architecture and the README: built, how it runs, and what was left. There were
     # three things left until the upload permission was applied and the real export
@@ -7215,7 +7217,7 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
         "Its records and their fields keep their order.",
         "The file is written back as compact JSON, so it holds what was delivered and is "
         "not byte for byte the delivered file.",
-        "**Built:** `make upload` (`ingestion/upload_export.py`), with `CONFIRM=1` to "
+        "**Built:** `make upload` (`ingestion/export/upload_export.py`), with `CONFIRM=1` to "
         "upload, `CHECK=1` to read the upload back and `FAKE=1` to work on the fake export.",
         "The delivery date is typed (`EXPORT_DELIVERED`)",
         "a date earlier than the newest play in the files stops the run",
@@ -7233,19 +7235,19 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
         "**Done:** uploaded on 23 December 2026 with `make upload CONFIRM=1`, under its "
         "delivery date, and the check passed."
     )
-    assert (ROOT / "ingestion" / "upload_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "upload_export.py").is_file()
     assert upload_export.DROPPED == "ip_addr"
 
     # The data sources doc: the fake raw zone's copy is the cleaned one.
     assert (
         "The fake raw zone gets the cleaned copy: `make fake` then lands each file there "
         "with `ip_addr` dropped, using the uploader's own cleaning and its proof of it "
-        "(`ingestion/upload_export.py`)."
+        "(`ingestion/export/upload_export.py`)."
     ) in _read("docs/data-sources.md").splitlines()
 
 
 def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     runbook = _read("docs/runbooks/request-spotify-export.md")
     assert runbook.startswith("# Runbook: request the Spotify export, and upload it\n")
@@ -7299,7 +7301,7 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
         "Rows",
         "Date range:",
     ]
-    source = (ROOT / "ingestion" / "upload_export.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     for label in labels:
         assert label.rstrip(":") in source, label
     assert "`raw/spotify_export/streaming_history/delivered=<the date you set>/`" in bullets
@@ -7371,7 +7373,7 @@ def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back(
 
 
 def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settings():
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
     # and the file names the command nowhere else. `make enrich` came after it, with the
@@ -7425,7 +7427,8 @@ EXPORT_FIELD_TYPES = {
 
 
 def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_same():
-    from ingestion import fake_api, fake_export
+    from ingestion import fake_api
+    from ingestion.export import fake_export
 
     sources = _read("docs/data-sources.md")
     export = _section(sources, "## Spotify extended streaming history (export, phase 3)")
@@ -7531,7 +7534,7 @@ def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_s
         "beside the fake raw zone, never in it",
         "a made-up `ip_addr`",
         "192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24",
-        "`ingestion/fake_export.py`",
+        "`ingestion/export/fake_export.py`",
     ):
         assert phrase in fake, phrase
     (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
@@ -8193,7 +8196,7 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
     # The export's top-up marks a delivery while it copies it down, and a load refuses a
     # newest delivery that still carries the mark. Both docs that describe the top-up say
     # so, name the file the code names, and say what to run.
-    loader = _read("ingestion/load_export.py")
+    loader = _read("ingestion/export/load_export.py")
     (mark,) = re.findall(r'^INCOMPLETE = "([^"]+)"$', loader, re.MULTILINE)
     assert not mark.endswith(".json")
     assert "Run `make load` again without OFFLINE=1." in loader
@@ -8590,7 +8593,7 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     # says so, by name: "once ... the export is loaded" is a condition and not a claim,
     # so the check reads for the real export. Until the load was run this same check
     # held that no doc said so.
-    assert (ROOT / "ingestion" / "load_export.py").is_file()
+    assert (ROOT / "ingestion" / "export" / "load_export.py").is_file()
     loaded = re.compile(
         r"(?:\breal export,? (?:is|was|has been) (?:now |already )?loaded\b"
         r"|first (?:real )?load,? (?:is|was|has been) (?:now |already )?(?:done|run)\b"
@@ -9028,7 +9031,7 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
 
 
 def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it():
-    from ingestion import enrich_tracks, load_tracks
+    from ingestion.lookups import enrich_tracks, load_tracks
     from ingestion.raw_zone import TRACK_DIR, TRACK_FOUND, TRACK_NOT_FOUND, track_path
 
     adr = _read(f"docs/adr/{ADR_0031}")
@@ -9124,14 +9127,16 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
     # The index lists it. It was the last line until ADR 0032 was written, which follows
-    # it, and ADR 0033 after that: so it is the third line from the end now. ADR 0032's
-    # test reads the line after it, and ADR 0033's the last.
+    # it, then ADR 0033 and ADR 0034 after that: so it is the fourth line from the end
+    # now. ADR 0032's test reads the line after it, ADR 0033's the next and ADR 0034's
+    # the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-2].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-3].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-2].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-3].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-4].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-3], piece
+        assert piece in index[-4], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9143,11 +9148,11 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     )
     for piece in (
         "It is separate from the sync, and backs off on a 429",
-        "**Built:** `make enrich` (`ingestion/enrich_tracks.py`) is a dry run",
+        "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`) is a dry run",
         "`make enrich CONFIRM=1` looks them up.",
         "in the raw zone on my laptop only, one file per track "
         f"([ADR 0031](../adr/{ADR_0031})).",
-        "`make load` builds `raw.tracks` from the answers (`ingestion/load_tracks.py`), "
+        "`make load` builds `raw.tracks` from the answers (`ingestion/lookups/load_tracks.py`), "
         "in the same transaction as the other three raw tables.",
         "`make fake` writes fake answers.",
         "Tested on fake data, with Spotify stubbed.",
@@ -9178,8 +9183,8 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "or Spotify's quota stops it",
     ):
         assert stale not in phase_3, stale
-    assert (ROOT / "ingestion" / "enrich_tracks.py").is_file()
-    assert (ROOT / "ingestion" / "load_tracks.py").is_file()
+    assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
+    assert (ROOT / "ingestion" / "lookups" / "load_tracks.py").is_file()
     questions = [
         line
         for line in _section(phase_3, "## Open questions").splitlines()
@@ -9312,7 +9317,7 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     architecture = _read("docs/architecture.md")
     section = _section(architecture, "## The track lookups")
     for piece in (
-        "`make enrich` (`ingestion/enrich_tracks.py`, phase 3) asks Spotify for each track "
+        "`make enrich` (`ingestion/lookups/enrich_tracks.py`, phase 3) asks Spotify for each track "
         "that only the export has, one request per track.",
         "It prints how many tracks have no answer yet and an estimate of the time, and makes "
         "no request.",
@@ -9331,8 +9336,8 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "A token that has run out (a 401) is renewed once.",
         "It prints no track name, track ID or ISRC",
         "Its code is not in the Lambda function's zip.",
-        "`make load` reads the answers into `raw.tracks` (`ingestion/load_tracks.py`), with "
-        "no top-up",
+        "`make load` reads the answers into `raw.tracks` (`ingestion/lookups/load_tracks.py`), "
+        "with no top-up",
         "With no answers yet the table is built empty.",
         "An answer that is not one JSON object stops the load with all four tables as they "
         "were.",
@@ -9692,9 +9697,9 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert ADR_0026 not in pointed
 
     # The index lists it with the three picks. It was the last line until ADR 0033 was
-    # written, which follows it and whose test reads the last.
+    # written, which follows it, and ADR 0034 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2] == (
+    assert index[-3] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -10127,9 +10132,10 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         assert said in union_adr, said
     assert "the first real lookups are not loaded yet" not in union_adr
 
-    # The index lists it, last.
+    # The index lists it. It was the last line until ADR 0034 was written, which follows
+    # it and whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1] == (
+    assert index[-2] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10253,3 +10259,234 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # phase. It has run, so the line has moved to 4.
     assert "**Current phase: 4 (dashboard).**" in _read("CLAUDE.md")
     assert "**Current phase: 3 (export backfill).**" not in _read("CLAUDE.md")
+
+
+# ADR 0034: ingestion/ has one folder per source, and what they share stays in the root.
+
+INGESTION_LAYOUT = {
+    "": ["__init__.py", "raw_zone.py", "load_api.py", "warehouse_path.py", "fake_api.py"]
+    + ["compare_sources.py"],
+    "api": ["__init__.py", "auth.py", "sync_recently_played.py", "lambda_handler.py"],
+    "export": ["__init__.py", "fake_export.py", "upload_export.py", "load_export.py"],
+    "lookups": ["__init__.py", "enrich_tracks.py", "load_tracks.py", "fake_tracks.py"],
+}
+
+
+def _ingestion_files() -> list[str]:
+    """Every Python file the layout names, as a path from the repo's root, sorted."""
+    return sorted(
+        "/".join(part for part in ("ingestion", folder, name) if part)
+        for folder, names in INGESTION_LAYOUT.items()
+        for name in names
+    )
+
+
+def test_ingestion_has_one_folder_per_source_and_no_other_python_file():
+    # On disk: every .py file under ingestion/, at any depth, so a stray file that git
+    # doesn't track yet is seen too. Sorted, because a folder's order differs by machine.
+    folder = ROOT / "ingestion"
+    on_disk = sorted(path.relative_to(ROOT).as_posix() for path in folder.rglob("*.py"))
+    assert on_disk == _ingestion_files()
+    assert len(on_disk) == 18
+
+    # In git: the same files and no other, of any kind.
+    listed = subprocess.run(
+        ["git", "ls-files", "ingestion"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    assert sorted(listed.stdout.split()) == _ingestion_files()
+
+    # Three folders and no more, and no folder inside a folder.
+    folders = sorted(
+        path.relative_to(folder).as_posix()
+        for path in folder.rglob("*")
+        if path.is_dir() and path.name != "__pycache__"
+    )
+    assert folders == ["api", "export", "lookups"]
+
+
+def test_each_folder_of_ingestion_is_a_package_that_holds_a_docstring_and_no_code():
+    import ast
+    import importlib
+
+    for source in ("api", "export", "lookups"):
+        tree = ast.parse(_read(f"ingestion/{source}/__init__.py"))
+        assert len(tree.body) == 1 and ast.get_docstring(tree), source
+    # Each file is imported under its folder's name, and from the place the layout gives
+    # it: a name that found some other file would be a second copy of the module.
+    for path in _ingestion_files():
+        dotted = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        module = importlib.import_module(dotted)
+        assert Path(module.__file__).resolve() == ROOT / path, dotted
+
+
+# The nine files that moved, by the name each had in the flat folder.
+MOVED_MODULES = [
+    name.removesuffix(".py")
+    for folder, names in INGESTION_LAYOUT.items()
+    if folder
+    for name in names
+    if name != "__init__.py"
+]
+# `ingestion.<name>` in an import or a command, and `ingestion/<name>.py` as a file.
+OLD_PATH = re.compile(r"\bingestion[./](" + "|".join(MOVED_MODULES) + r")\b")
+# An import of names from the root: all on one line, or a list in brackets over several.
+FROM_THE_ROOT = re.compile(r"\bfrom[ \t]+ingestion[ \t]+import[ \t]*(\([^)]*\)|[^\n]*)")
+
+
+def _old_paths_in(text: str) -> list[str]:
+    """Every place a text names a moved file as it was named in the flat folder.
+
+    Two spellings: the path itself, dotted or slashed, and an import of the name from the
+    root, alone or in a list (`from ingestion import a, b`), where no path is spelled. A
+    name imported from its folder, or a file that stayed in the root, is not one.
+    """
+    found = [match.group(0) for match in OLD_PATH.finditer(text)]
+    # A line that ends in a backslash carries on, so it is read as one line.
+    for match in FROM_THE_ROOT.finditer(text.replace("\\\n", " ")):
+        names = re.sub(r"#[^\n]*", "", match.group(1)).strip("()")
+        for part in names.split(","):
+            # The name itself: before any `as`, and before what closes a code span in a doc.
+            name = re.match(r"\s*(\w*)", part).group(1)
+            if name in MOVED_MODULES:
+                found.append(f"from ingestion import {name}")
+    return found
+
+
+def test_no_tracked_file_names_a_moved_file_by_its_old_path():
+    assert len(MOVED_MODULES) == 9
+    # The check can tell an old path from a new one and from a file that stayed. The old
+    # spellings are put together here, so this file doesn't hold one either.
+    root = "ingestion"
+    for old in (".auth", "/load_export.py", ".enrich_tracks", ".lambda_handler.handler"):
+        assert _old_paths_in(root + old), old
+    for kept in ("ingestion.api.auth", "ingestion/export/load_export.py", "ingestion.load_api"):
+        assert not _old_paths_in(kept), kept
+    # An import from the root spells no path, and is caught for each of the nine: alone,
+    # under another name, inside a longer list, in a list over several lines, on a line
+    # that carries on, indented, and in a doc's code span.
+    for name in MOVED_MODULES:
+        for names in (
+            name,
+            f"{name} as other",
+            f"load_api, {name}",
+            f"{name}, raw_zone",
+            f"(\n    fake_api,\n    {name},  # a comment\n)",
+            f"load_api, \\\n    {name}",
+        ):
+            for written in (f"from {root} import {names}", f"    from {root}  import {names}`."):
+                assert _old_paths_in(written) == [f"from ingestion import {name}"], written
+    # What is true today is not caught: the root's own files, and a moved file imported
+    # from its folder.
+    for true in (
+        "from ingestion import load_api",
+        "from ingestion import compare_sources, load_api, warehouse_path",
+        "from ingestion import fake_api, raw_zone",
+        "from ingestion import (\n    fake_api,\n    raw_zone,\n)",
+        "from ingestion.export import upload_export",
+        "from ingestion.api import sync_recently_played as sync",
+        "from ingestion.lookups import fake_tracks, load_tracks",
+        "from ingestion import load_api\nfrom ingestion.export import fake_export",
+        "`make load` runs the loader. An import names the folder.",
+    ):
+        assert not _old_paths_in(true), true
+
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\n")
+    read = 0
+    for name in sorted(filter(None, tracked)):
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        read += 1
+        assert not _old_paths_in(text), f"{name}: {_old_paths_in(text)[0]}"
+    assert read > 100
+
+
+def test_adr_0034_records_the_layout_and_the_docs_describe_it():
+    adr = _read(f"docs/adr/{ADR_0034}")
+    assert adr.startswith(
+        "# 0034: `ingestion/` has one folder per source, and what they share stays in the root\n"
+    )
+    assert "- **Status:** accepted" in _header(ADR_0034)
+    for heading in ("## Context", "## Decision", "## Alternatives considered", "## Consequences"):
+        assert f"\n{heading}\n" in adr, heading
+
+    # The layout it draws is the one on disk, file for file.
+    drawn = adr.split("```\n", 1)[1].split("```", 1)[0].splitlines()
+    assert drawn[0] == "ingestion/"
+    layout = {}
+    for line in drawn[1:]:
+        # A line of the root's files, or a folder's name and then its files.
+        first, *rest = line.split()
+        if first.endswith("/"):
+            layout[first.removesuffix("/")] = rest
+        else:
+            layout[""] = [first, *rest]
+    assert layout == INGESTION_LAYOUT
+
+    decision = _section(adr, "## Decision")
+    for piece in (
+        "**One folder per source, and what all three share stays in the root.**",
+        "No file is renamed, no file is split",
+        "`tests/` keeps its flat layout.",
+    ):
+        assert piece in decision, piece
+    alternatives = _section(adr, "## Alternatives considered")
+    for piece in (
+        "with the sync's files left in the root.",
+        "no `terraform apply` would be needed",
+        "**Leave it flat.**",
+    ):
+        assert piece in alternatives, piece
+    consequences = _section(adr, "## Consequences")
+    for piece in (
+        "one `terraform apply`, which is to follow the merge.",
+        "destroys nothing",
+        "is caught up by the next one: every run saves the last 50 plays "
+        "([ADR 0006](0006-sync-keeps-no-cursor.md)).",
+        "Every `make` target keeps its name, its flags and its output.",
+        "`load_api.py` runs the whole of `make load`",
+        "`fake_api.py` runs the whole of `make fake`",
+        "The next pull request splits each one",
+    ):
+        assert piece in consequences, piece
+    # It doesn't say the apply has happened: that is a later, live step.
+    assert not re.search(r"\b(was|is|has been) applied\b", adr)
+
+    # The handler it names is the one Terraform sets and the module's real name.
+    from ingestion.api import lambda_handler
+
+    entry = f"{lambda_handler.__name__}.{lambda_handler.handler.__name__}"
+    assert f"`{entry}`" in consequences
+    assert f'handler = "{entry}"' in _read("infra/modules/sync/sync_function.tf")
+
+    # The index lists it, last, and the three docs that draw the repo's folders say the
+    # same.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-1] == (
+        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync, "
+        "`export/` and `lookups/`, and what all three share stays in the root. A move only: "
+        "the Lambda function's handler path gains `api`, and every `make` target is as it was."
+    )
+    map_line = (
+        "ingestion/     Python loaders, one folder per source (api/, export/, lookups/), "
+        "with what they share in the root"
+    )
+    assert map_line in _section(_read("CLAUDE.md"), "## Folder map").splitlines()
+    assert map_line in _section(_read("README.md"), "## Repo layout").splitlines()
+    architecture = _read("docs/architecture.md")
+    (paragraph,) = [
+        line for line in architecture.splitlines() if line.startswith("The loaders are in")
+    ]
+    assert f"one folder per source ([ADR 0034](adr/{ADR_0034}))" in paragraph
+    for piece in (
+        "`api/` is the sync",
+        "`export/` is the fake export, the uploader and the export's part of the load.",
+        "`lookups/` is the track lookups, their part of the load and their fake answers.",
+        "What all three share stays in the root",
+    ):
+        assert piece in paragraph, piece
+    for name in INGESTION_LAYOUT[""][1:]:
+        assert f"`{name}`" in paragraph, name

@@ -9,17 +9,17 @@ it is one file for each playlist those plays were started from (ADR 0008):
     data/fake/raw/spotify_api/playlists/dt=YYYY-MM-DD/<fetched_at>_<playlist id>.json
 
 It also writes a fake export, the download as Spotify would deliver it, beside the fake
-raw zone and never in it (see fake_export.py). Its records carry a made-up `ip_addr`,
+raw zone and never in it (see export/fake_export.py). Its records carry a made-up `ip_addr`,
 and a raw zone never holds one:
 
     data/fake/export/Streaming_History_Audio_<year>.json
 
 Then it lands the cleaned copy of that export in the fake raw zone, in the folder of the
 generator's fixed delivery date, with `ip_addr` dropped. The export's uploader does the
-cleaning and the landing (see upload_export.py): this file only calls it.
+cleaning and the landing (see export/upload_export.py): this file only calls it.
 
 Last it writes fake answers to the track lookups, for the fake export's own tracks, into
-the fake raw zone's folder for them (see fake_tracks.py): most found, one not found, and
+the fake raw zone's folder for them (see lookups/fake_tracks.py): most found, one not found, and
 one track left with no answer, as if not looked up yet:
 
     data/fake/raw/spotify_api/tracks/found/<track id>.json
@@ -47,8 +47,9 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from ingestion import fake_export, fake_tracks
-from ingestion.fake_export import FAKE_EXPORT_DIR
+from ingestion.export import fake_export
+from ingestion.export.fake_export import FAKE_EXPORT_DIR
+from ingestion.lookups import fake_tracks
 from ingestion.raw_zone import (
     EXPORT_DIR,
     PLAYLIST_DIR,
@@ -496,7 +497,7 @@ def main() -> None:
     # The fake raw zone gets the cleaned copy, landed by the uploader's own functions:
     # the same cleaning, proof and landing `make upload FAKE=1 CONFIRM=1` does. Imported
     # here, not at the top: the uploader reads this file's FAKE_RAW_ROOT.
-    from ingestion import upload_export
+    from ingestion.export import upload_export
 
     try:
         landed_in, landed, _ = upload_export.land_fake()
