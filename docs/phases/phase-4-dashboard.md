@@ -57,7 +57,7 @@ Photos and location (phase 5).
 
 ## Open questions
 
-- Which Evidence? Evidence has split in two (checked 2026-12-03). The legacy version reads a local DuckDB file and builds a static site, but it is the version being replaced. The current version, Evidence Core, runs each query live against a warehouse through a server, and its docs list a MotherDuck connector but none for a local DuckDB file. On Core, step 1 would need MotherDuck early or another way to read the file, and the public dashboard would be a server, not a static site. Decide at the start of phase 4 with a half-day spike against the fake warehouse, and record it in an ADR.
+- Which Evidence? **Answered:** legacy Evidence, pinned at exact versions ([ADR 0030](../adr/0030-legacy-evidence-pinned.md)). It reads the local DuckDB file and builds a static site, and a trial against the fake warehouse proved it. Evidence Core, the current version, lists no connector for a local DuckDB file.
 - Spotify's development mode stopped returning artist `popularity` and `followers` in 2026. What does the `dim_artist` snapshot track without them?
 - Genres, for the ADR before step 2:
   - Does Spotify still return `genres` when step 2 starts, and for what share of my artists? A live `GET /artists/{id}` for a well-known artist answers the first part. Profiling the artist responses answers the second.

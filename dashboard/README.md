@@ -1,6 +1,6 @@
 # Dashboard
 
-Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on the whole history. It will read only from the `marts` schema. Which version of Evidence is decided at the start of phase 4 (see the [phase 4 open questions](../docs/phases/phase-4-dashboard.md#open-questions)).
+Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on the whole history. It will read only from the `marts` schema. It is built on legacy Evidence, pinned at exact versions ([ADR 0030](../docs/adr/0030-legacy-evidence-pinned.md)).
 
 The look was agreed on a clickable mockup with made-up data, kept in my private notes. This page is the plan the site is built against.
 
