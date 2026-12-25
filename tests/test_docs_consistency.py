@@ -38,6 +38,7 @@ ADR_0025 = "0025-listening-tables-carry-user-id.md"
 ADR_0026 = "0026-a-new-session-after-30-minutes.md"
 ADR_0027 = "0027-one-folder-per-export-delivery.md"
 ADR_0028 = "0028-a-separate-role-uploads-the-export.md"
+ADR_0030 = "0030-legacy-evidence-pinned.md"
 ADR_0031 = "0031-track-lookups-land-on-the-laptop-only.md"
 ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
@@ -2908,7 +2909,10 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert "time machine and eras" in _table_row(scope, "1")[2]
     assert "MusicBrainz" in _table_row(scope, "2")[2]
     questions = _section(phase_4, "## Open questions")
-    for question in ("Which Evidence?", "at the start of phase 4", "EventBridge Scheduler"):
+    # "Which Evidence?" was to be decided at the start of phase 4. ADR 0030 decided it, so
+    # the question is still listed and now carries its answer. ADR 0030's test holds the
+    # answer's words.
+    for question in ("Which Evidence?", "**Answered:** legacy Evidence", "EventBridge Scheduler"):
         assert question in questions, question
 
     # Phase 5: photos, then Google Timeline, in one phase, with the day view a dashboard page.
@@ -7993,6 +7997,199 @@ def test_env_example_names_the_upload_profile_and_says_never_to_sign_in_with_it(
     for banned in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "arn:aws", "backtrack-raw-"):
         assert banned not in template, banned
     assert not re.search(r"\d{12}", template)
+
+
+def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0030}")
+    assert adr.startswith("# 0030: Legacy Evidence, pinned\n")
+    header = _header(ADR_0030)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-23" in header
+    # It changes no older ADR: none had picked a version of Evidence.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    # So no other ADR carries a `Changed by` pointer to it. A later ADR may link to this
+    # one, or change it and say so on its own `Changes` line.
+    for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
+        if path.name != ADR_0030:
+            pointers = [line for line in _header(path.name) if line.startswith("- **Changed by:**")]
+            assert not [line for line in pointers if ADR_0030 in line], path.name
+    # No reason of mine about my time or my work is given: the repo is public, and that is
+    # not its business.
+    for personal in (
+        *("employer", "employment", "career", "interview", "boss", "workplace"),
+        *("job", "busy", "hours", "deadline", "priorities"),
+    ):
+        assert not re.search(rf"\b{personal}\b", adr, re.IGNORECASE), personal
+    for phrase in ("less time", "short of time", "more time", "my time", "run out"):
+        assert phrase not in adr.lower(), phrase
+
+    # The two Evidences, and the question the phase 4 spec left open.
+    context = _section(adr, "## Context")
+    legacy = _bullet(context, "Legacy Evidence")
+    assert "reads a local DuckDB file and builds a static site" in legacy
+    assert "It is the version being replaced." in legacy
+    core = _bullet(context, "Evidence Core")
+    assert "runs each query live against a warehouse through a server" in core
+    assert "a MotherDuck connector but none for a local DuckDB file" in core
+    for fact in (
+        "Evidence has split in two (checked 2026-12-03)",
+        "The phase 4 spec left the question open: which Evidence?",
+        "I ran one on 2026-12-23, with legacy Evidence, in a scratch folder outside the repo.",
+    ):
+        assert fact in context, fact
+
+    # The decision, one bullet for each part of it. Every version the trial proved is held
+    # here to the character: the ADR is where the pins are written down before the
+    # Evidence project exists, and a pin that drifts here would be built wrong.
+    decision = _section(adr, "## Decision")
+    versions = _bullet(decision, "Legacy Evidence, at exact versions.")
+    assert re.findall(r"`(@evidence-dev/[a-z-]+)` (\d+\.\d+\.\d+)", versions) == [
+        ("@evidence-dev/evidence", "40.1.8"),
+        ("@evidence-dev/core-components", "5.4.2"),
+        ("@evidence-dev/duckdb", "2.0.1"),
+    ]
+    assert "each written without a range, with the lock file committed" in versions
+    template = _bullet(decision, "Started from the last legacy template.")
+    assert "`evidence-dev/template` at commit `4b13d42e`, of 6 February 2026" in template
+    assert "The template's newest commit is Evidence Core" in template
+    override = _bullet(decision, "DuckDB's Node package is overridden.")
+    assert "`@duckdb/node-api` is held at `2.0.1-r.2` by an npm override" in override
+    assert "The connector asks for DuckDB 1.4, which refuses the warehouse file." in override
+    typescript = _bullet(decision, "TypeScript is held at `^5`.")
+    assert "Without that a fresh install fails on a peer conflict." in typescript
+    plugins = _bullet(decision, "Only two plugins are listed.")
+    for phrase in (
+        "`evidence.config.yaml`",
+        "`@evidence-dev/core-components` and `@evidence-dev/duckdb` and nothing else",
+        "A datasource that is listed but not installed fails the run.",
+    ):
+        assert phrase in plugins, phrase
+    statistics = _bullet(decision, "Usage statistics are off.")
+    assert "Legacy sends anonymous usage statistics by default." in statistics
+    assert "Every Evidence command runs with `SEND_ANONYMOUS_USAGE_STATS=no`." in statistics
+    frozen = _bullet(decision, "Frozen.")
+    assert "The versions move only in a change of their own" in frozen
+    assert len(re.findall(r"^- \*\*", decision, re.MULTILINE)) == 7
+    # Every version number in the ADR is one of the trial's, so a pin can't be given a
+    # second value anywhere else in it.
+    assert sorted(set(re.findall(r"\b\d+\.\d+\.\d+(?:-r\.\d+)?", adr))) == [
+        "1.4.2",  # the DuckDB that read the fallback's Parquet
+        "2.0.1",  # `@evidence-dev/duckdb`, and the DuckDB that wrote the Parquet
+        "2.0.1-r.2",  # `@duckdb/node-api`
+        "40.1.8",  # `@evidence-dev/evidence`
+        "5.4.2",  # `@evidence-dev/core-components`
+    ]
+
+    # I gave no reason of my own, and the ADR says so. The reasons are what the trial saw.
+    why = _section(adr, "## Why")
+    assert "I picked this on 2026-12-23." in why
+    assert "I took the recommendation and gave no reason of my own." in why
+    assert "The recommendation's reasons:" in why
+    for phrase in (
+        "a fresh install needed no `--force`",
+        "`evidence build` wrote a static site of three pages in about 20 seconds",
+        "The pages drew in a browser",
+        "the dashboard needs no server and no cloud warehouse",
+        "By its docs it has no connector for a local DuckDB file and no static build.",
+        "I didn't try it.",
+    ):
+        assert phrase in why, phrase
+
+    # The one option not picked, and why not.
+    alternatives = _section(adr, "## Alternatives considered")
+    not_picked = _bullet(alternatives, "Evidence Core:")
+    assert "the version that is maintained" in not_picked
+    assert "the warehouse on MotherDuck first" in not_picked
+    assert "the site would be a server, not a static site" in not_picked
+    assert len(re.findall(r"^- \*\*", alternatives, re.MULTILINE)) == 1
+
+    # What follows: the question is answered, when to stop, the fallback and the traps.
+    consequences = _section(adr, "## Consequences")
+    for phrase in (
+        "The phase 4 spec's question on which Evidence is answered.",
+        "If an install ever needs `--force` or `--legacy-peer-deps`, or the override stops "
+        "working, the work stops there and I decide.",
+        "Parquet written from the marts by DuckDB 2.0.1 was read by DuckDB 1.4.2 with its "
+        "types intact.",
+        "it is a stop and a report, not a quiet switch",
+        "Python's `duckdb` and Node's `@duckdb/node-api` must stay on the same version.",
+        "842 packages and 684 MB",
+        "`dashboard/.evidence/`",
+        "`dashboard/build/`",
+        "On the real warehouse those are real plays",
+        "An absolute path fails.",
+        "So the source step always runs with `--strict`.",
+        "A page per artist is built only if a link to it exists at build time.",
+        "The date picker is a day out with the browser in New Zealand time",
+        "a `DATE` arrives as a `TIMESTAMP` at midnight",
+        "So no page works out a day or an hour from `played_at`: both come from dbt.",
+        "A heatmap draws its axes in the order the rows arrive",
+        "`evidence preview` downloads a package when run",
+        "Not tried: the live-reload server, the site at a phone's width, any real data, and "
+        "Evidence Core.",
+    ):
+        assert phrase in consequences, phrase
+
+    # The repo is public: no link out of it, no absolute path, no em dash. The trial ran
+    # on fake data, and the ADR counts nothing of mine: the only dates are the day the
+    # split was checked, the ADR's own day, and the template commit's.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    assert "notion" not in adr.lower()
+    assert "mockup" not in adr.lower()
+    assert "http" not in adr
+    assert "AGENTS.md" not in adr
+    assert set(re.findall(r"\b(?:19|20)\d{2}\b", adr)) == {"2026"}
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-03", "2026-12-23"}
+    assert re.findall(MONTH_NAME, _prose(adr)) == ["February"]
+
+    # The index lists it once, with what was picked, why, and what was not.
+    (index_line,) = re.findall(
+        rf"^- \[0030\]\({re.escape(ADR_0030)}\): (.*)$", _read(ADR_INDEX), re.MULTILINE
+    )
+    for phrase in (
+        "the dashboard is built on legacy Evidence, pinned at exact versions",
+        "it reads the local DuckDB file and builds a static site",
+        "Evidence Core has no connector for a local DuckDB file",
+        "DuckDB's Node package is overridden",
+    ):
+        assert phrase in index_line, phrase
+    # The index is in number order, so this one sits where its number puts it.
+    entries = re.findall(r"^- \[(\d{4})\]", _read(ADR_INDEX), re.MULTILINE)
+    assert entries == sorted(entries)
+
+    # The phase 4 spec's question is answered where it was asked, in one bullet, and
+    # nothing is left to decide "at the start of phase 4".
+    questions = _section(_read(PHASE_4), "## Open questions").splitlines()
+    (asked,) = [line for line in questions if line.startswith("- Which Evidence?")]
+    assert asked == (
+        "- Which Evidence? **Answered:** legacy Evidence, pinned at exact versions "
+        f"([ADR 0030](../adr/{ADR_0030})). It reads the local DuckDB file and builds a static "
+        "site, and a trial against the fake warehouse proved it. Evidence Core, the current "
+        "version, lists no connector for a local DuckDB file."
+    )
+    assert "at the start of phase 4" not in "\n".join(questions)
+    assert "half-day spike" not in _read(PHASE_4)
+
+    # The dashboard plan's first paragraph, word for word: when the site is set up, what
+    # it reads, and the ADR. It no longer says the version is still to be decided. Its two
+    # other open questions stand.
+    plan = _read("dashboard/README.md")
+    assert plan.split("\n\n")[1] == (
+        "Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on "
+        "the whole history. It will read only from the `marts` schema. It is built on legacy "
+        f"Evidence, pinned at exact versions ([ADR 0030](../docs/adr/{ADR_0030}))."
+    )
+    assert "Which version of Evidence is decided" not in plan
+    still_open = _section(plan, "## Open questions")
+    assert "Where is each song's first play worked out" in still_open
+    assert "([phase 4](../docs/phases/phase-4-dashboard.md#open-questions))" in still_open
+    # No doc pins a version that the ADR doesn't: the versions live in the ADR until the
+    # Evidence project is set up. The change that sets it up moves this pin to the docs
+    # that then name the versions.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "40.1.8" not in text and "2.0.1-r.2" not in text, path.relative_to(ROOT)
 
 
 def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_loaded():
