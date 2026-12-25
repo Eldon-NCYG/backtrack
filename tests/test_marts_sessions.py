@@ -58,7 +58,7 @@ from test_marts_dim_date import CLOCKS, split_sql
 
 # The plays either side of New Zealand midnight and of the two clock changes, each with its
 # hour written by hand, are test_staging.py's, and so is the way its crafted rows are loaded.
-from test_staging import NZ_HOURS, replace_plays
+from test_staging import NZ_HOURS, nz_hour, replace_plays
 from test_staging import crafted_rows as staging_crafted_rows
 
 INT = "int_sessions"
@@ -137,10 +137,12 @@ HALF_AN_HOUR = 30 * 60 * 1_000_000  # in microseconds
 # The session time zones the crafted warehouse is built under, in this order. dbt gets each
 # one in the TZ variable, which DuckDB takes as the session's zone (test_staging.py shows it).
 ZONES = ["UTC", "America/Los_Angeles", "Pacific/Auckland"]
-# The functions DuckDB has for taking a part of a time, such as the hour, out of an instant,
-# or for working one out from a count of seconds. With no zone named, each one that is given
-# an instant reads the session's time zone. epoch_us is not one of them: the models use it
-# for the whole instant as a number, which is the same in every zone.
+# Functions of DuckDB's that give the hour of an instant, or that an hour could be worked
+# out from: a part of a time, a time cut down to the hour, the time between two instants,
+# or a count of seconds. It is not every function that takes a time apart (there is a
+# `second` and a `year` too). With no zone named, each one that is given an instant reads
+# the session's time zone. epoch_us is not one of them: the models use it for the whole
+# instant as a number, which is the same in every zone.
 PARTS_OF_A_TIME = (
     "extract",
     "date_part",
@@ -223,11 +225,6 @@ def micros(text):
 def nz_day(microseconds):
     """The New Zealand calendar day of an instant, by Python's time zone data."""
     return (EPOCH + timedelta(microseconds=microseconds)).astimezone(NZ).date()
-
-
-def nz_hour(microseconds):
-    """The New Zealand hour of the day of an instant, by Python's time zone data."""
-    return (EPOCH + timedelta(microseconds=microseconds)).astimezone(NZ).hour
 
 
 def utc_day(microseconds):
@@ -1787,14 +1784,14 @@ def test_the_three_models_have_these_tests_and_no_others(built):
     }
     # A flag is compared as the values true and false, not as the texts, and an hour as
     # one of the numbers 0 to 23.
-    hours = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
-    assert hours == list(range(24))
+    a_day = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    assert a_day == list(range(24))
     assert accepted == {
         "source": (["api", "export"], None),
         "skipped": ([True, False], False),
         "is_stream": ([True, False], False),
         "is_counted": ([True, False], False),
-        "hour_nz": (hours, False),
+        "hour_nz": (a_day, False),
     }
     assert all(type(value) is int for value in accepted["hour_nz"][0])
     # Every one of them is dbt's own, fails the build when it fails, and passed.
@@ -2336,8 +2333,8 @@ def test_no_model_reads_the_clock_or_the_sessions_time_zone(model):
     # An instant is only ever turned into text as its whole number of microseconds.
     for as_text in ("played_at as varchar", "started_at as varchar", "ended_at as varchar"):
         assert as_text not in code, as_text
-    # And none takes a part of a time out of an instant: every way DuckDB has to do it reads
-    # the session's time zone when no zone is named. hour_nz comes from stg_plays as it is.
+    # And none calls a function in PARTS_OF_A_TIME: each of them reads the session's time
+    # zone when no zone is named. hour_nz comes from stg_plays as it is.
     assert parts_of_a_time(code) == []
 
 
