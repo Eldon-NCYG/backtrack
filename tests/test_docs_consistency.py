@@ -10497,6 +10497,21 @@ def test_every_import_of_an_ingestion_module_is_at_the_top_of_its_file():
         assert _imports_below_the_top(_read(name)) == [], name
 
 
+def test_no_file_of_ingestion_uses_a_relative_import():
+    # The rules below follow an import by the module it names. `from ..export import x`
+    # names none, so it would pass every one of them. No file has one, the function's
+    # six files included.
+    from test_package import relative_imports
+
+    assert len(_ingestion_files()) == 23
+    for name in _ingestion_files():
+        relative = relative_imports(ROOT / name)
+        assert not relative, (
+            f"{name}: line {relative[0]} is a relative import, which the import rules can't "
+            "follow. Spell the module out from `ingestion`."
+        )
+
+
 def _in_a_cycle(imports: dict[str, set[str]]) -> list[str]:
     """The files that can't be imported before a file they import: a cycle, and what needs it.
 
@@ -10543,6 +10558,8 @@ def test_the_apis_loader_and_its_fake_hold_only_the_apis_part():
         # the root, and the sync's own settings from the sync beside it.
         imported = ingestion_imports(ROOT / name)
         assert imported <= shared | set(DEPLOYED_FILES), (name, sorted(imported))
+        # Neither can be run by itself: the two runners are the only way in.
+        assert "__main__" not in _read(name), name
     # And neither the export nor the lookups import the API's part.
     others = [
         name
@@ -10552,6 +10569,22 @@ def test_the_apis_loader_and_its_fake_hold_only_the_apis_part():
     assert len(others) == 8
     for name in others:
         assert not ingestion_imports(ROOT / name) & set(API_ONLY), name
+
+
+def test_what_every_loader_shares_imports_no_loader_and_no_runner():
+    # ADR 0034: the three modules split out of the old loader import no source's part
+    # and neither runner, so a loader can import them and nothing comes back round.
+    from test_package import ingestion_imports
+
+    never = {"ingestion/load.py", "ingestion/fake.py", *API_ONLY} | {
+        name
+        for name in _ingestion_files()
+        if name.startswith(("ingestion/export/", "ingestion/lookups/"))
+    }
+    assert len(never) == 12
+    for name in ("ingestion/zones.py", "ingestion/raw_bucket.py", "ingestion/raw_files.py"):
+        imported = ingestion_imports(ROOT / name)
+        assert not imported & never, (name, sorted(imported & never))
 
 
 def test_adr_0034_records_the_layout_and_the_docs_describe_it():
