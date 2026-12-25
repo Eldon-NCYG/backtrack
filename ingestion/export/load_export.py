@@ -19,8 +19,8 @@ It is a full refresh: the table is replaced on every load, in the same transacti
 API's two tables. With no delivery in the raw zone yet it is replaced by an empty table
 with the same columns, and the report says so in one line.
 
-A real load tops up the local copy of the export's files first, as the API's loader does
-for its own (ADR 0022), through the same client and with the loader's own functions. The
+A real load tops up the local copy of the export's files first, as it does the API's
+(ADR 0022), through the same client and the same copy-down (ingestion/raw_bucket.py). The
 export has its own size cap, since its files are far bigger than an API response.
 
 A delivery is no use until all of its files are here, so the top-up marks a delivery's
@@ -142,9 +142,9 @@ def named_like_a_delivery(name: str) -> bool:
 def place(raw_root: Path, key: str) -> Path | None:
     """Where a key of the export's part of the bucket belongs under RAW_ROOT, or None.
 
-    The API loader's own rule for a key says where it goes and what is passed over. On top
-    of it, a key that `find` would refuse once it was here stops the load: a folder named
-    like a delivery that isn't one, a .json file named like a delivery where only its
+    `raw_bucket.inside` says where a key goes and what is passed over, for both top-ups.
+    On top of it, a key that `find` would refuse once it was here stops the load: a folder
+    named like a delivery that isn't one, a .json file named like a delivery where only its
     folder may be, or a .json file in a delivery's folder that isn't named as an audio
     file. Fetched, it would stop every later load until it was deleted by hand. A hidden
     file in a delivery's folder is passed over, as `find` passes one over. The key is
@@ -219,7 +219,7 @@ def find(raw_root: Path) -> Delivery | None:
     isn't .json, and a hidden file, one whose name starts with a dot, which the uploader
     leaves out too. A Mac writes `._<name>` beside a file it copies to some disks.
 
-    The API's loader has no rule for a link it finds in a raw zone. This one refuses a
+    `raw_files.find` has no rule for a link it finds in a raw zone. This one refuses a
     delivery or an audio file that is a link, and the export's folder or the one above it
     being a link: the export is read from the zone itself.
     """
@@ -282,8 +282,8 @@ def refuse_dropped(con: duckdb.DuckDBPyConnection, table: str, text: str) -> Non
 def check_file(con: duckdb.DuckDBPyConnection, file: ExportFile) -> None:
     """Stop the load unless one file is a JSON array whose text holds no `ip_addr`.
 
-    The API loader's checks for its own files, in the same order and the same words, made
-    on the file itself and not on a table of its text.
+    The checks `raw_files.check_json` makes on the API's files, in the same order and the
+    same words, made on the file itself and not on a table of its text.
     """
     path = os.path.abspath(file.path)
     files_read, files_named, is_json, is_array, holds_dropped = con.execute(
@@ -308,7 +308,7 @@ def check_file(con: duckdb.DuckDBPyConnection, file: ExportFile) -> None:
         """,
         {"path": path, "dropped": upload_export.DROPPED},
     ).fetchone()
-    # DuckDB reads a path as a glob, as the API's loader says of its own files.
+    # DuckDB reads a path as a glob, as `raw_files.read_files` says of the API's files.
     if (files_read, files_named) != (1, 1):
         raise zones.LoadError(raw_files.OTHER_FILES)
     if not is_json:

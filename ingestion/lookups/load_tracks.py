@@ -190,8 +190,8 @@ def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
             [answer.found for answer in answers],
         ],
     )
-    # DuckDB reads a path as a glob, as the API's loader says of its own files. If one
-    # read other files, or a file went missing since it was found, the counts differ.
+    # DuckDB reads a path as a glob, as `raw_files.read_files` says of the API's files. If
+    # one read other files, or a file went missing since it was found, the counts differ.
     (delivered,) = con.execute("select count(*) from track_text").fetchone()
     (matched,) = con.execute("select count(*) from track_files").fetchone()
     if delivered != len(answers) or matched != len(answers):
