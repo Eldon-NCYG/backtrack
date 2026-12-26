@@ -10,9 +10,12 @@ anywhere near a play of its track (tests/test_fake_export.py holds the generator
 So a play has a record exactly when the export holds that second and that track. The
 edges of the rule itself, a second either way and two candidates, are in
 tests/test_staging_union.py.
+
+`expected_first_plays` goes one step on: each user's first counted play of each track, and
+its New Zealand day, for tests/test_marts_first_play.py to hold `mart_track_first_play` to.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from ingestion.api import fake_api
@@ -31,6 +34,11 @@ def microseconds(moment: datetime) -> int:
 def nz_hour(moment: datetime) -> int:
     """The New Zealand hour of the day of an instant, by Python's time zone data."""
     return moment.astimezone(NZ).hour
+
+
+def nz_day(played_at: int) -> date:
+    """The New Zealand calendar day of an instant given as microseconds since 1970."""
+    return (EPOCH + timedelta(microseconds=played_at)).astimezone(NZ).date()
 
 
 def api_plays(responses) -> dict:
@@ -112,6 +120,27 @@ def expected_plays(seed: int = 1, days: int = 7) -> list[dict]:
                 }
             )
     return sorted(plays, key=lambda play: (play["played_at"], play["track_id"]))
+
+
+def expected_first_plays(seed: int = 1, days: int = 7) -> list[tuple]:
+    """Each track's first counted play in the fake data: what `mart_track_first_play` should hold.
+
+    One tuple for each user and track with a counted play, sorted: the user, the track, the
+    earliest `played_at` among the pair's counted plays, as microseconds since 1970, and the
+    New Zealand day of that play. A track whose plays were all skipped or short has none
+    (ADR 0035).
+    """
+    first = {}
+    for play in expected_plays(seed, days):
+        if not play["is_counted"]:
+            continue
+        key = (play["user_id"], play["track_id"])
+        if key not in first or play["played_at"] < first[key]:
+            first[key] = play["played_at"]
+    return sorted(
+        (user_id, track_id, played_at, nz_day(played_at))
+        for (user_id, track_id), played_at in first.items()
+    )
 
 
 def from_the_export(record: dict) -> dict:

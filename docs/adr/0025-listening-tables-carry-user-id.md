@@ -18,7 +18,7 @@ The question: which tables carry `user_id`?
 
 Tables about my listening carry `user_id`. Tables about the catalogue and the calendar don't. In one line: dimensions describe the catalogue, and facts describe a user's listening.
 
-- **With `user_id`:** `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions` and `mart_monthly_top`. In each, a row is something one user did or was sent: a play, a playlist answer, a session, a month's ranking. `user_id` is part of the key, and the default is still `1`.
+- **With `user_id`:** `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions`, `mart_monthly_top` and `mart_track_first_play`. In each, a row is something one user did or was sent: a play, a playlist answer, a session, a month's ranking, a song's first play. `user_id` is part of the key, and the default is still `1`. The last one joined the list on 2026-12-26, when it was built ([ADR 0035](0035-a-songs-first-play-is-its-first-counted-play.md)).
 - **Without:** the catalogue, which is the track, album and artist models (`stg_tracks`, `stg_albums`, `stg_track_artists`, `stg_album_artists`, `dim_track`, `dim_album`, `dim_artist`) and both bridges (`bridge_track_artist`, `bridge_album_artist`). Also `dim_date` and `dim_playlist`. Each is keyed on its own ID, or on the day.
 - **The raw tables are not changed.** `raw.plays_api` and `raw.playlists_api` hold what one user's sync saved, and keep the `user_id` they have.
 - **`dim_playlist`** has one row per playlist ID and takes the latest answer for it, whoever's sync fetched it. `stg_playlists`, which it is built from, keeps its `user_id`.

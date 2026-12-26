@@ -116,6 +116,16 @@ The sync also saves the details of each playlist a play was started from, as raw
 
 Tracks that only the export has carry a URI and names only. The track lookups in phase 3, step 7, give them their ISRC, album and artists, and since step 8 the catalogue reads the answers ([ADR 0033](adr/0033-the-catalogue-reads-the-track-lookups.md)), so their plays have an `album_id` and they have bridge rows. A track with no answer yet, or a not-found one, stays a name-only row of `dim_track`, and a play of it has no `album_id`.
 
+## Phase 4 models
+
+Phase 4 builds the dashboard on the models above ([phase 4 spec](phases/phase-4-dashboard.md)). It adds one column to two of them, `hour_nz` on `stg_plays` and `fct_plays`, and one mart.
+
+| Model | Grain | Built in |
+|---|---|---|
+| `mart_track_first_play` | One track per user, with the user's first counted play of it | Phase 4, step 1 |
+
+`mart_track_first_play` is built: a table in `marts` with one row for each track per user, a `user_id` and `track_id`. Its columns: `user_id`, `track_id`, `first_played_at`, `first_played_date_nz`. It holds every track the user has a counted play of. `first_played_at` is the earliest `played_at` among the pair's counted rows in `fct_plays`: the rows where `is_counted` is true ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)). A song's first play is its first counted play, not its first row of any kind, which could be a two-second skip ([ADR 0035](adr/0035-a-songs-first-play-is-its-first-counted-play.md)). A track whose plays were all skipped or short has no row. `first_played_date_nz` is the `date_nz` of that same play, carried from `fct_plays` and never worked out again from `first_played_at`. It reads `fct_plays` and nothing else, and it gives the same rows whatever time zone the build runs in. It is a summary worked out from the star schema below, like `mart_monthly_top`, so the diagram doesn't draw it. Its key is tested as one expression over the two columns, every column is tested `not_null`, a `relationships` test checks `track_id` against `dim_track` and another checks `first_played_date_nz` against `dim_date`, and one more test checks every row against its pair's first counted play in `fct_plays`, and that every pair with a counted play has a row. The dashboard's songs new to me, its new favourites and the date beside each song on the artist page read it. It carries `user_id` ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+
 ## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)
 
 ```mermaid
@@ -220,12 +230,12 @@ The playlist is its own dimension too, one row per playlist played from ([ADR 00
 
 `ms_played`, `is_stream` and `skipped` exist only in the export, so they stay null for plays that only the API saw. `is_counted` is filled for every play.
 
-The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`. The two facts are built as drawn: `ms_played`, `is_stream`, `skipped` and `is_counted` on `fct_plays`, and `skips` on `fct_sessions`, came with phase 3's export ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)). `dim_playlist` is built as drawn. `mart_monthly_top` is a summary counted from the star, so it is not drawn.
+The diagram is the target, and `dim_artist` is the one catalogue table drawn ahead of what phase 2 builds: today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and `valid_to` come with phase 4's snapshot. The other four catalogue tables are built with the columns drawn. So is `dim_date`. The two facts are built as drawn: `ms_played`, `is_stream`, `skipped` and `is_counted` on `fct_plays`, and `skips` on `fct_sessions`, came with phase 3's export ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)). `dim_playlist` is built as drawn. `mart_monthly_top` is a summary counted from the star, so it is not drawn. `mart_track_first_play` is a summary too, so it is not drawn either.
 
 `dim_artist.popularity` needs a rethink before phase 4's `dim_artist` snapshot: Spotify's development mode stopped returning it in 2026. See [data-sources.md](data-sources.md).
 
 ## Conventions
 
-- `user_id` on the tables about my listening, even with one user: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions` and `mart_monthly_top`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none: a track is the same track whoever plays it ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
+- `user_id` on the tables about my listening, even with one user: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions`, `mart_monthly_top` and `mart_track_first_play`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none: a track is the same track whoever plays it ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
 - Timestamps in UTC, with no local-time timestamp columns. `date_nz`, the Pacific/Auckland day, is worked out once in staging and joins to `dim_date`. `hour_nz`, the Pacific/Auckland hour of the day from 0 to 23, is worked out beside it, and `fct_plays` carries it. It is a whole number, not a timestamp. Other time zones wait until there's more than one user.
 - Provider IDs (Spotify URI, ISRC) are columns, never table names.

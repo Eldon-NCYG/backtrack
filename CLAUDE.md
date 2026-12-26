@@ -82,7 +82,7 @@ Read these before making changes:
 ## Conventions
 
 - **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only.
-- **`user_id` on the tables about my listening**, even though there is one user today: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions` and `mart_monthly_top`. Default is `1`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none ([ADR 0025](docs/adr/0025-listening-tables-carry-user-id.md)).
+- **`user_id` on the tables about my listening**, even though there is one user today: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions`, `mart_monthly_top` and `mart_track_first_play`. Default is `1`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none ([ADR 0025](docs/adr/0025-listening-tables-carry-user-id.md)).
 - **Provider-neutral names:** `stg_plays` with a `source` column, not `stg_spotify_plays`. Provider IDs (Spotify URI, ISRC) are columns, not table names.
 - **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table per kind of file it reads, is safe to re-run, and prints row count and date range. The one exception is the sync: it prints nothing about plays, in the function's logs or anywhere else. `make load` prints the count and date range for it.
 - **Bulk uploads:** anything bigger than the scheduled sync is a dry run first. Print the file count, total size and estimated monthly cost, and upload only with an explicit confirm flag ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).

@@ -83,6 +83,19 @@ MART_TESTS = [
     TRACK_TEST,
     TOTALS_TEST,
 ]
+# The other mart that reads fct_plays, with every test that reads it (phase 4). It doesn't
+# read dim_date, so dbt builds it when a test from a fact to dim_date fails.
+FIRST_PLAY_MART = "mart_track_first_play"
+FIRST_PLAY_TESTS = [
+    "mart_track_first_play_key_is_unique",
+    "not_null_mart_track_first_play_first_played_at",
+    "not_null_mart_track_first_play_first_played_date_nz",
+    "not_null_mart_track_first_play_track_id",
+    "not_null_mart_track_first_play_user_id",
+    "relationships_mart_track_first_play_first_played_date_nz__date_day__ref_dim_date_",
+    "relationships_mart_track_first_play_track_id__track_id__ref_dim_track_",
+    "assert_mart_track_first_play_is_the_first_counted_play",
+]
 # The two tests that fail when a play's day is not in the calendar.
 DAY_TESTS = [
     "relationships_fct_plays_date_nz__date_day__ref_dim_date_",
@@ -634,7 +647,10 @@ def test_a_play_whose_day_is_outside_the_calendar_fails_the_totals_test(crafted,
 
     # A whole build stops before the mart: the two foreign key tests from the facts to
     # dim_date fail, and dbt skips a model when a test on a model it reads has failed. So
-    # the mart and its eight tests are skipped, and nothing else fails.
+    # the mart and its eight tests are skipped, and nothing else fails. The other mart that
+    # reads fct_plays, mart_track_first_play (phase 4), doesn't read dim_date, so no failed
+    # test is on all it reads: it is built, and its eight tests pass, its own foreign key to
+    # dim_date among them, since the added play is not user 2's first of the track.
     result, target = run_dbt(tmp_path, warehouse, "outside", time_zone="UTC")
 
     assert result.returncode != 0
@@ -643,6 +659,11 @@ def test_a_play_whose_day_is_outside_the_calendar_fails_the_totals_test(crafted,
         MODEL: "skipped",
         **{name: "skipped" for name in MART_TESTS},
     }
+    found = by_name(statuses(target))
+    assert found[FIRST_PLAY_MART] == "success"
+    assert {name: found[name] for name in FIRST_PLAY_TESTS} == dict.fromkeys(
+        FIRST_PLAY_TESTS, "pass"
+    )
     assert query(warehouse, "select count(*) from marts.fct_plays") == [(len(CRAFTED_PLAYS) + 1,)]
 
     # Built anyway, from the tables as they stand, the mart loses the play without a word:
@@ -1062,7 +1083,8 @@ def test_make_all_twice_passes_and_gives_the_same_rows_of_the_three_new_models(t
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert "WARNING" not in result.stdout
     assert rows() == first
-    # Seven views and ten tables, each where it belongs, in the one fake warehouse.
+    # Seven views and eleven tables, each where it belongs, in the one fake warehouse. Ten
+    # tables until phase 4 added mart_track_first_play.
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
@@ -1070,7 +1092,7 @@ def test_make_all_twice_passes_and_gives_the_same_rows_of_the_three_new_models(t
     )
     assert made == [
         ("intermediate", "VIEW", 1),
-        ("marts", "BASE TABLE", 10),
+        ("marts", "BASE TABLE", 11),
         ("staging", "VIEW", 6),
     ]
     assert duckdb_files_under(tmp_path) == {warehouse}
