@@ -38,7 +38,7 @@ from dbt_runs import (
     statuses,
 )
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 from ingestion.export import fake_export
 
 MODEL = "model.backtrack.dim_date"
