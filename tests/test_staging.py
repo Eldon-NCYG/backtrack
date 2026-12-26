@@ -1195,7 +1195,8 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
+def test_the_build_makes_the_seven_views_the_eleven_tables_and_nothing_else(built):
+    # Ten tables until phase 4 added the eleventh, mart_track_first_play.
     assert relations(built["warehouse"]) == [
         ("intermediate", "int_sessions", "VIEW"),
         ("marts", "bridge_album_artist", "BASE TABLE"),
@@ -1208,6 +1209,7 @@ def test_the_build_makes_the_seven_views_the_ten_tables_and_nothing_else(built):
         ("marts", "fct_plays", "BASE TABLE"),
         ("marts", "fct_sessions", "BASE TABLE"),
         ("marts", "mart_monthly_top", "BASE TABLE"),
+        ("marts", "mart_track_first_play", "BASE TABLE"),
         ("raw", "playlists_api", "BASE TABLE"),
         ("raw", "plays_api", "BASE TABLE"),
         # The loader's, since phase 3, step 5. The build makes nothing from it yet.
@@ -1291,6 +1293,7 @@ def test_every_model_and_every_model_column_has_a_description(built):
         "fct_sessions",
         "int_sessions",
         "mart_monthly_top",
+        "mart_track_first_play",
         "stg_album_artists",
         "stg_albums",
         "stg_playlists",

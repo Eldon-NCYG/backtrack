@@ -579,6 +579,9 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
     # dim_date fail, on purpose, and no other test fails. dbt doesn't build a model when a
     # test on the models it reads has failed, so mart_monthly_top, which reads fct_plays and
     # dim_date, is skipped, and its eight tests with it. Nothing else is skipped.
+    # mart_track_first_play (phase 4) reads fct_plays and not dim_date, so no failed test
+    # is on all it reads and it is built. Its row carries the play's day, so its own foreign
+    # key to dim_date fails as the facts' two do, and its seven other tests pass.
     warehouse = tmp_path / "backwards.duckdb"
     shutil.copy(built["warehouse"], warehouse)
     con = duckdb.connect(str(warehouse))
@@ -609,7 +612,12 @@ def test_a_last_sync_before_the_first_play_gives_no_rows_and_fails_only_the_fact
         "not_null_mart_monthly_top_year_month": "skipped",
         "relationships_mart_monthly_top_track_id__track_id__ref_dim_track_": "skipped",
         "assert_mart_monthly_top_plays_add_up_to_fct_plays": "skipped",
+        "relationships_mart_track_first_play_first_played_date_nz__date_day__ref_dim_date_": (
+            "fail"
+        ),
     }
+    assert statuses(target)["model.backtrack.mart_track_first_play"] == "success"
+    assert query(warehouse, "select count(*) from marts.mart_track_first_play") == [(1,)]
 
 
 # AC2: each day's week, month and weekday.
@@ -1001,16 +1009,17 @@ def test_date_day_has_unique_and_not_null_and_dim_date_has_no_other_test(built):
         assert node["column_name"] == "date_day"
         assert node["config"]["severity"].lower() == "error"
         assert found[node["unique_id"]] == "pass", node["unique_id"]
-    # The only other tests that read it are the two facts' foreign keys, each written under
-    # the fact's own date_nz and pointing at date_day.
+    # The only other tests that read it are foreign keys: the two facts', each written under
+    # the fact's own date_nz, and since phase 4 mart_track_first_play's, written under its
+    # first_played_date_nz. Each points at date_day.
     theirs = [node for node in reading if node.get("attached_node") != MODEL]
-    assert sorted(node["attached_node"] for node in theirs) == [
-        "model.backtrack.fct_plays",
-        "model.backtrack.fct_sessions",
+    assert sorted((node["attached_node"], node["column_name"]) for node in theirs) == [
+        ("model.backtrack.fct_plays", "date_nz"),
+        ("model.backtrack.fct_sessions", "date_nz"),
+        ("model.backtrack.mart_track_first_play", "first_played_date_nz"),
     ]
     for node in theirs:
         assert node["test_metadata"]["name"] == "relationships"
-        assert node["column_name"] == "date_nz"
         assert node["test_metadata"]["kwargs"]["field"] == "date_day"
         assert found[node["unique_id"]] == "pass", node["unique_id"]
 
