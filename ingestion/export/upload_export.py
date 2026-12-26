@@ -19,8 +19,8 @@ Which export, and where it lands:
   date, into the fake raw zone. No AWS client is ever made, and no setting can point a
   fake run anywhere else.
 
-The two can't mix. A real run refuses files in data/fake, by the loader's own rule for
-what the fake zone is, and a fake run refuses a link that leads out of it.
+The two can't mix. A real run refuses files in data/fake, by the one rule for what the
+fake zone is (`zones.in_fake_zone`), and a fake run refuses a link that leads out of it.
 
 Only the audio files go up (ADR 0027). Video files, the PDF and anything else beside
 them are left out and counted. A hidden file, one whose name starts with a dot, is left
@@ -65,7 +65,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from ingestion import load_api
+from ingestion import raw_bucket, zones
 from ingestion.api.sync_recently_played import (
     DATA_ZONE,
     FAKE_ZONE,
@@ -76,8 +76,8 @@ from ingestion.api.sync_recently_played import (
     show_where_on_my_laptop,
 )
 from ingestion.export import fake_export
-from ingestion.fake_api import FAKE_RAW_ROOT
 from ingestion.raw_zone import S3_ROOT, export_path
+from ingestion.zones import FAKE_RAW_ROOT
 
 # The one field that never leaves the laptop.
 DROPPED = "ip_addr"
@@ -143,7 +143,7 @@ FAKE_LINKED = (
 BOTH = "CONFIRM=1 and CHECK=1 can't go together. Upload first, then check."
 WRONG_GLOB = "EXPORT_GLOB is probably wrong. Nothing was uploaded."
 # The loader's line for a sign-in that ran out, ending in this run's own words.
-SIGN_IN = f"{load_api.SIGNED_OUT}then run this again."
+SIGN_IN = f"{raw_bucket.SIGNED_OUT}then run this again."
 CHECK_PASSED = (
     f"Check passed: every file is there, byte for byte as cleaned here, and none holds {DROPPED}."
 )
@@ -214,8 +214,8 @@ def s3_for(profile: str, region: str):
 
 def aws(setting: str, doing: str):
     """The loader's reading of what boto3 raises, in this run's words. Never AWS's own."""
-    return load_api.aws_errors(
-        doing=doing, sign_in=SIGN_IN, no_profile=f"{setting} {load_api.NOT_SET_UP}"
+    return raw_bucket.aws_errors(
+        doing=doing, sign_in=SIGN_IN, no_profile=f"{setting} {raw_bucket.NOT_SET_UP}"
     )
 
 
@@ -312,7 +312,8 @@ class Bucket:
     def read(self, name: str) -> bytes:
         with aws(self.setting, "read the bucket"):
             answer = self.client.get_object(Bucket=self.bucket, Key=self.where + name)
-            # closing(), as the loader does: it keeps botocore's own length check.
+            # closing(), as the copy-down does (`raw_bucket.fetch`): it keeps botocore's
+            # own length check.
             with contextlib.closing(answer["Body"]) as body:
                 return body.read()
 
@@ -370,7 +371,7 @@ def real_source() -> Source:
         raise UploadError(NO_AUDIO)
     for path in files:
         # The loader's rule for what the fake zone is. Where a link leads is what counts.
-        if load_api.in_fake_zone(path):
+        if zones.in_fake_zone(path):
             raise UploadError(IN_FAKE)
         if not path.resolve().is_relative_to(DATA_ZONE.resolve()):
             # The setting itself is never printed: a mistyped one can be anything.
@@ -386,13 +387,13 @@ def fake_source() -> Source:
     """
     delivered = fake_export.FAKE_DELIVERED
     places = (fake_export.FAKE_EXPORT_DIR, FAKE_RAW_ROOT, folder_of(FAKE_RAW_ROOT, delivered))
-    if FAKE_ZONE.is_symlink() or not all(load_api.in_fake_zone(place) for place in places):
+    if FAKE_ZONE.is_symlink() or not all(zones.in_fake_zone(place) for place in places):
         raise UploadError(FAKE_LINKED)
     download = fake_export.FAKE_EXPORT_DIR
     files, left_out = find(str(download / AUDIO_GLOB))
     if not files:
         raise UploadError(f"No fake export in {download}. Run `make fake` first.")
-    if not all(load_api.in_fake_zone(path) for path in files):
+    if not all(zones.in_fake_zone(path) for path in files):
         raise UploadError(FAKE_LINKED)
     return Source("fake", files, left_out, delivered, FAKE_RAW_ROOT)
 
@@ -619,7 +620,7 @@ def land(store: Folder | Bucket, cleaned: list[Cleaned], say: Say | None = None)
     for each in cleaned:
         try:
             added = store.add(each.name, each.body)
-        except (UploadError, load_api.LoadError) as problem:
+        except (UploadError, zones.LoadError) as problem:
             raise UploadError(
                 f"{problem} {new} new, {taken} already there before it stopped. "
                 "Run it again to finish."
@@ -689,7 +690,7 @@ def aws_settings(profile_setting: str) -> tuple[str, str, str]:
     account's default sign-in.
     """
     bucket, region, profile = (
-        load_api.require_aws(name, otherwise=".")
+        raw_bucket.require_aws(name, otherwise=".")
         for name in ("RAW_BUCKET", "AWS_REGION", profile_setting)
     )
     return bucket, region, profile
@@ -697,9 +698,9 @@ def aws_settings(profile_setting: str) -> tuple[str, str, str]:
 
 def run(say: Say) -> None:
     """One run, start to finish: a dry run, an upload or a check."""
-    fake = load_api.read_flag("FAKE")
-    confirm = load_api.read_flag("CONFIRM")
-    checking = load_api.read_flag("CHECK")
+    fake = zones.read_flag("FAKE")
+    confirm = zones.read_flag("CONFIRM")
+    checking = zones.read_flag("CHECK")
     if confirm and checking:
         raise UploadError(BOTH)
     source = fake_source() if fake else real_source()
@@ -745,7 +746,7 @@ def main() -> None:
     except CheckFailed as problem:
         print(f"Check failed: {problem}", file=sys.stderr)
         sys.exit(1)
-    except (UploadError, load_api.LoadError) as problem:
+    except (UploadError, zones.LoadError) as problem:
         print(f"Upload failed: {problem}", file=sys.stderr)
         sys.exit(1)
     except Exception as problem:

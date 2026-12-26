@@ -36,7 +36,7 @@ from test_marts_dim_date import CLOCKS, split_sql
 # How the sessions' tests run one dbt test on a relation that was changed by hand.
 from test_marts_sessions import failed_tests, run_dbt_test
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 
 MODEL = "stg_playlists"
 MODEL_ID = f"model.backtrack.{MODEL}"

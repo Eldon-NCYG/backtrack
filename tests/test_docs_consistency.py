@@ -5115,12 +5115,14 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
 
     # The lines the ADR quotes are the ones the loader prints. Its top-up line is an
     # f-string over two lines, so the pieces are joined and each number read as N.
-    loader = re.sub(r'"\n\s*f?"', "", _read("ingestion/load_api.py"))
+    # The top-up's line is the API's, and the sign-in and the switch are the copy-down's.
+    loader = re.sub(r'"\n\s*f?"', "", _read("ingestion/api/load_api.py"))
     assert "Top-up: N files in the bucket, N already here, N fetched." in re.sub(
         r"\{[^{}]*\}", "N", loader
     )
-    assert "Run `aws login --profile backtrack-admin`" in loader
-    assert '"OFFLINE"' in loader
+    copy_down = re.sub(r'"\n\s*f?"', "", _read("ingestion/raw_bucket.py"))
+    assert "Run `aws login --profile backtrack-admin`" in copy_down
+    assert '"OFFLINE"' in copy_down
 
     # The owner's reason for the copy, in their words, with the day of the pick and the
     # day of the reason. For the sign-in they gave none, so the ADR says whose reason it is.
@@ -7436,7 +7438,7 @@ EXPORT_FIELD_TYPES = {
 
 
 def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_same():
-    from ingestion import fake_api
+    from ingestion.api import fake_api
     from ingestion.export import fake_export
 
     sources = _read("docs/data-sources.md")
@@ -10359,9 +10361,10 @@ def test_the_docs_list_hour_nz_on_stg_plays_and_fct_plays_and_say_hours_are_new_
 # ADR 0034: ingestion/ has one folder per source, and what they share stays in the root.
 
 INGESTION_LAYOUT = {
-    "": ["__init__.py", "raw_zone.py", "load_api.py", "warehouse_path.py", "fake_api.py"]
-    + ["compare_sources.py"],
-    "api": ["__init__.py", "auth.py", "sync_recently_played.py", "lambda_handler.py"],
+    "": ["__init__.py", "raw_zone.py", "zones.py", "raw_bucket.py", "raw_files.py", "load.py"]
+    + ["fake.py", "warehouse_path.py", "compare_sources.py"],
+    "api": ["__init__.py", "auth.py", "sync_recently_played.py", "lambda_handler.py"]
+    + ["load_api.py", "fake_api.py"],
     "export": ["__init__.py", "fake_export.py", "upload_export.py", "load_export.py"],
     "lookups": ["__init__.py", "enrich_tracks.py", "load_tracks.py", "fake_tracks.py"],
 }
@@ -10382,7 +10385,7 @@ def test_ingestion_has_one_folder_per_source_and_no_other_python_file():
     folder = ROOT / "ingestion"
     on_disk = sorted(path.relative_to(ROOT).as_posix() for path in folder.rglob("*.py"))
     assert on_disk == _ingestion_files()
-    assert len(on_disk) == 18
+    assert len(on_disk) == 23
 
     # In git: the same files and no other, of any kind.
     listed = subprocess.run(
@@ -10414,7 +10417,8 @@ def test_each_folder_of_ingestion_is_a_package_that_holds_a_docstring_and_no_cod
         assert Path(module.__file__).resolve() == ROOT / path, dotted
 
 
-# The nine files that moved, by the name each had in the flat folder.
+# The nine files that moved, and the two that were split with the API's part of each
+# moved into `api/` under the old name: each by the name it had in the flat folder.
 MOVED_MODULES = [
     name.removesuffix(".py")
     for folder, names in INGESTION_LAYOUT.items()
@@ -10448,39 +10452,57 @@ def _old_paths_in(text: str) -> list[str]:
 
 
 def test_no_tracked_file_names_a_moved_file_by_its_old_path():
-    assert len(MOVED_MODULES) == 9
+    assert len(MOVED_MODULES) == 11
     # The check can tell an old path from a new one and from a file that stayed. The old
     # spellings are put together here, so this file doesn't hold one either.
     root = "ingestion"
     for old in (".auth", "/load_export.py", ".enrich_tracks", ".lambda_handler.handler"):
         assert _old_paths_in(root + old), old
-    for kept in ("ingestion.api.auth", "ingestion/export/load_export.py", "ingestion.load_api"):
+    for kept in ("ingestion.api.auth", "ingestion/export/load_export.py", "ingestion.zones"):
         assert not _old_paths_in(kept), kept
-    # An import from the root spells no path, and is caught for each of the nine: alone,
+    # The two files that were split: each spelling of the old file is caught, and the
+    # runner in the root and the API's part in `api/` are not.
+    for name, runner in (("load_api", "load"), ("fake_api", "fake")):
+        assert _old_paths_in(f"{root}/{name}.py") == [f"{root}/{name}"]
+        assert _old_paths_in(f"$(PY) -m {root}.{name}") == [f"{root}.{name}"]
+        assert _old_paths_in(f"from {root}.{name} import main") == [f"{root}.{name}"]
+        assert _old_paths_in(f"from {root} import {name}") == [f"from ingestion import {name}"]
+        for kept in (
+            f"{root}/{runner}.py",
+            f"$(PY) -m {root}.{runner}",
+            f"from {root} import {runner}",
+            f"{root}/api/{name}.py",
+            f"{root}.api.{name}",
+            f"from {root}.api import {name}",
+        ):
+            assert not _old_paths_in(kept), kept
+    # An import from the root spells no path, and is caught for each of the eleven: alone,
     # under another name, inside a longer list, in a list over several lines, on a line
     # that carries on, indented, and in a doc's code span.
     for name in MOVED_MODULES:
         for names in (
             name,
             f"{name} as other",
-            f"load_api, {name}",
+            f"zones, {name}",
             f"{name}, raw_zone",
-            f"(\n    fake_api,\n    {name},  # a comment\n)",
-            f"load_api, \\\n    {name}",
+            f"(\n    raw_files,\n    {name},  # a comment\n)",
+            f"zones, \\\n    {name}",
         ):
             for written in (f"from {root} import {names}", f"    from {root}  import {names}`."):
                 assert _old_paths_in(written) == [f"from ingestion import {name}"], written
     # What is true today is not caught: the root's own files, and a moved file imported
     # from its folder.
     for true in (
-        "from ingestion import load_api",
-        "from ingestion import compare_sources, load_api, warehouse_path",
-        "from ingestion import fake_api, raw_zone",
-        "from ingestion import (\n    fake_api,\n    raw_zone,\n)",
+        "from ingestion import zones",
+        "from ingestion import compare_sources, load, warehouse_path",
+        "from ingestion import fake as make_fake",
+        "from ingestion import raw_bucket, raw_zone",
+        "from ingestion import (\n    raw_files,\n    raw_zone,\n)",
+        "from ingestion.api import fake_api, load_api",
         "from ingestion.export import upload_export",
         "from ingestion.api import sync_recently_played as sync",
         "from ingestion.lookups import fake_tracks, load_tracks",
-        "from ingestion import load_api\nfrom ingestion.export import fake_export",
+        "from ingestion import zones\nfrom ingestion.export import fake_export",
         "`make load` runs the loader. An import names the folder.",
     ):
         assert not _old_paths_in(true), true
@@ -10497,6 +10519,167 @@ def test_no_tracked_file_names_a_moved_file_by_its_old_path():
         read += 1
         assert not _old_paths_in(text), f"{name}: {_old_paths_in(text)[0]}"
     assert read > 100
+
+
+# The function's six files (ADR 0034). The import rule below leaves them alone: they are
+# deployed as they are, and a change to one needs a new zip.
+DEPLOYED_FILES = [
+    "ingestion/__init__.py",
+    "ingestion/api/__init__.py",
+    "ingestion/api/auth.py",
+    "ingestion/api/lambda_handler.py",
+    "ingestion/api/sync_recently_played.py",
+    "ingestion/raw_zone.py",
+]
+# The two files that were split, where the API's part of each is now.
+API_ONLY = ["ingestion/api/fake_api.py", "ingestion/api/load_api.py"]
+
+
+def _imports_below_the_top(source: str) -> list[int]:
+    """The line of every import of an `ingestion` module that is not at the top of a file.
+
+    The top is the docstring and then the imports, one after another, before any other
+    statement. An import inside a function, under `if TYPE_CHECKING:` or under
+    `if __name__ == "__main__":` is below it.
+    """
+    import ast
+
+    def of_ingestion(node: ast.AST) -> bool:
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            return node.level > 0 or module == "ingestion" or module.startswith("ingestion.")
+        if isinstance(node, ast.Import):
+            return any(alias.name.split(".")[0] == "ingestion" for alias in node.names)
+        return False
+
+    tree = ast.parse(source)
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    top = []
+    for node in body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            break
+        top.append(node)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if of_ingestion(node) and not any(node is each for each in top)
+    )
+
+
+def test_every_import_of_an_ingestion_module_is_at_the_top_of_its_file():
+    # The rule can tell the top of a file from each place an import can hide.
+    top = '"""A docstring."""\n\nimport os\n\nfrom ingestion import zones\n'
+    assert _imports_below_the_top(top) == []
+    # An import of something else, inside a function, is not this rule's business.
+    assert _imports_below_the_top(top + "\n\ndef late():\n    import json\n") == []
+    for hidden in (
+        "def late():\n    from ingestion.export import load_export\n",
+        "def late():\n    import ingestion.zones\n",
+        "def late():\n    from . import zones\n",
+        "if TYPE_CHECKING:\n    from ingestion.lookups.load_tracks import Counted\n",
+        'if __name__ == "__main__":\n    from ingestion.load import main\n',
+        "try:\n    from ingestion import raw_files\nexcept ImportError:\n    raise\n",
+        "LIMIT = 1\nfrom ingestion import raw_bucket\n",
+    ):
+        assert len(_imports_below_the_top(f"{top}\n{hidden}")) == 1, hidden
+
+    # The six deployed files are the Makefile's list, and every other file is held to it.
+    sources = re.search(r"^LAMBDA_SOURCES := (.*\\\n.*)$", _read("Makefile"), re.MULTILINE)
+    assert sorted(sources.group(1).replace("\\\n", " ").split()) == DEPLOYED_FILES
+    held = [name for name in _ingestion_files() if name not in DEPLOYED_FILES]
+    assert len(held) == 17
+    for name in held:
+        assert _imports_below_the_top(_read(name)) == [], name
+
+
+def test_no_file_of_ingestion_uses_a_relative_import():
+    # The rules below follow an import by the module it names. `from ..export import x`
+    # names none, so it would pass every one of them. No file has one, the function's
+    # six files included.
+    from test_package import relative_imports
+
+    assert len(_ingestion_files()) == 23
+    for name in _ingestion_files():
+        relative = relative_imports(ROOT / name)
+        assert not relative, (
+            f"{name}: line {relative[0]} is a relative import, which the import rules can't "
+            "follow. Spell the module out from `ingestion`."
+        )
+
+
+def _in_a_cycle(imports: dict[str, set[str]]) -> list[str]:
+    """The files that can't be imported before a file they import: a cycle, and what needs it.
+
+    A file that imports nothing still waiting is taken out, again and again. A file in a
+    cycle is never taken out, and neither is a file that imports one.
+    """
+    waiting = {name: set(needs) - {name} for name, needs in imports.items()}
+    while True:
+        free = [name for name, needs in waiting.items() if not needs & waiting.keys()]
+        if not free:
+            return sorted(waiting)
+        for name in free:
+            del waiting[name]
+
+
+def test_no_file_of_ingestion_imports_a_file_that_imports_it():
+    # Every import counts, wherever it is in its file: one inside a function hides a
+    # cycle from Python, and is still one.
+    from test_package import ingestion_imports
+
+    assert _in_a_cycle({"a": {"b"}, "b": {"c"}, "c": set()}) == []
+    assert _in_a_cycle({"a": {"b"}, "b": {"a"}, "c": set(), "d": {"c"}}) == ["a", "b"]
+
+    imports = {name: ingestion_imports(ROOT / name) for name in _ingestion_files()}
+    assert _in_a_cycle(imports) == []
+    # And nothing imports a runner. `python -m` runs each under the name `__main__`, so
+    # an import of one would make a second copy of it.
+    for name, needs in imports.items():
+        assert not needs & {"ingestion/load.py", "ingestion/fake.py"}, name
+
+
+def test_the_apis_loader_and_its_fake_hold_only_the_apis_part():
+    from test_package import ingestion_imports
+
+    # What all three sources share, which is neither runner: `make load` and `make fake`
+    # call the sources' parts, and no part calls them back.
+    shared = {
+        name
+        for name in _ingestion_files()
+        if name.count("/") == 1 and name not in ("ingestion/load.py", "ingestion/fake.py")
+    }
+    for name in API_ONLY:
+        # Nothing of the export's and nothing of the lookups': a shared name comes from
+        # the root, and the sync's own settings from the sync beside it.
+        imported = ingestion_imports(ROOT / name)
+        assert imported <= shared | set(DEPLOYED_FILES), (name, sorted(imported))
+        # Neither can be run by itself: the two runners are the only way in.
+        assert "__main__" not in _read(name), name
+    # And neither the export nor the lookups import the API's part.
+    others = [
+        name
+        for name in _ingestion_files()
+        if name.startswith(("ingestion/export/", "ingestion/lookups/"))
+    ]
+    assert len(others) == 8
+    for name in others:
+        assert not ingestion_imports(ROOT / name) & set(API_ONLY), name
+
+
+def test_what_every_loader_shares_imports_no_loader_and_no_runner():
+    # ADR 0034: the three modules split out of the old loader import no source's part
+    # and neither runner, so a loader can import them and nothing comes back round.
+    from test_package import ingestion_imports
+
+    never = {"ingestion/load.py", "ingestion/fake.py", *API_ONLY} | {
+        name
+        for name in _ingestion_files()
+        if name.startswith(("ingestion/export/", "ingestion/lookups/"))
+    }
+    assert len(never) == 12
+    for name in ("ingestion/zones.py", "ingestion/raw_bucket.py", "ingestion/raw_files.py"):
+        imported = ingestion_imports(ROOT / name)
+        assert not imported & never, (name, sorted(imported & never))
 
 
 def test_adr_0034_records_the_layout_and_the_docs_describe_it():
@@ -10524,7 +10707,9 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     decision = _section(adr, "## Decision")
     for piece in (
         "**One folder per source, and what all three share stays in the root.**",
-        "No file is renamed, no file is split",
+        "no file was renamed, no file was split",
+        "Two files of the root were split afterwards",
+        "every function, class and constant keeps its name and its body.",
         "`tests/` keeps its flat layout.",
     ):
         assert piece in decision, piece
@@ -10542,11 +10727,19 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
         "is caught up by the next one: every run saves the last 50 plays "
         "([ADR 0006](0006-sync-keeps-no-cursor.md)).",
         "Every `make` target keeps its name, its flags and its output.",
-        "`load_api.py` runs the whole of `make load`",
-        "`fake_api.py` runs the whole of `make fake`",
-        "The next pull request splits each one",
+        "Since the split, `make load` and `make fake` run the two runners (below).",
+        "`load_api.py` ran the whole of `make load`",
+        "`fake_api.py` ran the whole of `make fake`",
+        "a runner in the root, `load.py` and `fake.py`, and the API's own part in `api/`",
+        "`make load` and `make fake` run the runners, and print what they printed.",
+        "the split needs no `terraform apply`.",
+        "no file imports a file that imports it, and every import is at the top of its file.",
     ):
         assert piece in consequences, piece
+    # The split is done, so nothing is left for a next pull request.
+    assert "next pull request" not in adr
+    for shared in ("zones.py", "raw_bucket.py", "raw_files.py"):
+        assert f"`{shared}`" in consequences, shared
     # It doesn't say the apply has happened: that is a later, live step.
     assert not re.search(r"\b(was|is|has been) applied\b", adr)
 
@@ -10561,8 +10754,9 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     # same.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
     assert index[-1] == (
-        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync, "
-        "`export/` and `lookups/`, and what all three share stays in the root. A move only: "
+        f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
+        "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
+        "stays in the root. A move only: "
         "the Lambda function's handler path gains `api`, and every `make` target is as it was."
     )
     map_line = (
@@ -10578,6 +10772,8 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     assert f"one folder per source ([ADR 0034](adr/{ADR_0034}))" in paragraph
     for piece in (
         "`api/` is the sync",
+        "The API's part of the load (`load_api.py`) and its fake (`fake_api.py`) are in `api/` "
+        "too: they run on my laptop only and are not in the zip.",
         "`export/` is the fake export, the uploader and the export's part of the load.",
         "`lookups/` is the track lookups, their part of the load and their fake answers.",
         "What all three share stays in the root",

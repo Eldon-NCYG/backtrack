@@ -16,9 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api, raw_zone
+from ingestion import fake as make_fake
+from ingestion import raw_zone
+from ingestion.api import fake_api
 from ingestion.api import sync_recently_played as sync
-from ingestion.fake_api import (
+from ingestion.api.fake_api import (
     build_playlist_answers,
     build_responses,
     raw_path,
@@ -283,7 +285,7 @@ def test_separate_processes_write_identical_files(tmp_path):
         folder = tmp_path / hash_seed
         folder.mkdir()
         subprocess.run(
-            [sys.executable, "-m", "ingestion.fake_api", "--days", "2"],
+            [sys.executable, "-m", "ingestion.fake", "--days", "2"],
             cwd=folder,
             env={"PYTHONPATH": str(ROOT), "PYTHONHASHSEED": hash_seed, "TZ": time_zone},
             check=True,
@@ -794,8 +796,8 @@ def test_the_generator_and_the_sync_share_the_playlist_path_function():
 
 
 def _run_main(monkeypatch, *args: str) -> None:
-    monkeypatch.setattr(sys, "argv", ["fake_api", *args])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake", *args])
+    make_fake.main()
 
 
 def _playlist_files_the_plays_on_disk_call_for(root: Path) -> set[Path]:
@@ -938,7 +940,7 @@ def test_the_make_target_runs_the_generator(tmp_path):
         check=True,
     )
 
-    assert result.stdout.strip() == "python -m ingestion.fake_api"
+    assert result.stdout.strip() == "python -m ingestion.fake"
 
 
 def test_running_again_leaves_no_file_from_the_earlier_run(tmp_path, monkeypatch, capsys):

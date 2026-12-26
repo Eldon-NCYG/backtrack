@@ -41,7 +41,7 @@ Checked against my own account on 2026-11-28, looking at field names, types and 
 - `context` is null on some plays.
 - Refreshing the access token doesn't return a new refresh token, so the stored one stays valid until it expires.
 
-`make fake` generates responses with these same traits, from invented tracks. See `ingestion/fake_api.py`.
+`make fake` generates responses with these same traits, from invented tracks. See `ingestion/api/fake_api.py`.
 
 A fake album carries the fields of a real one that the track, album and artist models read: `album_type`, `artists` (the album's own list), `images`, `release_date`, `release_date_precision`, `total_tracks` and `uri`. The first three albums played in a fake week are awkward on purpose: a compilation whose album artist is on none of its tracks, an album whose release date is only a year, and an album with no images.
 

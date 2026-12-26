@@ -23,7 +23,7 @@ import duckdb
 import fake_union
 import pytest
 
-from ingestion import compare_sources, load_api, warehouse_path
+from ingestion import compare_sources, warehouse_path, zones
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_WAREHOUSE = Path("data/fake/listening.duckdb")
@@ -448,7 +448,7 @@ def test_compare_reads_the_warehouse_the_loaders_rule_picks(fake_zone, monkeypat
     # RAW_ROOT and WAREHOUSE set: the real one.
     monkeypatch.setenv("RAW_ROOT", "data/raw")
     monkeypatch.setenv("WAREHOUSE", str(REAL_WAREHOUSE))
-    assert load_api.choose_zone().name == "real"
+    assert zones.choose_zone().name == "real"
     assert compared(capsys) == (0, expected_output(1, 1, 1, 0), "")
     # FAKE=1 on top: the fake one again, as `make load FAKE=1`.
     monkeypatch.setenv("FAKE", "1")
@@ -487,8 +487,8 @@ def test_compare_refuses_what_the_loader_refuses_and_never_prints_the_setting(
 ):
     monkeypatch.setenv("RAW_ROOT", "data/raw")
     monkeypatch.setenv("WAREHOUSE", "elsewhere/secret-name.duckdb")
-    with pytest.raises(load_api.LoadError) as refusal:
-        load_api.choose_zone()
+    with pytest.raises(zones.LoadError) as refusal:
+        zones.choose_zone()
 
     code, out, err = compared(capsys)
 

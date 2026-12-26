@@ -34,7 +34,7 @@ from dbt_runs import (
     transform_listing,
 )
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 
 PLAYS_NOT_NULL = {"user_id", "fetched_at", "position", "source_file", "loaded_at"}
 PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_file", "loaded_at"}

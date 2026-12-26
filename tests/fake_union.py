@@ -15,7 +15,7 @@ tests/test_staging_union.py.
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from ingestion import fake_api
+from ingestion.api import fake_api
 from ingestion.export import fake_export
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
