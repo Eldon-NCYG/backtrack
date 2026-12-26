@@ -94,8 +94,14 @@ def _project(
         ' filename=${EVIDENCE_SOURCE__backtrack__filename:-unset}" >> ../log\n'
         'case "$1" in\n'
         f"  sources) exit {sources_exit} ;;\n"
-        f"  build) [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
+        # The strict build: when a page fails it exits non-zero and writes no site.
+        f"  build:strict) [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
         f" exit {build_exit} ;;\n"
+        # The plain build, as the real one behaves: a page that failed still gives a site,
+        # with the error on the page, and exit 0. Nothing here should ever run it.
+        '  build) mkdir -p build && echo "a site with errors on it" > build/index.html;'
+        " exit 0 ;;\n"
+        '  *) echo "unexpected evidence $*" >> ../log; exit 64 ;;\n'
         "esac\n"
     )
     for stand_in in (python, dbt, npm, evidence):
@@ -144,7 +150,7 @@ def test_dashboard_build_reads_the_printers_warehouse_then_runs_the_sources_and_
         f"evidence sources --strict in dashboard {STATS_OFF} filename={relative}",
         # The build reads the rows the source step saved, not the warehouse. It is given
         # the same path all the same, so a path set in .env can't reach it.
-        f"evidence build in dashboard {STATS_OFF} filename={relative}",
+        f"evidence build:strict in dashboard {STATS_OFF} filename={relative}",
     ]
     assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
 
@@ -206,14 +212,36 @@ def test_when_a_source_query_fails_the_build_never_runs_and_no_site_is_left(tmp_
     assert not old_site.exists()
 
 
-def test_when_the_build_fails_make_fails(tmp_path):
+def test_when_a_page_fails_the_strict_build_fails_make_and_no_site_is_written(tmp_path):
+    # `evidence build:strict` exits non-zero when a page's query fails or a component on
+    # it shows an error. The plain `evidence build` exits 0 and writes the site with the
+    # error on the page, so with it this test would see a site and a make that passed.
     log = _project(tmp_path, build_exit=1)
 
     result = _make(tmp_path, "dashboard-build")
 
     assert result.returncode != 0
-    assert len(_lines(log)) == 3
+    assert [line.split(" in ")[0] for line in _lines(log)] == [
+        "printer FAKE=unset",
+        "evidence sources --strict",
+        "evidence build:strict",
+    ]
     assert not (tmp_path / "dashboard" / "build").exists()
+
+
+def test_the_build_is_the_strict_one_and_never_the_plain_one(tmp_path):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    ran = [line.split(" in ")[0].split()[1] for line in _lines(log) if line.startswith("evidence")]
+    assert ran == ["sources", "build:strict"]
+    assert (tmp_path / "dashboard" / "build" / "index.html").read_text() == "site\n"
+    # As text too: `build` is never the whole of a command's name in the recipe.
+    recipe = "\n".join(_recipe("dashboard-build"))
+    assert recipe.count("$(EVIDENCE) build:strict") == 1
+    assert not re.search(r"\$\(EVIDENCE\) build(?!:strict)", recipe)
 
 
 def test_each_build_starts_with_no_rows_and_no_site_from_the_build_before(tmp_path):
@@ -278,7 +306,7 @@ def test_the_first_build_installs_the_node_packages_from_the_lock_file(tmp_path)
         "printer FAKE=unset",
         "npm ci in dashboard",
         "evidence sources --strict in dashboard",
-        "evidence build in dashboard",
+        "evidence build:strict in dashboard",
     ]
 
 
@@ -340,7 +368,7 @@ def test_every_evidence_command_has_usage_statistics_off_and_cannot_download():
         re.search(r"\$\(EVIDENCE\) ([\w: -]+?)(?: &&| \\|$)", line).group(1) for line in lines
     ] == [
         "sources --strict",
-        "build",
+        "build:strict",
     ]
     for line in lines:
         assert line.startswith("\t"), line
@@ -387,7 +415,7 @@ def test_make_dashboard_builds_then_serves_the_site_on_this_laptop_only(tmp_path
     assert [line.split(" in ")[0] for line in _lines(log)] == [
         "printer FAKE=unset",
         "evidence sources --strict",
-        "evidence build",
+        "evidence build:strict",
         "serve 8000 --bind 127.0.0.1 --directory dashboard/build",
     ]
     assert "http://127.0.0.1:8000" in result.stdout
@@ -455,7 +483,7 @@ def test_refresh_1_loads_and_builds_the_models_first(tmp_path, jobs):
         "dbt build",
         "printer FAKE=unset",
         "evidence sources --strict",
-        "evidence build",
+        "evidence build:strict",
         "serve 8000 --bind 127.0.0.1 --directory dashboard/build",
     ]
 
