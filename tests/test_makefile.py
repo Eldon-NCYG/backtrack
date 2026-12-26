@@ -63,14 +63,14 @@ def _run_load(folder: Path, *arguments: str) -> str:
 def test_make_load_runs_the_loader_with_the_settings_in_env(tmp_path):
     (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\nFAKE=\n")
 
-    assert _run_load(tmp_path) == "-m ingestion.load_api FAKE=unset RAW_ROOT=data/raw"
+    assert _run_load(tmp_path) == "-m ingestion.load FAKE=unset RAW_ROOT=data/raw"
 
 
 def test_fake_1_on_the_command_line_reaches_the_loader_over_env(tmp_path):
     # `make load FAKE=1` loads the fake raw zone even when .env names the real one.
     (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\nFAKE=\n")
 
-    assert _run_load(tmp_path, "FAKE=1") == "-m ingestion.load_api FAKE=1 RAW_ROOT=data/raw"
+    assert _run_load(tmp_path, "FAKE=1") == "-m ingestion.load FAKE=1 RAW_ROOT=data/raw"
 
 
 def test_offline_1_on_the_command_line_reaches_the_loader(tmp_path):
@@ -78,7 +78,7 @@ def test_offline_1_on_the_command_line_reaches_the_loader(tmp_path):
     (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\n")
 
     assert _run_load(tmp_path, "OFFLINE=1") == (
-        "-m ingestion.load_api FAKE=unset RAW_ROOT=data/raw OFFLINE=1"
+        "-m ingestion.load FAKE=unset RAW_ROOT=data/raw OFFLINE=1"
     )
 
 
@@ -96,7 +96,7 @@ def test_the_load_targets_comment_says_what_a_real_load_fetches_and_how_to_skip_
     assert "make load OFFLINE=1" in said
     assert "make load FAKE=1" in said
     # The command itself is as it was.
-    assert makefile[target + 1] == "\t$(PY) -m ingestion.load_api"
+    assert makefile[target + 1] == "\t$(PY) -m ingestion.load"
 
 
 def test_the_lambda_zip_takes_the_syncs_six_files_and_never_the_loader(tmp_path):
@@ -144,7 +144,7 @@ def _stand_ins(folder: Path, printer: str, load_exit: int = 0) -> Path:
     python.write_text(
         "#!/bin/sh\n"
         'case "$2" in\n'
-        f'  ingestion.load_api) sleep 0.3; echo "load" >> log; exit {load_exit} ;;\n'
+        f'  ingestion.load) sleep 0.3; echo "load" >> log; exit {load_exit} ;;\n'
         f'  ingestion.warehouse_path) echo "printer FAKE=${{FAKE:-unset}}" >> log; {printer} ;;\n'
         "esac\n"
     )
@@ -239,11 +239,11 @@ def test_when_the_load_fails_make_all_never_builds(tmp_path, jobs):
 # module would still be a working command, so each line is held as it is written.
 RUNS = {
     "auth": "ingestion.api.auth",
-    "fake": "ingestion.fake_api",
+    "fake": "ingestion.fake",
     "sync": "ingestion.api.sync_recently_played",
     "upload": "ingestion.export.upload_export",
     "enrich": "ingestion.lookups.enrich_tracks",
-    "load": "ingestion.load_api",
+    "load": "ingestion.load",
     "compare": "ingestion.compare_sources",
 }
 

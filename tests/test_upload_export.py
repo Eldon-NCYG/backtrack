@@ -32,7 +32,10 @@ from botocore.exceptions import (
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api, raw_zone
+from ingestion import fake as make_fake
+from ingestion import load as make_load
+from ingestion import raw_bucket, raw_zone, zones
+from ingestion.api import fake_api
 from ingestion.api import sync_recently_played as sync
 from ingestion.export import fake_export, upload_export
 
@@ -2118,22 +2121,27 @@ def test_real_and_fake_are_kept_apart_by_the_loaders_own_rule():
     source = (ROOT / "ingestion" / "export" / "upload_export.py").read_text(encoding="utf-8")
     tree_ = ast.parse(source)
     from_the_loader = {
-        node.attr
-        for node in ast.walk(tree_)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "load_api"
+        module: {
+            node.attr
+            for node in ast.walk(tree_)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == module
+        }
+        for module in ("zones", "raw_bucket")
     }
-    assert {"in_fake_zone", "read_flag", "require_aws", "aws_errors"} <= from_the_loader
+    assert {"in_fake_zone", "read_flag"} <= from_the_loader["zones"]
+    assert {"require_aws", "aws_errors"} <= from_the_loader["raw_bucket"]
     defined = {node.name for node in ast.walk(tree_) if isinstance(node, ast.FunctionDef)}
     assert not defined & {"in_fake_zone", "read_flag", "require_aws", "aws_errors", "folded"}
-    assert upload_export.FAKE_RAW_ROOT is fake_api.FAKE_RAW_ROOT is load_api.FAKE_RAW_ROOT
-    # The loader's own flag and settings still say what they said.
-    assert load_api.SIGN_IN == (
+    assert upload_export.FAKE_RAW_ROOT is make_fake.FAKE_RAW_ROOT is make_load.FAKE_RAW_ROOT
+    assert make_load.FAKE_RAW_ROOT is zones.FAKE_RAW_ROOT
+    # The top-up's own lines for a sign-in and a profile still say what they said.
+    assert raw_bucket.SIGN_IN == (
         "The AWS sign-in has expired or is missing. Run `aws login --profile backtrack-admin`, "
         "then `make load` again. `make load OFFLINE=1` loads the copy already here."
     )
-    assert load_api.NO_PROFILE == (
+    assert raw_bucket.NO_PROFILE == (
         "AWS_PROFILE names a profile that isn't set up on this machine. "
         "See docs/runbooks/aws-setup.md."
     )

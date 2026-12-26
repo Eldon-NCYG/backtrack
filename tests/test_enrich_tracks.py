@@ -24,9 +24,11 @@ import duckdb
 import pytest
 import requests
 
-from ingestion import fake_api, load_api
+from ingestion import fake as make_fake
+from ingestion import load as make_load
+from ingestion.api import fake_api
 from ingestion.api import sync_recently_played as sync
-from ingestion.export import upload_export
+from ingestion.export import fake_export, upload_export
 from ingestion.lookups import enrich_tracks as enrich
 from ingestion.lookups import fake_tracks, load_tracks
 from ingestion.raw_zone import TRACK_DIR, export_path, raw_path, track_path
@@ -174,7 +176,7 @@ def no_real_aws(monkeypatch):
 
         return refused
 
-    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(make_load, "s3_client", refuse("make_load.s3_client"))
     monkeypatch.setattr(sync, "s3_client", refuse("sync.s3_client"))
     monkeypatch.setattr(upload_export, "s3_for", refuse("upload_export.s3_for"))
     monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
@@ -313,7 +315,7 @@ def build_zone(monkeypatch, capsys, plays: dict[str, int], in_api=(IN_API,), rec
     path.write_text(json.dumps(made, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setenv("RAW_ROOT", str(REAL_RAW_ROOT))
     monkeypatch.setenv("WAREHOUSE", str(REAL_WAREHOUSE))
-    load_api.main()
+    make_load.main()
     capsys.readouterr()
 
 
@@ -1317,7 +1319,7 @@ def test_an_awkward_but_legal_answer_is_saved_and_the_load_reads_it(
     assert confirmed(monkeypatch, capsys)[0] == 0
     for track_id, body in bodies.items():
         assert track_path(REAL_RAW_ROOT, track_id, found=True).read_bytes() == body
-    load_api.main()
+    make_load.main()
     out, err = capsys.readouterr()
 
     assert err == ""
@@ -1713,9 +1715,9 @@ def test_it_picks_the_warehouse_by_the_loaders_one_rule(zone, spotify, monkeypat
 @pytest.fixture
 def fake_zone(folder, monkeypatch, capsys):
     """The fake zone as `make fake` then `make load` leave it, with no .env."""
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
-    fake_api.main()
-    load_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake"])
+    make_fake.main()
+    make_load.main()
     capsys.readouterr()
     return folder
 
@@ -1724,7 +1726,7 @@ def test_on_the_fake_zone_a_dry_run_counts_the_track_make_fake_left_unanswered(
     fake_zone, spotify, capsys
 ):
     week = fake_api.build_responses(seed=1, days=7)
-    export = fake_api.fake_export.build_export(1, week)
+    export = fake_export.build_export(1, week)
     own = fake_tracks.own_tracks(export, week)
     answers = fake_tracks.build_answers(1, export, week)
 

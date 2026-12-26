@@ -1,6 +1,6 @@
 """The track lookups' part of the load: `make load` builds raw.tracks from the answers.
 
-It has no entry point of its own. `make load` runs the API's loader (ingestion/load_api.py),
+It has no entry point of its own. `make load` runs the one loader (ingestion/load.py),
 which calls this file for the lookups' table and its line of the report, as it calls the
 export's loader. So there is one load and one transaction.
 
@@ -14,7 +14,7 @@ The table:
 
 The answers are in the raw zone on my laptop and nowhere else (ADR 0031). There is no
 top-up for them: nothing in the bucket is listed or fetched for this table, and a key in
-the bucket that would land in the lookups' folder is passed over (ingestion/load_api.py).
+the bucket that would land in the lookups' folder is passed over (ingestion/api/load_api.py).
 
 It is a full refresh: the table is replaced on every load, in the same transaction as the
 other three raw tables. With no answers yet it is replaced by an empty table with the
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import duckdb
 
-from ingestion import load_api
+from ingestion import raw_files, zones
 from ingestion.raw_zone import track_path
 
 # A track's ID as Spotify writes one: 22 plain letters and digits. It is a file's name
@@ -106,11 +106,11 @@ def find(raw_root: Path) -> list[Answer]:
                 continue
             track_id = track_named(path.name)
             if track_id is None:
-                raise load_api.LoadError(
+                raise zones.LoadError(
                     f"A .json file in {inside_zone(raw_root, found)} {NOT_NAMED}"
                 )
             if track_id in found_at:
-                raise load_api.LoadError(
+                raise zones.LoadError(
                     IN_BOTH.format(inside_zone(raw_root, True), inside_zone(raw_root, False))
                 )
             source_file = path.relative_to(raw_root).as_posix()
@@ -163,7 +163,7 @@ def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
         if bad is None:
             raise
         folder = Path(bad.source_file).parent.as_posix()
-        raise load_api.LoadError(f"A track answer in {folder} {NOT_UTF8}") from None
+        raise zones.LoadError(f"A track answer in {folder} {NOT_UTF8}") from None
     con.execute(
         """
         insert into track_files
@@ -190,20 +190,20 @@ def read(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:
             [answer.found for answer in answers],
         ],
     )
-    # DuckDB reads a path as a glob, as the API's loader says of its own files. If one
-    # read other files, or a file went missing since it was found, the counts differ.
+    # DuckDB reads a path as a glob, as `raw_files.read_files` says of the API's files. If
+    # one read other files, or a file went missing since it was found, the counts differ.
     (delivered,) = con.execute("select count(*) from track_text").fetchone()
     (matched,) = con.execute("select count(*) from track_files").fetchone()
     if delivered != len(answers) or matched != len(answers):
-        raise load_api.LoadError(load_api.OTHER_FILES)
+        raise zones.LoadError(raw_files.OTHER_FILES)
     for condition, problem in (
-        ("not json_valid(content)", load_api.NOT_JSON),
+        ("not json_valid(content)", raw_files.NOT_JSON),
         ("json_type(content) is distinct from 'OBJECT'", NOT_AN_OBJECT),
     ):
-        bad = load_api.first_file_where(con, "track_files", condition)
+        bad = raw_files.first_file_where(con, "track_files", condition)
         if bad:
             # The folder only: the file's name is a track's ID.
-            raise load_api.LoadError(f"A track answer in {Path(bad).parent.as_posix()} {problem}")
+            raise zones.LoadError(f"A track answer in {Path(bad).parent.as_posix()} {problem}")
 
 
 def build(con: duckdb.DuckDBPyConnection, answers: list[Answer]) -> None:

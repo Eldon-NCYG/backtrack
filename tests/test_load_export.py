@@ -28,7 +28,10 @@ from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api
+from ingestion import fake as make_fake
+from ingestion import load as make_load
+from ingestion import raw_bucket, zones
+from ingestion.api import fake_api, load_api
 from ingestion.api.sync_recently_played import MAX_BYTES
 from ingestion.export import fake_export, load_export, upload_export
 from ingestion.raw_zone import EXPORT_DIR, S3_ROOT, export_path, playlist_path
@@ -178,7 +181,7 @@ def no_real_aws(request, monkeypatch):
 
         return refused
 
-    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(make_load, "s3_client", refuse("make_load.s3_client"))
     monkeypatch.setattr(upload_export, "s3_for", refuse("upload_export.s3_for"))
     monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
     monkeypatch.setattr(boto3, "resource", refuse("boto3.resource"))
@@ -194,8 +197,8 @@ def no_real_aws(request, monkeypatch):
 @pytest.fixture
 def fake_zone(folder, monkeypatch, capsys):
     """The fake raw zone as `make fake` leaves it: the API's week and the cleaned export."""
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake"])
+    make_fake.main()
     capsys.readouterr()
     return folder
 
@@ -215,7 +218,7 @@ def real_zone(folder, monkeypatch):
 def load(capsys) -> tuple[int, str, str]:
     """Run the loader as `make load` does. Returns the exit code, stdout and stderr."""
     try:
-        load_api.main()
+        make_load.main()
         code = 0
     except SystemExit as stop:
         code = stop.code
@@ -435,7 +438,7 @@ def test_a_record_with_no_ts_or_one_that_cannot_be_read_still_gets_its_row(real_
 
 def test_ts_is_stored_as_the_instant_it_names_whatever_the_machines_time_zone(fake_zone):
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.load_api"],
+        [sys.executable, "-m", "ingestion.load"],
         cwd=fake_zone,
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "TZ": "Pacific/Auckland"},
         capture_output=True,
@@ -572,8 +575,9 @@ def test_a_file_where_the_exports_folder_should_be_stops_the_load(real_zone, cap
 
 
 def test_a_delivery_folder_that_is_a_link_stops_the_load(real_zone, capsys):
-    # The API's loader has no rule for a link it finds in the raw zone. The export's has:
-    # a delivery is a folder of the raw zone itself, never a link to one somewhere else.
+    # `raw_files.find`, which finds the API's files, has no rule for a link in the raw
+    # zone. The export's loader has: a delivery is a folder of the raw zone itself, never a
+    # link to one somewhere else.
     kept = Path("kept")
     land(kept)
     delivery = export_path(REAL_RAW_ROOT, DELIVERED, "x").parent
@@ -815,7 +819,7 @@ def bucket(real_zone, stubbed_s3, monkeypatch):
         stubbed_s3.regions.append(region)
         return stubbed_s3.client
 
-    monkeypatch.setattr(load_api, "s3_client", s3_client)
+    monkeypatch.setattr(make_load, "s3_client", s3_client)
     return stubbed_s3
 
 
@@ -860,7 +864,7 @@ def never_opened(monkeypatch) -> list:
         tries.append(warehouse)
         raise AssertionError("the warehouse was opened")
 
-    monkeypatch.setattr(load_api, "connect", refuse)
+    monkeypatch.setattr(make_load, "connect", refuse)
     return tries
 
 
@@ -1442,7 +1446,8 @@ def test_an_audio_file_under_the_exports_folder_in_another_letter_case_is_fetche
 
 def test_the_exports_loader_asks_s3_for_nothing_itself():
     # The read role allows a listing and an object. The export's top-up makes both
-    # through the API loader's own functions, so this file names no call at all.
+    # through the copy-down's functions (ingestion/raw_bucket.py), so this file names no
+    # call at all.
     source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")
 
     assert re.findall(r"\bclient\.(\w+)\(", source) == []
@@ -1669,7 +1674,7 @@ def test_a_top_up_that_fails_on_a_deliverys_first_file_marks_it_too(
 
     with monkeypatch.context() as for_this_load:
         if fails == "the save":
-            for_this_load.setattr(load_api.os, "replace", full_disk)
+            for_this_load.setattr(raw_bucket.os, "replace", full_disk)
         assert a_load_failure(*load(capsys), said=(API_UP_TO_DATE,)) == line
 
     # The delivery's folder is here with no audio file in it, and it is marked.
@@ -1718,7 +1723,7 @@ def test_a_delivery_is_marked_from_before_its_first_file_is_saved_until_its_last
     names = [key.rsplit("/", 1)[1] for key in objects]
     seen = []
     taken_away = []
-    save = load_api.save
+    save = raw_bucket.save
     unlink = Path.unlink
 
     def audio_files_here() -> list[str]:
@@ -1733,7 +1738,7 @@ def test_a_delivery_is_marked_from_before_its_first_file_is_saved_until_its_last
             taken_away.append(audio_files_here())
         return unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(load_api, "save", watched)
+    monkeypatch.setattr(raw_bucket, "save", watched)
     monkeypatch.setattr(Path, "unlink", watched_unlink)
     bucket.api_is_up_to_date()
     bucket.holds(EXPORT_PREFIX, objects)
@@ -1758,13 +1763,13 @@ def test_every_delivery_with_a_file_to_come_is_marked_first_and_unmarked_once_wh
     # whole before the newer is begun, and its mark goes then.
     objects = {**in_the_bucket(OLDER, FILES[:2]), **in_the_bucket(DELIVERED, FILES[1:3])}
     seen = []
-    save = load_api.save
+    save = raw_bucket.save
 
     def watched(path, data):
         seen.append((path.parent.name, mark_of(OLDER).is_file(), mark_of().is_file()))
         save(path, data)
 
-    monkeypatch.setattr(load_api, "save", watched)
+    monkeypatch.setattr(raw_bucket, "save", watched)
     bucket.api_is_up_to_date()
     bucket.holds(EXPORT_PREFIX, objects)
 
@@ -1889,13 +1894,13 @@ def test_the_apis_top_up_is_as_it_was_the_same_calls_lines_and_files_and_no_mark
     objects = in_the_bucket()
     before = set(files_under(REAL_RAW_ROOT))
     marks_at_each_save = []
-    save = load_api.save
+    save = raw_bucket.save
 
     def watched(path, data):
         marks_at_each_save.append([each.as_posix() for each in REAL_RAW_ROOT.rglob(MARK)])
         save(path, data)
 
-    monkeypatch.setattr(load_api, "save", watched)
+    monkeypatch.setattr(raw_bucket, "save", watched)
     bucket.holds(API_PREFIX, {**api_already_here(), **new}, fetched=list(new))
     bucket.holds(EXPORT_PREFIX, objects)
 
@@ -2102,14 +2107,14 @@ def test_a_file_that_is_not_text_stops_the_load_and_names_only_the_kind_of_error
 )
 def test_a_path_duckdb_reads_as_a_glob_stops_the_load_and_no_other_file_is_read(folder, pattern):
     # No name `find` gives has a glob character, and RAW_ROOT's are caught at the API's
-    # files first. The check is made on the export's all the same, as the API's loader
-    # makes it on its own: one path, one file, and that file.
+    # files first. The check is made on the export's all the same, as
+    # `raw_files.read_files` makes it on the API's: one path, one file, and that file.
     Path("Streaming_History_Audio_2030.json").write_bytes(as_text(minus_ip(RECORDS[:3])))
     if "*" in pattern:
         Path("Streaming_History_Audio_2031.json").write_bytes(as_text(minus_ip(RECORDS[3:6])))
     asked_for = load_export.ExportFile(Path(pattern), "a file of the export")
 
-    with duckdb.connect() as con, pytest.raises(load_api.LoadError) as stopped:
+    with duckdb.connect() as con, pytest.raises(zones.LoadError) as stopped:
         load_export.check_file(con, asked_for)
 
     assert str(stopped.value) == (
@@ -2142,14 +2147,15 @@ def test_a_broken_api_file_leaves_the_exports_table_as_it_was_too(real_zone, cap
 
 
 def test_run_as_a_program_a_file_holding_ip_addr_is_one_plain_line_and_no_traceback(fake_zone):
-    # `python -m` runs the loader's file under another name than the one the export's
-    # loader imports it by. The failure must still be read as the loader's own.
+    # `python -m` runs the runner's file under the name `__main__`. The failure the
+    # export's loader raises must still be one the runner catches: both take `LoadError`
+    # from ingestion/zones.py, so there is one copy of it.
     name = FILES[0][0]
-    landed = export_path(fake_api.FAKE_RAW_ROOT, fake_export.FAKE_DELIVERED, name)
+    landed = export_path(zones.FAKE_RAW_ROOT, fake_export.FAKE_DELIVERED, name)
     landed.write_bytes(as_text(FILES[0][1]))
 
     result = subprocess.run(
-        [sys.executable, "-m", "ingestion.load_api"],
+        [sys.executable, "-m", "ingestion.load"],
         cwd=fake_zone,
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
         capture_output=True,
@@ -2220,7 +2226,7 @@ def test_an_empty_table_replaces_the_rows_of_a_delivery_that_is_gone(real_zone, 
 
 
 def test_a_fake_zone_with_no_export_builds_the_empty_table_too(folder, capsys):
-    fake_api.write_responses(fake_api.FAKE_RAW_ROOT, WEEK)
+    fake_api.write_responses(zones.FAKE_RAW_ROOT, WEEK)
 
     code, out, err = load(capsys)
 
@@ -2550,7 +2556,7 @@ def test_make_load_still_has_one_entry_point_the_api_loaders():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
 
     (target,) = [line for line in makefile if line.startswith("load:")]
-    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.load_api"
+    assert makefile[makefile.index(target) + 1] == "\t$(PY) -m ingestion.load"
     assert not any("ingestion.export.load_export" in line for line in makefile)
     # The export's file can't be run by itself.
     source = (ROOT / "ingestion" / "export" / "load_export.py").read_text(encoding="utf-8")

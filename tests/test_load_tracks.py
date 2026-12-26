@@ -20,7 +20,10 @@ import duckdb
 import pytest
 from botocore.stub import Stubber
 
-from ingestion import fake_api, load_api, raw_zone
+from ingestion import fake as make_fake
+from ingestion import load as make_load
+from ingestion import raw_bucket, raw_files, raw_zone, zones
+from ingestion.api import fake_api, load_api
 from ingestion.export import fake_export, upload_export
 from ingestion.lookups import load_tracks
 from ingestion.raw_zone import S3_ROOT, TRACK_DIR, raw_path, track_path
@@ -126,7 +129,7 @@ def no_real_aws(request, monkeypatch):
 
         return refused
 
-    monkeypatch.setattr(load_api, "s3_client", refuse("load_api.s3_client"))
+    monkeypatch.setattr(make_load, "s3_client", refuse("make_load.s3_client"))
     monkeypatch.setattr(upload_export, "s3_for", refuse("upload_export.s3_for"))
     monkeypatch.setattr(boto3, "client", refuse("boto3.client"))
     monkeypatch.setattr(boto3, "resource", refuse("boto3.resource"))
@@ -141,8 +144,8 @@ def no_real_aws(request, monkeypatch):
 @pytest.fixture
 def fake_zone(folder, monkeypatch, capsys):
     """The fake raw zone as `make fake` leaves it."""
-    monkeypatch.setattr(sys, "argv", ["fake_api"])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake"])
+    make_fake.main()
     capsys.readouterr()
     return folder
 
@@ -162,7 +165,7 @@ def real_zone(folder, monkeypatch):
 def load(capsys) -> tuple[int, str, str]:
     """Run the loader as `make load` does. Returns the exit code, stdout and stderr."""
     try:
-        load_api.main()
+        make_load.main()
         code = 0
     except SystemExit as stop:
         code = stop.code
@@ -384,7 +387,7 @@ def test_the_three_other_raw_tables_hold_what_they_held_without_the_answers(fake
 
     # The same zone with the lookups' folder emptied: the other three tables don't move.
     for found in (True, False):
-        for path in track_path(fake_api.FAKE_RAW_ROOT, ONE, found).parent.glob("*.json"):
+        for path in track_path(zones.FAKE_RAW_ROOT, ONE, found).parent.glob("*.json"):
             path.unlink()
     assert load(capsys)[0] == 0
 
@@ -577,10 +580,10 @@ def test_a_glob_character_in_a_path_cannot_make_duckdb_read_another_answer(folde
 
     with duckdb.connect() as con:
         con.execute("create schema raw")
-        with pytest.raises(load_api.LoadError) as stopped:
+        with pytest.raises(zones.LoadError) as stopped:
             load_tracks.build(con, answers)
 
-    assert str(stopped.value) == load_api.OTHER_FILES
+    assert str(stopped.value) == raw_files.OTHER_FILES
 
 
 # The lookups' folder is on the laptop only: the top-up never fetches into it.
@@ -627,7 +630,7 @@ def bucket(real_zone, stubbed_s3, monkeypatch):
     monkeypatch.setenv("RAW_BUCKET", BUCKET)
     monkeypatch.setenv("AWS_REGION", REGION)
     monkeypatch.setenv("AWS_PROFILE", PROFILE)
-    monkeypatch.setattr(load_api, "s3_client", lambda region: stubbed_s3.client)
+    monkeypatch.setattr(make_load, "s3_client", lambda region: stubbed_s3.client)
     return stubbed_s3
 
 
@@ -689,7 +692,7 @@ def test_the_lookups_folder_is_in_no_part_of_the_bucket_the_top_up_copies_down()
     # Two parts are copied down, the API's and the export's, and the lookups have none.
     from ingestion.export import load_export
 
-    parts = [value for value in vars(load_tracks).values() if isinstance(value, load_api.Part)]
+    parts = [value for value in vars(load_tracks).values() if isinstance(value, raw_bucket.Part)]
     assert parts == []
     assert load_api.API_FILES.prefix == API_PREFIX
     assert load_export.EXPORT_FILES.prefix == EXPORT_PREFIX
@@ -714,13 +717,13 @@ def test_make_fake_then_make_load_builds_raw_tracks_from_the_fake_answers(fake_z
     ]
     rows = track_rows(FAKE_WAREHOUSE)
     on_disk = sorted(
-        path.relative_to(fake_api.FAKE_RAW_ROOT).as_posix()
-        for path in (fake_api.FAKE_RAW_ROOT / TRACK_DIR).rglob("*.json")
+        path.relative_to(zones.FAKE_RAW_ROOT).as_posix()
+        for path in (zones.FAKE_RAW_ROOT / TRACK_DIR).rglob("*.json")
     )
     assert sorted(row[3] for row in rows) == on_disk and len(rows) > 2
     for track_id, found, answer, source_file in rows:
-        path = fake_api.FAKE_RAW_ROOT / source_file
-        assert path == track_path(fake_api.FAKE_RAW_ROOT, track_id, found)
+        path = zones.FAKE_RAW_ROOT / source_file
+        assert path == track_path(zones.FAKE_RAW_ROOT, track_id, found)
         assert answer == json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=list)
     found = sum(1 for row in rows if row[1])
     assert tracks_line(out) == (

@@ -26,8 +26,7 @@ import requests
 from botocore.exceptions import EndpointConnectionError, NoCredentialsError
 from botocore.stub import Stubber
 
-from ingestion import fake_api
-from ingestion.api import lambda_handler
+from ingestion.api import fake_api, lambda_handler
 from ingestion.api import sync_recently_played as sync
 from ingestion.api.lambda_handler import HandlerError, HeartbeatError, SettingsError, SyncFailed
 
