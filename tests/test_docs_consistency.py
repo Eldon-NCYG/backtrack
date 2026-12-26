@@ -3691,7 +3691,11 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     # and so is the lock file, which is hashes and package URLs.
     # One 12-digit number is not an account: the date the Makefile stamps on every file
     # in the zip, so that two builds of the same code are the same bytes.
+    # The dashboard's lock file is read too, apart from its "deprecated" lines: those are
+    # notes npm's registry carries from a package's author, and one gives the author's
+    # own address. Everything else in it is package names, versions, URLs and hashes.
     build_date = "touch -t 200001010000"
+    npm_lock = "dashboard/package-lock.json"
     checked = [
         (name, text)
         for name, text in _tracked_texts()
@@ -3701,12 +3705,16 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     ]
     assert len(checked) > 10
     names = {name for name, _ in checked}
-    assert {".github/workflows/ci.yml", ".env.example", "Makefile"} <= names
+    assert {".github/workflows/ci.yml", ".env.example", "Makefile", npm_lock} <= names
     assert any(name.startswith("ingestion/") for name in names)
     for name, text in checked:
         if name == "Makefile":
             assert text.count(build_date) == 1
             text = text.replace(build_date, "")
+        if name == npm_lock:
+            text = "\n".join(
+                line for line in text.splitlines() if not line.lstrip().startswith('"deprecated": ')
+            )
         assert not _names_the_account_or_an_inbox(text), name
 
     # The check catches what it is for, and leaves a timestamp in milliseconds alone.
