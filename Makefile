@@ -143,7 +143,8 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    ever holds the rows of the warehouse it was built from
 # 5. `evidence sources --strict` runs each query in dashboard/sources/ on the warehouse
 #    and saves its rows under dashboard/.evidence/. --strict makes a failed query stop it
-# 6. `evidence build` writes the site to dashboard/build/
+# 6. `evidence build` writes the site to dashboard/build/. A page whose own query fails
+#    still builds, with the error shown on the page: open the page to see it
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills

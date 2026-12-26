@@ -106,6 +106,11 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         assert not path.endswith((".duckdb", ".duckdb.wal", ".parquet", ".arrow", ".csv")), path
         # A template's instructions for an agent are not this project's (ADR 0030).
         assert parts[-1].lower() not in ("agents.md", "claude.md"), path
+        # Nothing links out: no template's links, no private notes. The lock file is left
+        # out (it is package URLs), and the README gives one address, this laptop's own.
+        if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            assert "http://" not in text and "https://" not in text, path
 
 
 # What the source reads: the marts schema and nothing else.
