@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import duckdb
 import pytest
@@ -146,10 +147,26 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
 
 # The queries are read by DuckDB's own parser, not matched as text: a table can sit after
 # a comma, in a subquery or in a second statement, where a pattern for `from <name>` would
-# miss it. `json_serialize_sql` parses a query without running it and gives its tree. A
-# table is a node of type BASE_TABLE with its catalog, schema and name. A function that
-# stands where a table would, such as read_parquet, is a TABLE_FUNCTION.
-TABLE_FUNCTION = "a table function"
+# miss it. `json_serialize_sql` parses a query without running it and gives its tree.
+#
+# Whatever stands where a table can is a node with an `alias` and a `sample`, and its
+# `type` says what it is. A table is a BASE_TABLE, with its catalog, schema and name as
+# three parts. The parts are kept apart all the way: joined with dots, the one quoted name
+# "marts.dim_date" would read the same as the table dim_date in the schema marts.
+class Table(NamedTuple):
+    catalog: str
+    schema: str
+    name: str
+
+    def __str__(self) -> str:
+        parts = [part for part in self if part]
+        return ".".join(part if re.fullmatch(r"\w+", part) else f'"{part}"' for part in parts)
+
+
+# These hold tables or hold nothing, and are walked into: a join, a subquery, no `from`
+# at all, and a list of values. Any other kind is refused by name, whether it is a function
+# such as read_parquet, a `describe`, or a kind a later DuckDB adds.
+WALKED_INTO = ("JOIN", "SUBQUERY", "EMPTY", "EXPRESSION_LIST")
 
 
 def _sql_without_comments(sql: str) -> str:
@@ -170,37 +187,60 @@ def _parsed(sql: str) -> tuple[list[dict], str]:
     return tree["statements"], ""
 
 
-def _walk(node, tables: list[str], own: set[str]) -> None:
-    """Collect every table a tree reads, and the names of the query's own CTEs."""
+def _walk(node, tables: list[Table], refused: list[str], own: frozenset[str]) -> None:
+    """Collect every table a tree reads, and whatever else stands where a table would.
+
+    `own` are the CTEs that can be seen from this node, in lower case. A query's CTEs are
+    listed on the query's own node, so they are seen by what is below that node and by
+    nothing beside it. A name is a CTE only when it comes with no catalog and no schema.
+    """
     if isinstance(node, list):
         for item in node:
-            _walk(item, tables, own)
+            _walk(item, tables, refused, own)
         return
     if not isinstance(node, dict):
         return
-    if node.get("type") == "BASE_TABLE":
-        parts = (node["catalog_name"], node["schema_name"], node["table_name"])
-        tables.append(".".join(part for part in parts if part))
-    elif node.get("type") == "TABLE_FUNCTION":
-        tables.append(TABLE_FUNCTION)
     if isinstance(node.get("cte_map"), dict):
-        own.update(entry["key"].lower() for entry in node["cte_map"].get("map", []))
+        own = own | {entry["key"].lower() for entry in node["cte_map"].get("map", [])}
+    if "alias" in node and "sample" in node:
+        kind = node.get("type")
+        if kind == "BASE_TABLE":
+            table = Table(node["catalog_name"], node["schema_name"], node["table_name"])
+            a_cte = not table.catalog and not table.schema and table.name.lower() in own
+            if not a_cte:
+                tables.append(table)
+        elif kind not in WALKED_INTO:
+            refused.append(f"a {kind} where a table would be")
     for value in node.values():
-        _walk(value, tables, own)
+        _walk(value, tables, refused, own)
 
 
-def _tables_read(sql: str) -> list[str]:
-    """Every table a query reads, wherever it is named, apart from the query's own CTEs.
+def _reads(sql: str) -> tuple[list[Table], list[str]]:
+    """(every table a query reads apart from its own CTEs, what else it reads from).
 
-    A query DuckDB can't read gives one entry that says so, which no check accepts.
+    The second list is what no check accepts: a function or a `describe` in a table's
+    place, or a query DuckDB can't read at all.
     """
     statements, unreadable = _parsed(sql)
     if unreadable:
-        return [f"nothing DuckDB can read ({unreadable})"]
-    tables: list[str] = []
-    own: set[str] = set()
-    _walk(statements, tables, own)
-    return [name for name in tables if name.lower() not in own]
+        return [], [f"nothing DuckDB can read ({unreadable})"]
+    tables: list[Table] = []
+    refused: list[str] = []
+    _walk(statements, tables, refused, frozenset())
+    return tables, refused
+
+
+def _is_in(table: Table, schema: str) -> bool:
+    """A table in this schema of the default catalog, under a plain name.
+
+    Decided on the parts. A name with a dot or a slash in it is refused: DuckDB reads a
+    table name it can't find as a file's path.
+    """
+    return (
+        table.catalog == ""
+        and table.schema == schema
+        and re.fullmatch(r"\w+", table.name) is not None
+    )
 
 
 def _one_select(sql: str) -> list[str]:
@@ -212,15 +252,66 @@ def _one_select(sql: str) -> list[str]:
 
 def _source_query_problems(sql: str) -> list[str]:
     """What stops a source query from being a read of `marts` only. Empty when it is one."""
+    tables, refused = _reads(sql)
     problems = _one_select(sql)
-    problems += [
-        f"{name} is not marts.<table>"
-        for name in _tables_read(sql)
-        if not re.fullmatch(r"marts\.\w+", name)
-    ]
-    if not _tables_read(sql):
+    problems += [f"reads {other}" for other in refused]
+    problems += [f"{table} is not marts.<table>" for table in tables if not _is_in(table, "marts")]
+    if not tables:
         problems.append("reads no table")
     return problems
+
+
+@pytest.mark.parametrize(
+    ("sql", "tables"),
+    [
+        # Both sides of a comma, in the order written.
+        ("select * from a.b, c.d", [("", "a", "b"), ("", "c", "d")]),
+        ("select * from a.b x join c.d y on x.i = y.i", [("", "a", "b"), ("", "c", "d")]),
+        # A subquery in the from clause, in the select list and in a filter.
+        ("select * from (select * from a.b) s", [("", "a", "b")]),
+        (
+            "select (select max(i) from a.b) as m from c.d where i in (select i from e.f)",
+            [("", "a", "b"), ("", "c", "d"), ("", "e", "f")],
+        ),
+        # Each arm of a union.
+        ("select * from a.b union all select * from c.d", [("", "a", "b"), ("", "c", "d")]),
+        # A second statement.
+        ("select * from a.b; select * from c.d", [("", "a", "b"), ("", "c", "d")]),
+        # All three parts, each kept apart, and a quoted name as the one part it is.
+        ("select * from one.two.three", [("one", "two", "three")]),
+        ('select * from "a.b"', [("", "", "a.b")]),
+        ('select * from a."b.c"', [("", "a", "b.c")]),
+        ("select * from b", [("", "", "b")]),
+        # A CTE is not a table where it can be seen, and what it reads is.
+        ("with x as (select * from a.b) select * from x", [("", "a", "b")]),
+        ("with x as (select * from a.b) select * from main.x", [("", "a", "b"), ("", "main", "x")]),
+        ('with "a.b" as (select 1) select * from a.b', [("", "a", "b")]),
+        ("select * from (with x as (select 1) select * from x) s, x", [("", "", "x")]),
+        # No table at all.
+        ("select 1", []),
+        ("select * from (values (1)) v(i)", []),
+    ],
+)
+def test_every_table_a_query_reads_is_found_as_its_three_parts(sql, tables):
+    # The walk itself, on queries whose tables are known. If a DuckDB upgrade renamed the
+    # tree's nodes, the checks below would find no table and pass: this would not.
+    assert _reads(sql) == ([Table(*parts) for parts in tables], [])
+
+
+@pytest.mark.parametrize(
+    ("sql", "refused"),
+    [
+        ("select * from read_parquet('x.parquet')", "a TABLE_FUNCTION where a table would be"),
+        ("select * from a.b, range(3) t(i)", "a TABLE_FUNCTION where a table would be"),
+        ("describe a.b", "a SHOW_REF where a table would be"),
+        ("select * frm a.b", "nothing DuckDB can read"),
+        ("attach 'x.duckdb' as y", "nothing DuckDB can read"),
+    ],
+)
+def test_what_stands_in_a_tables_place_and_is_not_one_is_refused_by_name(sql, refused):
+    _, others = _reads(sql)
+    assert len(others) == 1
+    assert others[0].startswith(refused)
 
 
 def _source_queries() -> list[Path]:
@@ -278,6 +369,17 @@ def test_no_source_query_names_a_schema_other_than_marts():
         "copy marts.dim_date to 'days.csv'",
         "select * from range(5) t(i)",
         "select * frm marts.dim_date",
+        # A quoted name with a dot in it. A CTE named "raw.x" is not the table raw.x, and
+        # the one name "marts.dim_date" is a table in the default schema, not in marts.
+        'with "raw.x" as (select 1) select * from raw.x',
+        'with "raw.x" as (select 1 as a) select * from marts.dim_date, raw.x',
+        'select * from "marts.dim_date"',
+        'select * from marts."days.csv"',
+        # A CTE is a name only where it can be seen: outside the subquery that made it,
+        # `days` is a table in the default schema.
+        "select * from (with days as (select 1 from marts.dim_date) select * from days) d, days",
+        # Not a table, though it names one.
+        "describe marts.dim_date",
     ],
 )
 def test_a_source_query_that_reads_anything_but_marts_is_caught(sql):
@@ -291,6 +393,14 @@ def test_a_source_query_that_reads_anything_but_marts_is_caught(sql):
         "select *\nfrom marts.fct_plays\nleft join marts.dim_track using (track_id)",
         "with days as (\n    select date_day from marts.dim_date\n)\nselect * from days",
         "-- not from staging.stg_plays\nselect * from marts.dim_date /* nor from raw.x */",
+        # A CTE read where it can be seen: in both arms of a union, by itself, in a subquery.
+        "with days as (select date_day from marts.dim_date)\n"
+        "select * from days union all select * from days",
+        "with recursive days as (\n    select date_day from marts.dim_date\n"
+        "    union all\n    select date_day from days where false\n)\nselect * from days",
+        "select * from (with days as (select date_day from marts.dim_date) select * from days) d",
+        # Quoted, and still the schema marts and a table in it.
+        'select * from "marts"."dim_date"',
     ],
 )
 def test_a_source_query_that_reads_only_marts_passes(sql):
@@ -299,7 +409,44 @@ def test_a_source_query_that_reads_only_marts_passes(sql):
 
 # What a page reads: the one source, through its queries.
 
-SQL_BLOCK = re.compile(r"^```sql[^\n]*\n(.*?)^```", re.DOTALL | re.MULTILINE)
+# A page's queries are its code blocks. Evidence 40.1.8 runs every fenced block as a
+# query, named by the block's first word, or by its second when the first is `sql`, unless
+# that name is a language its highlighter knows. So a page keeps to one form, the one read
+# here: a line of three backticks, `sql` and a name, at the start of the line. Any other
+# fenced block on a page is refused, whether fenced with `~~~`, indented, or named another
+# way, since it could be a query nothing here reads.
+FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
+QUERY_FENCE = re.compile(r"```sql[ \t]+(\w+)[ \t]*")
+
+
+def _code_blocks(page: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """(each query on a page as (name, SQL), the first line of every other code block)."""
+    queries = []
+    others = []
+    lines = iter(page.splitlines())
+    for line in lines:
+        opened = FENCE.fullmatch(line)
+        if not opened:
+            continue
+        marker = opened.group(1)
+        body = []
+        for inside in lines:
+            closed = FENCE.fullmatch(inside)
+            # A block ends at a line of the same mark, at least as long, and nothing else.
+            if (
+                closed
+                and closed.group(1)[0] == marker[0]
+                and len(closed.group(1)) >= len(marker)
+                and not closed.group(2).strip()
+            ):
+                break
+            body.append(inside)
+        named = QUERY_FENCE.fullmatch(line)
+        if named:
+            queries.append((named.group(1), "\n".join(body)))
+        else:
+            others.append(line.strip())
+    return queries, others
 
 
 # Evidence fills `${...}` in before a page's query runs. `${days}` stands for another
@@ -315,22 +462,28 @@ def _page_sql_problems(sql: str, queries: set[str]) -> list[str]:
     """
     readable = re.sub(r"\$\{(\w+)\}", rf"{QUERY_REFERENCE}\1", sql)
     readable = re.sub(r"\$\{[^}]*\}", "a_value", readable)
+    tables, refused = _reads(readable)
     problems = _one_select(readable)
+    problems += [f"reads {other}" for other in refused]
     may_read = {name.lower() for name in queries}
     may_read |= {f"{QUERY_REFERENCE}{name}".lower() for name in queries}
-    for name in _tables_read(readable):
-        if re.fullmatch(r"backtrack\.\w+", name) or name.lower() in may_read:
+    for table in tables:
+        # Another query beside it is read by its name alone: no catalog and no schema.
+        beside = not table.catalog and not table.schema and table.name.lower() in may_read
+        if _is_in(table, "backtrack") or beside:
             continue
-        problems.append(f"{name.removeprefix(QUERY_REFERENCE)} is not backtrack.<query>")
+        problems.append(f"{str(table).replace(QUERY_REFERENCE, '')} is not backtrack.<query>")
     return problems
 
 
 def _page_problems(page: str) -> list[str]:
     """What stops a page from reading the `backtrack` source only. Empty when it does."""
-    names = set(re.findall(r"^```sql\s+(\w+)", page, re.MULTILINE))
-    return [
-        problem for block in SQL_BLOCK.findall(page) for problem in _page_sql_problems(block, names)
-    ]
+    queries, others = _code_blocks(page)
+    names = {name for name, _ in queries}
+    problems = [f"a code block that is not ```sql <name>: {line}" for line in others]
+    for _, sql in queries:
+        problems += _page_sql_problems(sql, names)
+    return problems
 
 
 def _pages() -> list[Path]:
@@ -363,8 +516,10 @@ def test_no_page_names_a_source_other_than_backtrack():
         page = path.read_text(encoding="utf-8")
         assert _page_problems(page) == [], path.relative_to(ROOT)
         # Each source query a page names is one that exists.
-        for query in re.findall(r"\bbacktrack\.(\w+)", "\n".join(SQL_BLOCK.findall(page))):
-            assert query in queries, f"{path.relative_to(ROOT)}: backtrack.{query}"
+        for _, sql in _code_blocks(page)[0]:
+            for table in _reads(sql)[0]:
+                if table.schema == "backtrack":
+                    assert table.name in queries, f"{path.relative_to(ROOT)}: {table}"
     # A page's query kept in a file of its own is held to the same rule.
     files = _query_files()
     beside = {path.stem for path in files}
@@ -419,10 +574,52 @@ def test_a_query_file_outside_the_sources_folder_is_found_and_held_to_the_pages_
         # A query of another page, or of no page.
         "select * from ${no_such_query}",
         "select * from backtrack.freshness; select * from other.thing",
+        # A quoted name with a dot in it: a CTE named "other.thing" is not the table
+        # other.thing, and the one name "backtrack.freshness" is not in the source.
+        'with "other.thing" as (select 1 as day) select * from other.thing',
+        'with "other.thing" as (select 1 as day) select * from backtrack.freshness, other.thing',
+        'select * from "backtrack.freshness"',
+        'select * from "other.thing"',
+        'select * from backtrack."days.csv"',
+        # A CTE outside the subquery that made it.
+        "select * from (with days as (select 1 from backtrack.freshness) select * from days) d,"
+        " days",
     ],
 )
 def test_a_page_that_reads_another_source_is_caught(block):
     assert _page_problems(f"# A page\n\n```sql a_query\n{block}\n```\n") != [], block
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        # Evidence 40.1.8 runs every fenced block as a query, named by the block's first
+        # word, unless that word is a language its highlighter knows. So each of these is
+        # a query the browser would run, or a block the check could not tell from one.
+        "~~~sql a_query\nselect * from other.thing\n~~~\n",
+        "~~~a_query\nselect * from other.thing\n~~~\n",
+        "```a_query\nselect * from other.thing\n```\n",
+        "````sql a_query\nselect * from other.thing\n````\n",
+        "  ```sql a_query\n  select * from other.thing\n  ```\n",
+        "- A list:\n\n    ```sql a_query\n    select * from other.thing\n    ```\n",
+        "```SQL a_query\nselect * from other.thing\n```\n",
+        "```sql a-query\nselect * from other.thing\n```\n",
+        # The query the check reads is fine, and another block beside it is not read.
+        "```sql days\nselect * from backtrack.freshness\n```\n\n"
+        "~~~sql more\nselect * from other.thing\n~~~\n",
+        # A `~~~` block does not end at a line of backticks, so this is all one block.
+        "~~~sql a_query\n```\nselect * from other.thing\n~~~\n",
+    ],
+)
+def test_a_page_with_a_code_block_that_is_not_a_named_sql_block_is_caught(page):
+    assert _page_problems(f"# A page\n\n{page}") != [], page
+
+
+def test_a_query_file_named_like_a_table_does_not_let_that_table_through():
+    # A query kept in a file is read by its name. A file named `other.thing` makes the one
+    # name "other.thing" readable, and never the table `thing` in the schema `other`.
+    assert _page_sql_problems("select * from other.thing", {"other.thing"}) != []
+    assert _page_sql_problems('select * from "other.thing"', {"other.thing"}) == []
 
 
 def test_a_page_that_reads_the_source_or_its_own_queries_passes():
@@ -441,7 +638,7 @@ def test_the_first_page_shows_how_fresh_the_data_is_from_dim_dates_last_day():
     # DATE reaches the browser as a timestamp at midnight UTC and could show a day out
     # (ADR 0030), and text is shown as it is.
     query = _sql_without_comments((SOURCES / "backtrack" / "freshness.sql").read_text("utf-8"))
-    assert _tables_read(query) == ["marts.dim_date"]
+    assert _reads(query) == ([Table("", "marts", "dim_date")], [])
     assert re.search(r"strftime\(max\(date_day\), '%Y-%m-%d'\) as last_day\b", query)
     assert re.search(r"strftime\(max\(date_day\), '[^']+'\) as last_day_long\b", query)
 
