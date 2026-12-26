@@ -7,7 +7,7 @@ The look was agreed on a clickable mockup with made-up data, kept in my private 
 ## Rules for every page
 
 - **Plays, not minutes.** Every number and ranking counts plays ([ADR 0011](../docs/adr/0011-count-plays-not-minutes.md)).
-- **One period picker.** Last 7 days, last 30 days, a calendar month, last 12 months, all time, or a custom range. Days are NZ days (`date_nz`), and weeks start on Monday.
+- **One period picker.** Last 7 days, last 30 days, a calendar month, last 12 months, all time, or a custom range. Days are NZ days (`date_nz`), hours are NZ hours (`hour_nz`), and weeks start on Monday.
 - **A grain.** Charts over time can show days, weeks or months.
 - **Compared with the period before.** Totals and ranks are compared with the period of the same length just before it, or the month before for a calendar month. Anything not ranked then shows as new. All time has no comparison.
 - **Playlists only since the first sync.** Only the sync records which playlist a play came from, so a period before the first sync shows an empty state, not zero. Playlists that Spotify made show as "Spotify-made playlist", and a total of all plays never comes from a join to `dim_playlist` ([ADR 0010](../docs/adr/0010-playlist-as-its-own-dimension.md)).
@@ -26,7 +26,7 @@ The look was agreed on a clickable mockup with made-up data, kept in my private 
 | Overview | 4, step 1 | Five totals: plays, different songs, different artists, songs new to me, and sessions. Then new favourites (below); top songs, artists and playlists; plays per day, week or month; and the listening clock. A genre mix is added in step 2. |
 | Charts | 4, step 1 | Tabs for songs, artists, albums and playlists. Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; the top 4 over time; and the number one of each month. |
 | Detail pages | 4, step 1 | One each for an artist, a song and a playlist. The artist page has totals, plays per month for all time, the artist's most played songs with the date each was first played, and where they're played from. Genres are added in step 2. |
-| Habits | 4, step 1 | Session totals, the listening clock (day of week by hour), every day for a year, where plays start, how long sessions last, and skips. Skips come from the export, so they stop on the day it was requested. |
+| Habits | 4, step 1 | Session totals, the listening clock (day of week by hour, in NZ time), every day for a year, where plays start, how long sessions last, and skips. Skips come from the export, so they stop on the day it was requested. |
 | Data health | 4, step 1 | Sync status and runs per day, possible gaps, dbt test results, playlists with no name, and when a playlist answer was last saved beside when a play last came from a playlist. Step 5 adds Dagster's runs, genre coverage, and where the plays come from (export, sync and their overlap). |
 | Genres | 4, step 2 | Each genre family's share of plays over time, the biggest movers, and, inside one family, its genres and top artists. |
 

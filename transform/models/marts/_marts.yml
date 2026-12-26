@@ -382,6 +382,18 @@ models:
               arguments:
                 to: ref('dim_date')
                 field: date_day
+      - name: hour_nz
+        description: >
+          The Pacific/Auckland hour of the day `played_at` falls in, from 0 to 23, as
+          `stg_plays` worked it out. The dashboard's listening clock counts plays by it.
+        data_tests:
+          - not_null
+          # `quote: false` compares with the numbers 0 to 23, not with the texts.
+          - accepted_values:
+              arguments:
+                values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+                         12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+                quote: false
       - name: track_id
         description: The track's Spotify ID. A `track_id` in `dim_track`.
         data_tests:

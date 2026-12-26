@@ -118,25 +118,41 @@ LOOKUP_TESTS = {
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_eighteen_tests_and_builds_the_seventeen_models(
+# The 4 tests `hour_nz` added to the 118 (phase 4): the New Zealand hour of each play, on
+# stg_plays, which works it out, and on fct_plays, which carries it. Every play has one,
+# and it is one of the 24 hours of a day. No model was added. dbt names an accepted_values
+# test for its values, so each of those two names ends in `quote: false` and the 24 hours.
+HOURS_IN_A_NAME = (
+    "False__0__1__2__3__4__5__6__7__8__9__10__11__12__13__14__15__16__17__18__19__20__21__22__23"
+)
+HOUR_TESTS = {
+    "not_null_stg_plays_hour_nz",
+    f"accepted_values_stg_plays_hour_nz__{HOURS_IN_A_NAME}",
+    "not_null_fct_plays_hour_nz",
+    f"accepted_values_fct_plays_hour_nz__{HOURS_IN_A_NAME}",
+}
+
+
+def test_clean_build_passes_all_one_hundred_and_twenty_two_tests_and_builds_the_seventeen_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
     # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
-    # PASS=135 now. Both lots are named above, and the two tests after this one find them.
+    # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139 now. The
+    # three lots are named above, and the three tests after this one find them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 135
+    assert len(found) == 139
     assert len(MODELS) == 17
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 118
-    # What dbt prints last says the same: 118 tests and 17 models, and nothing else.
-    finished = "Finished running 10 table models, 118 data tests, 7 view models"
+    assert tests == ["pass"] * 122
+    # What dbt prints last says the same: 122 tests and 17 models, and nothing else.
+    finished = "Finished running 10 table models, 122 data tests, 7 view models"
     assert finished in built["result"].stdout
-    assert "PASS=135 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=139 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -147,7 +163,7 @@ def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built
     assert set(names) >= UNION_TESTS, sorted(UNION_TESTS - set(names))
     for name in UNION_TESTS:
         assert names[name] == "pass", name
-    assert len(names) - len(UNION_TESTS) - len(LOOKUP_TESTS) == 95
+    assert len(names) - len(UNION_TESTS) - len(LOOKUP_TESTS) - len(HOUR_TESTS) == 95
 
 
 def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
@@ -166,7 +182,39 @@ def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
         and node["depends_on"]["nodes"] == ["source.backtrack.raw.tracks"]
     }
     assert on_the_source == LOOKUP_TESTS
-    assert len(names) - len(LOOKUP_TESTS) == 112
+    assert len(names) - len(LOOKUP_TESTS) - len(HOUR_TESTS) == 112
+
+
+def test_hour_nz_added_exactly_these_four_tests_and_each_one_passes(built):
+    found = statuses(built["target"])
+    names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
+    assert len(HOUR_TESTS) == 4
+    assert set(names) >= HOUR_TESTS, sorted(HOUR_TESTS - set(names))
+    for name in HOUR_TESTS:
+        assert names[name] == "pass", name
+    assert not HOUR_TESTS & (UNION_TESTS | LOOKUP_TESTS)
+    # Every test on a column called hour_nz is one of the four: a not_null and an
+    # accepted_values on each of the two models that have the column.
+    nodes = json.loads((built["target"] / "manifest.json").read_text())["nodes"].values()
+    on_the_hour = {
+        node["name"]: (
+            node["test_metadata"]["name"],
+            node["attached_node"],
+            node["test_metadata"]["kwargs"].get("values"),
+            node["test_metadata"]["kwargs"].get("quote"),
+        )
+        for node in nodes
+        if node["resource_type"] == "test" and node.get("column_name") == "hour_nz"
+    }
+    assert set(on_the_hour) == HOUR_TESTS
+    hours = list(range(24))
+    assert sorted(on_the_hour.values(), key=lambda test: (test[1], test[0])) == [
+        ("accepted_values", "model.backtrack.fct_plays", hours, False),
+        ("not_null", "model.backtrack.fct_plays", None, None),
+        ("accepted_values", "model.backtrack.stg_plays", hours, False),
+        ("not_null", "model.backtrack.stg_plays", None, None),
+    ]
+    assert len(names) - len(HOUR_TESTS) == 118
 
 
 def test_clean_build_prints_no_warning(built):

@@ -33,6 +33,7 @@ with plays as (
         user_id,
         played_at,
         date_nz,
+        hour_nz,
         track_id,
         album_id,
         context_type,
@@ -77,7 +78,11 @@ tracks as (
 select
     plays.user_id,
     plays.played_at,
+    -- The play's day and its hour of the day in New Zealand, as stg_plays worked them
+    -- out. Neither is worked out again here: staging is the one place that names the
+    -- zone.
     plays.date_nz,
+    plays.hour_nz,
     plays.track_id,
     -- The album the play was on. It joins straight to dim_album, not through dim_track
     -- (ADR 0007).
