@@ -14,11 +14,16 @@ What the two targets must hold (ADR 0030, ADR 0023):
 - The site is served on this laptop only, unless PHONE=1.
 """
 
+import contextlib
+import io
+import ipaddress
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -73,7 +78,9 @@ def _project(
         '  "-m http.server") shift 2; echo "serve $*" >> log ;;\n'
         # The path's arithmetic is the real one, run by the real Python.
         f'  "-c "*relpath*) exec "{sys.executable}" "$@" ;;\n'
-        f'  "-c "*socket*) echo "address" >> log; {address} ;;\n'
+        # The code make hands over is kept, so a test can run it with a made-up socket.
+        f'  "-c "*socket*) echo "address" >> log; printf "%s" "$2" > address_code;'
+        f" {address} ;;\n"
         '  *) echo "unexpected python $*" >> log; exit 64 ;;\n'
         "esac\n"
     )
@@ -448,6 +455,200 @@ def test_phone_1_serves_to_the_network_and_prints_the_address_to_open(tmp_path):
     assert f"http://{LAN}:8000" in result.stdout
     # It says who else can open it: the site has no login.
     assert "Anyone on the same network can open it" in result.stdout
+
+
+# The stand-in Python above answers the address question with a fixed address, so it can't
+# tell a right snippet from a wrong one. These tests run the snippet itself, the text the
+# Makefile holds, with a made-up socket in place of the real one.
+
+# What the made-up socket says this laptop's address and port are (documentation ranges).
+ITS_ADDRESS = "198.51.100.23"
+ITS_PORT = 54321
+# The range the snippet may name: TEST-NET-1, which no host on the internet has.
+NOWHERE = ipaddress.ip_network("192.0.2.0/24")
+
+
+class _MadeUpSocket:
+    """Stands in for socket.socket: keeps what it was asked, and reaches no network."""
+
+    made: ClassVar[list] = []
+    unreachable = False
+
+    def __init__(self, *arguments, **named):
+        self.arguments = arguments
+        self.named = named
+        self.calls = []
+        _MadeUpSocket.made.append(self)
+
+    def connect(self, address):
+        self.calls.append(("connect", address))
+        if _MadeUpSocket.unreachable:
+            raise OSError(51, "Network is unreachable")
+
+    def getsockname(self):
+        self.calls.append(("getsockname",))
+        return (ITS_ADDRESS, ITS_PORT)
+
+    def close(self):
+        self.calls.append(("close",))
+
+    def __getattr__(self, name):
+        # send, sendto, sendall, bind, listen and the rest: the snippet has no use for them.
+        raise AssertionError(f"the address snippet used socket.{name}")
+
+
+def _address_snippet() -> str:
+    (snippet,) = re.findall(r"^LAN_ADDRESS := (.+)$", MAKEFILE, re.MULTILINE)
+    return snippet
+
+
+def _run_address_snippet(code: str, monkeypatch, *, unreachable: bool = False):
+    """Run the snippet with the made-up socket. Returns (what it printed, the sockets made)."""
+    monkeypatch.setattr(_MadeUpSocket, "made", [])
+    monkeypatch.setattr(_MadeUpSocket, "unreachable", unreachable)
+    monkeypatch.setattr(socket, "socket", _MadeUpSocket)
+
+    def refuse(*arguments, **named):
+        raise AssertionError("the address snippet reached for the network another way")
+
+    # Every other way the socket module has of opening a connection or asking a name server.
+    for another_way in (
+        "create_connection",
+        "create_server",
+        "getaddrinfo",
+        "gethostbyname",
+        "gethostbyname_ex",
+        "gethostbyaddr",
+        "getfqdn",
+        "socketpair",
+        "fromfd",
+    ):
+        monkeypatch.setattr(socket, another_way, refuse)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(compile(code, "LAN_ADDRESS", "exec"), {"__name__": "__main__"})
+    return printed.getvalue(), _MadeUpSocket.made
+
+
+def _address_snippet_problems(code: str, monkeypatch) -> list[str]:
+    """What stops a snippet from being a quiet look at this laptop's own address."""
+    try:
+        printed, sockets = _run_address_snippet(code, monkeypatch)
+    except (SyntaxError, AssertionError, OSError, AttributeError, TypeError, NameError) as error:
+        return [f"{type(error).__name__}: {error}"]
+    problems = []
+    if printed != f"{ITS_ADDRESS}\n":
+        problems.append(f"printed {printed!r}, not the address alone")
+    if len(sockets) != 1:
+        return [*problems, f"{len(sockets)} sockets, not one"]
+    (made,) = sockets
+    if made.arguments != (socket.AF_INET, socket.SOCK_DGRAM) or made.named:
+        problems.append("not a UDP socket over IPv4")
+    calls = [call for call in made.calls if call != ("close",)]
+    if [call[0] for call in calls] != ["connect", "getsockname"]:
+        problems.append(f"called {[call[0] for call in calls]}")
+        return problems
+    host, port = calls[0][1]
+    try:
+        inside = ipaddress.ip_address(host) in NOWHERE
+    except ValueError:
+        inside = False
+    if not inside:
+        problems.append(f"connects to {host}, outside {NOWHERE}")
+    if not isinstance(port, int) or not 0 < port < 65536:
+        problems.append(f"port {port!r}")
+    return problems
+
+
+def test_the_address_snippet_prints_this_laptops_address_alone_and_sends_nothing(monkeypatch):
+    code = _address_snippet()
+
+    printed, (made,) = _run_address_snippet(code, monkeypatch)
+
+    # The address the socket says is this laptop's, and nothing else: no port, no label.
+    # The recipe puts what is printed straight into the address it tells the phone.
+    assert printed == f"{ITS_ADDRESS}\n"
+    # One UDP socket. Connecting a UDP socket sends no packet: it only makes the system
+    # pick the network interface it would send from, whose address is the answer.
+    assert made.arguments == (socket.AF_INET, socket.SOCK_DGRAM)
+    assert made.named == {}
+    # It names an address no host has, and nothing is sent to it: no send, no sendto.
+    assert [call[0] for call in made.calls] == ["connect", "getsockname"]
+    host, port = made.calls[0][1]
+    assert ipaddress.ip_address(host) in NOWHERE
+    assert port == 9
+    assert _address_snippet_problems(code, monkeypatch) == []
+    # It imports the socket module only, and the recipe hands it over inside single
+    # quotes, so it holds none, and nothing make or the shell would change.
+    assert re.findall(r"\bimport ([\w., ]+?);", code) == ["socket"]
+    for changed_on_the_way in ("'", "$", "#", "\\", "`"):
+        assert changed_on_the_way not in code, changed_on_the_way
+
+
+def test_with_no_network_the_address_snippet_fails_and_prints_nothing(monkeypatch, capsys):
+    # Python then exits non-zero, which is what the recipe's `||` waits for.
+    with pytest.raises(OSError, match="unreachable"):
+        _run_address_snippet(_address_snippet(), monkeypatch, unreachable=True)
+    assert capsys.readouterr().out == ""
+
+
+def test_the_code_make_hands_python_for_the_address_is_the_snippet_as_written(
+    tmp_path, monkeypatch
+):
+    # make expands the variable and the shell unquotes it. What reaches Python is the
+    # Makefile's text, character for character, and it runs as the test above has it.
+    _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard", "PHONE=1")
+
+    assert result.returncode == 0, result.stderr
+    handed = (tmp_path / "address_code").read_text()
+    assert handed == _address_snippet()
+    assert _address_snippet_problems(handed, monkeypatch) == []
+    # The recipe runs it with the project's Python, and nowhere else is the address asked.
+    assert MAKEFILE.count("$(LAN_ADDRESS)") == 1
+    assert "address=\"$$($(PY) -c '$(LAN_ADDRESS)')\" ||" in "\n".join(_recipe("dashboard"))
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        # Prints the port too, or all of what the socket says.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("192.0.2.1", 9)); print(s.getsockname())',
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("192.0.2.1", 9)); print(*s.getsockname())',
+        # A syntax error.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM;"
+        ' s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])',
+        # A real host, by address and by name.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("8.8.8.8", 80)); print(s.getsockname()[0])',
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("example.com", 80)); print(s.getsockname()[0])',
+        # A TCP socket, whose connect does send.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_STREAM);"
+        ' s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])',
+        "import socket; s = socket.socket(); "
+        's.connect(("192.0.2.1", 9)); print(s.getsockname()[0])',
+        # Sends something.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("192.0.2.1", 9)); s.send(b"x"); print(s.getsockname()[0])',
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.sendto(b"x", ("192.0.2.1", 9)); print(s.getsockname()[0])',
+        # Asks a name server, or opens a connection another way.
+        "import socket; print(socket.gethostbyname(socket.gethostname()))",
+        'import socket; print(socket.create_connection(("192.0.2.1", 9)).getsockname()[0])',
+        # Never connects, so the answer would be 0.0.0.0.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        " print(s.getsockname()[0])",
+        # Prints something beside the address.
+        "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);"
+        ' s.connect(("192.0.2.1", 9)); print("address:", s.getsockname()[0])',
+    ],
+)
+def test_an_address_snippet_that_does_anything_else_is_caught(wrong, monkeypatch):
+    assert _address_snippet_problems(wrong, monkeypatch) != []
 
 
 def test_phone_1_with_no_network_stops_without_serving(tmp_path):
