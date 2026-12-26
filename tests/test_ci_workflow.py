@@ -9,8 +9,11 @@ way into AWS. The last tests here check that no workflow brings either back.
 """
 
 import hashlib
+import json
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -89,8 +92,9 @@ def test_uses_no_secrets_and_never_signs_in_to_aws():
         assert forbidden not in lowered, forbidden
 
 
-def test_has_only_the_python_and_terraform_jobs():
-    assert list(_jobs()) == ["test", "terraform"]
+def test_has_only_the_python_terraform_and_dashboard_jobs():
+    # The dashboard's build is a job of its own, after the two that were here before it.
+    assert list(_jobs()) == ["test", "terraform", "dashboard"]
 
 
 def test_runs_setup_lint_and_tests_and_fails_on_a_stale_lockfile():
@@ -128,6 +132,96 @@ def test_terraform_job_checks_infra_without_signing_in_and_fails_on_a_stale_lock
     assert required
     assert version.group(1) == required.group(1)
     assert int(version.group(2)) >= int(required.group(2))
+
+
+def _steps(job: str) -> list[str]:
+    return [step for step in re.split(r"^      - ", job, flags=re.MULTILINE)[1:] if step.strip()]
+
+
+def _pinned_actions(job: str) -> dict[str, str]:
+    """Each action a job uses, and the commit it is pinned to."""
+    return dict(re.findall(r"uses:\s*([\w.-]+/[\w./-]+)@(\S+)", job))
+
+
+def test_dashboard_job_builds_the_site_from_fake_data_and_nothing_else():
+    job = _jobs()["dashboard"]
+    # Every command is a make target. The first three are the test job's own, so the
+    # warehouse is the fake one: CI has no .env. The last installs the Node packages from
+    # the lock file and builds the site (tests/test_dashboard_make.py holds its recipe).
+    runs = re.findall(r"run:\s*(.+)", job)
+    assert runs == ["make setup", "make fake", "make all", "make dashboard-build"]
+    # Nothing here runs npm or Evidence by name, where the Makefile's settings (usage
+    # statistics off, no downloads) would not apply, and nothing serves the site.
+    lowered = job.lower()
+    for by_hand in ("npm ", "npx", "evidence", "http.server", "preview", "phone", "refresh"):
+        assert by_hand not in lowered, by_hand
+    # Nothing is kept from the build or sent anywhere: no artifact, no pages, no deploy.
+    for kept in ("upload", "artifact", "deploy", "pages", "publish"):
+        assert kept not in lowered, kept
+    assert re.search(r"^\s+persist-credentials: false$", job, re.MULTILINE)
+    # The same guard on uv.lock as the test job's.
+    assert re.search(r'^    env:\n      UV_LOCKED: "1"$', job, re.MULTILINE)
+
+    # Three actions, each pinned to a commit. The two the test job also uses are at the
+    # test job's commits.
+    pinned = _pinned_actions(job)
+    assert sorted(pinned) == ["actions/checkout", "actions/setup-node", "astral-sh/setup-uv"]
+    for commit in pinned.values():
+        assert re.fullmatch(r"[0-9a-f]{40}", commit), commit
+    in_test_job = _pinned_actions(_jobs()["test"])
+    for shared in ("actions/checkout", "astral-sh/setup-uv"):
+        assert pinned[shared] == in_test_job[shared], shared
+    steps = _steps(job)
+    assert steps[0].startswith("uses: actions/checkout@")
+    assert [step.split()[1] for step in steps[4:]] == ["Fake", "Load", "Build"]
+
+    # Node: an exact version, in the series dashboard/package.json asks for, and npm's
+    # downloads cached on the lock file.
+    (node,) = [step for step in steps if step.startswith("uses: actions/setup-node@")]
+    version = re.search(r"^          node-version: (\d+)\.\d+\.\d+$", node, re.MULTILINE)
+    assert version, "node-version must be an exact x.y.z"
+    package = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
+    assert package["engines"] == {"node": f"^{version.group(1)}"}
+    assert re.search(r"^          cache: npm$", node, re.MULTILINE)
+    assert re.search(
+        r"^          cache-dependency-path: dashboard/package-lock\.json$", node, re.MULTILINE
+    )
+    assert node.split()[2:] == [
+        "with:",
+        *("node-version:", version.group(0).split()[1]),
+        *("cache:", "npm"),
+        *("cache-dependency-path:", "dashboard/package-lock.json"),
+    ]
+
+
+def test_the_test_job_installs_no_node_package():
+    # The unit tests read the dashboard's files and need no Node: tests/test_dashboard.py.
+    job = _jobs()["test"].lower()
+    for node in ("setup-node", "npm", "node", "dashboard"):
+        assert node not in job, node
+
+
+def test_every_action_carries_the_version_its_commit_is_as_a_comment():
+    # A commit says nothing to a reader, so each pinned action names its release beside it.
+    uses = [line for line in WORKFLOW.splitlines() if re.search(r"uses:\s*[\w.-]+/", line)]
+    # Three checkouts, uv twice, Terraform and Node.
+    assert len(uses) == 7
+    for line in uses:
+        assert re.search(r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$", line), line
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "actions/setup-node@v7",
+        "actions/setup-node@v7.2.0",
+        "actions/setup-node@main",
+        "actions/setup-node@8fccf15",
+    ],
+)
+def test_an_action_named_by_tag_or_branch_is_not_a_pinned_one(named):
+    # What test_every_action_is_pinned_to_a_full_commit_sha asks of each action.
+    assert not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", named)
 
 
 def _every_workflow():
@@ -205,10 +299,21 @@ def test_the_clean_up_changed_only_the_header_comment():
     # fake-data steps, and again when the test job's time limit went from 10 minutes to 20
     # (three lines: the limit and the comment above it). A later change to CI's steps
     # changes it again.
+    # It moved once more when the dashboard's job was added (phase 4). That job is added
+    # after the others, so the old fingerprint still holds everything above it: the
+    # triggers, the permissions and the test and terraform jobs are byte for byte what
+    # they were. The new fingerprint is of the whole file from `on:` again.
     header, found, body = WORKFLOW.partition("\non:\n")
     assert found
+    before, added, dashboard_job = ("on:\n" + body).partition("\n\n  # The dashboard: ")
+    assert added and dashboard_job.count("\n  dashboard:\n") == 1
+    unchanged = hashlib.sha256((before + "\n").encode("utf-8")).hexdigest()
+    assert unchanged == "3a3c56fbc374c3536a8bedd276c43af8192cac96d40fbe41c1bd3b5b596c441b", (
+        "The triggers, the permissions or the test or terraform job changed. "
+        f"The fingerprint of what stands above the dashboard's job is now {unchanged}."
+    )
     now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
-    assert now == "3a3c56fbc374c3536a8bedd276c43af8192cac96d40fbe41c1bd3b5b596c441b", (
+    assert now == "21184f01999b47107c79ec8ddb0d84ae447ad817390126c1fbe69d593d9a17d0", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
         "change to CI's steps should update it or delete it on purpose. "
         f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."
@@ -233,8 +338,9 @@ def test_each_job_has_a_time_limit_and_the_test_jobs_leaves_room_for_the_suite()
     # 10 minutes until the unit tests alone ran past it on a slow runner: GitHub
     # cancelled the job with no test failed, and `main` showed red. 20 minutes is about
     # twice the suite's slowest run. The terraform job takes under a minute.
+    # The dashboard job takes a few minutes, most of it the two installs.
     limits = {
         name: re.findall(r"^    timeout-minutes: (\d+)$", block, re.MULTILINE)
         for name, block in _jobs().items()
     }
-    assert limits == {"test": ["20"], "terraform": ["10"]}
+    assert limits == {"test": ["20"], "terraform": ["10"], "dashboard": ["15"]}
