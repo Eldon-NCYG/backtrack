@@ -44,11 +44,11 @@ A song I've just found and play over and over. The rule:
 - A song first played less than 14 days ago shows as "Still counting", with its plays so far.
 - The top five show as cards, each with a bar for every one of the 14 days.
 
-A window function over `fct_plays` finds each song's first play: `min(played_at) over (partition by user_id, track_id)` adds it to every play of that song.
+Each song's first play comes from `mart_track_first_play`: one row per song per user, with `first_played_at` and its NZ day, `first_played_date_nz`. A song's first play is its first counted play, so a skipped or a short play is never one ([ADR 0035](../docs/adr/0035-a-songs-first-play-is-its-first-counted-play.md)). No page works it out in its own query.
 
 Phase 3 loads the export before the dashboard is built, so a song's first play ever is its real first play, not its first play since the sync started. The same goes for the "songs new to me" total.
 
 ## Open questions
 
-- Where is each song's first play worked out: a column on `fct_plays`, a mart of its own, or the page's own query? Decide when the Overview page is built.
+- Where is each song's first play worked out: a column on `fct_plays`, a mart of its own, or the page's own query? **Answered:** a mart of its own, `mart_track_first_play`, and the first play is the first counted play ([ADR 0035](../docs/adr/0035-a-songs-first-play-is-its-first-counted-play.md)).
 - Genres: the mockup groups them into about eight families and counts each play under its primary artist, so the shares add up to 100%. The genre ADR before phase 4's step 2 decides both ([phase 4](../docs/phases/phase-4-dashboard.md#open-questions)).
