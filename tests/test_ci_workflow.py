@@ -143,8 +143,60 @@ def _pinned_actions(job: str) -> dict[str, str]:
     return dict(re.findall(r"uses:\s*([\w.-]+/[\w./-]+)@(\S+)", job))
 
 
+def _settings(job: str) -> dict:
+    """A job's own keys, apart from its steps.
+
+    A plain value is kept as its text. A key with a mapping below it, such as `env`,
+    becomes a dict of that mapping's keys.
+    """
+    settings: dict = {}
+    key = ""
+    for line in job.splitlines():
+        own = re.fullmatch(r"    ([\w-]+):(?: (.+))?", line)
+        if own:
+            key = own.group(1)
+            settings[key] = own.group(2) if own.group(2) is not None else {}
+            continue
+        below = re.fullmatch(r"      ([\w-]+): (.+)", line)
+        if below and isinstance(settings.get(key), dict):
+            settings[key][below.group(1)] = below.group(2)
+    settings.pop("steps")
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("job", "settings"),
+    [
+        (
+            '    runs-on: ubuntu-latest\n    env:\n      UV_LOCKED: "1"\n    steps:\n'
+            "      - run: make setup\n        env:\n          TOKEN: x\n",
+            {"runs-on": "ubuntu-latest", "env": {"UV_LOCKED": '"1"'}},
+        ),
+        (
+            '    runs-on: macos-latest\n    env:\n      UV_LOCKED: "1"\n      TOKEN: x\n'
+            "    permissions:\n      contents: write\n    steps:\n      - run: make setup\n",
+            {
+                "runs-on": "macos-latest",
+                "env": {"UV_LOCKED": '"1"', "TOKEN": "x"},
+                "permissions": {"contents": "write"},
+            },
+        ),
+    ],
+)
+def test_a_jobs_settings_are_read_whole_so_one_more_is_seen(job, settings):
+    assert _settings(job) == settings
+
+
 def test_dashboard_job_builds_the_site_from_fake_data_and_nothing_else():
     job = _jobs()["dashboard"]
+    # The job's own settings, all of them: the runner CI's other jobs use, a time limit,
+    # and one environment variable, the same guard on uv.lock as the test job's. No
+    # permissions of its own, no secret, no other variable.
+    assert _settings(job) == {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "15",
+        "env": {"UV_LOCKED": '"1"'},
+    }
     # Every command is a make target. The first three are the test job's own, so the
     # warehouse is the fake one: CI has no .env. The last installs the Node packages from
     # the lock file and builds the site (tests/test_dashboard_make.py holds its recipe).
