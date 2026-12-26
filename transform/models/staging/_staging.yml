@@ -48,6 +48,19 @@ models:
           named, so it is the same whatever time zone the build or the reader is in.
         data_tests:
           - not_null
+      - name: hour_nz
+        description: >
+          The Pacific/Auckland hour of the day `played_at` falls in, from 0 to 23. Worked
+          out with the zone named, as `date_nz` is. When the clocks go back, the hour that
+          comes twice is 2 both times. When they go forward, that day has no hour 2.
+        data_tests:
+          - not_null
+          # `quote: false` compares with the numbers 0 to 23, not with the texts.
+          - accepted_values:
+              arguments:
+                values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+                         12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+                quote: false
       - name: track_id
         description: >
           The track's Spotify ID. For a play the export has it is read off the end of the

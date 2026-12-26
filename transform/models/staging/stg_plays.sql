@@ -519,6 +519,13 @@ select
     -- the session's time zone: right on a laptop in Auckland, a day out in CI (UTC) for
     -- any play in the New Zealand morning.
     cast(played_at at time zone 'Pacific/Auckland' as date) as date_nz,
+    -- The play's hour of the day in New Zealand, from 0 to 23: the dashboard's listening
+    -- clock counts plays by it. The zone is named here too, so the answer is the same
+    -- wherever this runs. A plain extract(hour from played_at) would give the hour in the
+    -- session's time zone. extract gives a bigint, so it is cast to an integer like
+    -- user_id. When the clocks go back, the hour from 2 to 3 comes twice and both are
+    -- hour 2. When they go forward, that day has no hour 2.
+    cast(extract(hour from played_at at time zone 'Pacific/Auckland') as integer) as hour_nz,
     track_id,
     album_id,
     context_type,
