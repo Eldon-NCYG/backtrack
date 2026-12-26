@@ -1,19 +1,23 @@
 """The Evidence project in dashboard/: what it installs, what it reads and what git keeps out.
 
-Every test here reads files. None needs Node or the installed packages, so the suite
-passes on a checkout where dashboard/node_modules does not exist: CI's `test` job never
-installs them. The Makefile's two targets are tested in tests/test_dashboard_make.py and
-the CI job in tests/test_ci_workflow.py.
+Every test here reads files, and reads the SQL in them with Python's DuckDB. None needs
+Node or the installed packages, so the suite passes on a checkout where
+dashboard/node_modules does not exist: CI's `test` job never installs them. The
+Makefile's two targets are tested in tests/test_dashboard_make.py and the CI job in
+tests/test_ci_workflow.py.
 
 The dashboard is built on legacy Evidence at exact versions (ADR 0030). The pins below
 are what keep it working, so each one is held here.
 """
 
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+import duckdb
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +102,25 @@ def test_git_keeps_the_dashboards_own_files_and_the_lock_file_is_committed(path)
     assert path in _tracked("dashboard"), path
 
 
+def _is_an_env_file(name: str) -> bool:
+    return name == ".env" or name.startswith(".env.")
+
+
+@pytest.mark.parametrize(
+    ("name", "is_one"),
+    [
+        (".env", True),
+        (".env.local", True),
+        (".env.production", True),
+        (".environment.md", False),
+        ("env.md", False),
+        ("index.md", False),
+    ],
+)
+def test_a_file_named_env_under_any_ending_is_an_env_file(name, is_one):
+    assert _is_an_env_file(name) is is_one
+
+
 def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_came_in():
     tracked = _tracked("dashboard")
     assert tracked
@@ -109,6 +132,9 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         assert not path.endswith((".duckdb", ".duckdb.wal", ".parquet", ".arrow", ".csv")), path
         # A template's instructions for an agent are not this project's (ADR 0030).
         assert parts[-1].lower() not in ("agents.md", "claude.md"), path
+        # Evidence reads settings from a .env in its folder. None is kept in git, under any
+        # ending: .env, .env.local, .env.production.
+        assert not _is_an_env_file(parts[-1]), path
         # Nothing links out: no template's links, no private notes. The lock file is left
         # out (it is package URLs), and the README gives one address, this laptop's own.
         if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
@@ -118,12 +144,12 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
 
 # What the source reads: the marts schema and nothing else.
 
-FROM_OR_JOIN = re.compile(r"\b(?:from|join)\s+([^\s,;()]+)", re.IGNORECASE)
-CTE = re.compile(r"(?:\bwith|,)\s+(\w+)\s+as\s*\(", re.IGNORECASE)
-READS_A_FILE = re.compile(
-    r"\b(?:read_\w+|\w+_scan|attach|copy|install|load|glob)\b|['\"][^'\"]*\.(?:parquet|csv|json|duckdb)",
-    re.IGNORECASE,
-)
+# The queries are read by DuckDB's own parser, not matched as text: a table can sit after
+# a comma, in a subquery or in a second statement, where a pattern for `from <name>` would
+# miss it. `json_serialize_sql` parses a query without running it and gives its tree. A
+# table is a node of type BASE_TABLE with its catalog, schema and name. A function that
+# stands where a table would, such as read_parquet, is a TABLE_FUNCTION.
+TABLE_FUNCTION = "a table function"
 
 
 def _sql_without_comments(sql: str) -> str:
@@ -131,25 +157,69 @@ def _sql_without_comments(sql: str) -> str:
     return "\n".join(line.split("--")[0] for line in sql.splitlines())
 
 
+def _parsed(sql: str) -> tuple[list[dict], str]:
+    """(the query's statements as trees, why DuckDB could not read it). One is empty.
+
+    Only a `select` can be read this way, so anything else is refused here: `attach`,
+    `copy`, `install` and the like never get as far as the checks on tables.
+    """
+    (text,) = duckdb.connect().execute("select json_serialize_sql(?)", [sql]).fetchone()
+    tree = json.loads(text)
+    if tree["error"]:
+        return [], tree["error_message"]
+    return tree["statements"], ""
+
+
+def _walk(node, tables: list[str], own: set[str]) -> None:
+    """Collect every table a tree reads, and the names of the query's own CTEs."""
+    if isinstance(node, list):
+        for item in node:
+            _walk(item, tables, own)
+        return
+    if not isinstance(node, dict):
+        return
+    if node.get("type") == "BASE_TABLE":
+        parts = (node["catalog_name"], node["schema_name"], node["table_name"])
+        tables.append(".".join(part for part in parts if part))
+    elif node.get("type") == "TABLE_FUNCTION":
+        tables.append(TABLE_FUNCTION)
+    if isinstance(node.get("cte_map"), dict):
+        own.update(entry["key"].lower() for entry in node["cte_map"].get("map", []))
+    for value in node.values():
+        _walk(value, tables, own)
+
+
 def _tables_read(sql: str) -> list[str]:
-    """Every name after `from` or `join`, apart from the query's own CTEs."""
-    code = _sql_without_comments(sql)
-    own = {name.lower() for name in CTE.findall(code)}
-    return [name for name in FROM_OR_JOIN.findall(code) if name.lower() not in own]
+    """Every table a query reads, wherever it is named, apart from the query's own CTEs.
+
+    A query DuckDB can't read gives one entry that says so, which no check accepts.
+    """
+    statements, unreadable = _parsed(sql)
+    if unreadable:
+        return [f"nothing DuckDB can read ({unreadable})"]
+    tables: list[str] = []
+    own: set[str] = set()
+    _walk(statements, tables, own)
+    return [name for name in tables if name.lower() not in own]
+
+
+def _one_select(sql: str) -> list[str]:
+    statements, unreadable = _parsed(sql)
+    if unreadable:
+        return [f"DuckDB can't read it as a select: {unreadable}"]
+    return [] if len(statements) == 1 else [f"{len(statements)} statements, not one"]
 
 
 def _source_query_problems(sql: str) -> list[str]:
     """What stops a source query from being a read of `marts` only. Empty when it is one."""
-    problems = [
+    problems = _one_select(sql)
+    problems += [
         f"{name} is not marts.<table>"
         for name in _tables_read(sql)
         if not re.fullmatch(r"marts\.\w+", name)
     ]
     if not _tables_read(sql):
         problems.append("reads no table")
-    reads_a_file = READS_A_FILE.search(_sql_without_comments(sql))
-    if reads_a_file:
-        problems.append(f"reads outside the warehouse's tables: {reads_a_file.group(0)}")
     return problems
 
 
@@ -158,7 +228,9 @@ def _source_queries() -> list[Path]:
 
 
 def test_there_is_one_source_named_backtrack_and_it_holds_no_path():
-    assert sorted(path.name for path in SOURCES.iterdir()) == ["backtrack"]
+    # Hidden files are left out: Finder drops a .DS_Store into any folder it has shown.
+    listed = sorted(path.name for path in SOURCES.iterdir() if not path.name.startswith("."))
+    assert listed == ["backtrack"]
     connection = (SOURCES / "backtrack" / "connection.yaml").read_text(encoding="utf-8")
     settings = [line for line in connection.splitlines() if line and not line.startswith("#")]
     # The warehouse's path is never written here. `make dashboard-build` hands it over in
@@ -192,6 +264,20 @@ def test_no_source_query_names_a_schema_other_than_marts():
         "select * from 'data/fake/listening.duckdb'",
         "with plays as (select * from staging.stg_plays) select * from plays",
         "select 1 as nothing",
+        # A comma join: the second table follows no `from` or `join` of its own.
+        "select * from marts.dim_date, staging.stg_plays",
+        "select * from marts.dim_date d, staging.stg_plays s",
+        "select * from marts.fct_plays f join marts.dim_track t on f.track_id = t.track_id, raw.x",
+        # A table read deeper in: in the select list, in a filter, in a second statement.
+        "select (select max(played_at) from staging.stg_plays) as newest from marts.dim_date",
+        "select * from marts.dim_date where date_day in (select date_nz from raw.plays_api)",
+        "select * from marts.dim_date; select * from raw.plays_api",
+        "select * from marts.dim_date union all select * from staging.stg_plays",
+        # Not a query at all, or not one DuckDB can read.
+        "attach 'data/listening.duckdb' as real",
+        "copy marts.dim_date to 'days.csv'",
+        "select * from range(5) t(i)",
+        "select * frm marts.dim_date",
     ],
 )
 def test_a_source_query_that_reads_anything_but_marts_is_caught(sql):
@@ -216,26 +302,57 @@ def test_a_source_query_that_reads_only_marts_passes(sql):
 SQL_BLOCK = re.compile(r"^```sql[^\n]*\n(.*?)^```", re.DOTALL | re.MULTILINE)
 
 
+# Evidence fills `${...}` in before a page's query runs. `${days}` stands for another
+# query, by name, and reads as a table. Anything longer, such as `${inputs.month.value}`,
+# is a value. Each becomes a plain name here, so DuckDB's parser can read the query.
+QUERY_REFERENCE = "query_named_"
+
+
+def _page_sql_problems(sql: str, queries: set[str]) -> list[str]:
+    """What stops one query of a page from reading the `backtrack` source only.
+
+    `queries` are the names it may read as well: the other queries beside it.
+    """
+    readable = re.sub(r"\$\{(\w+)\}", rf"{QUERY_REFERENCE}\1", sql)
+    readable = re.sub(r"\$\{[^}]*\}", "a_value", readable)
+    problems = _one_select(readable)
+    may_read = {name.lower() for name in queries}
+    may_read |= {f"{QUERY_REFERENCE}{name}".lower() for name in queries}
+    for name in _tables_read(readable):
+        if re.fullmatch(r"backtrack\.\w+", name) or name.lower() in may_read:
+            continue
+        problems.append(f"{name.removeprefix(QUERY_REFERENCE)} is not backtrack.<query>")
+    return problems
+
+
 def _page_problems(page: str) -> list[str]:
     """What stops a page from reading the `backtrack` source only. Empty when it does."""
-    names = {name for name in re.findall(r"^```sql\s+(\w+)", page, re.MULTILINE)}
-    problems = []
-    for block in SQL_BLOCK.findall(page):
-        for name in _tables_read(block):
-            # A page's query may read the source, or another query of the same page.
-            if re.fullmatch(r"backtrack\.\w+", name) or re.fullmatch(r"\$\{\w+\}", name):
-                continue
-            if name in names:
-                continue
-            problems.append(f"{name} is not backtrack.<query>")
-        reads_a_file = READS_A_FILE.search(_sql_without_comments(block))
-        if reads_a_file:
-            problems.append(f"reads outside the source: {reads_a_file.group(0)}")
-    return problems
+    names = set(re.findall(r"^```sql\s+(\w+)", page, re.MULTILINE))
+    return [
+        problem for block in SQL_BLOCK.findall(page) for problem in _page_sql_problems(block, names)
+    ]
 
 
 def _pages() -> list[Path]:
     return sorted(PAGES.rglob("*.md"))
+
+
+def _query_files() -> list[Path]:
+    """Every .sql file under dashboard/ that is not a source query.
+
+    Evidence lets a page keep its query in a file of its own, so these are page queries.
+    The three folders an install or a build writes are not walked.
+    """
+    found = []
+    written = ("node_modules", ".evidence", "build")
+    for folder, subfolders, files in os.walk(DASHBOARD):
+        subfolders[:] = [
+            name
+            for name in subfolders
+            if (Path(folder) / name) != SOURCES and name not in written
+        ]
+        found += [Path(folder) / name for name in files if name.endswith(".sql")]
+    return sorted(found)
 
 
 def test_no_page_names_a_source_other_than_backtrack():
@@ -248,6 +365,43 @@ def test_no_page_names_a_source_other_than_backtrack():
         # Each source query a page names is one that exists.
         for query in re.findall(r"\bbacktrack\.(\w+)", "\n".join(SQL_BLOCK.findall(page))):
             assert query in queries, f"{path.relative_to(ROOT)}: backtrack.{query}"
+    # A page's query kept in a file of its own is held to the same rule.
+    files = _query_files()
+    beside = {path.stem for path in files}
+    for path in files:
+        sql = path.read_text(encoding="utf-8")
+        assert _page_sql_problems(sql, beside) == [], path.relative_to(ROOT)
+
+
+def test_a_query_file_outside_the_sources_folder_is_found_and_held_to_the_pages_rule(
+    tmp_path, monkeypatch
+):
+    # No such file exists yet, so the walk is tried on a made-up dashboard folder: one
+    # query file that reads another source, one that reads the right one, a source query,
+    # and a file in each folder that must not be walked.
+    dashboard = tmp_path / "dashboard"
+    for name, sql in {
+        "queries/top_songs.sql": "select * from other.thing",
+        "queries/days.sql": "select * from backtrack.freshness, ${top_songs}",
+        "sources/backtrack/freshness.sql": "select 1 from marts.dim_date",
+        "node_modules/package/schema.sql": "select * from anything",
+        ".evidence/template/query.sql": "select * from anything",
+        "build/query.sql": "select * from anything",
+    }.items():
+        (dashboard / name).parent.mkdir(parents=True, exist_ok=True)
+        (dashboard / name).write_text(sql)
+    monkeypatch.setattr(sys.modules[__name__], "DASHBOARD", dashboard)
+    monkeypatch.setattr(sys.modules[__name__], "SOURCES", dashboard / "sources")
+
+    files = _query_files()
+
+    assert [path.relative_to(dashboard).as_posix() for path in files] == [
+        "queries/days.sql",
+        "queries/top_songs.sql",
+    ]
+    beside = {path.stem for path in files}
+    problems = {path.stem: _page_sql_problems(path.read_text(), beside) for path in files}
+    assert problems == {"days": [], "top_songs": ["other.thing is not backtrack.<query>"]}
 
 
 @pytest.mark.parametrize(
@@ -258,6 +412,13 @@ def test_no_page_names_a_source_other_than_backtrack():
         "select * from backtrack.freshness join other.thing using (day)",
         "select * from freshness",
         "select * from read_parquet('static/data/backtrack/freshness/freshness.parquet')",
+        # A comma join to another source, and a table read deeper in.
+        "select * from backtrack.freshness, other.thing",
+        "select * from backtrack.freshness f, other.thing t",
+        "select (select max(day) from other.thing) as newest from backtrack.freshness",
+        # A query of another page, or of no page.
+        "select * from ${no_such_query}",
+        "select * from backtrack.freshness; select * from other.thing",
     ],
 )
 def test_a_page_that_reads_another_source_is_caught(block):
@@ -292,6 +453,45 @@ def test_the_first_page_shows_how_fresh_the_data_is_from_dim_dates_last_day():
         assert worked_out not in page, worked_out
 
 
+FRESHNESS = SOURCES / "backtrack" / "freshness.sql"
+
+
+def _freshness(sql: str, days: list[str]) -> list[tuple]:
+    """Run a freshness query on a made-up `marts.dim_date` holding these days, in memory."""
+    warehouse = duckdb.connect()
+    warehouse.execute("create schema marts")
+    warehouse.execute("create table marts.dim_date (date_day date)")
+    for day in days:
+        warehouse.execute("insert into marts.dim_date values (?)", [day])
+    return warehouse.execute(sql).fetchall()
+
+
+def test_the_freshness_query_gives_the_last_day_of_dim_date_as_text_both_ways():
+    # The file's SQL as it is, run by Python's DuckDB, which is the same DuckDB version as
+    # the one Evidence runs it with (a test above holds the two together). The days are
+    # not in order and cross a month's end, so the last day is neither the first row, the
+    # last row, nor the biggest day of the month.
+    sql = FRESHNESS.read_text(encoding="utf-8")
+    days = ["2026-12-08", "2026-11-30", "2026-12-09", "2026-12-07"]
+
+    assert _freshness(sql, days) == [("2026-12-09", "9 December 2026")]
+
+    # One row whatever the table holds, and text in both columns: a single-digit day has
+    # no leading zero in the long form and keeps it in the short one.
+    assert _freshness(sql, ["2027-01-05"]) == [("2027-01-05", "5 January 2027")]
+    assert _freshness(sql, ["2026-02-28", "2026-03-01"]) == [("2026-03-01", "1 March 2026")]
+    # With no days there is no last day: one row of nulls, not a made-up day.
+    assert _freshness(sql, []) == [(None, None)]
+
+    # The days above tell the right query from a wrong one: the first day in place of the
+    # last, or a filter that leaves the last day out, gives another answer.
+    assert "max(date_day)" in sql
+    first_day = sql.replace("max(date_day)", "min(date_day)")
+    assert _freshness(first_day, days) == [("2026-11-30", "30 November 2026")]
+    filtered = sql.rstrip().rstrip(";") + "\nwhere date_day < date '2026-12-09'"
+    assert _freshness(filtered, days) == [("2026-12-08", "8 December 2026")]
+
+
 # What is installed: three packages at exact versions, and two pins (ADR 0030).
 
 
@@ -308,6 +508,20 @@ def test_package_json_names_the_three_packages_at_exact_versions_and_the_two_pin
     # the Makefile runs Evidence, with the statistics off.
     assert package["private"] is True
     assert "scripts" not in package
+    # As the template has it, and as the trial ran: the project is an ES module.
+    assert package["type"] == "module"
+    # Nothing else is set: every key of the file is one a test here reads.
+    assert sorted(package) == [
+        "dependencies",
+        "devDependencies",
+        "engines",
+        "name",
+        "overrides",
+        "private",
+        "type",
+        "version",
+    ]
+    assert (package["name"], package["version"]) == ("backtrack-dashboard", "0.0.0")
 
 
 @pytest.mark.parametrize(
