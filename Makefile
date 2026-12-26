@@ -15,7 +15,21 @@ LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_SOURCES := ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__init__.py \
 	ingestion/api/auth.py ingestion/api/lambda_handler.py ingestion/api/sync_recently_played.py
 
-.PHONY: setup auth fake sync package upload enrich load build all compare test lint
+# The dashboard (phase 4) is an Evidence site in dashboard/, built on Node packages at
+# frozen versions (ADR 0030). Evidence is started from inside dashboard/, so its path is
+# relative to that folder. The site is served on port 8000 unless DASHBOARD_PORT says
+# otherwise.
+NPM := npm
+EVIDENCE := node_modules/.bin/evidence
+DASHBOARD_PORT ?= 8000
+# Evidence reads the warehouse's path as relative to the source's folder, and an absolute
+# path fails there. This prints the first path as seen from the second.
+RELATIVE_PATH := import os, sys; print(os.path.relpath(sys.argv[1], os.path.realpath(sys.argv[2])))
+# This laptop's address on the home network: the one a message to another network would
+# leave from. Nothing is sent, and the address it names is one set aside for examples.
+LAN_ADDRESS := import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])
+
+.PHONY: setup auth fake sync package upload enrich load build all compare test lint dashboard dashboard-build
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -107,6 +121,59 @@ all:    ## load the raw zone, then build the models
 # marts lack the new plays: it then stops with no numbers and says to run `make build`.
 compare: ## print how the two sources compare where they overlap, in counts only (reads the warehouse, writes nothing)
 	$(PY) -m ingestion.compare_sources
+
+# The dashboard's Node packages, exactly as the lock file lists them: about 840 packages
+# and 690 MB under dashboard/node_modules/, which is never committed. `npm ci` installs
+# what the lock file says and fails if package.json disagrees with it. It never rewrites
+# the lock file. This is a file target, not a phony one: make runs it only when the
+# install is missing or older than the two files it comes from. `make setup` leaves it
+# out, so the tests need no Node. The first `make dashboard-build` runs it.
+dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/package-lock.json
+	@echo "Installing the dashboard's Node packages from the lock file. This takes about a minute."
+	cd dashboard && $(NPM) ci && touch node_modules/.package-lock.json
+
+# The static site, from the warehouse the same rule picks as `make build` (fake with no
+# .env, and `make dashboard-build FAKE=1` works too). One chain, so each step runs only
+# if the one before it worked:
+# 1. the path printer, which stops here when there is no warehouse yet and says what to
+#    run first. Evidence would otherwise open an empty database and build an empty site
+# 2. that path as seen from the source's folder
+# 3. the Node packages, if they aren't installed yet
+# 4. the last build's site and the rows Evidence saved for it are removed, so a site only
+#    ever holds the rows of the warehouse it was built from
+# 5. `evidence sources --strict` runs each query in dashboard/sources/ on the warehouse
+#    and saves its rows under dashboard/.evidence/. --strict makes a failed query stop it
+# 6. `evidence build` writes the site to dashboard/build/
+# Both Evidence commands run with usage statistics off, and offline to npm: Evidence
+# starts its build through npx, which may then run only what is installed.
+dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
+	warehouse="$$($(PY) -m ingestion.warehouse_path)" && \
+		relative="$$($(PY) -c '$(RELATIVE_PATH)' "$$warehouse" dashboard/sources/backtrack)" && \
+		$(MAKE) -s --no-print-directory dashboard/node_modules/.package-lock.json && \
+		cd dashboard && \
+		rm -rf build .evidence/template/static/data && \
+		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) sources --strict && \
+		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build
+
+# Builds the site from what is already loaded, then serves the built folder with Python's
+# own web server until Ctrl-C. It listens on this laptop only (127.0.0.1).
+# `make dashboard REFRESH=1` runs `make all` first, and stops there if it fails.
+# `make dashboard PHONE=1` listens on every network this laptop is on (0.0.0.0) and prints
+# the address to open on the phone. The site has no login, so that is for the home Wi-Fi.
+# Three recipe lines: when one fails, make stops and the next never runs.
+dashboard: ## build the dashboard and serve it on this laptop (REFRESH=1 runs `make all` first, PHONE=1 serves to the home network)
+	@if [ "$(REFRESH)" = "1" ]; then $(MAKE) --no-print-directory all; fi
+	@$(MAKE) --no-print-directory dashboard-build
+	@if [ "$(PHONE)" = "1" ]; then \
+		address="$$($(PY) -c '$(LAN_ADDRESS)')" || { echo "PHONE=1 needs a network, and this laptop is on none." >&2; exit 1; }; \
+		bind=0.0.0.0; \
+		echo "On the phone, on the same Wi-Fi, open http://$$address:$(DASHBOARD_PORT)"; \
+		echo "Anyone on the same network can open it: the site has no login. Ctrl-C stops it."; \
+	else \
+		bind=127.0.0.1; \
+		echo "Open http://127.0.0.1:$(DASHBOARD_PORT) on this laptop. Ctrl-C stops it."; \
+	fi; \
+	$(PY) -m http.server $(DASHBOARD_PORT) --bind "$$bind" --directory dashboard/build
 
 test:   ## run pytest
 	$(PY) -m pytest -q

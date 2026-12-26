@@ -280,7 +280,18 @@ def test_no_other_line_of_the_makefile_runs_a_module():
         for module in re.findall(r"\$\(PY\) -m ([\w.]+)", line)
     ]
 
-    assert sorted(ran) == sorted([*RUNS.values(), "ingestion.warehouse_path", "pytest"])
+    # The path printer runs twice: for `make build` and for `make dashboard-build`, which
+    # reads the same warehouse. `make dashboard` serves the built site with Python's own
+    # web server (tests/test_dashboard_make.py holds both recipes).
+    assert sorted(ran) == sorted(
+        [
+            *RUNS.values(),
+            "ingestion.warehouse_path",
+            "pytest",
+            "ingestion.warehouse_path",
+            "http.server",
+        ]
+    )
     # Each one is a module that exists, under the name the recipe gives it.
     for module in ran:
         assert importlib.util.find_spec(module) is not None, module
