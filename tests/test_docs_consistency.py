@@ -5410,6 +5410,7 @@ SESSION_MODELS = {
         ["user_id", "played_at", "track_id", "session_id", "session_started_at"],
     ),
     # `skips` came with the union (ADR 0032), and so did the last four of fct_plays.
+    # `hour_nz` came in phase 4, straight after `date_nz`.
     "fct_sessions": (
         "One listening session",
         "listening session, a `session_id`.",
@@ -5422,6 +5423,7 @@ SESSION_MODELS = {
             "user_id",
             "played_at",
             "date_nz",
+            "hour_nz",
             "track_id",
             "album_id",
             "session_id",
@@ -5438,13 +5440,15 @@ SESSION_MODELS = {
 }
 # How the star schema draws the two facts. Until the union the columns the export brings
 # were drawn ahead of what was built. They are built now, with `is_counted` beside them
-# (ADR 0032), so each fact is drawn as built.
+# (ADR 0032), so each fact is drawn as built. `hour_nz` is drawn under the day it is the
+# hour of (phase 4).
 FCT_PLAYS_DRAWN = [
     "int user_id",
     "timestamptz played_at",
     "string track_id FK",
     "string album_id FK",
     "date date_nz FK",
+    "int hour_nz",
     "string session_id FK",
     "int ms_played",
     "bool is_stream",
@@ -5628,15 +5632,20 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
 
     # The choice, with the model's own columns, and the two ways it was not made.
     columns = _staging_columns("stg_plays")
-    assert columns[:4] == ["user_id", "played_at", "date_nz", "track_id"]
+    assert columns[:5] == ["user_id", "played_at", "date_nz", "hour_nz", "track_id"]
     # The ADR lists the eleven columns the model had when it was written. The union added
     # three, between `source` and `fetched_at` (ADR 0032, which this ADR's header points
-    # to): the model's columns are the ADR's eleven and those three, and no other.
-    assert len(columns) == 14
+    # to). Phase 4 added `hour_nz`, straight after `date_nz` and worked out by the ADR's own
+    # rule, with the zone named: it changes no grain and no key, so the ADR is left as the
+    # dated record it is. The model's columns are the ADR's eleven, those three and that
+    # one, and no other.
+    assert len(columns) == 15
     from_the_export = ["ms_played", "skipped", "is_stream"]
-    assert columns[9:12] == from_the_export
-    as_decided = [name for name in columns if name not in from_the_export]
+    assert columns[10:13] == from_the_export
+    since_phase_4 = ["hour_nz"]
+    as_decided = [name for name in columns if name not in [*from_the_export, *since_phase_4]]
     assert len(as_decided) == 11
+    assert as_decided[:4] == ["user_id", "played_at", "date_nz", "track_id"]
     decision = _section(adr, "## Decision")
     (listed,) = [line for line in decision.splitlines() if line.startswith("`stg_plays` holds")]
     assert _names_in(listed.partition("these columns:")[2].partition(".")[0]) == as_decided
@@ -8904,7 +8913,7 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         ),
         "phase 3, step 8": (
             _table_row(scope, "8")[2],
-            ["2", "135"],  # "The marts from phase 2", "passes 135 dbt checks" on fake data
+            ["2", "135"],  # "The marts from phase 2", "passed 135 dbt checks at this step"
         ),
         # How a run goes was reworded once the first real run had stopped on the quota. It
         # says nothing of that run: how long it ran, or how many tracks it reached.
@@ -9730,7 +9739,9 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "A track only the export has is a name-only row of `dim_track`, so every play finds "
         "its track.",
         # "passes 129 dbt checks" until the lookups' answers added six (ADR 0033): 129 is
-        # what the build passed at this step, and step 8 gives the count there is now.
+        # what the build passed at this step. Step 8 gave the count there was until phase 4
+        # added `hour_nz`, and now says what it passed at its own step too: the README
+        # gives the count there is now.
         "Tested on fake data: the fake export now holds each case, and `make all` passed 129 "
         "dbt checks at this step.",
     ):
@@ -9900,12 +9911,14 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert union.endswith(f"It is built and tested on fake data. {UNION_ON_REAL_DATA}")
     assert UNION_ON_FAKE_DATA not in run_it
     # 129 checks and 112 tests until the lookups' answers were read: the fourth raw table
-    # brought six tests of its own (ADR 0033), and it is named with the other three.
+    # brought six tests of its own (ADR 0033), and it is named with the other three. 135
+    # checks and 118 tests until `hour_nz` brought four tests of its own (phase 4).
     assert (
-        "Since the union, each of them covers both sources, and `make build` passes 135 "
-        "checks on the fake data: 118 tests and the 17 models."
+        "Since the union, each of them covers both sources, and `make build` passes 139 "
+        "checks on the fake data: 122 tests and the 17 models."
     ) in run_it
     assert "passes 129 checks" not in run_it
+    assert "passes 135 checks" not in run_it
     assert (
         "`dbt build` tests the API's two raw tables, the export's and the track lookups'"
     ) in run_it
@@ -10161,9 +10174,12 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
         "cover, how many plays both have, how many only the API has and how many only the "
         "export has, counted and not counted apart.",
         "It prints counts and shares only, and writes nothing.",
-        "Tested on fake data: `make all` passes 135 dbt checks.",
+        # "passes 135 dbt checks" until phase 4's `hour_nz` moved the count on: the step
+        # says what it passed when it was built, as step 6 does.
+        "Tested on fake data: `make all` passed 135 dbt checks at this step.",
     ):
         assert piece in step[2], piece
+    assert "passes 135 dbt checks" not in step[2]
     assert step[2].endswith(
         "**Done:** the first real lookups are loaded, and the first real build of the whole "
         "history ran: a real `make all` passed, every model and every test, on the answers "
@@ -10261,6 +10277,85 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # phase. It has run, so the line has moved to 4.
     assert "**Current phase: 4 (dashboard).**" in _read("CLAUDE.md")
     assert "**Current phase: 3 (export backfill).**" not in _read("CLAUDE.md")
+
+
+def test_the_docs_list_hour_nz_on_stg_plays_and_fct_plays_and_say_hours_are_new_zealand_hours():
+    """Phase 4: `stg_plays` works out `hour_nz` beside `date_nz`, and `fct_plays` carries it."""
+    data_model = _read("docs/data-model.md")
+    lines = data_model.splitlines()
+
+    # The two column lists: the model's own columns, the hour straight after the day.
+    (staged,) = [line for line in lines if line.startswith("`stg_plays` is built:")]
+    (fact,) = [line for line in lines if line.startswith("- `fct_plays` has one row")]
+    for line, opening, columns in (
+        (staged, "It holds the play only:", _staging_columns("stg_plays")),
+        (fact, "Its columns: ", _marts_columns("fct_plays")),
+    ):
+        listed = _names_in(line.partition(opening)[2].partition(".")[0])
+        assert listed == columns
+        assert len(listed) == 15
+        assert listed[:5] == ["user_id", "played_at", "date_nz", "hour_nz", "track_id"]
+    # And what the column is, where each list is.
+    assert (
+        "`date_nz` is the play's day in New Zealand, and `hour_nz` its hour of the day there, "
+        "from 0 to 23."
+    ) in staged
+    assert (
+        "`hour_nz` is the hour of the day in New Zealand, from 0 to 23, carried from "
+        "`stg_plays` as it is: the dashboard's listening clock counts plays by it."
+    ) in fact
+
+    # The star schema draws it on fct_plays, under the day, and on no other table.
+    entities = dict(
+        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
+    )
+    drawn = [line.strip() for line in entities["fct_plays"].splitlines()]
+    assert drawn == FCT_PLAYS_DRAWN
+    assert drawn[drawn.index("date date_nz FK") + 1] == "int hour_nz"
+    assert [name for name, body in entities.items() if "hour_nz" in body] == ["fct_plays"]
+
+    # Conventions: worked out in staging beside the day, and still no local-time timestamp.
+    conventions = _section(data_model, "## Conventions").splitlines()
+    (timestamps,) = [line for line in conventions if line.startswith("- Timestamps in UTC")]
+    assert timestamps == (
+        "- Timestamps in UTC, with no local-time timestamp columns. `date_nz`, the "
+        "Pacific/Auckland day, is worked out once in staging and joins to `dim_date`. "
+        "`hour_nz`, the Pacific/Auckland hour of the day from 0 to 23, is worked out beside "
+        "it, and `fct_plays` carries it. It is a whole number, not a timestamp. Other time "
+        "zones wait until there's more than one user."
+    )
+
+    # The README's line on time, and the dashboard plan's: hours are New Zealand hours.
+    readme = _section(_read("README.md"), "## Data model").splitlines()
+    (on_time,) = [line for line in readme if line.startswith("- Timestamps are UTC.")]
+    assert on_time == (
+        "- Timestamps are UTC. `date_nz` is the play's day in New Zealand and joins to "
+        "`dim_date`. `hour_nz` is its hour of the day there, from 0 to 23."
+    )
+    plan = _read("dashboard/README.md")
+    picker = _bullet(_section(plan, "## Rules for every page"), "One period picker.")
+    assert picker.endswith(
+        " Days are NZ days (`date_nz`), hours are NZ hours (`hour_nz`), and weeks start on "
+        "Monday."
+    )
+    habits = _table_row(_section(plan, "## Pages"), "Habits")
+    assert "the listening clock (day of week by hour, in NZ time)" in habits[2]
+
+    # ADR 0024, which decided what `stg_plays` holds, is a dated record: its list of columns
+    # was not changed for this one, which follows its rule and changes no grain or key.
+    assert "hour_nz" not in _read(f"docs/adr/{ADR_0024}")
+
+    # No doc still gives the build's count from before the column's four tests as today's.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "passes 135 checks",
+            "passes 135 dbt checks",
+            "118 tests and the 17 models",
+            "`PASS=135`",
+            "PASS=135 ",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
 
 # ADR 0034: ingestion/ has one folder per source, and what they share stays in the root.
