@@ -56,12 +56,15 @@ def _ignored(path: str) -> bool:
 @pytest.mark.parametrize(
     "path",
     [
-        "dashboard/node_modules",
+        # The three folders end in a slash. The rules that ignore them are for folders, and
+        # on a fresh clone none of the three exists yet: git can only tell that a path
+        # which isn't there is a folder from the slash.
+        "dashboard/node_modules/",
         "dashboard/node_modules/@evidence-dev/evidence/package.json",
-        "dashboard/.evidence",
+        "dashboard/.evidence/",
         "dashboard/.evidence/template/static/data/backtrack/freshness/freshness.parquet",
         "dashboard/.evidence/template/.svelte-kit/output/anything",
-        "dashboard/build",
+        "dashboard/build/",
         "dashboard/build/index.html",
         "dashboard/build/data/backtrack/freshness/freshness.parquet",
         # The warehouse, should anything ever copy it in.
