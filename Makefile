@@ -143,8 +143,9 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    ever holds the rows of the warehouse it was built from
 # 5. `evidence sources --strict` runs each query in dashboard/sources/ on the warehouse
 #    and saves its rows under dashboard/.evidence/. --strict makes a failed query stop it
-# 6. `evidence build` writes the site to dashboard/build/. A page whose own query fails
-#    still builds, with the error shown on the page: open the page to see it
+# 6. `evidence build:strict` writes the site to dashboard/build/. Strict makes a page
+#    stop the build when one of its queries fails or one of its components shows an
+#    error. The plain `evidence build` would write the site with the error on the page
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
@@ -154,7 +155,7 @@ dashboard-build: ## build the dashboard's static site in dashboard/build from th
 		cd dashboard && \
 		rm -rf build .evidence/template/static/data && \
 		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) sources --strict && \
-		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build
+		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build:strict
 
 # Builds the site from what is already loaded, then serves the built folder with Python's
 # own web server until Ctrl-C. It listens on this laptop only (127.0.0.1).

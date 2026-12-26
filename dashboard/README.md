@@ -22,7 +22,7 @@ make dashboard PHONE=1          # serve it to the home network, and print the ad
 A build has two steps:
 
 1. **The source step** (`evidence sources --strict`) runs each query in `sources/backtrack/` on the warehouse and saves its rows as Parquet files under `.evidence/`. `--strict` makes a failed query stop the build.
-2. **The build step** (`evidence build`) writes the pages into `build/` and copies those Parquet files in. The browser then runs each page's own SQL on them.
+2. **The build step** (`evidence build:strict`) writes the pages into `build/` and copies those Parquet files in. The browser then runs each page's own SQL on them. Strict makes a page stop the build when one of its queries fails or one of its components shows an error. The plain `evidence build` would write the site with the error on the page.
 
 So the site shows the warehouse as it was when the site was built. `make dashboard` builds from what is already loaded, and `REFRESH=1` loads and builds the models first.
 
@@ -44,8 +44,9 @@ The rules the build keeps:
 - **Nothing is sent or fetched.** Every Evidence command runs with usage statistics off and can't download a package. The site is served by Python's own web server.
 - **On this laptop only, unless asked.** `make dashboard` listens on `127.0.0.1`. `PHONE=1` listens on the home network, with no login, so anyone on that network can open it.
 - **Days are text.** A date reaches the browser as a timestamp at midnight UTC and can show as the day before. A source query hands a day over as text.
+- **A page handles no rows on purpose.** A component handed no rows counts as an error too, so a page that can have none says what to show then: `emptySet` on the component, or an `{#if}` around it. That is checked when the site is built, with each page as it first loads. A picker that later leaves a chart with no rows is not an error.
 
-CI builds the site from fake data in a job of its own, so a source query that fails or a build that breaks fails there. One thing it doesn't catch: a page whose own query fails still builds, and shows the error on the page. Opening the built page is the check for that.
+CI builds the site from fake data in a job of its own, so a source query that fails, a page that fails or a build that breaks fails there.
 
 ## Rules for every page
 

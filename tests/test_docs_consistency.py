@@ -10884,7 +10884,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "for the phone",
         "**The source step** (`evidence sources --strict`)",
         "`--strict` makes a failed query stop the build.",
-        "**The build step** (`evidence build`)",
+        "**The build step** (`evidence build:strict`)",
+        "Strict makes a page stop the build when one of its queries fails or one of its "
+        "components shows an error.",
+        "A component handed no rows counts as an error too, so a page that can have none says "
+        "what to show then: `emptySet` on the component, or an `{#if}` around it.",
         "So the site shows the warehouse as it was when the site was built.",
         "With no warehouse it stops and says what to run first. It never builds an empty site.",
         "The first build runs `npm ci`, which installs exactly what `package-lock.json` lists",
@@ -10896,11 +10900,17 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard` listens on `127.0.0.1`.",
         "`PHONE=1` listens on the home network, with no login, so anyone on that network can "
         "open it.",
-        "CI builds the site from fake data in a job of its own",
+        "CI builds the site from fake data in a job of its own, so a source query that fails, "
+        "a page that fails or a build that breaks fails there.",
         f"([ADR 0030](../docs/adr/{ADR_0030}))",
         "([ADR 0023](../docs/adr/0023-one-rule-picks-the-warehouse.md))",
     ):
         assert piece in how, piece
+    # The build the docs name is the one the Makefile runs, and no doc still says a page
+    # that fails gets through.
+    assert "$(EVIDENCE) build:strict" in makefile
+    assert "`evidence build`)" not in how
+    assert "doesn't catch" not in how
     # Each file the table names is one the folder has.
     for name in ("package.json", "package-lock.json", "evidence.config.yaml"):
         assert f"`{name}`" in how and (ROOT / "dashboard" / name).is_file(), name
