@@ -28,6 +28,14 @@ __pycache__/
 # `make package` builds the Lambda function's zip here.
 build/
 
+# The dashboard (Evidence). The Node packages are installed from the lock file. The
+# source step copies the marts' rows into .evidence/, and the build copies them into
+# dashboard/build/ (ignored by build/ above): on the real warehouse those are real plays.
+# The last line is where Evidence would keep a source's secrets. The source has none.
+dashboard/node_modules/
+dashboard/.evidence/
+dashboard/sources/**/connection.options.yaml
+
 # OS / editors
 .DS_Store
 .idea/

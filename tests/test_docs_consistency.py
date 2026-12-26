@@ -3691,7 +3691,11 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     # and so is the lock file, which is hashes and package URLs.
     # One 12-digit number is not an account: the date the Makefile stamps on every file
     # in the zip, so that two builds of the same code are the same bytes.
+    # The dashboard's lock file is read too, apart from its "deprecated" lines: those are
+    # notes npm's registry carries from a package's author, and one gives the author's
+    # own address. Everything else in it is package names, versions, URLs and hashes.
     build_date = "touch -t 200001010000"
+    npm_lock = "dashboard/package-lock.json"
     checked = [
         (name, text)
         for name, text in _tracked_texts()
@@ -3701,12 +3705,16 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     ]
     assert len(checked) > 10
     names = {name for name, _ in checked}
-    assert {".github/workflows/ci.yml", ".env.example", "Makefile"} <= names
+    assert {".github/workflows/ci.yml", ".env.example", "Makefile", npm_lock} <= names
     assert any(name.startswith("ingestion/") for name in names)
     for name, text in checked:
         if name == "Makefile":
             assert text.count(build_date) == 1
             text = text.replace(build_date, "")
+        if name == npm_lock:
+            text = "\n".join(
+                line for line in text.splitlines() if not line.lstrip().startswith('"deprecated": ')
+            )
         assert not _names_the_account_or_an_inbox(text), name
 
     # The check catches what it is for, and leaves a timestamp in milliseconds alone.
@@ -7389,7 +7397,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
     # CLAUDE.md's Commands block: `make upload` is the one line added for the uploader,
     # and the file names the command nowhere else. `make enrich` came after it, with the
     # track lookups, and their own test reads its line. `make compare` came after that,
-    # with the comparison of the two sources (phase 3, step 8).
+    # with the comparison of the two sources (phase 3, step 8). The dashboard's two
+    # targets came last (phase 4), and their own test reads their lines.
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7406,6 +7415,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "test",
         "lint",
         "all",
+        "dashboard-build",
+        "dashboard",
     ]
     assert (
         "make upload    # dry run of the export's upload, with `ip_addr` dropped; "
@@ -8195,12 +8206,25 @@ def test_adr_0030_picks_legacy_evidence_at_pinned_versions_and_the_docs_follow_i
     still_open = _section(plan, "## Open questions")
     assert "Where is each song's first play worked out" in still_open
     assert "([phase 4](../docs/phases/phase-4-dashboard.md#open-questions))" in still_open
-    # No doc pins a version that the ADR doesn't: the versions live in the ADR until the
-    # Evidence project is set up. The change that sets it up moves this pin to the docs
-    # that then name the versions.
+    # No doc pins a version that the ADR doesn't. The Evidence project is set up now, and
+    # the versions live in two places: the ADR and `dashboard/package.json`, which must
+    # agree. The docs still name none, and point at the ADR and the file.
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         assert "40.1.8" not in text and "2.0.1-r.2" not in text, path.relative_to(ROOT)
+    package = json.loads(_read("dashboard/package.json"))
+    decision = _section(adr, "## Decision")
+    assert sorted(package["dependencies"]) == [
+        "@evidence-dev/core-components",
+        "@evidence-dev/duckdb",
+        "@evidence-dev/evidence",
+    ]
+    for name, version in package["dependencies"].items():
+        assert f"`{name}` {version}" in decision, name
+    ((overridden, held_at),) = package["overrides"].items()
+    assert f"`{overridden}` is held at `{held_at}` by an npm override" in decision
+    assert "TypeScript is held at `^5`" in decision
+    assert package["devDependencies"] == {"typescript": "^5"}
 
 
 def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_loaded():
@@ -10781,3 +10805,167 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
         assert piece in paragraph, piece
     for name in INGESTION_LAYOUT[""][1:]:
         assert f"`{name}`" in paragraph, name
+
+
+def test_the_docs_say_how_the_dashboard_is_built_and_opened():
+    # Phase 4's first build step: the Evidence project, `make dashboard-build` and
+    # `make dashboard`. Each doc that describes the dashboard says what is built so far,
+    # names the two targets with their switches, and says what the build never does.
+    makefile = _read("Makefile")
+    (port,) = re.findall(r"^DASHBOARD_PORT \?= (\d+)$", makefile, re.MULTILINE)
+    address = f"http://127.0.0.1:{port}"
+    for switch in ("REFRESH", "PHONE"):
+        assert f'if [ "$({switch})" = "1" ]; then' in makefile, switch
+
+    # CLAUDE.md's Commands block: the two lines, last, after `make all`.
+    instructions = _read("CLAUDE.md")
+    block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    assert block.splitlines()[-3:] == [
+        "make all       # load + build",
+        "make dashboard-build  # build the dashboard's static site in dashboard/build from the "
+        "warehouse `make load` fills (the first run installs the Node packages from the lock "
+        "file)",
+        "make dashboard  # build the dashboard, then serve it on this laptop only; `REFRESH=1` "
+        "runs `make all` first, `PHONE=1` serves it to the home network",
+    ]
+    assert instructions.count("make dashboard-build") == 1
+    assert instructions.count("make dashboard ") == 1
+    # Each target has help text in the Makefile itself.
+    for target in ("dashboard-build", "dashboard"):
+        (line,) = [line for line in makefile.splitlines() if line.startswith(f"{target}:")]
+        assert " ## build the dashboard" in line, target
+
+    # The README: the two commands in the block, and a paragraph on what is built.
+    readme = _read("README.md")
+    run_it = _section(readme, "## Run it")
+    commands = run_it.split("```bash\n", 1)[1].split("```")[0].splitlines()
+    assert (
+        "make dashboard-build  # build the dashboard's static site in dashboard/build from that "
+        "warehouse (needs Node 24; the first run installs the Node packages)"
+    ) in commands
+    assert (
+        f"make dashboard  # build the dashboard, then serve it at {address} (REFRESH=1 runs "
+        "make all first, PHONE=1 serves it to the home network)"
+    ) in commands
+    (built,) = [
+        line for line in run_it.splitlines() if line.startswith("The dashboard's first piece")
+    ]
+    for piece in (
+        "The dashboard's first piece is built (phase 4): an Evidence project in `dashboard/` "
+        "with one page, which shows the last day the warehouse holds.",
+        "It needs Node 24 and npm.",
+        "`make dashboard-build` builds a static site in `dashboard/build` from the warehouse "
+        "`make build` reads, and stops if there is no warehouse yet.",
+        "The first run installs the Node packages from the lock file",
+        f"([ADR 0030](docs/adr/{ADR_0030}))",
+        f"serves it on this laptop only, at `{address}`, until Ctrl-C.",
+        "`make dashboard REFRESH=1` runs `make all` first and stops if it fails.",
+        "`make dashboard PHONE=1` serves it to the home network and prints the address to "
+        "open on a phone: the site has no login, so anyone on that network can open it.",
+        "[dashboard/README.md](dashboard/README.md)",
+    ):
+        assert piece in built, piece
+
+    # The dashboard plan: what is built so far, then how it is built and opened.
+    plan = _read("dashboard/README.md")
+    headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
+    assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
+    so_far = _section(plan, "## Built so far")
+    assert "One page, `pages/index.md`." in so_far
+    assert '"Data as of" the last day of `dim_date`' in so_far
+    assert "None of the pages in the table below is built yet." in so_far
+    how = _section(plan, "## How it is built and opened")
+    for piece in (
+        "It needs Node 24 and npm.",
+        "make dashboard-build            # build the site into dashboard/build",
+        f"make dashboard                  # build it, then serve it at {address} until Ctrl-C",
+        "make dashboard REFRESH=1        # run `make all` first, and stop if it fails",
+        "make dashboard PHONE=1          # serve it to the home network, and print the address "
+        "for the phone",
+        "**The source step** (`evidence sources --strict`)",
+        "`--strict` makes a failed query stop the build.",
+        "**The build step** (`evidence build:strict`)",
+        "Strict makes a page stop the build when one of its queries fails or one of its "
+        "components shows an error.",
+        "A component handed no rows counts as an error too, so a page that can have none says "
+        "what to show then: `emptySet` on the component, or an `{#if}` around it.",
+        "So the site shows the warehouse as it was when the site was built.",
+        "With no warehouse it stops and says what to run first. It never builds an empty site.",
+        "The first build runs `npm ci`, which installs exactly what `package-lock.json` lists",
+        "`make setup` doesn't install them, so the tests need no Node.",
+        "`.evidence/` and `build/` hold copies of the marts' rows, which on the real warehouse "
+        "are real plays. git ignores both, and `node_modules/`.",
+        "Every Evidence command runs with usage statistics off and can't download a package.",
+        "The site is served by Python's own web server.",
+        "`make dashboard` listens on `127.0.0.1`.",
+        "`PHONE=1` listens on the home network, with no login, so anyone on that network can "
+        "open it.",
+        "CI builds the site from fake data in a job of its own, so a source query that fails, "
+        "a page that fails or a build that breaks fails there.",
+        f"([ADR 0030](../docs/adr/{ADR_0030}))",
+        "([ADR 0023](../docs/adr/0023-one-rule-picks-the-warehouse.md))",
+    ):
+        assert piece in how, piece
+    # The build the docs name is the one the Makefile runs, and no doc still says a page
+    # that fails gets through.
+    assert "$(EVIDENCE) build:strict" in makefile
+    assert "`evidence build`)" not in how
+    assert "doesn't catch" not in how
+    # Each file the table names is one the folder has.
+    for name in ("package.json", "package-lock.json", "evidence.config.yaml"):
+        assert f"`{name}`" in how and (ROOT / "dashboard" / name).is_file(), name
+    assert "`sources/backtrack/connection.yaml`" in how
+    assert (ROOT / "dashboard" / "sources" / "backtrack" / "connection.yaml").is_file()
+    # The plan links nowhere but this repo's own files, and gives one address: this laptop's.
+    assert set(re.findall(r"https?://[^\s)`]+", plan)) == {address}
+    assert not re.search(r"\]\((?!\.\./docs/)[^)]*\)", plan)
+
+    # The architecture's last step: what a static site is, the two build steps, the one
+    # warehouse rule, and where it is served.
+    architecture = _read("docs/architecture.md")
+    (serve,) = [line for line in architecture.splitlines() if line.startswith("6. **Serve.**")]
+    for piece in (
+        "An Evidence dashboard, in phase 4, that reads only from `marts`.",
+        "[dashboard/README.md](../dashboard/README.md)",
+        "The Evidence project in `dashboard/` exists, with one page so far",
+        "Evidence builds a **static site**: plain files that any web server can hand out, with "
+        "no database behind them.",
+        "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
+        "the rows as Parquet files.",
+        "the browser runs each page's own SQL on them",
+        "So the site shows the warehouse as it was when it was built.",
+        "the same rule picks it, so fake data never lands in a site of real plays "
+        "([ADR 0023](adr/0023-one-rule-picks-the-warehouse.md))",
+        "`make dashboard` builds the site, then serves it on my laptop only.",
+        "`REFRESH=1` runs `make all` first, and `PHONE=1` serves it to the home network.",
+        f"([ADR 0030](adr/{ADR_0030}))",
+        "CI builds the site from fake data in a job of its own.",
+    ):
+        assert piece in serve, piece
+
+    # The phase 4 spec: what of step 1 is built, above the scope table.
+    spec = _read(PHASE_4)
+    (built_so_far,) = [
+        line for line in spec.splitlines() if line.startswith("**Built so far in step 1:**")
+    ]
+    for piece in (
+        "the Evidence project in `dashboard/`, with one page that shows the last day the "
+        "warehouse holds",
+        "`make dashboard-build` builds the static site from the warehouse `make build` reads",
+        "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
+        "`PHONE=1` serves it to the home network)",
+        "CI builds the site from fake data in a job of its own.",
+        "The pages themselves come next",
+    ):
+        assert piece in built_so_far, piece
+    assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
+
+    # No doc gives `make dashboard` a port other than the Makefile's. (The Spotify runbook
+    # names another local address, for the one-off sign-in on Spotify's developer
+    # dashboard. It is not this one's.)
+    for path in _non_adr_docs():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "make dashboard" not in line:
+                continue
+            for served_at in re.findall(r"http://127\.0\.0\.1:\d+", line):
+                assert served_at == address, path.relative_to(ROOT)
