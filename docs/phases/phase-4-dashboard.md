@@ -4,6 +4,8 @@
 
 [Phase 2](phase-2-duckdb-and-dbt.md) builds the marts and [phase 3](phase-3-export-backfill.md) adds the export to them, so the dashboard is built once, on the whole history ([ADR 0019](../adr/0019-five-phases-each-ending-in-something-that-works.md), [ADR 0020](../adr/0020-duckdb-and-dbt-before-the-export.md)). Step 1 is the dashboard itself, and a place I could stop. Steps 2 to 5 are the extras.
 
+**Built so far in step 1:** the Evidence project in `dashboard/`, with one page that shows the last day the warehouse holds. `make dashboard-build` builds the static site from the warehouse `make build` reads, and `make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, `PHONE=1` serves it to the home network). CI builds the site from fake data in a job of its own. The pages themselves come next ([the dashboard plan](../../dashboard/README.md)).
+
 ## Scope
 
 | Step | Deliverable | Acceptance criteria |
