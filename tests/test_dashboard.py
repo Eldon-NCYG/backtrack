@@ -482,6 +482,17 @@ def test_the_freshness_query_gives_the_last_day_of_dim_date_as_text_both_ways():
     assert _freshness(sql, ["2026-02-28", "2026-03-01"]) == [("2026-03-01", "1 March 2026")]
     # With no days there is no last day: one row of nulls, not a made-up day.
     assert _freshness(sql, []) == [(None, None)]
+    # Whenever the test runs: a filter on today's date, such as `<= current_date`, would
+    # leave out a day still to come, and one on a recent stretch a day long gone.
+    assert _freshness(sql, ["1999-12-31", "2199-01-02"]) == [("2199-01-02", "2 January 2199")]
+    assert _freshness(sql, ["1999-12-30", "1999-12-31"]) == [("1999-12-31", "31 December 1999")]
+    # And the query has nothing that could leave a row out or pick one: it is the whole
+    # table's last day, in a query with no filter, grouping, sample, order or limit.
+    (statement,), _ = _parsed(sql)
+    node = statement["node"]
+    assert node["where_clause"] is None
+    assert (node["group_expressions"], node["modifiers"]) == ([], [])
+    assert (node["having"], node["qualify"], node["sample"]) == (None, None, None)
 
     # The days above tell the right query from a wrong one: the first day in place of the
     # last, or a filter that leaves the last day out, gives another answer.
