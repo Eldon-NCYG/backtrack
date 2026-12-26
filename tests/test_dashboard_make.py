@@ -1,0 +1,514 @@
+"""`make dashboard-build` and `make dashboard`, run for real with stand-ins for what they call.
+
+The real Makefile is copied into a temporary folder. Stand-ins take the place of Python's
+modules, dbt, npm and Evidence, and each adds a line to `log`, so a test reads what ran,
+in what order and with which settings. No test needs Node or the installed packages.
+
+What the two targets must hold (ADR 0030, ADR 0023):
+
+- The warehouse is the one the loader's rule picks, handed to Evidence as a path relative
+  to the source's folder. An absolute path fails there.
+- No warehouse, or a source query that failed, stops the build. It never builds a site
+  with nothing in it.
+- Every Evidence command runs with usage statistics off, and can't download a package.
+- The site is served on this laptop only, unless PHONE=1.
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ingestion import warehouse_path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAKEFILE = (ROOT / "Makefile").read_text(encoding="utf-8")
+# The address the stand-in gives for this laptop on the network (a documentation range).
+LAN = "192.0.2.7"
+STATS_OFF = "stats=no offline=true"
+
+
+def _project(
+    folder: Path,
+    printer: str = "",
+    *,
+    installed: bool = True,
+    load_exit: int = 0,
+    dbt_exit: int = 0,
+    sources_exit: int = 0,
+    build_exit: int = 0,
+    network: bool = True,
+) -> Path:
+    """A copy of the Makefile with stand-ins beside it. Returns the log they write.
+
+    `printer` is the shell that stands in for `-m ingestion.warehouse_path`. With none
+    given it prints a warehouse that exists, inside the folder.
+    """
+    (folder / "Makefile").write_text(MAKEFILE)
+    source = folder / "dashboard" / "sources" / "backtrack"
+    source.mkdir(parents=True)
+    for name in ("package.json", "package-lock.json"):
+        (folder / "dashboard" / name).write_text("{}\n")
+    if installed:
+        hidden_lock = folder / "dashboard" / "node_modules" / ".package-lock.json"
+        hidden_lock.parent.mkdir()
+        hidden_lock.write_text("{}\n")
+    if not printer:
+        warehouse = folder / "data" / "fake" / "listening.duckdb"
+        warehouse.parent.mkdir(parents=True)
+        warehouse.write_text("")
+        printer = f'echo "{warehouse}"'
+
+    address = f"echo {LAN}" if network else "echo 'OSError: unreachable' >&2; exit 1"
+    python = folder / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        f'  "-m ingestion.load") echo "load" >> log; exit {load_exit} ;;\n'
+        '  "-m ingestion.warehouse_path") echo "printer FAKE=${FAKE:-unset}" >> log; '
+        f"{printer} ;;\n"
+        '  "-m http.server") shift 2; echo "serve $*" >> log ;;\n'
+        # The path's arithmetic is the real one, run by the real Python.
+        f'  "-c "*relpath*) exec "{sys.executable}" "$@" ;;\n'
+        f'  "-c "*socket*) echo "address" >> log; {address} ;;\n'
+        '  *) echo "unexpected python $*" >> log; exit 64 ;;\n'
+        "esac\n"
+    )
+    dbt = folder / "dbt"
+    dbt.write_text(f'#!/bin/sh\necho "dbt $1" >> log\nexit {dbt_exit}\n')
+    npm = folder / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        'echo "npm $* in $(basename "$PWD")" >> ../log\n'
+        "mkdir -p node_modules && echo '{}' > node_modules/.package-lock.json\n"
+    )
+    # Evidence is started inside dashboard/, so the log is one folder up.
+    evidence = folder / "evidence"
+    evidence.write_text(
+        "#!/bin/sh\n"
+        'echo "evidence $* in $(basename "$PWD")'
+        " stats=${SEND_ANONYMOUS_USAGE_STATS:-unset} offline=${npm_config_offline:-unset}"
+        ' filename=${EVIDENCE_SOURCE__backtrack__filename:-unset}" >> ../log\n'
+        'case "$1" in\n'
+        f"  sources) exit {sources_exit} ;;\n"
+        f"  build) [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
+        f" exit {build_exit} ;;\n"
+        "esac\n"
+    )
+    for stand_in in (python, dbt, npm, evidence):
+        stand_in.chmod(0o755)
+    return folder / "log"
+
+
+def _make(folder: Path, *arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            *arguments,
+            "PY=./python",
+            "DBT=./dbt",
+            "NPM=../npm",
+            "EVIDENCE=../evidence",
+        ],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+
+
+def _lines(log: Path) -> list[str]:
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _filename(line: str) -> str:
+    return line.partition(" filename=")[2]
+
+
+# make dashboard-build
+
+
+def test_dashboard_build_reads_the_printers_warehouse_then_runs_the_sources_and_the_build(tmp_path):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    relative = "../../../data/fake/listening.duckdb"
+    assert _lines(log) == [
+        "printer FAKE=unset",
+        f"evidence sources --strict in dashboard {STATS_OFF} filename={relative}",
+        # The build reads the rows the source step saved, not the warehouse. It is given
+        # the same path all the same, so a path set in .env can't reach it.
+        f"evidence build in dashboard {STATS_OFF} filename={relative}",
+    ]
+    assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
+
+
+@pytest.mark.parametrize("place", ["inside", "outside"])
+def test_the_path_evidence_gets_is_relative_to_the_sources_folder_and_names_the_same_file(
+    tmp_path, place
+):
+    # An absolute path gets the source's folder glued in front and fails, so the path is
+    # made relative to that folder. A space in it must survive: it is one value.
+    project = tmp_path / "the project"
+    project.mkdir()
+    base = project if place == "inside" else tmp_path / "another disk"
+    warehouse = base / "some where" / "listening.duckdb"
+    warehouse.parent.mkdir(parents=True)
+    warehouse.write_text("")
+    log = _project(project, f'echo "{warehouse}"')
+
+    result = _make(project, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    handed_over = _filename(_lines(log)[1])
+    assert not Path(handed_over).is_absolute()
+    source = project / "dashboard" / "sources" / "backtrack"
+    assert (source / handed_over).resolve() == warehouse.resolve()
+
+
+def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(tmp_path):
+    # The printer's own line, which tests/test_load_api.py holds the real printer to.
+    message = f"Build stopped: {warehouse_path.NO_FAKE_WAREHOUSE}"
+    assert "Run `make fake`, then `make load FAKE=1`, first." in message
+    log = _project(tmp_path, f"echo '{message}' >&2; exit 1", installed=False)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert message in result.stderr
+    # Nothing ran after the printer: no install, no Evidence, and so no site.
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert not (tmp_path / "dashboard" / "build").exists()
+    assert not (tmp_path / "dashboard" / "node_modules").exists()
+
+
+def test_when_a_source_query_fails_the_build_never_runs_and_no_site_is_left(tmp_path):
+    # `evidence sources --strict` exits 1 when a query failed. Without --strict it exits 0
+    # and the build makes a site whose pages show errors.
+    log = _project(tmp_path, sources_exit=1)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("a site from an earlier build")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert [line.split(" in ")[0] for line in _lines(log)] == [
+        "printer FAKE=unset",
+        "evidence sources --strict",
+    ]
+    assert not old_site.exists()
+
+
+def test_when_the_build_fails_make_fails(tmp_path):
+    log = _project(tmp_path, build_exit=1)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert len(_lines(log)) == 3
+    assert not (tmp_path / "dashboard" / "build").exists()
+
+
+def test_each_build_starts_with_no_rows_and_no_site_from_the_build_before(tmp_path):
+    # Evidence keeps its data folder from one run to the next, and a build copies all of
+    # it into the site. A query that has since been deleted would leave its rows behind,
+    # so both folders are emptied first: a site holds the rows of one warehouse only.
+    log = _project(tmp_path)
+    stale_rows = tmp_path / "dashboard" / ".evidence" / "template" / "static" / "data" / "backtrack"
+    stale_rows.mkdir(parents=True)
+    (stale_rows / "gone.parquet").write_text("rows of a query that is gone")
+    kept = tmp_path / "dashboard" / ".evidence" / "template" / ".profile.json"
+    kept.write_text("{}")
+    old_site = tmp_path / "dashboard" / "build"
+    (old_site / "an-old-page").mkdir(parents=True)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert len(_lines(log)) == 3
+    assert not stale_rows.exists()
+    assert not (old_site / "an-old-page").exists()
+    assert (old_site / "index.html").is_file()
+    assert kept.is_file()
+
+
+def test_fake_1_on_the_command_line_reaches_the_printer_over_env(tmp_path):
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/listening.duckdb\nFAKE=\n")
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard-build", "FAKE=1")
+
+    assert result.returncode == 0, result.stderr
+    assert _lines(log)[0] == "printer FAKE=1"
+
+
+def test_usage_statistics_stay_off_whatever_env_says(tmp_path):
+    (tmp_path / ".env").write_text(
+        "SEND_ANONYMOUS_USAGE_STATS=yes\nnpm_config_offline=false\n"
+        "EVIDENCE_SOURCE__backtrack__filename=elsewhere.duckdb\n"
+    )
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    sources, build = _lines(log)[1:]
+    assert f" {STATS_OFF} " in sources and f" {STATS_OFF} " in build
+    # The path is the printer's too, never one set in .env.
+    assert _filename(sources) == _filename(build) == "../../../data/fake/listening.duckdb"
+
+
+# The Node packages: installed from the lock file, by the build that first needs them.
+
+
+def test_the_first_build_installs_the_node_packages_from_the_lock_file(tmp_path):
+    log = _project(tmp_path, installed=False)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split(" stats=")[0] for line in _lines(log)] == [
+        "printer FAKE=unset",
+        "npm ci in dashboard",
+        "evidence sources --strict in dashboard",
+        "evidence build in dashboard",
+    ]
+
+
+def test_a_later_build_installs_nothing_until_the_lock_file_changes(tmp_path):
+    log = _project(tmp_path, installed=False)
+    assert _make(tmp_path, "dashboard-build").returncode == 0
+
+    assert _make(tmp_path, "dashboard-build").returncode == 0
+    assert [line for line in _lines(log) if line.startswith("npm")] == ["npm ci in dashboard"]
+
+    # A lock file newer than the install: the packages are installed again.
+    hidden_lock = tmp_path / "dashboard" / "node_modules" / ".package-lock.json"
+    newer = hidden_lock.stat().st_mtime + 60
+    os.utime(tmp_path / "dashboard" / "package-lock.json", (newer, newer))
+    assert _make(tmp_path, "dashboard-build").returncode == 0
+    assert [line for line in _lines(log) if line.startswith("npm")] == ["npm ci in dashboard"] * 2
+
+
+def _recipe(target: str) -> list[str]:
+    """The recipe lines under one target of the real Makefile, as they are written."""
+    makefile = MAKEFILE.splitlines()
+    (start,) = [number for number, line in enumerate(makefile) if line.startswith(f"{target}:")]
+    recipe = []
+    for line in makefile[start + 1 :]:
+        if not line.startswith("\t"):
+            break
+        recipe.append(line)
+    return recipe
+
+
+def test_the_install_is_npm_ci_and_nothing_forces_it():
+    # `npm ci` installs exactly what the lock file lists and fails if package.json and the
+    # lock file disagree. `npm install` would quietly rewrite the lock file.
+    install = _recipe("dashboard/node_modules/.package-lock.json")
+    # One line that says what is happening, because the install itself prints nothing.
+    assert install[0].startswith("\t@echo \"Installing the dashboard's Node packages")
+    assert install[1:] == ["\tcd dashboard && $(NPM) ci && touch node_modules/.package-lock.json"]
+    (target,) = [
+        line for line in MAKEFILE.splitlines() if line.startswith("dashboard/node_modules")
+    ]
+    assert target.split(":")[1].split() == ["dashboard/package.json", "dashboard/package-lock.json"]
+    assert re.findall(r"\$\(NPM\) (\S+)", MAKEFILE) == ["ci"]
+    code = "\n".join(line for line in MAKEFILE.splitlines() if not line.startswith("#"))
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    for text in (code, workflow):
+        # If an install ever needs one of these, the work stops there (ADR 0030).
+        for forced in ("--force", "--legacy-peer-deps", "npm install", "npm i "):
+            assert forced not in text, forced
+    # `make setup` is still Python's only: CI's test job installs no Node package.
+    assert _recipe("setup") == ["\tuv sync"]
+
+
+# What the recipes say, as text: the stand-ins above can't see a flag they were not given.
+
+
+def test_every_evidence_command_has_usage_statistics_off_and_cannot_download():
+    lines = [line for line in MAKEFILE.splitlines() if "$(EVIDENCE)" in line]
+    assert [
+        re.search(r"\$\(EVIDENCE\) ([\w: -]+?)(?: &&| \\|$)", line).group(1) for line in lines
+    ] == [
+        "sources --strict",
+        "build",
+    ]
+    for line in lines:
+        assert line.startswith("\t"), line
+        assert "SEND_ANONYMOUS_USAGE_STATS=no " in line, line
+        # Evidence starts its build through npx. Offline, npx can only run what is installed.
+        assert "npm_config_offline=true " in line, line
+    # Evidence runs nowhere else: not by name, not through npx, and never `preview`, which
+    # downloads a package to serve the site.
+    code = "\n".join(
+        # The folder Evidence writes to is named once, where the build empties it.
+        line.replace("$(EVIDENCE)", "").replace(" .evidence/template/static/data ", " ")
+        for line in MAKEFILE.splitlines()
+        if line.startswith("\t")
+    )
+    for other_way in ("evidence", "npx", "preview", "npm run", "npm exec"):
+        assert other_way not in code.lower().replace("evidence_source__backtrack", ""), other_way
+    assert re.search(r"^EVIDENCE := node_modules/\.bin/evidence$", MAKEFILE, re.MULTILINE)
+    assert re.search(r"^NPM := npm$", MAKEFILE, re.MULTILINE)
+
+
+def test_both_targets_are_phony_with_help_text_and_the_build_asks_the_printer_first():
+    (phony,) = [line for line in MAKEFILE.splitlines() if line.startswith(".PHONY:")]
+    for name in ("dashboard", "dashboard-build"):
+        # A folder called dashboard exists, so without .PHONY make would call it up to date.
+        assert name in phony.split(), name
+        (target,) = [line for line in MAKEFILE.splitlines() if line.startswith(f"{name}:")]
+        assert "## " in target, name
+    build = _recipe("dashboard-build")
+    assert build[0] == '\twarehouse="$$($(PY) -m ingestion.warehouse_path)" && \\'
+    # One chain: every step after the first runs only if the one before it worked.
+    assert all(line.endswith(" && \\") for line in build[:-1])
+    assert "dashboard/sources/backtrack" in build[1]
+
+
+# make dashboard
+
+
+def test_make_dashboard_builds_then_serves_the_site_on_this_laptop_only(tmp_path):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split(" in ")[0] for line in _lines(log)] == [
+        "printer FAKE=unset",
+        "evidence sources --strict",
+        "evidence build",
+        "serve 8000 --bind 127.0.0.1 --directory dashboard/build",
+    ]
+    assert "http://127.0.0.1:8000" in result.stdout
+    assert "0.0.0.0" not in result.stdout + log.read_text()
+
+
+@pytest.mark.parametrize("phone", [[], ["PHONE="], ["PHONE=0"], ["PHONE=yes"], ["PHONE=11"]])
+def test_without_phone_1_the_site_is_never_served_to_the_network(tmp_path, phone):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard", *phone)
+
+    assert result.returncode == 0, result.stderr
+    served = [line for line in _lines(log) if line.startswith("serve")]
+    assert served == ["serve 8000 --bind 127.0.0.1 --directory dashboard/build"]
+    assert "address" not in _lines(log)
+    assert LAN not in result.stdout
+
+
+def test_phone_1_serves_to_the_network_and_prints_the_address_to_open(tmp_path):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard", "PHONE=1")
+
+    assert result.returncode == 0, result.stderr
+    assert _lines(log)[-2:] == [
+        "address",
+        "serve 8000 --bind 0.0.0.0 --directory dashboard/build",
+    ]
+    assert f"http://{LAN}:8000" in result.stdout
+    # It says who else can open it: the site has no login.
+    assert "Anyone on the same network can open it" in result.stdout
+
+
+def test_phone_1_with_no_network_stops_without_serving(tmp_path):
+    log = _project(tmp_path, network=False)
+
+    result = _make(tmp_path, "dashboard", "PHONE=1")
+
+    assert result.returncode != 0
+    assert "PHONE=1 needs a network" in result.stderr
+    assert not [line for line in _lines(log) if line.startswith("serve")]
+
+
+def test_the_port_can_be_changed(tmp_path):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard", "PHONE=1", "DASHBOARD_PORT=8123")
+
+    assert result.returncode == 0, result.stderr
+    assert _lines(log)[-1] == "serve 8123 --bind 0.0.0.0 --directory dashboard/build"
+    assert f"http://{LAN}:8123" in result.stdout
+
+
+@pytest.mark.parametrize("jobs", [[], ["-j2"]])
+def test_refresh_1_loads_and_builds_the_models_first(tmp_path, jobs):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, *jobs, "dashboard", "REFRESH=1")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split(" in ")[0] for line in _lines(log)] == [
+        "load",
+        "printer FAKE=unset",
+        "dbt build",
+        "printer FAKE=unset",
+        "evidence sources --strict",
+        "evidence build",
+        "serve 8000 --bind 127.0.0.1 --directory dashboard/build",
+    ]
+
+
+@pytest.mark.parametrize("refresh", [[], ["REFRESH="], ["REFRESH=0"]])
+def test_without_refresh_1_the_site_is_built_from_what_is_already_loaded(tmp_path, refresh):
+    log = _project(tmp_path)
+
+    result = _make(tmp_path, "dashboard", *refresh)
+
+    assert result.returncode == 0, result.stderr
+    assert "load" not in _lines(log)
+    assert "dbt build" not in _lines(log)
+    assert _lines(log)[-1].startswith("serve ")
+
+
+@pytest.mark.parametrize(
+    ("failing", "ran"),
+    [
+        ({"load_exit": 1}, ["load"]),
+        ({"dbt_exit": 1}, ["load", "printer FAKE=unset", "dbt build"]),
+    ],
+)
+def test_when_the_refresh_fails_nothing_is_built_or_served(tmp_path, failing, ran):
+    log = _project(tmp_path, **failing)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("a site from an earlier build")
+
+    result = _make(tmp_path, "dashboard", "REFRESH=1")
+
+    assert result.returncode != 0
+    assert _lines(log) == ran
+
+
+@pytest.mark.parametrize("failing", [{"sources_exit": 1}, {"build_exit": 1}])
+def test_when_the_build_fails_nothing_is_served(tmp_path, failing):
+    log = _project(tmp_path, **failing)
+
+    result = _make(tmp_path, "dashboard", "PHONE=1")
+
+    assert result.returncode != 0
+    assert not [line for line in _lines(log) if line.startswith(("serve", "address"))]
+
+
+def test_the_site_is_served_by_pythons_own_server_from_the_built_folder():
+    serve = [line for line in _recipe("dashboard") if "http.server" in line]
+    assert serve == [
+        '\t$(PY) -m http.server $(DASHBOARD_PORT) --bind "$$bind" --directory dashboard/build'
+    ]
+    recipe = "\n".join(_recipe("dashboard"))
+    # The two addresses it can bind to, and the one test that picks between them.
+    assert re.findall(r"bind=(\S+?);", recipe) == ["0.0.0.0", "127.0.0.1"]
+    assert recipe.count('if [ "$(PHONE)" = "1" ]; then') == 1
+    assert recipe.count('if [ "$(REFRESH)" = "1" ]; then') == 1
+    assert re.search(r"^DASHBOARD_PORT \?= 8000$", MAKEFILE, re.MULTILINE)
