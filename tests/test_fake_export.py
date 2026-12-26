@@ -17,9 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from ingestion import fake_api, raw_zone
+from ingestion import fake as make_fake
+from ingestion import raw_zone, zones
+from ingestion.api import fake_api
+from ingestion.api.fake_api import build_playlist_answers, build_responses
 from ingestion.export import fake_export
-from ingestion.fake_api import build_playlist_answers, build_responses
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = 1
@@ -167,8 +169,8 @@ def week(request):
 
 
 def _run_main(monkeypatch, *args: str) -> None:
-    monkeypatch.setattr(sys, "argv", ["fake_api", *args])
-    fake_api.main()
+    monkeypatch.setattr(sys, "argv", ["fake", *args])
+    make_fake.main()
 
 
 def _tree(folder: Path) -> dict[str, bytes]:
@@ -1181,9 +1183,10 @@ def test_main_lands_the_cleaned_export_in_the_fake_raw_zone_by_the_uploaders_own
     # Every file was cleaned and proved by the uploader, then landed by it, in one go.
     assert calls == ["clean", "prove"] * len(files) + ["land"]
     # The generator has no cleaning of its own: it calls the uploader's.
-    source = (ROOT / "ingestion" / "fake_api.py").read_text(encoding="utf-8")
+    source = (ROOT / "ingestion" / "fake.py").read_text(encoding="utf-8")
     assert "upload_export.land_fake()" in source
-    assert "def clean" not in source
+    for name in ("fake.py", "api/fake_api.py"):
+        assert "def clean" not in (ROOT / "ingestion" / name).read_text(encoding="utf-8"), name
 
 
 def test_two_runs_write_the_same_bytes_the_exports_included(tmp_path, monkeypatch, capsys):
@@ -1311,9 +1314,9 @@ def test_the_fake_delivery_date_is_a_fixed_date_after_the_fake_week():
 
 
 def test_the_fake_download_is_outside_the_fake_raw_zone():
-    assert not fake_export.FAKE_EXPORT_DIR.is_relative_to(fake_api.FAKE_RAW_ROOT)
-    assert not fake_api.FAKE_RAW_ROOT.is_relative_to(fake_export.FAKE_EXPORT_DIR)
-    assert fake_export.FAKE_EXPORT_DIR.parent == fake_api.FAKE_RAW_ROOT.parent
+    assert not fake_export.FAKE_EXPORT_DIR.is_relative_to(zones.FAKE_RAW_ROOT)
+    assert not zones.FAKE_RAW_ROOT.is_relative_to(fake_export.FAKE_EXPORT_DIR)
+    assert fake_export.FAKE_EXPORT_DIR.parent == zones.FAKE_RAW_ROOT.parent
 
 
 def test_no_file_under_the_fake_raw_zone_holds_ip_addr_and_the_export_files_there_are_cleaned(

@@ -1,6 +1,6 @@
 """The export's part of the load: `make load` builds raw.plays_export from the newest delivery.
 
-It has no entry point of its own. `make load` runs the API's loader (ingestion/load_api.py),
+It has no entry point of its own. `make load` runs the one loader (ingestion/load.py),
 which calls this file for the export's top-up, its table and its lines of the report. So
 there is one load, with one rule for fake and real, and one transaction.
 
@@ -19,8 +19,8 @@ It is a full refresh: the table is replaced on every load, in the same transacti
 API's two tables. With no delivery in the raw zone yet it is replaced by an empty table
 with the same columns, and the report says so in one line.
 
-A real load tops up the local copy of the export's files first, as the API's loader does
-for its own (ADR 0022), through the same client and with the loader's own functions. The
+A real load tops up the local copy of the export's files first, as it does the API's
+(ADR 0022), through the same client and the same copy-down (ingestion/raw_bucket.py). The
 export has its own size cap, since its files are far bigger than an API response.
 
 A delivery is no use until all of its files are here, so the top-up marks a delivery's
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import duckdb
 
-from ingestion import load_api
+from ingestion import raw_bucket, raw_files, zones
 from ingestion.export import upload_export
 from ingestion.raw_zone import EXPORT_DIR, S3_ROOT
 
@@ -142,34 +142,34 @@ def named_like_a_delivery(name: str) -> bool:
 def place(raw_root: Path, key: str) -> Path | None:
     """Where a key of the export's part of the bucket belongs under RAW_ROOT, or None.
 
-    The API loader's own rule for a key says where it goes and what is passed over. On top
-    of it, a key that `find` would refuse once it was here stops the load: a folder named
-    like a delivery that isn't one, a .json file named like a delivery where only its
+    `raw_bucket.inside` says where a key goes and what is passed over, for both top-ups.
+    On top of it, a key that `find` would refuse once it was here stops the load: a folder
+    named like a delivery that isn't one, a .json file named like a delivery where only its
     folder may be, or a .json file in a delivery's folder that isn't named as an audio
     file. Fetched, it would stop every later load until it was deleted by hand. A hidden
     file in a delivery's folder is passed over, as `find` passes one over. The key is
     never printed.
     """
-    path = load_api.inside(raw_root, key, EXPORT_PREFIX)
+    path = raw_bucket.inside(raw_root, key, EXPORT_PREFIX)
     if path is None:
         return None
-    parts = key.removeprefix(load_api.KEY_ROOT).split("/")
+    parts = key.removeprefix(raw_bucket.KEY_ROOT).split("/")
     depth = len(EXPORT_DIR.parts)
     beside_the_deliveries = len(parts) == depth + 1
     in_a_folder = len(parts) > depth + 1
-    if load_api.folded(Path(*parts[:depth])) != load_api.folded(EXPORT_DIR):
+    if zones.folded(Path(*parts[:depth])) != zones.folded(EXPORT_DIR):
         return path
     if not (beside_the_deliveries or in_a_folder) or not named_like_a_delivery(parts[depth]):
         return path
     # A file named like a delivery, where only a delivery's folder may be.
     if beside_the_deliveries or delivery_named(parts[depth]) is None:
-        raise load_api.LoadError(NOT_AN_AUDIO_FILE)
+        raise zones.LoadError(NOT_AN_AUDIO_FILE)
     directly_inside = len(parts) == depth + 2
     # A hidden file is passed over here as `find` passes one over: it is not fetched.
     if directly_inside and parts[-1].startswith("."):
         return None
     if directly_inside and not upload_export.AUDIO_NAME.fullmatch(parts[-1]):
-        raise load_api.LoadError(NOT_AN_AUDIO_FILE)
+        raise zones.LoadError(NOT_AN_AUDIO_FILE)
     return path
 
 
@@ -181,7 +181,7 @@ def mark(raw_root: Path, path: Path) -> Path | None:
     """
     parts = path.relative_to(raw_root).parts
     depth = len(EXPORT_DIR.parts)
-    in_the_exports_folder = load_api.folded(Path(*parts[:depth])) == load_api.folded(EXPORT_DIR)
+    in_the_exports_folder = zones.folded(Path(*parts[:depth])) == zones.folded(EXPORT_DIR)
     if not in_the_exports_folder or len(parts) < depth + 2:
         return None
     if delivery_named(parts[depth]) is None:
@@ -190,7 +190,7 @@ def mark(raw_root: Path, path: Path) -> Path | None:
 
 
 # What the top-up copies down for the export, beside the API's files.
-EXPORT_FILES = load_api.Part(
+EXPORT_FILES = raw_bucket.Part(
     prefix=EXPORT_PREFIX,
     place=place,
     max_bytes=MAX_BYTES,
@@ -219,7 +219,7 @@ def find(raw_root: Path) -> Delivery | None:
     isn't .json, and a hidden file, one whose name starts with a dot, which the uploader
     leaves out too. A Mac writes `._<name>` beside a file it copies to some disks.
 
-    The API's loader has no rule for a link it finds in a raw zone. This one refuses a
+    `raw_files.find` has no rule for a link it finds in a raw zone. This one refuses a
     delivery or an audio file that is a link, and the export's folder or the one above it
     being a link: the export is read from the zone itself.
     """
@@ -227,11 +227,11 @@ def find(raw_root: Path) -> Delivery | None:
     for part in EXPORT_DIR.parts:
         folder = folder / part
         if folder.is_symlink():
-            raise load_api.LoadError(f"{folder.relative_to(raw_root).as_posix()} {A_LINK}")
+            raise zones.LoadError(f"{folder.relative_to(raw_root).as_posix()} {A_LINK}")
         if folder.is_dir():
             continue
         if folder.exists():
-            raise load_api.LoadError(f"{folder.relative_to(raw_root).as_posix()} {NOT_A_FOLDER}")
+            raise zones.LoadError(f"{folder.relative_to(raw_root).as_posix()} {NOT_A_FOLDER}")
         return None
     deliveries = {}
     for inside in sorted(folder.iterdir()):
@@ -239,12 +239,12 @@ def find(raw_root: Path) -> Delivery | None:
             continue
         name = inside.relative_to(raw_root).as_posix()
         if inside.is_symlink():
-            raise load_api.LoadError(f"{name} {A_LINK}")
+            raise zones.LoadError(f"{name} {A_LINK}")
         if not inside.is_dir():
-            raise load_api.LoadError(f"{name} is named like a delivery and {NOT_A_FOLDER}")
+            raise zones.LoadError(f"{name} is named like a delivery and {NOT_A_FOLDER}")
         delivered = delivery_named(inside.name)
         if delivered is None:
-            raise load_api.LoadError(f"{name} is not named for the day an export was delivered.")
+            raise zones.LoadError(f"{name} is not named for the day an export was delivered.")
         deliveries[delivered] = inside
     if not deliveries:
         return None
@@ -252,38 +252,38 @@ def find(raw_root: Path) -> Delivery | None:
     newest = deliveries[delivered].relative_to(raw_root).as_posix()
     mark = deliveries[delivered] / INCOMPLETE
     if mark.is_symlink() or mark.exists():
-        raise load_api.LoadError(f"{newest} {INCOMPLETE_COPY}")
+        raise zones.LoadError(f"{newest} {INCOMPLETE_COPY}")
     files = []
     for path in sorted(deliveries[delivered].glob("*.json")):
         if path.name.startswith("."):
             continue
         source_file = path.relative_to(raw_root).as_posix()
         if path.is_symlink():
-            raise load_api.LoadError(f"{source_file} {A_LINK}")
+            raise zones.LoadError(f"{source_file} {A_LINK}")
         if not path.is_file():
             continue
         if not upload_export.AUDIO_NAME.fullmatch(path.name):
-            raise load_api.LoadError(f"{source_file} is not named as an audio file of the export.")
+            raise zones.LoadError(f"{source_file} is not named as an audio file of the export.")
         files.append(ExportFile(path, source_file))
     if not files:
-        raise load_api.LoadError(f"{newest} holds no audio file of the export.")
+        raise zones.LoadError(f"{newest} holds no audio file of the export.")
     return Delivery(delivered, files)
 
 
 def refuse_dropped(con: duckdb.DuckDBPyConnection, table: str, text: str) -> None:
     """Stop at the first file with a record that holds `ip_addr`, in capitals or not."""
-    bad = load_api.first_file_where(
+    bad = raw_files.first_file_where(
         con, table, f"contains(lower({text}), '{upload_export.DROPPED}')"
     )
     if bad:
-        raise load_api.LoadError(f"{bad} {HOLDS_DROPPED}")
+        raise zones.LoadError(f"{bad} {HOLDS_DROPPED}")
 
 
 def check_file(con: duckdb.DuckDBPyConnection, file: ExportFile) -> None:
     """Stop the load unless one file is a JSON array whose text holds no `ip_addr`.
 
-    The API loader's checks for its own files, in the same order and the same words, made
-    on the file itself and not on a table of its text.
+    The checks `raw_files.check_json` makes on the API's files, in the same order and the
+    same words, made on the file itself and not on a table of its text.
     """
     path = os.path.abspath(file.path)
     files_read, files_named, is_json, is_array, holds_dropped = con.execute(
@@ -308,15 +308,15 @@ def check_file(con: duckdb.DuckDBPyConnection, file: ExportFile) -> None:
         """,
         {"path": path, "dropped": upload_export.DROPPED},
     ).fetchone()
-    # DuckDB reads a path as a glob, as the API's loader says of its own files.
+    # DuckDB reads a path as a glob, as `raw_files.read_files` says of the API's files.
     if (files_read, files_named) != (1, 1):
-        raise load_api.LoadError(load_api.OTHER_FILES)
+        raise zones.LoadError(raw_files.OTHER_FILES)
     if not is_json:
-        raise load_api.LoadError(f"{file.source_file} {load_api.NOT_JSON}")
+        raise zones.LoadError(f"{file.source_file} {raw_files.NOT_JSON}")
     if not is_array:
-        raise load_api.LoadError(f"{file.source_file} {upload_export.NOT_AN_ARRAY}")
+        raise zones.LoadError(f"{file.source_file} {upload_export.NOT_AN_ARRAY}")
     if holds_dropped:
-        raise load_api.LoadError(f"{file.source_file} {HOLDS_DROPPED}")
+        raise zones.LoadError(f"{file.source_file} {HOLDS_DROPPED}")
 
 
 def read(con: duckdb.DuckDBPyConnection, delivery: Delivery) -> None:
@@ -359,11 +359,11 @@ def read(con: duckdb.DuckDBPyConnection, delivery: Delivery) -> None:
             """,
             {"path": os.path.abspath(each.path), "source_file": each.source_file},
         )
-    bad = load_api.first_file_where(
+    bad = raw_files.first_file_where(
         con, "export_records", "json_type(record) is distinct from 'OBJECT'"
     )
     if bad:
-        raise load_api.LoadError(f"{bad} {upload_export.NOT_AN_ARRAY}")
+        raise zones.LoadError(f"{bad} {upload_export.NOT_AN_ARRAY}")
     refuse_dropped(con, "export_records", "cast(record as varchar)")
 
 
