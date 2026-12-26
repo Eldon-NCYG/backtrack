@@ -7,8 +7,8 @@ their own files: test_staging.py (stg_plays), test_staging_playlists.py (stg_pla
 test_staging_catalogue.py (tracks, albums and their artist credits),
 test_marts_catalogue.py (the track, album and artist dimensions and the two bridges),
 test_marts_dim_date.py (the calendar), test_marts_sessions.py (the sessions and the two
-facts), test_marts_playlists.py (the playlist dimension) and test_marts_monthly_top.py (the
-monthly top tracks).
+facts), test_marts_playlists.py (the playlist dimension), test_marts_monthly_top.py (the
+monthly top tracks) and test_marts_first_play.py (each track's first play).
 
 dbt runs here against a small fake warehouse built in a temp folder (fake API responses,
 then `make load`'s loader), never against real settings. The project's own folder must
@@ -58,7 +58,8 @@ VIEWS = [
 # The one view in `intermediate`: each play with its session.
 INTERMEDIATE_VIEWS = ["int_sessions"]
 # The marts' tables: the catalogue's three dimensions and two bridges, the calendar, the
-# playlists played from, the two facts, and the monthly top tracks.
+# playlists played from, the two facts, the monthly top tracks, and each track's first
+# play, which phase 4 added (ADR 0035).
 TABLES = [
     "bridge_album_artist",
     "bridge_track_artist",
@@ -70,6 +71,7 @@ TABLES = [
     "fct_plays",
     "fct_sessions",
     "mart_monthly_top",
+    "mart_track_first_play",
 ]
 MODELS = [*TABLES, *INTERMEDIATE_VIEWS, *VIEWS]
 
@@ -133,26 +135,45 @@ HOUR_TESTS = {
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_twenty_two_tests_and_builds_the_seventeen_models(
+# The 8 tests `mart_track_first_play` added to the 122 (phase 4, ADR 0035), with the one
+# model it is: the eighteenth. Seven are written under the model in the .yml: its key as one
+# expression, a not_null on each of its four columns, and a relationships test from its
+# track to dim_track and from its day to dim_date. The eighth is a singular test that
+# holds each row to its pair's first counted play in fct_plays.
+FIRST_PLAY_TESTS = {
+    "mart_track_first_play_key_is_unique",
+    "not_null_mart_track_first_play_user_id",
+    "not_null_mart_track_first_play_track_id",
+    "not_null_mart_track_first_play_first_played_at",
+    "not_null_mart_track_first_play_first_played_date_nz",
+    "relationships_mart_track_first_play_track_id__track_id__ref_dim_track_",
+    "relationships_mart_track_first_play_first_played_date_nz__date_day__ref_dim_date_",
+    "assert_mart_track_first_play_is_the_first_counted_play",
+}
+
+
+def test_clean_build_passes_all_one_hundred_and_thirty_tests_and_builds_the_eighteen_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
     # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
-    # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139 now. The
-    # three lots are named above, and the three tests after this one find them.
+    # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139.
+    # `mart_track_first_play` added 8 more tests and one model, the eighteenth: 130 tests
+    # and PASS=148 now. The four lots are named above, and the four tests after this one
+    # find them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 139
-    assert len(MODELS) == 17
+    assert len(found) == 148
+    assert len(MODELS) == 18
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 122
-    # What dbt prints last says the same: 122 tests and 17 models, and nothing else.
-    finished = "Finished running 10 table models, 122 data tests, 7 view models"
+    assert tests == ["pass"] * 130
+    # What dbt prints last says the same: 130 tests and 18 models, and nothing else.
+    finished = "Finished running 11 table models, 130 data tests, 7 view models"
     assert finished in built["result"].stdout
-    assert "PASS=139 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=148 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -163,7 +184,8 @@ def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built
     assert set(names) >= UNION_TESTS, sorted(UNION_TESTS - set(names))
     for name in UNION_TESTS:
         assert names[name] == "pass", name
-    assert len(names) - len(UNION_TESTS) - len(LOOKUP_TESTS) - len(HOUR_TESTS) == 95
+    later = len(LOOKUP_TESTS) + len(HOUR_TESTS) + len(FIRST_PLAY_TESTS)
+    assert len(names) - len(UNION_TESTS) - later == 95
 
 
 def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
@@ -182,7 +204,7 @@ def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
         and node["depends_on"]["nodes"] == ["source.backtrack.raw.tracks"]
     }
     assert on_the_source == LOOKUP_TESTS
-    assert len(names) - len(LOOKUP_TESTS) - len(HOUR_TESTS) == 112
+    assert len(names) - len(LOOKUP_TESTS) - len(HOUR_TESTS) - len(FIRST_PLAY_TESTS) == 112
 
 
 def test_hour_nz_added_exactly_these_four_tests_and_each_one_passes(built):
@@ -214,7 +236,28 @@ def test_hour_nz_added_exactly_these_four_tests_and_each_one_passes(built):
         ("accepted_values", "model.backtrack.stg_plays", hours, False),
         ("not_null", "model.backtrack.stg_plays", None, None),
     ]
-    assert len(names) - len(HOUR_TESTS) == 118
+    assert len(names) - len(HOUR_TESTS) - len(FIRST_PLAY_TESTS) == 118
+
+
+def test_mart_track_first_play_added_exactly_these_eight_tests_and_each_one_passes(built):
+    found = statuses(built["target"])
+    names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
+    assert len(FIRST_PLAY_TESTS) == 8
+    assert set(names) >= FIRST_PLAY_TESTS, sorted(FIRST_PLAY_TESTS - set(names))
+    for name in FIRST_PLAY_TESTS:
+        assert names[name] == "pass", name
+    assert not FIRST_PLAY_TESTS & (UNION_TESTS | LOOKUP_TESTS | HOUR_TESTS)
+    # Every test that reads the mart is one of the eight, and each of the eight reads it:
+    # dropping one from the .yml, or the singular test's file, fails here.
+    nodes = json.loads((built["target"] / "manifest.json").read_text())["nodes"].values()
+    on_the_mart = {
+        node["name"]
+        for node in nodes
+        if node["resource_type"] == "test"
+        and "model.backtrack.mart_track_first_play" in node["depends_on"]["nodes"]
+    }
+    assert on_the_mart == FIRST_PLAY_TESTS
+    assert len(names) - len(FIRST_PLAY_TESTS) == 122
 
 
 def test_clean_build_prints_no_warning(built):
@@ -414,6 +457,7 @@ def test_git_ignores_what_dbt_writes(path):
         "transform/models/marts/dim_date.sql",
         "transform/models/marts/dim_playlist.sql",
         "transform/models/marts/mart_monthly_top.sql",
+        "transform/models/marts/mart_track_first_play.sql",
         "transform/macros/generate_schema_name.sql",
         "transform/macros/keep_newest_copy.sql",
         "transform/tests/assert_raw_plays_api_key_is_unique.sql",
@@ -421,6 +465,7 @@ def test_git_ignores_what_dbt_writes(path):
         "transform/tests/assert_dim_track_has_exactly_one_position_0_artist.sql",
         "transform/tests/assert_dim_album_has_exactly_one_position_0_artist.sql",
         "transform/tests/assert_mart_monthly_top_plays_add_up_to_fct_plays.sql",
+        "transform/tests/assert_mart_track_first_play_is_the_first_counted_play.sql",
     ],
 )
 def test_git_does_not_ignore_the_projects_own_files(path):
@@ -445,8 +490,8 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert found[f"model.backtrack.{name}"] == "success", name
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
-    # The six staging views, the one intermediate view and the ten marts tables are in the
-    # fake warehouse, and each has rows to read.
+    # The six staging views, the one intermediate view and the eleven marts tables are in
+    # the fake warehouse, and each has rows to read.
     con = duckdb.connect(str(tmp_path / "data" / "fake" / "listening.duckdb"), read_only=True)
     for schema, kind, names in (
         ("staging", "VIEW", VIEWS),
