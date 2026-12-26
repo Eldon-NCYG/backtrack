@@ -40,12 +40,12 @@ The rules the build keeps:
 
 - **One warehouse rule.** The build asks the loader which warehouse to read, as `make build` does ([ADR 0023](../docs/adr/0023-one-rule-picks-the-warehouse.md)): the fake one with no `.env`, or with `FAKE=1`. With no warehouse it stops and says what to run first. It never builds an empty site.
 - **The Node packages come from the lock file.** The first build runs `npm ci`, which installs exactly what `package-lock.json` lists, into `node_modules/`. `make setup` doesn't install them, so the tests need no Node.
-- **Rows stay out of git.** `.evidence/` and `build/` hold copies of the marts' rows, which on the real warehouse are real plays. git ignores both, and `node_modules/`. Each build empties them first, so a site holds the rows of one warehouse only.
+- **Rows stay out of git.** `.evidence/` and `build/` hold copies of the marts' rows, which on the real warehouse are real plays. git ignores both, and `node_modules/`. Each build first removes the last site and the rows saved for it, so a site holds the rows of one warehouse only.
 - **Nothing is sent or fetched.** Every Evidence command runs with usage statistics off and can't download a package. The site is served by Python's own web server.
 - **On this laptop only, unless asked.** `make dashboard` listens on `127.0.0.1`. `PHONE=1` listens on the home network, with no login, so anyone on that network can open it.
 - **Days are text.** A date reaches the browser as a timestamp at midnight UTC and can show as the day before. A source query hands a day over as text.
 
-CI builds the site from fake data in a job of its own, so a query or a page that breaks the build fails there.
+CI builds the site from fake data in a job of its own, so a source query that fails or a build that breaks fails there. One thing it doesn't catch: a page whose own query fails still builds, and shows the error on the page. Opening the built page is the check for that.
 
 ## Rules for every page
 
