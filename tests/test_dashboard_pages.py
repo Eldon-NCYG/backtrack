@@ -1,0 +1,1351 @@
+"""What the dashboard's pages count: the Overview and the Data health page.
+
+Each test makes a small warehouse of plays whose answer is worked out by hand, runs the
+source queries on it, then runs a page's own query with the pickers' values filled in, as
+tests/dashboard_pages.py explains. Every test that involves a day or an hour runs under
+three session time zones: a day reaches a page as text and an hour as a whole number, so
+the zone must change nothing.
+
+None of this needs Node. The two real builds at the end do, and are skipped without it.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+
+import duckdb
+import pytest
+from dashboard_pages import (
+    DASHBOARD,
+    PAGES,
+    ZONES,
+    Play,
+    crafted_warehouse,
+    load_sources,
+    page_queries,
+    picked,
+    run_page_query,
+    source_queries,
+)
+from test_dashboard import Table, _reads
+
+OVERVIEW = "index.md"
+DATA_HEALTH = "data-health.md"
+
+
+@pytest.fixture(params=ZONES)
+def zone(request):
+    return request.param
+
+
+def _site(plays, last_day, zone, **more):
+    """The source step done on a crafted warehouse: `backtrack.<query>` is ready to read."""
+    return load_sources(crafted_warehouse(plays, last_day, time_zone=zone, **more))
+
+
+def _one(con, name, inputs=None, page=OVERVIEW):
+    (row,) = run_page_query(con, page, name, inputs)
+    return row
+
+
+def _count(con, sql):
+    ((count,),) = con.execute(sql).fetchall()
+    return count
+
+
+# The source queries.
+
+PLAY_COLUMNS = [
+    "date_nz",
+    "hour_nz",
+    "day_of_week",
+    "track_id",
+    "track_name",
+    "artist_id",
+    "artist_name",
+    "session_id",
+    "playlist_id",
+    "context_type",
+    "is_counted",
+    "skipped",
+    "ms_played",
+]
+
+
+def test_the_play_grain_query_has_exactly_the_rows_of_fct_plays(zone):
+    # One row per play, joined to the primary artist only. A track with three artists is
+    # still one row per play, and a track with no artist keeps its plays.
+    plays = [
+        Play("2026-11-07", "trio", hour=23, ms_played=200_000, skipped=False),
+        Play("2026-11-08", "trio", hour=0, counted=False, ms_played=2_000, skipped=True),
+        Play("2026-11-08", "solo", hour=7, playlist="road-trip"),
+        Play("2026-11-08", "nameless", hour=8, context="album"),
+    ]
+    con = _site(
+        plays, "2026-11-08", zone, artists={"trio": ["first", "second", "third"], "nameless": []}
+    )
+
+    rows = con.execute("select * from backtrack.plays order by date_nz, hour_nz").fetchall()
+    columns = [column[0] for column in con.description]
+
+    assert columns == PLAY_COLUMNS
+    assert len(rows) == _count(con, "select count(*) from marts.fct_plays") == 4
+    assert rows == [
+        # date_nz is text, hour_nz a whole number, and Saturday is day 6 of a Monday week.
+        ("2026-11-07", 23, 6, "trio", "Trio", "first", "First", "session-2026-11-07", None)
+        + (None, True, False, 200_000),
+        ("2026-11-08", 0, 7, "trio", "Trio", "first", "First", "session-2026-11-08", None)
+        + (None, False, True, 2_000),
+        ("2026-11-08", 7, 7, "solo", "Solo", "solo-artist", "Solo Artist", "session-2026-11-08")
+        + ("road-trip", "playlist", True, None, None),
+        ("2026-11-08", 8, 7, "nameless", "Nameless", None, None, "session-2026-11-08", None)
+        + ("album", True, None, None),
+    ]
+
+
+def test_no_source_query_hands_a_page_a_date_or_a_timestamp(zone):
+    # A DATE reaches the browser as a timestamp at midnight UTC and can show as the day
+    # before, and a timestamp loses its zone. So a day is handed over as text and an hour
+    # as a whole number, in every source query.
+    con = _site([Play("2026-11-08", playlist="road-trip")], "2026-11-08", zone)
+    types = [
+        (name, column, kind)
+        for name, sql in source_queries().items()
+        for column, kind, *_ in con.execute(f"describe select * from (\n{sql}\n)").fetchall()
+    ]
+
+    assert {table for table, _, _ in types} == set(source_queries())
+    for table, column, kind in types:
+        assert kind in ("VARCHAR", "INTEGER", "BIGINT", "BOOLEAN"), f"{table}.{column}: {kind}"
+    # The play's own instant is not handed over at all: no page can work a day out of it.
+    assert "played_at" not in {column for _, column, _ in types}
+    # What the pages get, as Evidence saves it: text, true or false, and every number as a
+    # double.
+    saved = con.execute(
+        "select distinct data_type from information_schema.columns "
+        "where table_schema = 'backtrack' order by data_type"
+    ).fetchall()
+    assert saved == [("BOOLEAN",), ("DOUBLE",), ("VARCHAR",)]
+
+
+def test_the_days_query_gives_each_day_as_text_with_its_week_month_and_number(zone):
+    con = _site([], "2027-01-03", zone, first_day="2026-12-27")
+
+    rows = con.execute(
+        "select day, day_label, day_number, week_start, week_label, year_month, month_label, "
+        "month_before, day_of_week from backtrack.days order by day"
+    ).fetchall()
+
+    assert rows[0] == (
+        "2026-12-27",
+        "27 Dec 2026",
+        20814,
+        "2026-12-21",
+        "Week of 21 Dec 2026",
+        "2026-12",
+        "December 2026",
+        "2026-11",
+        7,
+    )
+    # A week starts on Monday: Monday the 28th starts its own, and Sunday the 3rd is in it.
+    assert [(day, week, weekday) for day, _, _, week, _, _, _, _, weekday in rows] == [
+        ("2026-12-27", "2026-12-21", 7),
+        ("2026-12-28", "2026-12-28", 1),
+        ("2026-12-29", "2026-12-28", 2),
+        ("2026-12-30", "2026-12-28", 3),
+        ("2026-12-31", "2026-12-28", 4),
+        ("2027-01-01", "2026-12-28", 5),
+        ("2027-01-02", "2026-12-28", 6),
+        ("2027-01-03", "2026-12-28", 7),
+    ]
+    # Day numbers count days, so they run on across the year's end with no gap.
+    assert [number for _, _, number, *_ in rows] == list(range(20814, 20822))
+    # January's month before is December of the year before.
+    assert rows[-1][5:8] == ("2027-01", "January 2027", "2026-12")
+
+
+def test_the_days_query_counts_a_year_back_to_the_same_date(zone):
+    # "Last 12 months" needs the same date a year before. 29 February has none, and takes
+    # the 28th.
+    con = _site([], "2024-03-01", zone, first_day="2024-02-28")
+
+    rows = con.execute(
+        "select day, day_number - year_before_number, day_number - two_years_before_number "
+        "from backtrack.days order by day"
+    ).fetchall()
+
+    assert rows == [
+        ("2024-02-28", 365, 730),
+        ("2024-02-29", 366, 731),
+        ("2024-03-01", 366, 731),
+    ]
+
+
+def test_the_other_source_queries_carry_the_first_plays_the_sessions_and_the_playlists(zone):
+    plays = [
+        Play("2026-11-06", "song-a", counted=False, session="skipped-only"),
+        Play("2026-11-07", "song-a", hour=23, session="late", playlist="mine"),
+        Play("2026-11-08", "song-a", hour=0, session="late", playlist="theirs"),
+    ]
+    con = _site(plays, "2026-11-08", zone, playlists={"mine": "Mine", "theirs": None})
+
+    def rows(table):
+        return con.execute(f"select * from backtrack.{table} order by all").fetchall()
+
+    # The first play is the first counted one, and its day is the mart's own.
+    assert rows("first_plays") == [("song-a", "2026-11-07")]
+    # A session is on the day it started, with how many of its plays count.
+    assert rows("sessions") == [("late", "2026-11-07", 2), ("skipped-only", "2026-11-06", 0)]
+    # A playlist Spotify made has no name the sync could read.
+    assert rows("playlists") == [("mine", "Mine", True), ("theirs", "Spotify-made playlist", False)]
+
+
+def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_play(zone):
+    # Evidence saves a source query with no rows as a file the pages can't read, and the
+    # build fails. A warehouse whose one play was skipped has no playlist and no first play.
+    con = _site([Play("2026-11-08", counted=False, skipped=True)], "2026-11-08", zone)
+
+    for name in source_queries():
+        assert _count(con, f"select count(*) from backtrack.{name}") >= 1, name
+    assert con.execute("select * from backtrack.playlists").fetchall() == [(None, None, None)]
+    assert con.execute("select * from backtrack.first_plays").fetchall() == [(None, None)]
+
+    # The stand-in rows are no playlist and no song: every figure is still zero.
+    totals = _one(con, "totals", picked("all"))
+    assert [totals[name] for name in ("plays", "songs", "artists", "new_songs", "sessions")] == [
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    assert run_page_query(con, OVERVIEW, "new_favourites", picked("all")) == []
+    assert run_page_query(con, OVERVIEW, "top_playlists", picked("all")) == []
+    assert [row["result"] for row in run_page_query(con, DATA_HEALTH, "checks")] == ["✓ Same"] * 3
+
+
+# The period picker.
+
+# 8 November 2026 is a Sunday. The warehouse starts on 1 January 2025.
+LAST_DAY = "2026-11-08"
+
+
+def _period(zone, inputs, *, first_day="2025-01-01", last_day=LAST_DAY):
+    con = _site([], last_day, zone, first_day=first_day)
+    row = _one(con, "period", inputs)
+    return (
+        row["start_day"],
+        row["end_day"],
+        row["previous_start_day"],
+        row["previous_end_day"],
+        row["compared_with"],
+    )
+
+
+def test_last_7_and_last_30_days_end_on_the_last_day_the_warehouse_holds(zone):
+    assert _period(zone, picked("7d")) == (
+        "2026-11-02",
+        "2026-11-08",
+        "2026-10-26",
+        "2026-11-01",
+        "the 7 days before",
+    )
+    assert _period(zone, picked("30d")) == (
+        "2026-10-10",
+        "2026-11-08",
+        "2026-09-10",
+        "2026-10-09",
+        "the 30 days before",
+    )
+
+
+def test_last_12_months_runs_from_the_day_after_the_same_date_a_year_before(zone):
+    # The period before it starts before this warehouse does, so it is cut to what there is.
+    assert _period(zone, picked("12m")) == (
+        "2025-11-09",
+        "2026-11-08",
+        "2025-01-01",
+        "2025-11-08",
+        "the 12 months before",
+    )
+    # From a leap day, a year back is 28 February, so the 12 months start on 1 March.
+    assert _period(zone, picked("12m"), first_day="2020-01-01", last_day="2024-02-29") == (
+        "2023-03-01",
+        "2024-02-29",
+        "2022-03-01",
+        "2023-02-28",
+        "the 12 months before",
+    )
+
+
+def test_a_calendar_month_is_exactly_its_days_and_is_compared_with_the_month_before(zone):
+    assert _period(zone, picked("month", month="2026-10")) == (
+        "2026-10-01",
+        "2026-10-31",
+        "2026-09-01",
+        "2026-09-30",
+        "September 2026",
+    )
+    # February of a leap year, compared across the year's end.
+    assert _period(
+        zone, picked("month", month="2024-01"), first_day="2023-01-01", last_day="2024-03-05"
+    ) == ("2024-01-01", "2024-01-31", "2023-12-01", "2023-12-31", "December 2023")
+    assert _period(
+        zone, picked("month", month="2024-02"), first_day="2023-01-01", last_day="2024-03-05"
+    )[:2] == ("2024-02-01", "2024-02-29")
+    # The month still running holds the days so far, and is compared with a whole month.
+    assert _period(zone, picked("month", month="2026-11")) == (
+        "2026-11-01",
+        "2026-11-08",
+        "2026-10-01",
+        "2026-10-31",
+        "October 2026",
+    )
+    # The warehouse's first month has no month before it.
+    assert _period(zone, picked("month", month="2025-01")) == (
+        "2025-01-01",
+        "2025-01-31",
+        None,
+        None,
+        None,
+    )
+
+
+def _custom(zone, custom_from, custom_to):
+    """The first and last day a custom range picks, and of the days it is compared with."""
+    return _period(zone, picked("custom", custom_from=custom_from, custom_to=custom_to))[:4]
+
+
+def test_a_custom_range_is_two_typed_days_compared_with_the_same_number_just_before(zone):
+    # The two ends are typed, as text, and compared with the warehouse's days as text.
+    assert _period(zone, picked("custom", custom_from="2026-03-10", custom_to="2026-03-19")) == (
+        "2026-03-10",
+        "2026-03-19",
+        "2026-02-28",
+        "2026-03-09",
+        "the 10 days before",
+    )
+    assert _period(zone, picked("custom", custom_from="2026-03-01", custom_to="2026-03-01")) == (
+        "2026-03-01",
+        "2026-03-01",
+        "2026-02-28",
+        "2026-02-28",
+        "the day before",
+    )
+    # A month or a year typed in place of a day is all of it, at either end. So is a day
+    # half typed: the page counts on while the rest is typed.
+    assert _custom(zone, "2026-02", "2026-03") == (
+        "2026-02-01",
+        "2026-03-31",
+        "2025-12-04",
+        "2026-01-31",
+    )
+    assert _custom(zone, "2026", "2026")[:2] == ("2026-01-01", "2026-11-08")
+    assert _custom(zone, "2026-03-1", "2026-03-1")[:2] == ("2026-03-10", "2026-03-19")
+    assert _custom(zone, "2025-12-30", "2026")[:2] == ("2025-12-30", "2026-11-08")
+    # An empty box is the warehouse's first day, or its last. Both empty is every day.
+    assert _custom(zone, "", "2025-01-03") == ("2025-01-01", "2025-01-03", None, None)
+    assert _custom(zone, "2026-11-07", "")[:2] == ("2026-11-07", "2026-11-08")
+    assert _custom(zone, "", "")[:2] == ("2025-01-01", "2026-11-08")
+
+
+def test_a_custom_range_that_holds_no_day_picks_none_and_says_so(zone):
+    # Ends the wrong way round, text that is no day, and days the warehouse doesn't hold.
+    for custom_from, custom_to in (
+        ("2026-03-19", "2026-03-10"),
+        ("next week", ""),
+        ("", "soon"),
+        ("2027", ""),
+        ("", "2024"),
+        ("2026-02-30", "2026-02-31"),
+    ):
+        assert _custom(zone, custom_from, custom_to) == (None, None, None, None), custom_from
+    con = _site([Play("2026-03-12")], LAST_DAY, zone, first_day="2025-01-01")
+    nothing = picked("custom", custom_from="2026-03-19", custom_to="2026-03-10")
+    period = _one(con, "period", nothing)
+    assert (period["days"], period["range_label"], period["has_comparison"]) == (
+        0,
+        "no days",
+        False,
+    )
+    assert _one(con, "totals", nothing)["plays"] == 0
+    assert run_page_query(con, OVERVIEW, "top_songs", nothing) == []
+    # The same range typed the right way round holds the play.
+    found = picked("custom", custom_from="2026-03-10", custom_to="2026-03-19")
+    assert _one(con, "period", found)["range_label"] == "10 Mar 2026 to 19 Mar 2026"
+    assert _one(con, "totals", found)["plays"] == 1
+
+
+def test_all_time_is_every_day_the_warehouse_holds_and_has_no_period_before(zone):
+    con = _site([], LAST_DAY, zone, first_day="2025-01-01")
+    row = _one(con, "period", picked("all"))
+
+    assert (row["start_day"], row["end_day"]) == ("2025-01-01", "2026-11-08")
+    assert (row["previous_start_day"], row["previous_end_day"]) == (None, None)
+    assert row["has_comparison"] is False
+    assert row["range_label"] == "1 Jan 2025 to 8 Nov 2026"
+    assert row["days"] == _count(con, "select count(*) from marts.dim_date") == 677
+    # Any other period that has days before it is compared.
+    assert _one(con, "period", picked("7d"))["has_comparison"] is True
+    assert _one(con, "period", picked("7d"))["range_label"] == "2 Nov 2026 to 8 Nov 2026"
+    assert _one(con, "period", picked("7d"))["days"] == 7
+
+
+def test_a_period_longer_than_the_warehouse_is_cut_to_it_and_compared_with_nothing(zone):
+    # Four days of history: the last 7 and the last 30 days are those four, and there is
+    # nothing before them to compare with.
+    for period in ("7d", "30d", "12m"):
+        start, end, previous_start, previous_end, _ = _period(
+            zone, picked(period), first_day="2026-11-05"
+        )
+        assert (start, end, previous_start, previous_end) == (
+            "2026-11-05",
+            "2026-11-08",
+            None,
+            None,
+        )
+    con = _site([], LAST_DAY, zone, first_day="2026-11-05")
+    assert _one(con, "period", picked("7d"))["has_comparison"] is False
+
+
+def test_the_month_picker_lists_every_month_the_warehouse_holds_newest_first(zone):
+    con = _site([], "2027-01-03", zone, first_day="2026-11-29")
+
+    assert run_page_query(con, OVERVIEW, "months") == [
+        {"year_month": "2027-01", "month_label": "January 2027"},
+        {"year_month": "2026-12", "month_label": "December 2026"},
+        {"year_month": "2026-11", "month_label": "November 2026"},
+    ]
+
+
+# The five totals.
+
+# The last 7 days are 2 to 8 November, and the 7 days before are 26 October to 1 November.
+TOTALS_PLAYS = [
+    # Before both periods.
+    *[Play("2026-10-25", "song-f")] * 5,
+    # The 7 days before: its first day and its last.
+    Play("2026-10-26", "song-e"),
+    Play("2026-11-01", "song-a"),
+    Play("2026-11-01", "song-e"),
+    # A session that starts at 11 pm on the last day before the period and runs past
+    # midnight into it: it belongs to the day it started.
+    Play("2026-11-01", "song-a", hour=23, session="late"),
+    Play("2026-11-02", "song-a", hour=0, session="late"),
+    # The period: its first day and its last, which is the warehouse's last.
+    Play("2026-11-02", "song-a"),
+    Play("2026-11-08", "song-a"),
+    Play("2026-11-08", "song-a"),
+    Play("2026-11-08", "song-b"),
+    # A skip and a short play, in a session of their own: a song, an artist and a session
+    # that never count.
+    Play("2026-11-05", "song-c", counted=False, skipped=True, ms_played=900),
+    Play("2026-11-05", "song-b", counted=False, skipped=False, ms_played=12_000),
+]
+# song-a has two artists and song-b one, the same primary artist.
+TOTALS_ARTISTS = {"song-a": ["x", "y"], "song-b": ["x"]}
+
+
+def _totals(zone, inputs):
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+    return _one(con, "totals", inputs)
+
+
+def test_the_five_totals_count_counted_plays_and_compare_with_the_period_before(zone):
+    totals = _totals(zone, picked("7d"))
+
+    assert totals == {
+        # Five counted plays, two of them on the warehouse's last day, against four.
+        "plays": 5,
+        "plays_change": "▲ 25% vs the 7 days before",
+        # song-a and song-b. song-c was only skipped. Before: song-a and song-e.
+        "songs": 2,
+        "songs_change": "Same as the 7 days before",
+        # Both songs have the same primary artist. Before: x and song-e's artist.
+        "artists": 1,
+        "artists_change": "▼ 50% vs the 7 days before",
+        # song-b's first counted play is in the period. song-a's and song-e's were before.
+        "new_songs": 1,
+        "new_songs_change": "▼ 50% vs the 7 days before",
+        # 2 and 8 November. The late session started before, and the skipped one never
+        # counts. Before: 26 October, 1 November and the late one.
+        "sessions": 2,
+        "sessions_change": "▼ 33% vs the 7 days before",
+    }
+
+
+def test_all_time_totals_are_every_counted_play(zone):
+    totals = _totals(zone, picked("all"))
+
+    assert {name: value for name, value in totals.items() if not name.endswith("_change")} == {
+        "plays": 14,
+        "songs": 4,
+        "artists": 3,
+        "new_songs": 4,
+        "sessions": 6,
+    }
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+    assert totals["plays"] == _count(con, "select count(*) from marts.fct_plays where is_counted")
+
+
+def test_a_session_counts_once_in_the_period_it_started_in(zone):
+    # The late session has a play on each side of midnight, 1 and 2 November. Whichever
+    # way the days are cut, each session is in exactly one period.
+    def sessions(custom_from, custom_to):
+        inputs = picked("custom", custom_from=custom_from, custom_to=custom_to)
+        return _totals(zone, inputs)["sessions"]
+
+    assert sessions("2026-11-01", "2026-11-01") == 2
+    assert sessions("2026-11-02", "2026-11-02") == 1
+    assert sessions("2026-11-01", "2026-11-02") == 3
+    # The session of a skip and a short play alone is in no period.
+    assert sessions("2026-11-05", "2026-11-05") == 0
+    assert sessions("2026-10-25", "2026-11-08") == _totals(zone, picked("all"))["sessions"] == 6
+
+
+def test_a_period_with_no_plays_gives_zeros_and_says_so(zone):
+    # Nothing was played from 27 to 31 October.
+    totals = _totals(zone, picked("custom", custom_from="2026-10-27", custom_to="2026-10-31"))
+
+    assert [totals[name] for name in ("plays", "songs", "artists", "new_songs", "sessions")] == [
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    # The five days before, 22 to 26 October, had six plays of two songs.
+    assert totals["plays_change"] == "▼ 100% vs the 5 days before"
+    assert totals["songs_change"] == "▼ 100% vs the 5 days before"
+
+
+def test_a_total_that_was_zero_before_is_not_given_a_percentage(zone):
+    # 3 to 4 November had nothing, and 5 November only a skip.
+    quiet = _totals(zone, picked("custom", custom_from="2026-11-05", custom_to="2026-11-05"))
+    assert (quiet["plays"], quiet["plays_change"]) == (0, "Same as the day before")
+    # 8 November is compared with the 7th, which had no plays.
+    busy = _totals(zone, picked("custom", custom_from="2026-11-08", custom_to="2026-11-08"))
+    assert (busy["plays"], busy["plays_change"]) == (3, "Up from none in the day before")
+    # The warehouse's first day has nothing before it.
+    first = _totals(zone, picked("custom", custom_from="2026-10-25", custom_to="2026-10-25"))
+    assert (first["plays"], first["plays_change"]) == (5, "Nothing before this period")
+
+
+# New favourites.
+
+# The warehouse ends on 30 November 2026. A song's 14 days are its first day and the 13
+# after it.
+FAVOURITES_LAST_DAY = "2026-11-30"
+FAVOURITES_PLAYS = [
+    # Found long before, and played 20 times in its first two weeks.
+    *[Play("2026-09-01", "song-old")] * 20,
+    *[Play("2026-09-10", "song-nine")] * 9,
+    *[Play("2026-09-15", "song-eight")] * 8,
+    # Exactly 8: three on its first day, two on the fifth, three on the fourteenth. The
+    # four on its fifteenth day are outside its two weeks.
+    *[Play("2026-10-01", "song-hit")] * 3,
+    *[Play("2026-10-05", "song-hit")] * 2,
+    *[Play("2026-10-14", "song-hit")] * 3,
+    *[Play("2026-10-15", "song-hit")] * 4,
+    # Seven in its two weeks, then five more: never a favourite.
+    *[Play("2026-10-02", "song-seven")] * 7,
+    *[Play("2026-10-16", "song-seven")] * 5,
+    # Seven counted plays and three skips.
+    *[Play("2026-10-03", "song-skipped")] * 7,
+    *[Play("2026-10-04", "song-skipped", counted=False, skipped=True)] * 3,
+    # Found on October's last day, with its other seven plays in November.
+    Play("2026-10-31", "song-edge"),
+    *[Play("2026-11-01", "song-edge")] * 7,
+    # Found 10 days before the warehouse's last day, and already at 8.
+    *[Play("2026-11-20", "song-new")] * 5,
+    *[Play("2026-11-30", "song-new")] * 3,
+    # Found 5 days before the last day, and at 7 so far.
+    *[Play("2026-11-25", "song-young")] * 7,
+]
+
+
+def _favourites(zone, inputs):
+    con = _site(FAVOURITES_PLAYS, FAVOURITES_LAST_DAY, zone)
+    return run_page_query(con, OVERVIEW, "new_favourites", inputs)
+
+
+def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
+    october = _favourites(zone, picked("month", month="2026-10"))
+
+    # song-seven and song-skipped stopped at 7. song-edge was found on the period's last
+    # day and its plays after the period count. Both have 8, and the earlier find is first.
+    assert [(song["rank"], song["track_id"], song["plays"]) for song in october] == [
+        (1, "song-hit", 8),
+        (2, "song-edge", 8),
+    ]
+    assert october[0] == {
+        "rank": 1,
+        "track_id": "song-hit",
+        "song": "Song Hit",
+        "artist": "Song Hit Artist",
+        "plays": 8,
+        "plays_label": "plays in its first two weeks",
+        "first_day_label": "1 Oct 2026",
+        "still_counting": False,
+        "first_number": october[0]["first_number"],
+    }
+
+
+def test_a_song_still_inside_its_14_days_needs_8_plays_too(zone):
+    last_30_days = _favourites(zone, picked("30d"))
+
+    # song-new and song-young were both found less than 14 days before the last day.
+    # song-new has 8 and is marked. song-young has 7 and shows nowhere.
+    assert [song["track_id"] for song in last_30_days] == ["song-new"]
+    (song,) = last_30_days
+    assert song["still_counting"] is True
+    assert (song["plays"], song["plays_label"]) == (8, "plays in its first 11 days")
+    assert song["first_day_label"] == "20 Nov 2026"
+
+
+def test_a_song_found_exactly_14_days_before_the_last_day_is_no_longer_counting(zone):
+    plays = [Play("2026-11-16", "fourteen")] * 8 + [Play("2026-11-17", "thirteen")] * 8
+    con = _site(plays, FAVOURITES_LAST_DAY, zone)
+
+    songs = run_page_query(con, OVERVIEW, "new_favourites", picked("all"))
+
+    assert [(song["track_id"], song["still_counting"]) for song in songs] == [
+        ("fourteen", False),
+        ("thirteen", True),
+    ]
+    # Found 13 days ago, all 14 days are in the warehouse, the last of them still running.
+    assert songs[1]["plays_label"] == "plays in its first two weeks"
+    # A song found on the last day itself has had one day.
+    con = _site([Play(FAVOURITES_LAST_DAY, "today")] * 8, FAVOURITES_LAST_DAY, zone)
+    (today,) = run_page_query(con, OVERVIEW, "new_favourites", picked("7d"))
+    assert (today["still_counting"], today["plays_label"]) == (True, "plays in its first day")
+
+
+def test_only_the_top_five_new_favourites_show_in_order(zone):
+    all_time = _favourites(zone, picked("all"))
+
+    # Most plays first. Four songs have 8: the earlier find comes first, and song-new, the
+    # latest, is the sixth and is left out.
+    assert [(song["rank"], song["track_id"], song["plays"]) for song in all_time] == [
+        (1, "song-old", 20),
+        (2, "song-nine", 9),
+        (3, "song-eight", 8),
+        (4, "song-hit", 8),
+        (5, "song-edge", 8),
+    ]
+
+
+def test_a_period_with_no_new_favourite_gives_no_rows(zone):
+    assert (
+        _favourites(zone, picked("custom", custom_from="2026-10-02", custom_to="2026-10-30")) == []
+    )
+    assert _favourites(zone, picked("7d")) == []
+
+
+def test_each_card_has_a_bar_for_each_of_its_14_days(zone):
+    con = _site(FAVOURITES_PLAYS, FAVOURITES_LAST_DAY, zone)
+
+    october = run_page_query(con, OVERVIEW, "new_favourite_days", picked("month", month="2026-10"))
+
+    def bars(track):
+        return [(day["day_of_14"], day["plays"]) for day in october if day["track_id"] == track]
+
+    assert bars("song-hit") == list(enumerate([3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3], start=1))
+    assert bars("song-edge") == list(enumerate([1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], start=1))
+    assert len(october) == 28
+    # One scale for every card: the busiest day of any of them is 100.
+    heights = {(day["track_id"], day["day_of_14"]): day["height"] for day in october}
+    assert heights[("song-edge", 2)] == 100
+    assert heights[("song-hit", 1)] == 43
+    assert heights[("song-hit", 2)] == 0
+
+    # A song still counting has no figure for a day that has not happened yet.
+    recent = run_page_query(con, OVERVIEW, "new_favourite_days", picked("30d"))
+    assert [(day["day_of_14"], day["plays"]) for day in recent] == [
+        (1, 5),
+        *[(day, 0) for day in range(2, 11)],
+        (11, 3),
+        (12, None),
+        (13, None),
+        (14, None),
+    ]
+
+
+# The top songs, artists and playlists.
+
+TOP_PLAYS = [
+    *[Play("2026-11-03", "song-b", playlist="made-by-spotify")] * 3,
+    *[Play("2026-11-04", "song-a", playlist="road-trip")] * 2,
+    Play("2026-11-04", "song-a"),
+    *[Play("2026-11-05", "song-c", context="album")] * 3,
+    Play("2026-11-05", "song-d", playlist="road-trip"),
+    # Skips: of a song with counted plays, and of a song with none.
+    *[Play("2026-11-06", "song-d", counted=False, skipped=True, playlist="road-trip")] * 9,
+    *[Play("2026-11-06", "song-e", counted=False, skipped=True)] * 9,
+    # Outside the last 7 days.
+    *[Play("2026-10-20", "song-old")] * 30,
+]
+TOP_ARTISTS = {
+    "song-a": ["x", "guest"],
+    "song-b": ["y"],
+    "song-c": ["x"],
+    # A track only the export has, with no lookup answer: no artist.
+    "song-d": [],
+}
+TOP_PLAYLISTS = {"road-trip": "Road trip", "made-by-spotify": None}
+
+
+def _top(zone, name, inputs):
+    con = _site(
+        TOP_PLAYS,
+        LAST_DAY,
+        zone,
+        artists=TOP_ARTISTS,
+        playlists=TOP_PLAYLISTS,
+        track_names={"song-d": None},
+    )
+    return run_page_query(con, OVERVIEW, name, inputs)
+
+
+def test_top_songs_rank_the_periods_counted_plays(zone):
+    # Three songs tie on 3: the name decides. song-d has no name and no artist.
+    assert _top(zone, "top_songs", picked("7d")) == [
+        {"rank": 1, "song": "Song A", "artist": "X", "plays": 3},
+        {"rank": 2, "song": "Song B", "artist": "Y", "plays": 3},
+        {"rank": 3, "song": "Song C", "artist": "X", "plays": 3},
+        {"rank": 4, "song": "(no name)", "artist": "(no artist yet)", "plays": 1},
+    ]
+    assert _top(zone, "top_songs", picked("all"))[0] == {
+        "rank": 1,
+        "song": "Song Old",
+        "artist": "Song Old Artist",
+        "plays": 30,
+    }
+
+
+def test_top_artists_count_a_play_under_its_primary_artist_only(zone):
+    # song-a's guest gets nothing, and song-d's play has no artist to go under.
+    assert _top(zone, "top_artists", picked("7d")) == [
+        {"rank": 1, "artist": "X", "plays": 6},
+        {"rank": 2, "artist": "Y", "plays": 3},
+    ]
+
+
+def test_top_playlists_count_the_plays_started_from_a_playlist(zone):
+    # The 9 skips from the road trip playlist don't count, nor do plays from an album.
+    assert _top(zone, "top_playlists", picked("7d")) == [
+        {"rank": 1, "playlist": "Road trip", "plays": 3},
+        {"rank": 2, "playlist": "Spotify-made playlist", "plays": 3},
+    ]
+    assert _top(
+        zone, "top_playlists", picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
+    ) == [
+        {"rank": 1, "playlist": "Road trip", "plays": 1},
+    ]
+
+
+def test_a_top_list_shows_ten_rows_at_most(zone):
+    plays = [
+        Play("2026-11-08", f"song-{number:02}", playlist=f"list-{number:02}")
+        for number in range(12)
+    ]
+    con = _site(plays, LAST_DAY, zone)
+
+    for name in ("top_songs", "top_artists", "top_playlists"):
+        rows = run_page_query(con, OVERVIEW, name, picked("7d"))
+        assert [row["rank"] for row in rows] == list(range(1, 11)), name
+
+
+def test_a_period_before_the_first_sync_has_no_playlist_figures_at_all(zone):
+    # Only the sync says where a play was started from. Here the first play that says so
+    # is on 3 November 2026.
+    def state(inputs):
+        row = _one(
+            _site(TOP_PLAYS, LAST_DAY, zone, playlists=TOP_PLAYLISTS), "playlist_state", inputs
+        )
+        return row["state"], row["note"]
+
+    before = state(picked("custom", custom_from="2026-10-20", custom_to="2026-11-02"))
+    assert before == (
+        "before",
+        "No playlist figures for this period. Only the sync records which playlist a play "
+        "came from, and its first play is on 3 Nov 2026.",
+    )
+    assert state(picked("7d")) == (
+        "partly",
+        "Counted since the sync's first play, on 3 Nov 2026. Older plays don't say which "
+        "playlist they came from.",
+    )
+    assert state(picked("custom", custom_from="2026-11-03", custom_to="2026-11-08")) == (
+        "since",
+        "",
+    )
+    # And the table has no rows to show as a zero for the period before.
+    assert (
+        _top(
+            zone,
+            "top_playlists",
+            picked("custom", custom_from="2026-10-20", custom_to="2026-11-02"),
+        )
+        == []
+    )
+
+
+def test_a_warehouse_the_sync_has_not_reached_has_no_playlist_figures(zone):
+    con = _site([Play("2026-11-08")], LAST_DAY, zone)
+
+    row = _one(con, "playlist_state", picked("all"))
+
+    assert row == {
+        "state": "before",
+        "note": "No playlist figures yet. Only the sync records which playlist a play came "
+        "from, and no play here says where it was started from.",
+    }
+
+
+# Plays over time, and the listening clock.
+
+OVER_TIME_PLAYS = [
+    Play("2026-10-31", "song-a"),
+    Play("2026-11-02", "song-a"),
+    Play("2026-11-02", "song-b"),
+    Play("2026-11-02", "song-b", counted=False, skipped=True),
+    Play("2026-11-08", "song-a"),
+]
+
+
+def _over_time(zone, inputs):
+    con = _site(OVER_TIME_PLAYS, LAST_DAY, zone, first_day="2026-10-01")
+    return [
+        (row["bucket"], row["label"], row["plays"])
+        for row in run_page_query(con, OVERVIEW, "plays_over_time", inputs)
+    ]
+
+
+def test_plays_per_day_has_a_bar_for_every_day_of_the_period(zone):
+    assert _over_time(zone, picked("7d", grain="day")) == [
+        ("2026-11-02", "2 Nov 2026", 2),
+        ("2026-11-03", "3 Nov 2026", 0),
+        ("2026-11-04", "4 Nov 2026", 0),
+        ("2026-11-05", "5 Nov 2026", 0),
+        ("2026-11-06", "6 Nov 2026", 0),
+        ("2026-11-07", "7 Nov 2026", 0),
+        ("2026-11-08", "8 Nov 2026", 1),
+    ]
+
+
+def test_plays_per_week_start_on_monday_and_per_month_follow_the_calendar(zone):
+    last_10_days = picked("custom", custom_from="2026-10-30", custom_to="2026-11-08", grain="week")
+    # Friday 30 October to Sunday 8 November: the end of one Monday week and all of the next.
+    assert _over_time(zone, last_10_days) == [
+        ("2026-10-26", "Week of 26 Oct 2026", 1),
+        ("2026-11-02", "Week of 2 Nov 2026", 3),
+    ]
+    assert _over_time(zone, {**last_10_days, "grain": "month"}) == [
+        ("2026-10", "October 2026", 1),
+        ("2026-11", "November 2026", 3),
+    ]
+    assert _over_time(zone, picked("all", grain="month")) == [
+        ("2026-10", "October 2026", 1),
+        ("2026-11", "November 2026", 3),
+    ]
+
+
+def test_the_listening_clock_has_all_168_cells_in_order_whatever_was_played(zone):
+    weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    in_order = [(weekday, f"{hour:02}") for weekday in weekdays for hour in range(24)]
+    plays = [
+        # Sunday 8 November at 11 pm, twice, and once skipped. Monday 2 November at midnight.
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23, counted=False, skipped=True),
+        Play("2026-11-02", hour=0),
+        # A Sunday outside the last 7 days.
+        Play("2026-11-01", hour=23),
+    ]
+    con = _site(plays, LAST_DAY, zone)
+
+    cells = run_page_query(con, OVERVIEW, "listening_clock", picked("7d"))
+
+    assert [(cell["weekday"], cell["hour"]) for cell in cells] == in_order
+    played = {(cell["weekday"], cell["hour"]): cell["plays"] for cell in cells if cell["plays"]}
+    assert played == {("Mon", "00"): 1, ("Sun", "23"): 2}
+    assert all(
+        cell["plays"] == 0 for cell in cells if (cell["weekday"], cell["hour"]) not in played
+    )
+
+    # With nothing played at all, every cell is still there, at zero.
+    empty = run_page_query(_site([], LAST_DAY, zone), OVERVIEW, "listening_clock", picked("7d"))
+    assert [(cell["weekday"], cell["hour"], cell["plays"]) for cell in empty] == [
+        (weekday, hour, 0) for weekday, hour in in_order
+    ]
+
+
+# The Data health page's check block.
+
+
+def _checks(con):
+    return [
+        (row["figure"], row["on_the_pages"], row["in_the_marts"], row["result"])
+        for row in run_page_query(con, DATA_HEALTH, "checks")
+    ]
+
+
+def test_the_check_block_recounts_plays_songs_and_sessions_from_the_marts(zone):
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+
+    assert _checks(con) == [
+        ("Plays", 14, 14, "✓ Same"),
+        ("Different songs", 4, 4, "✓ Same"),
+        ("Sessions", 6, 6, "✓ Same"),
+    ]
+    # The figures on the left are the ones the Overview shows for all time.
+    totals = _one(con, "totals", picked("all"))
+    assert (totals["plays"], totals["songs"], totals["sessions"]) == (14, 4, 6)
+    # The recount is the marts' own: counted plays, and sessions with one.
+    assert _count(con, "select count(*) from marts.fct_plays where is_counted") == 14
+    assert _count(con, "select count(*) from marts.fct_sessions where tracks_played > 0") == 6
+    assert _count(con, "select count(*) from marts.fct_sessions") == 7
+
+
+def test_the_check_block_says_so_when_a_figure_differs(zone):
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+    # A play repeated on its way to the pages, as a join to every artist would do.
+    con.execute(
+        "insert into backtrack.plays "
+        "select * from backtrack.plays where track_id = 'song-b' and is_counted"
+    )
+    assert _checks(con) == [
+        ("Plays", 15, 14, "✗ Different"),
+        ("Different songs", 4, 4, "✓ Same"),
+        ("Sessions", 6, 6, "✓ Same"),
+    ]
+
+    # A song and a session lost on the way.
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+    con.execute("delete from backtrack.plays where track_id = 'song-f'")
+    con.execute("delete from backtrack.sessions where session_id = 'late'")
+    assert _checks(con) == [
+        ("Plays", 9, 14, "✗ Different"),
+        ("Different songs", 3, 4, "✗ Different"),
+        ("Sessions", 5, 6, "✗ Different"),
+    ]
+
+    # A recount that is missing is a difference, not a pass.
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+    con.execute("update backtrack.check_totals set plays = null")
+    assert _checks(con)[0] == ("Plays", 14, None, "✗ Different")
+
+
+# The queries on the warehouse dbt builds from the fake data.
+
+
+def test_on_the_fake_warehouse_the_pages_figures_are_the_marts_own(built, tmp_path, zone):
+    # The `built` warehouse is made by the fake generator, the loader and dbt. It is read
+    # here from a copy, since the source step's rows are written beside the marts.
+    copy = tmp_path / "listening.duckdb"
+    shutil.copy(built["warehouse"], copy)
+    con = duckdb.connect(str(copy))
+    con.execute(f"set TimeZone = '{zone}'")
+    load_sources(con)
+
+    plays = _count(con, "select count(*) from marts.fct_plays")
+    counted = _count(con, "select count(*) from marts.fct_plays where is_counted")
+    # The fake data has tracks with two artists and skipped plays, so both rules are tried.
+    assert _count(
+        con,
+        "select count(*) from (select track_id from marts.bridge_track_artist "
+        "group by track_id having count(*) > 1)",
+    )
+    assert 0 < counted < plays
+
+    assert _count(con, "select count(*) from backtrack.plays") == plays
+    totals = _one(con, "totals", picked("all"))
+    assert totals["plays"] == counted
+    assert totals["new_songs"] == _count(con, "select count(*) from marts.mart_track_first_play")
+    assert [result for *_, result in _checks(con)] == ["✓ Same"] * 3
+    # Every play is on a day of the clock, and the clock's cells add up to the plays.
+    cells = run_page_query(con, OVERVIEW, "listening_clock", picked("all"))
+    assert len(cells) == 168
+    assert sum(cell["plays"] for cell in cells) == counted
+    days = run_page_query(con, OVERVIEW, "plays_over_time", picked("all", grain="day"))
+    assert len(days) == _count(con, "select count(*) from marts.dim_date")
+    assert sum(day["plays"] for day in days) == counted
+
+
+def test_every_query_of_both_pages_is_one_this_file_runs():
+    # A query added to a page with no test here would count unchecked.
+    assert sorted(page_queries(OVERVIEW)) == [
+        "freshness",
+        "listening_clock",
+        "months",
+        "new_favourite_days",
+        "new_favourites",
+        "period",
+        "playlist_state",
+        "plays_over_time",
+        "top_artists",
+        "top_playlists",
+        "top_songs",
+        "totals",
+    ]
+    assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
+    assert sorted(path.name for path in PAGES.rglob("*.md")) == [DATA_HEALTH, OVERVIEW]
+
+
+# What the pages' own text holds: the pickers, the freshness line and the empty states.
+
+
+def _page_text(page):
+    return (PAGES / page).read_text(encoding="utf-8")
+
+
+def _all_pages():
+    return sorted(path.name for path in PAGES.glob("*.md"))
+
+
+def _buttons(page, name):
+    """A button group's (label, value, is the default) in the order written."""
+    (group,) = re.findall(
+        rf"<ButtonGroup name={name} [^>]*>\n(.*?)</ButtonGroup>", _page_text(page), re.DOTALL
+    )
+    return [
+        (label, value, default == " default")
+        for label, value, default in re.findall(
+            r'<ButtonGroupItem valueLabel="([^"]+)" value="([^"]+)"( default)? />', group
+        )
+    ]
+
+
+def test_the_period_picker_offers_six_periods_and_the_grain_picker_three(zone):
+    periods = _buttons(OVERVIEW, "period")
+    assert periods == [
+        ("Last 7 days", "7d", False),
+        ("Last 30 days", "30d", True),
+        ("A month", "month", False),
+        ("Last 12 months", "12m", False),
+        ("All time", "all", False),
+        ("Custom range", "custom", False),
+    ]
+    assert _buttons(OVERVIEW, "grain") == [
+        ("Days", "day", True),
+        ("Weeks", "week", False),
+        ("Months", "month", False),
+    ]
+    # Each button's value is one the period query knows: it picks its own days, and no two
+    # buttons pick the same ones here.
+    con = _site([], LAST_DAY, zone, first_day="2024-01-01")
+    inputs = {"month": "2026-03", "custom_from": "2026-05-01", "custom_to": "2026-05-02"}
+    ranges = {
+        value: _one(con, "period", picked(value, **inputs))["range_label"]
+        for _, value, _ in periods
+    }
+    assert ranges == {
+        "7d": "2 Nov 2026 to 8 Nov 2026",
+        "30d": "10 Oct 2026 to 8 Nov 2026",
+        "month": "1 Mar 2026 to 31 Mar 2026",
+        "12m": "9 Nov 2025 to 8 Nov 2026",
+        "all": "1 Jan 2024 to 8 Nov 2026",
+        "custom": "1 May 2026 to 2 May 2026",
+    }
+    # The month is picked from the warehouse's own months, newest first, so the newest is
+    # the one picked at first. The two ends of a custom range are typed, and start empty:
+    # a box with no value at all would leave every query waiting.
+    page = _page_text(OVERVIEW)
+    for picker in (
+        '<Dropdown name=month title="Month" data={months} value=year_month label=month_label '
+        'order="year_month desc" />',
+        '<TextInput name=custom_from title="From" placeholder="2026-12-25" defaultValue="" />',
+        '<TextInput name=custom_to title="To" placeholder="2026-12-25" defaultValue="" />',
+    ):
+        assert picker in page, picker
+    # The page reads each picker the way its component gives it: a button group and a text
+    # box as the value itself, a dropdown under `.value`.
+    assert sorted(set(re.findall(r"\$\{inputs\.([\w.]+)\}", page))) == [
+        "custom_from",
+        "custom_to",
+        "grain",
+        "month.value",
+        "period",
+    ]
+
+
+def test_every_page_shows_the_freshness_line():
+    for page in _all_pages():
+        text = _page_text(page)
+        assert re.search(
+            r"^Data as of <Value data=\{freshness\} column=last_day_long\s*/>", text, re.M
+        ), page
+        tables, refused = _reads(page_queries(page)["freshness"])
+        assert (tables, refused) == ([Table("", "backtrack", "freshness")], []), page
+
+
+# What would let a browser's time zone or today's date into a figure. A page compares days
+# as text and counts with whole numbers, and the warehouse does every date sum.
+WORKED_OUT_IN_THE_BROWSER = (
+    "played_at",
+    "current_date",
+    "current_timestamp",
+    "now()",
+    "today()",
+    "interval",
+    "date_trunc",
+    "date_add",
+    "date_diff",
+    "datediff",
+    "strftime",
+    "strptime",
+    "epoch",
+    "timezone",
+    " as date",
+    " as timestamp",
+    "::",
+    # Evidence's own date pickers hand a query a day worked out in the browser's zone: in
+    # Auckland the range they give ends a day early.
+    "DateRange",
+    "DateInput",
+)
+
+
+def test_no_page_works_a_day_or_an_hour_out_in_the_browser():
+    for page in _all_pages():
+        text = _page_text(page)
+        for worked_out in WORKED_OUT_IN_THE_BROWSER:
+            assert worked_out not in text, f"{page}: {worked_out}"
+    # A source query runs in the warehouse and may do date sums. It still never reads the
+    # clock, the session's time zone or a play's own instant.
+    for name, sql in source_queries().items():
+        for worked_out in WORKED_OUT_IN_THE_BROWSER[:5] + ("timezone", "at time zone"):
+            assert worked_out not in sql.lower(), f"{name}: {worked_out}"
+
+
+def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_playlist():
+    sources = {name: set(_reads(sql)[0]) for name, sql in source_queries().items()}
+    # The first play: one source query reads the mart, and no other works one out.
+    assert sources["first_plays"] == {Table("", "marts", "mart_track_first_play")}
+    for name, sql in source_queries().items():
+        if name != "first_plays":
+            assert "first_play" not in sql, name
+    # The play-grain query, which every total is counted from, never joins dim_playlist.
+    assert sources["plays"] == {
+        Table("", "marts", "fct_plays"),
+        Table("", "marts", "dim_date"),
+        Table("", "marts", "dim_track"),
+        Table("", "marts", "bridge_track_artist"),
+        Table("", "marts", "dim_artist"),
+    }
+    assert sources["playlists"] == {Table("", "marts", "dim_playlist")}
+    assert sources["check_totals"] == {
+        Table("", "marts", "fct_plays"),
+        Table("", "marts", "fct_sessions"),
+    }
+    # On the pages, only the top playlists list reads the playlists' names, and only the
+    # new favourites and the totals read the first plays.
+    reading = {"playlists": set(), "first_plays": set()}
+    for page in _all_pages():
+        for name, sql in page_queries(page).items():
+            for table in _reads(re.sub(r"\$\{[^}]*\}", "a_value", sql))[0]:
+                if table.name in reading:
+                    reading[table.name].add(name)
+    assert reading == {"playlists": {"top_playlists"}, "first_plays": {"new_favourites", "totals"}}
+
+
+# A component handed no rows is an error in the strict build unless it says what to show
+# then. These queries always give a row, whatever the warehouse holds, so their components
+# need no empty state. Every other component that takes rows has one.
+ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months")
+COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
+
+
+def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone):
+    seen = set()
+    for page in _all_pages():
+        queries = page_queries(page)
+        for component, before, query, after in COMPONENT.findall(_page_text(page)):
+            assert query in queries, f"{page}: <{component}> reads {query}, which is no query"
+            seen.add(query)
+            if query in ALWAYS_A_ROW:
+                continue
+            attributes = before + after
+            assert "emptySet=pass" in attributes, f"{page}: <{component} data={{{query}}}>"
+            assert re.search(r'emptyMessage="[^"]+"', attributes), f"{page}: {component} {query}"
+        # No other setting than `pass`: `warn` and `error` are for a build that should stop.
+        assert set(re.findall(r"emptySet=(\S+)", _page_text(page))) <= {"pass"}, page
+    assert set(ALWAYS_A_ROW) <= seen
+
+    # And those queries do give a row on a warehouse of one day with no play at all,
+    # whichever period is picked.
+    con = _site([], LAST_DAY, zone)
+    for period in ("7d", "30d", "month", "12m", "all", "custom"):
+        inputs = picked(period, month="2026-11", custom_from=LAST_DAY, custom_to=LAST_DAY)
+        assert len(run_page_query(con, OVERVIEW, "period", inputs)) == 1, period
+        assert len(run_page_query(con, OVERVIEW, "totals", inputs)) == 1, period
+        assert len(run_page_query(con, OVERVIEW, "playlist_state", inputs)) == 1, period
+    assert len(run_page_query(con, OVERVIEW, "months")) == 1
+    assert len(run_page_query(con, OVERVIEW, "freshness")) == 1
+    assert len(run_page_query(con, DATA_HEALTH, "checks")) == 3
+    # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
+    nothing = picked("month", month="1999-01")
+    assert _one(con, "period", nothing)["start_day"] is None
+    assert _one(con, "totals", nothing)["plays"] == 0
+    assert run_page_query(con, OVERVIEW, "plays_over_time", nothing) == []
+
+
+def test_only_the_new_favourites_cards_are_written_by_hand():
+    # Every other part of a page is one of Evidence's own components. The cards are the
+    # one piece of hand-written markup, between the heading and the next one.
+    for page in _all_pages():
+        text = _page_text(page)
+        assert "<script" not in text and "<style" not in text, page
+        outside = text
+        if page == OVERVIEW:
+            before, cards = text.split("## New favourites\n", 1)
+            cards, after = cards.split("## Most played\n", 1)
+            assert cards.count("{#each") == 2
+            outside = before + after
+        assert "{#each" not in outside, page
+        assert "class=" not in outside, page
+        # Outside the cards, the only plain tags are three wrappers: two keep the month and
+        # the custom range's two boxes on the page while they are hidden (a query whose
+        # picker is not on the page never runs), and one holds the playlists' list.
+        plain_tags = re.findall(r"<[a-z][^>]*>", outside)
+        assert plain_tags == (
+            [
+                "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
+                "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
+                "<div>",
+            ]
+            if page == OVERVIEW
+            else []
+        ), page
+
+
+# Two real builds, with Evidence itself, on crafted warehouses. They need Node and the
+# installed packages (`make dashboard-build` installs them), so they run on the laptop and
+# are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
+# from the default fake data.
+EVIDENCE = DASHBOARD / "node_modules" / ".bin" / "evidence"
+needs_node = pytest.mark.skipif(
+    not EVIDENCE.exists() or shutil.which("node") is None,
+    reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
+)
+
+
+def _strict_build(folder, plays, last_day, *, change_page=None, **more):
+    """`evidence sources --strict` then `evidence build:strict`, as the Makefile runs them.
+
+    The dashboard's own files are copied to `folder`, with the installed packages linked
+    in, and the warehouse is a crafted one in a file beside them.
+    """
+    warehouse = folder / "listening.duckdb"
+    crafted_warehouse(plays, last_day, path=warehouse, **more).close()
+    site = folder / "dashboard"
+    site.mkdir()
+    for name in ("pages", "sources"):
+        shutil.copytree(DASHBOARD / name, site / name)
+    for name in ("evidence.config.yaml", "package.json", "package-lock.json", ".npmrc"):
+        shutil.copy(DASHBOARD / name, site / name)
+    (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
+    if change_page:
+        page = site / "pages" / OVERVIEW
+        page.write_text(change_page(page.read_text(encoding="utf-8")), encoding="utf-8")
+    home = folder / "home"
+    home.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "SEND_ANONYMOUS_USAGE_STATS": "no",
+        "npm_config_offline": "true",
+        "EVIDENCE_SOURCE__backtrack__filename": os.path.relpath(
+            warehouse, site / "sources" / "backtrack"
+        ),
+    }
+    for step in (["sources", "--strict"], ["build:strict"]):
+        result = subprocess.run(
+            [str(site / "node_modules" / ".bin" / "evidence"), *step],
+            cwd=site,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            break
+    return result, site / "build"
+
+
+def _built_text(build, page=""):
+    """What a built page says, with its tags taken out."""
+    html = (build / page / "index.html").read_text(encoding="utf-8")
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+
+# Nothing was played in the 30 days before 8 November 2026, no play says where it was
+# started from, and the one song's 8 plays are spread over a month.
+QUIET_PLAYS = [Play(f"2026-0{month}-01", "song-a") for month in range(1, 9)]
+
+
+@needs_node
+def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
+    result, build = _strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    overview = _built_text(build)
+    # The page as it first loads: the last 30 days, with zeros and each empty state.
+    # A table's rows and a chart are drawn in the browser, so the built file holds a table
+    # only when it is empty.
+    assert "Data as of 8 November 2026" in overview
+    assert "Showing 10 Oct 2026 to 8 Nov 2026" in overview
+    for total in ("Plays", "Different songs", "Different artists", "Songs new to me", "Sessions"):
+        assert f"{total} 0 Same as the 30 days before" in overview, total
+    assert "No song first played in this period reached 8 plays in its first 14 days." in overview
+    assert overview.count("No plays in this period.") == 2
+    assert "Top playlists No playlist figures yet." in overview
+    # The Data health page is built too.
+    health = _built_text(build, "data-health")
+    assert "Data as of 8 November 2026" in health
+    assert "Can the other pages be trusted?" in health
+
+
+@needs_node
+def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_path):
+    plays = [
+        # An older play, from before any play said where it was started from.
+        Play("2026-10-12", "song-old"),
+        # Found 20 days before the last day: its two weeks are over.
+        *[Play("2026-10-19", "song-done", playlist="road-trip")] * 9,
+        # Found 3 days before the last day, and already at 8.
+        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 8,
+        *[Play("2026-11-06", "song-seven")] * 7,
+    ]
+    result, build = _strict_build(
+        tmp_path, plays, LAST_DAY, playlists={"road-trip": "Road trip", "made-by-spotify": None}
+    )
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    overview = _built_text(build)
+    cards = overview.split("New favourites", 2)[-1].split("Most played")[0]
+    assert "#1 Song Done Song Done Artist 9 plays in its first two weeks" in cards
+    assert "#2 Song Fresh Song Fresh Artist 8 plays in its first 4 days" in cards
+    assert cards.count("Still counting") == 1
+    assert "Song Seven" not in cards
+    assert "First played 19 Oct 2026" in cards and "First played 5 Nov 2026" in cards
+    # The playlists' rows are drawn in the browser. The note beside them is in the file:
+    # the period starts before the first play that says where it was started from.
+    assert "Counted since the sync's first play, on 19 Oct 2026." in overview.replace("&#39;", "'")
+
+
+@needs_node
+def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(tmp_path):
+    # The same quiet warehouse, with the top songs table's empty state taken away.
+    def without_the_empty_state(page):
+        table = '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false'
+        assert f"{table} emptySet=pass" in page
+        return page.replace(f"{table} emptySet=pass", table)
+
+    result, build = _strict_build(
+        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state
+    )
+
+    assert result.returncode != 0
+    assert not (build / "index.html").exists()

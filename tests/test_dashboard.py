@@ -94,7 +94,14 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/evidence.config.yaml",
         "dashboard/sources/backtrack/connection.yaml",
         "dashboard/sources/backtrack/freshness.sql",
+        "dashboard/sources/backtrack/days.sql",
+        "dashboard/sources/backtrack/plays.sql",
+        "dashboard/sources/backtrack/first_plays.sql",
+        "dashboard/sources/backtrack/sessions.sql",
+        "dashboard/sources/backtrack/playlists.sql",
+        "dashboard/sources/backtrack/check_totals.sql",
         "dashboard/pages/index.md",
+        "dashboard/pages/data-health.md",
     ],
 )
 def test_git_keeps_the_dashboards_own_files_and_the_lock_file_is_committed(path):
