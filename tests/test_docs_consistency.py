@@ -10869,7 +10869,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page and the start of the Data health page.",
+        "with the Overview page, the Charts page and the start of the Data health page.",
+        "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
+        "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
+        "the number one of every month.",
         "It needs Node 24 and npm.",
         "`make dashboard-build` builds a static site in `dashboard/build` from the warehouse "
         "`make build` reads, and stops if there is no warehouse yet.",
@@ -10880,7 +10883,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard PHONE=1` serves it to the home network and prints the address to "
         "open on a phone: the site has no login, so anyone on that network can open it.",
         "[dashboard/README.md](dashboard/README.md)",
-        "and Data health checks that the rows the site was built with match the marts.",
+        " Data health checks that the rows the site was built with match the marts.",
     ):
         assert piece in built, piece
     # What the Data health page checks is the site's rows against the marts. No doc says
@@ -10894,11 +10897,13 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert so_far.strip().startswith("Two pages, and the two pickers.")
+    assert so_far.strip().startswith("Three pages, and the two pickers.")
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
+    assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "Charts, Habits and the detail pages are not built yet." in so_far
+    assert "Habits and the detail pages are not built yet." in so_far
+    assert "Charts, Habits" not in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
         "It needs Node 24 and npm.",
@@ -10962,8 +10967,9 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with two pages so far: the Overview, and "
-        "a Data health page that checks that the rows the site was built with match the marts.",
+        "The Evidence project in `dashboard/` exists, with three pages so far: the Overview, "
+        "the Charts page, and a Data health page that checks that the rows the site was built "
+        "with match the marts.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
         "no database behind them.",
         "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
@@ -10987,15 +10993,17 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
         "pickers, five totals, new favourites, the top lists, plays over time and the listening "
-        "clock) and the start of the Data health page (a check that the rows the site was built "
-        "with match the marts).",
+        "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
+        "top 15, the top 4 over time and the number one of every month) and the start of the "
+        "Data health page (a check that the rows the site was built with match the marts).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        "Charts, Habits, the detail pages and the rest of Data health come next",
+        "Habits, the detail pages and the rest of Data health come next",
     ):
         assert piece in built_so_far, piece
+    assert "Charts, Habits" not in built_so_far
     assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
 
     # No doc gives `make dashboard` a port other than the Makefile's. (The Spotify runbook
@@ -11261,7 +11269,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     for lead, pieces in {
         "One query at the grain of a play.": (
             "`sources/backtrack/plays.sql` hands the pages one row per play: exactly the rows "
-            "of `fct_plays`, each with its song and its primary artist.",
+            "of `fct_plays`, each with its song, its song's album and its primary artist.",
             "A play is counted when `is_counted` is true.",
         ),
         "The pickers are on the Overview page": (
@@ -11277,6 +11285,8 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "is not refused: it is compared as text like any day, so a range from it starts on "
             "1 March and a range to it ends on 28 February.",
             "The grain is a second row of buttons: days, weeks or months.",
+            "The Charts page carries its own copy of them, word for word, and a test fails "
+            "when the two copies differ.",
         ),
         '"Last" counts back from the last day of `dim_date`': (
             "the day in the freshness line, and not from today.",
@@ -11331,7 +11341,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     how = _section(plan, "## How it is built and opened")
     always = _bullet(how, "A source query always gives a row.")
-    assert "`playlists.sql` and `first_plays.sql`, give one row of nulls then" in always
+    assert (
+        "The four that could have none, `playlists.sql`, `first_plays.sql`, `albums.sql` and "
+        "`monthly_top.sql`, give one row of nulls then"
+    ) in always
 
     # The rule every page keeps, and the new favourites rule as the owner settled it:
     # "Still counting" is no way round the eight plays.
@@ -11359,10 +11372,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The plan names the files that are there, and each page file is in its table.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
-    assert pages == ["data-health.md", "index.md"]
+    assert pages == ["charts.md", "data-health.md", "index.md"]
     for page in pages:
         assert f"`pages/{page}`" in so_far, page
-    for source in ("plays", "playlists", "first_plays"):
+    for source in ("plays", "playlists", "first_plays", "albums", "monthly_top"):
         assert (ROOT / "dashboard" / "sources" / "backtrack" / f"{source}.sql").is_file()
 
     # No doc still says the dashboard is one page, or that no page is built.
@@ -11375,3 +11388,189 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "The pages themselves come next",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+
+def test_the_dashboard_plan_says_how_the_charts_page_counts():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    page = _read("dashboard/pages/charts.md")
+
+    assert _table_row(so_far, "Charts")[2] == (
+        "Its own copy of the two pickers, and four tabs: songs, artists, albums and playlists. "
+        "Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; "
+        "the top 4 over time; and the number one of every month. The Spotify logo beside the "
+        "covers is not built."
+    )
+    # The nav's order is each page's own `sidebar_position`, and the Overview's link has
+    # the name Evidence gives a site's first page.
+    assert (
+        "The nav lists the three in this order: the Overview, which Evidence's nav calls Home, "
+        "then Charts, then Data health."
+    ) in so_far
+    assert "\nsidebar_position: 1\n" in page
+    assert "\nsidebar_position: 2\n" in _read("dashboard/pages/data-health.md")
+    assert "sidebar_position" not in _read("dashboard/pages/index.md")
+
+    # The rules this page settled, each in a bullet of its own.
+    for lead, pieces in {
+        "Four tabs, one set of cards.": (
+            "The tabs are a row of buttons: Songs, which the page opens on, then Artists, "
+            "Albums and Playlists.",
+            "The page has one table, one chart and one list of number ones, and each of their "
+            "queries reads which tab is picked.",
+            "Every query names all four kinds whichever tab is picked, so a column that is not "
+            "there fails the build behind every tab.",
+            "Evidence's own tabs draw a tab's contents only once it is opened",
+        ),
+        "A top 15.": (
+            "Each tab ranks its kind by counted plays in the period, most played first, and "
+            "shows the first 15, or all of them when there are fewer.",
+            "A tie goes to the name that sorts first.",
+            "A play's album is its track's album (`dim_track.album_id`)",
+            "a song with no album yet is in the Songs tab with no cover and in no row of the "
+            "Albums tab.",
+            "A song with no artist yet is in no row of the Artists tab.",
+            "A playlist's plays are the plays started from it",
+            'a playlist Spotify made shows as "Spotify-made playlist".',
+            "The plays are counted from the play rows before any name is joined, so no join "
+            "can drop or repeat one.",
+        ),
+        "Moved is the rank against the period before.": (
+            '"▲ 3" is up three places, "▼ 2" is down two, and "Same" is no change.',
+            '"NEW" means the item had no counted play in the period before.',
+            "Every item is ranked in the period before, not only its top 15, so an item that "
+            "was 30th then still shows how far it moved.",
+            "The marker is an arrow or a word with its number, never a colour alone.",
+            "When the warehouse does not hold every day of the period before, no row has a "
+            "marker and the page says there is no whole period before.",
+            "All time has no markers, and the page says nothing is compared.",
+            "On the Playlists tab a row is compared only when the period before has no day "
+            "before the first sync.",
+        ),
+        "Share has two denominators.": (
+            "A row's share is its plays out of all the period's counted plays, as a percentage "
+            "to one decimal",
+            "So the songs' shares add up to 100%",
+            "On the Playlists tab it is out of the period's counted plays since the first sync "
+            "day, from a playlist or not, counted from the play rows and never through "
+            "`dim_playlist`.",
+        ),
+        "The trend is the period in 12 parts.": (
+            "Each row has a small line of its counted plays across the period cut into 12 "
+            "parts, as equal as whole days allow, or one part per day when the period is "
+            "shorter than 12 days, with 0 where it had none.",
+            "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
+            "order and is never shown or read.",
+            'Evidence warns at each build that it does not support one ("Evidence does not '
+            'support DuckDB Struct or Array")',
+            "The mockup's 12 bars are not built.",
+        ),
+        "The top 4 over time.": (
+            "A line chart of the table's first four rows across the period, one line each, by "
+            "the grain picked.",
+            "Every bucket of the period is on the axis, a bucket where an item had no play is "
+            "0, and fewer than four of a kind draws as many lines as there are.",
+            "On the Playlists tab a bucket that ends before the first sync day has no point.",
+            "The chart has a legend and a tooltip.",
+        ),
+        "A colour belongs to a rank, not to an item.": (
+            "Evidence's stock chart colours its lines in the order they are drawn, so the "
+            "first colour is always the line of whatever is ranked first.",
+            "When the period or the tab changes and another item takes first place, that item "
+            "takes the first colour, and the item that held it changes colour.",
+            'Each line\'s name starts with its rank, such as "#1", to say so.',
+            "(`seriesColors`)",
+        ),
+        "The number one of every month.": (
+            "For each calendar month from the warehouse's first play to its last, newest "
+            "first: the kind's most played item of that New Zealand month, with its plays and "
+            "its cover.",
+            "It does not follow the period picker.",
+            "The songs' number ones are the rows `mart_monthly_top` ranks first, through "
+            "`sources/backtrack/monthly_top.sql`.",
+            "The mart gives songs that tie the same rank, so the page gives the tie to the "
+            "name that sorts first.",
+            "Artists, albums and playlists are counted by the page from the play rows",
+            "A month with no counted play has a row that says so.",
+            "On the Playlists tab the months start at the month of the first sync, and the "
+            "page says since when.",
+        ),
+        "Playlists only since the first sync, here too.": (
+            "On the Playlists tab a period that ends before the first sync day shows one "
+            "sentence in place of the three cards, and never a zero.",
+            "A period that starts before it says since when it counts.",
+        ),
+        "Covers.": (
+            "A cover is the image at the URL the warehouse holds, drawn whole in a small "
+            "square and never cropped, with nothing over it, and it opens its album or "
+            "playlist on Spotify.",
+            "A song's cover is its album's.",
+            "The warehouse holds no artist photo, so an artist's row shows the cover of the "
+            "album of theirs with the most counted plays, and opens that album.",
+            "A row with no cover shows a plain grey square, not a broken image.",
+            "a name is never put in markup.",
+            "The Spotify logo beside the covers is not built: it comes with the styling pass.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+
+    # What the plan says is what the page has: the two sizes, the markers, the share's
+    # format, the trend's parts and their made-up dates, and a cover drawn whole.
+    for piece in (
+        "where rank <= 15",
+        "<DataTable data={top} rows=15 ",
+        "where rank <= 4",
+        "'▲ ' ||",
+        "'▼ ' ||",
+        "else 'Same'",
+        "then 'NEW'",
+        "<Column id=share title=\"Share\" fmt=pct1 />",
+        "least(12, days_in_period)",
+        "(1, date '2000-01-01')",
+        "(12, date '2000-01-12')",
+        "object-fit: contain",
+        "'#' || points.rank || ' ' || points.name as line",
+        "from backtrack.monthly_top as monthly_top",
+    ):
+        assert piece in page, piece
+    assert "seriesColors" not in page
+    playlists = _read("dashboard/sources/backtrack/playlists.sql")
+    assert "coalesce(playlist_name, 'Spotify-made playlist') as playlist_name" in playlists
+    assert "where rank = 1" in _read("dashboard/sources/backtrack/monthly_top.sql")
+
+    # The pickers are a copy, and the plan says why they are not shared.
+    pickers = _bullet(so_far, "The pickers are on the Overview page")
+    assert (
+        "Evidence can share a query between pages, but a page would then name a query that "
+        "is not written on it, which the rule tests refuse and the tests could not run."
+    ) in pickers
+    assert "A page built later carries its own copy" not in plan
+
+    # The one thing a page asks another server for, said where the build's rules are.
+    how = _section(plan, "## How it is built and opened")
+    fetched = _bullet(how, "Nothing is sent or fetched to build or serve it.")
+    assert (
+        "A browser that opens the Charts page asks Spotify's image server for each cover: the "
+        "one thing a page fetches from anywhere else."
+    ) in fetched
+    always = _bullet(how, "A source query always gives a row.")
+    assert "which matches nothing." in always
+
+    # The rules every page keeps: what is not built of the covers' rule, and what the stock
+    # chart does about a line's colour.
+    rules = _section(plan, "## Rules for every page")
+    images = _bullet(rules, "Images are URLs")
+    assert (
+        "The Charts page's covers are uncropped, with nothing over them, and open the album "
+        "or playlist on Spotify. The Spotify logo beside them is not built yet."
+    ) in images
+    assert (
+        "  - Each series keeps its colour when a filter changes. The Charts page's top 4 does "
+        "not yet: the stock chart colours lines in the order drawn, so a colour stays with a "
+        "rank and not with an item."
+    ) in rules.splitlines()
+    # The data sources page still asks for the logo: it is the rule, and the plan says what
+    # of it is built.
+    assert "and show the Spotify logo" in _read("docs/data-sources.md")
