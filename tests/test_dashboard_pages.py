@@ -245,8 +245,13 @@ def test_the_other_source_queries_carry_the_first_plays_the_sessions_and_the_pla
 
     # The first play is the first counted one, and its day is the mart's own.
     assert rows("first_plays") == [("song-a", "2026-11-07")]
-    # A session is on the day it started, with how many of its plays count.
-    assert rows("sessions") == [("late", "2026-11-07", 2), ("skipped-only", "2026-11-06", 0)]
+    # A session is on the day it started, with how many of its plays count and how many
+    # whole minutes it ran: 23:00 to midnight is 60, and one play alone is 0. The Habits
+    # page reads the minutes (tests/test_dashboard_habits.py).
+    assert rows("sessions") == [
+        ("late", "2026-11-07", 2, 60),
+        ("skipped-only", "2026-11-06", 0, 0),
+    ]
     # A playlist Spotify made has no name the sync could read. Each row ends with the
     # playlist's owner and cover, which the Charts page shows and neither playlist has here.
     assert rows("playlists") == [
