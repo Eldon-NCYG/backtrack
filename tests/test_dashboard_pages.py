@@ -33,6 +33,7 @@ from test_dashboard import Table, _reads
 
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
+CHARTS = "charts.md"
 
 
 @pytest.fixture(params=ZONES)
@@ -1575,7 +1576,9 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    assert sorted(path.name for path in PAGES.rglob("*.md")) == [DATA_HEALTH, OVERVIEW]
+    # The Charts page's queries are run by tests/test_dashboard_charts.py, which has the
+    # same test of its own. No other page is there to go unchecked.
+    assert sorted(path.name for path in PAGES.rglob("*.md")) == [CHARTS, DATA_HEALTH, OVERVIEW]
 
 
 # What the pages' own text holds: the pickers, the freshness line and the empty states.
@@ -1771,21 +1774,26 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         Table("", "marts", "fct_plays"),
         Table("", "marts", "fct_sessions"),
     }
-    # On the pages, only the top playlists list reads the playlists' names, and only the
-    # new favourites and the totals read the first plays.
+    # On the pages, only the Overview's top playlists list and the Charts page's list of
+    # items read the playlists' names, and only the new favourites and the totals read the
+    # first plays. The Charts page counts its plays before it joins that list of items
+    # (tests/test_dashboard_charts.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
             for table in _reads(re.sub(r"\$\{[^}]*\}", "a_value", sql))[0]:
                 if table.name in reading:
-                    reading[table.name].add(name)
-    assert reading == {"playlists": {"top_playlists"}, "first_plays": {"new_favourites", "totals"}}
+                    reading[table.name].add((page, name))
+    assert reading == {
+        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items")},
+        "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
+    }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
 # need no empty state. Every other component that takes rows has one.
-ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months")
+ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months", "notes")
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
 
@@ -1816,6 +1824,9 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert len(run_page_query(con, OVERVIEW, "months")) == 1
     assert len(run_page_query(con, OVERVIEW, "freshness")) == 1
     assert len(run_page_query(con, DATA_HEALTH, "checks")) == 3
+    # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
+    # row, on every tab.
+    assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1823,9 +1834,29 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert run_page_query(con, OVERVIEW, "plays_over_time", nothing) == []
 
 
-def test_only_the_new_favourites_cards_are_written_by_hand():
+# The two wrappers that keep the month and the custom range's two boxes on a page while they
+# are hidden: a query whose picker is not on the page never runs.
+PICKER_WRAPPERS = [
+    "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
+    "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
+]
+# The Charts page's covers: the one piece of markup it writes, as text in its `items`
+# query, which Evidence's table then shows. An image in a link to Spotify, or a plain
+# square when there is no image. tests/test_dashboard_charts.py holds what goes into them.
+COVER_TAGS = [
+    '<span title="No cover" style="display: block; width: 40px; height: 40px; '
+    'background: rgba(128, 128, 128, 0.25)">',
+    "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\" "
+    'target="_blank" rel="noopener noreferrer" title="Open on Spotify">',
+    "<img src=\"' || image_url || '\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" "
+    'style="display: block; width: 40px; height: 40px; object-fit: contain" />',
+]
+
+
+def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
     # Every other part of a page is one of Evidence's own components. The cards are the
-    # one piece of hand-written markup, between the heading and the next one.
+    # one piece of hand-written markup on the Overview, between the heading and the next
+    # one, and the covers the one piece on the Charts page.
     for page in _all_pages():
         text = _page_text(page)
         assert "<script" not in text and "<style" not in text, page
@@ -1837,19 +1868,17 @@ def test_only_the_new_favourites_cards_are_written_by_hand():
             outside = before + after
         assert "{#each" not in outside, page
         assert "class=" not in outside, page
-        # Outside the cards, the only plain tags are three wrappers: two keep the month and
-        # the custom range's two boxes on the page while they are hidden (a query whose
-        # picker is not on the page never runs), and one holds the playlists' list.
+        # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
+        # two, and one that holds the playlists' list. The Charts page has the covers'
+        # three tags, in the one query that writes them, and the pickers' two wrappers.
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
-        assert plain_tags == (
-            [
-                "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
-                "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
-                "<div>",
-            ]
-            if page == OVERVIEW
-            else []
-        ), page
+        assert plain_tags == {
+            OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
+            CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],
+        }.get(page, []), page
+    # The covers' tags are all in the Charts page's `items` query, and only there.
+    for name, sql in page_queries(CHARTS).items():
+        assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
 
 
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the

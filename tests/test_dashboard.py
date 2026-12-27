@@ -103,6 +103,7 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/sources/backtrack/monthly_top.sql",
         "dashboard/sources/backtrack/check_totals.sql",
         "dashboard/pages/index.md",
+        "dashboard/pages/charts.md",
         "dashboard/pages/data-health.md",
     ],
 )
@@ -131,6 +132,11 @@ def test_a_file_named_env_under_any_ending_is_an_env_file(name, is_one):
     assert _is_an_env_file(name) is is_one
 
 
+# The start of a cover's link, as the Charts page's `items` query writes it: the one
+# address a page gives.
+COVER_LINK = "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\""
+
+
 def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_came_in():
     tracked = _tracked("dashboard")
     assert tracked
@@ -147,8 +153,14 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         assert not _is_an_env_file(parts[-1]), path
         # Nothing links out: no template's links, no private notes. The lock file is left
         # out (it is package URLs), and the README gives one address, this laptop's own.
+        # The Charts page writes one more, once: each cover links to its album or playlist
+        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. Any
+        # other address on that page still fails here.
         if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
+            if path == "dashboard/pages/charts.md":
+                assert text.count(COVER_LINK) == 1
+                text = text.replace(COVER_LINK, "")
             assert "http://" not in text and "https://" not in text, path
 
 

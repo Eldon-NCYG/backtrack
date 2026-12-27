@@ -1,5 +1,6 @@
 ---
 title: Data health
+sidebar_position: 2
 ---
 
 ```sql freshness
