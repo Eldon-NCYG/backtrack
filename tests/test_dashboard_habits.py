@@ -1519,17 +1519,25 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     text = _page_text(HABITS).split("\nData as of ", 1)[1]
     depth = 0
     read_at_top = set()
-    for line in text.splitlines():
+    values_at_top = set()
+    for line in ("Data as of " + text).splitlines():
         if line.startswith("{/if}"):
             depth -= 1
         if depth == 0:
             read_at_top.update(re.findall(r"data=\{(\w+)\}", line))
             read_at_top.update(re.findall(r"^\{#if (\w+)\[0\]", line))
+            values_at_top.update(re.findall(r"<Value data=\{(\w+)\}", line))
         if line.startswith("{#if "):
             depth += 1
     assert depth == 0
     # `year` is the one query no component reads: the two queries that draw the year do.
     assert read_at_top == set(page_queries(HABITS)) - {"year"}
+    # A `<Value>` reads the day the data ends and the period there, so a mistake in either
+    # of those two queries stops the strict build by itself: they are the two the build of
+    # planted mistakes below leaves out.
+    assert {"freshness", "period"} <= values_at_top
+    planted = set(PLANTED) | set(PLANTED_IN_THE_MONTH_LIST)
+    assert set(page_queries(HABITS)) - planted == {"freshness", "period", "year"}
     assert "${year}" in page_queries(HABITS)["year_days"]
     assert "${year}" in page_queries(HABITS)["year_note"]
 
@@ -1846,12 +1854,23 @@ PLANTED = {
     "session_lengths": ("found.minutes >= lengths.at_least", "found.minutes >= lengths.at_leastt"),
     "skips": ("count(plays.skipped) as recorded", "count(plays.skippedd) as recorded"),
 }
+# The month list's query has a build of its own. When it fails the month has no value, so
+# no query that reads the period is run, and the build names this one alone: planted with
+# the rest, it would hide them.
+PLANTED_IN_THE_MONTH_LIST = {
+    "months": ("    month_label\nfrom backtrack.days", "    month_labell\nfrom backtrack.days"),
+}
+# The two queries left are `freshness` and `period`. A `<Value>` reads each, and a failed
+# query a Value reads stops Evidence's strict build by itself (tests/test_dashboard_pages.py).
 
 
 @needs_node
-def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path):
+@pytest.mark.parametrize(
+    "planted", [PLANTED, PLANTED_IN_THE_MONTH_LIST], ids=["its own queries", "the month list"]
+)
+def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path, planted):
     def plant(page):
-        for good, bad in PLANTED.values():
+        for good, bad in planted.values():
             assert page.count(good) == 1, good
             page = page.replace(good, bad)
         return page
@@ -1865,4 +1884,4 @@ def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path):
     # fails and removes the site (tests/test_dashboard_make.py).
     printed = (result.stdout + result.stderr).splitlines()
     named = {line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line}
-    assert named >= set(PLANTED), (sorted(set(PLANTED) - named), printed[-40:])
+    assert named >= set(planted), (sorted(set(planted) - named), printed[-40:])
