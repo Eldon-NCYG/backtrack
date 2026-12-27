@@ -44,7 +44,7 @@ make dashboard PHONE=1          # serve it to the home network, and print the ad
 A build has two steps:
 
 1. **The source step** (`evidence sources --strict`) runs each query in `sources/backtrack/` on the warehouse and saves its rows as Parquet files under `.evidence/`. `--strict` makes a failed query stop the build.
-2. **The build step** (`evidence build:strict`) writes the pages into `build/` and copies those Parquet files in. The browser then runs each page's own SQL on them. Strict makes a page stop the build when one of its queries fails or one of its components shows an error. The plain `evidence build` would write the site with the error on the page.
+2. **The build step** (`evidence build:strict`) writes the pages into `build/` and copies those Parquet files in. The browser then runs each page's own SQL on them. Strict makes the build stop when a component on a page shows an error: one handed no rows that has no empty state, or a `<Value>` whose query failed. A query that fails behind a table or a chart only draws an error box there, and Evidence still exits 0 and writes the site. So the Makefile reads the build's output, and when it names a failed query it removes the site and stops. The plain `evidence build` would write the site with the error on the page.
 
 So the site shows the warehouse as it was when the site was built. `make dashboard` builds from what is already loaded, and `REFRESH=1` loads and builds the models first.
 

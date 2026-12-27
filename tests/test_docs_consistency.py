@@ -10904,8 +10904,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "**The source step** (`evidence sources --strict`)",
         "`--strict` makes a failed query stop the build.",
         "**The build step** (`evidence build:strict`)",
-        "Strict makes a page stop the build when one of its queries fails or one of its "
-        "components shows an error.",
+        "Strict makes the build stop when a component on a page shows an error: one handed no "
+        "rows that has no empty state, or a `<Value>` whose query failed.",
+        "A query that fails behind a table or a chart only draws an error box there, and "
+        "Evidence still exits 0 and writes the site.",
+        "So the Makefile reads the build's output, and when it names a failed query it removes "
+        "the site and stops.",
         "A component handed no rows counts as an error too, so a page that can have none says "
         "what to show then: `emptySet` on the component, or an `{#if}` around it.",
         "So the site shows the warehouse as it was when the site was built.",
@@ -10930,6 +10934,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert "$(EVIDENCE) build:strict" in makefile
     assert "`evidence build`)" not in how
     assert "doesn't catch" not in how
+    # What the Makefile reads the output for is Evidence's own line for a failed query, and
+    # neither the plan nor the Makefile still says the strict build stops for one.
+    assert "\nQUERY_FAILED := Error in Query\n" in makefile
+    assert "grep -qF '$(QUERY_FAILED)'" in makefile
+    for text in (plan, makefile):
+        assert "one of its queries fails" not in text
     # Each file the table names is one the folder has.
     for name in ("package.json", "package-lock.json", "evidence.config.yaml"):
         assert f"`{name}`" in how and (ROOT / "dashboard" / name).is_file(), name

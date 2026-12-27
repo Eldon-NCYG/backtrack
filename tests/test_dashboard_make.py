@@ -10,6 +10,8 @@ What the two targets must hold (ADR 0030, ADR 0023):
   to the source's folder. An absolute path fails there.
 - No warehouse, or a source query that failed, stops the build. It never builds a site
   with nothing in it.
+- A page query that failed stops it too, though Evidence's own build exits 0 then: no
+  site is left with an error box where a table should be.
 - Every Evidence command runs with usage statistics off, and can't download a package.
 - The site is served on this laptop only, unless PHONE=1.
 """
@@ -34,6 +36,17 @@ MAKEFILE = (ROOT / "Makefile").read_text(encoding="utf-8")
 # The address the stand-in gives for this laptop on the network (a documentation range).
 LAN = "192.0.2.7"
 STATS_OFF = "stats=no offline=true"
+# A page query that fails behind a table, a chart, a big value, a dropdown or an {#each}
+# does not fail Evidence's strict build: it exits 0, writes the site with an error box on
+# the page, and only prints a line that names the query (the real build in
+# tests/test_dashboard_pages.py shows it). So the Makefile reads the build's output for
+# that line's marker, which is written once, in the Makefile.
+(QUERY_FAILED,) = re.findall(r"^QUERY_FAILED := (.+)$", MAKEFILE, re.MULTILINE)
+A_FAILED_QUERY = f"top_songs | {QUERY_FAILED}! Binder Error: no column named plays_played"
+QUERY_STOPPED_THE_BUILD = (
+    f'Build stopped: a page query failed (its "{QUERY_FAILED}" line above names it). '
+    "No site was written."
+)
 
 
 def _project(
@@ -45,12 +58,16 @@ def _project(
     dbt_exit: int = 0,
     sources_exit: int = 0,
     build_exit: int = 0,
+    build_out: str = "Building the pages",
+    build_err: str = "",
     network: bool = True,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
 
     `printer` is the shell that stands in for `-m ingestion.warehouse_path`. With none
-    given it prints a warehouse that exists, inside the folder.
+    given it prints a warehouse that exists, inside the folder. `build_out` and `build_err`
+    are what the stand-in for the build step prints, on standard output and on standard
+    error.
     """
     (folder / "Makefile").write_text(MAKEFILE)
     source = folder / "dashboard" / "sources" / "backtrack"
@@ -101,8 +118,10 @@ def _project(
         ' filename=${EVIDENCE_SOURCE__backtrack__filename:-unset}" >> ../log\n'
         'case "$1" in\n'
         f"  sources) exit {sources_exit} ;;\n"
-        # The strict build: when a page fails it exits non-zero and writes no site.
-        f"  build:strict) [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
+        # The strict build: it says what it is doing, and when a component shows an error
+        # it exits non-zero and writes no site.
+        f"  build:strict) echo '{build_out}'; echo '{build_err}' >&2;"
+        f" [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
         f" exit {build_exit} ;;\n"
         # The plain build, as the real one behaves: a page that failed still gives a site,
         # with the error on the page, and exit 0. Nothing here should ever run it.
@@ -220,9 +239,10 @@ def test_when_a_source_query_fails_the_build_never_runs_and_no_site_is_left(tmp_
 
 
 def test_when_a_page_fails_the_strict_build_fails_make_and_no_site_is_written(tmp_path):
-    # `evidence build:strict` exits non-zero when a page's query fails or a component on
-    # it shows an error. The plain `evidence build` exits 0 and writes the site with the
-    # error on the page, so with it this test would see a site and a make that passed.
+    # `evidence build:strict` exits non-zero when a component on a page shows an error: one
+    # handed no rows with no empty state, or a `<Value>` whose query failed. The plain
+    # `evidence build` exits 0 and writes the site with the error on the page, so with it
+    # this test would see a site and a make that passed.
     log = _project(tmp_path, build_exit=1)
 
     result = _make(tmp_path, "dashboard-build")
@@ -234,6 +254,52 @@ def test_when_a_page_fails_the_strict_build_fails_make_and_no_site_is_written(tm
         "evidence build:strict",
     ]
     assert not (tmp_path / "dashboard" / "build").exists()
+    # That is Evidence's own failure, and it has said why: make adds no line about a query.
+    # (make prints the recipe on standard output, and the line is in it, so only standard
+    # error says whether the line was printed.)
+    assert QUERY_STOPPED_THE_BUILD not in result.stderr
+
+
+@pytest.mark.parametrize("printed_on", ["build_out", "build_err"])
+def test_when_a_page_query_fails_and_evidence_still_exits_0_make_fails_and_no_site_is_left(
+    tmp_path, printed_on
+):
+    log = _project(tmp_path, **{printed_on: A_FAILED_QUERY})
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+
+    assert result.returncode != 0
+    # The build ran to its end and exited 0: the stand-in wrote its site, as Evidence does.
+    assert [line.split(" in ")[0] for line in _lines(log)][-1] == "evidence build:strict"
+    # Evidence's own line is still shown, then one line that says what make did about it.
+    assert A_FAILED_QUERY in result.stdout.splitlines()
+    assert result.stderr.splitlines().count(QUERY_STOPPED_THE_BUILD) == 1
+    assert not (tmp_path / "dashboard" / "build").exists()
+    # No copy of what the build printed is left behind.
+    assert list(scratch.iterdir()) == []
+
+
+def test_the_builds_output_is_shown_and_a_build_with_no_failed_query_passes(tmp_path):
+    _project(
+        tmp_path,
+        build_out="Building 2 pages",
+        build_err="A warning that names no failed query: Error in a chunk, Query cached",
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+
+    assert result.returncode == 0, result.stderr
+    # Both of the build's streams reach the terminal.
+    shown = result.stdout.splitlines()
+    assert "Building 2 pages" in shown
+    assert "A warning that names no failed query: Error in a chunk, Query cached" in shown
+    assert QUERY_STOPPED_THE_BUILD not in result.stderr
+    assert (tmp_path / "dashboard" / "build" / "index.html").read_text() == "site\n"
+    assert list(scratch.iterdir()) == []
 
 
 def test_the_build_is_the_strict_one_and_never_the_plain_one(tmp_path):
@@ -720,7 +786,9 @@ def test_when_the_refresh_fails_nothing_is_built_or_served(tmp_path, failing, ra
     assert _lines(log) == ran
 
 
-@pytest.mark.parametrize("failing", [{"sources_exit": 1}, {"build_exit": 1}])
+@pytest.mark.parametrize(
+    "failing", [{"sources_exit": 1}, {"build_exit": 1}, {"build_out": A_FAILED_QUERY}]
+)
 def test_when_the_build_fails_nothing_is_served(tmp_path, failing):
     log = _project(tmp_path, **failing)
 

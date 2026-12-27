@@ -19,6 +19,7 @@ import pytest
 from dashboard_pages import (
     DASHBOARD,
     PAGES,
+    ROOT,
     ZONES,
     Play,
     crafted_warehouse,
@@ -1275,6 +1276,11 @@ needs_node = pytest.mark.skipif(
     not EVIDENCE.exists() or shutil.which("node") is None,
     reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
 )
+# What Evidence prints when a page's query fails, as the Makefile has it: the text
+# `make dashboard-build` looks for in the build's output.
+(QUERY_FAILED,) = re.findall(
+    r"^QUERY_FAILED := (.+)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE
+)
 
 
 def _strict_build(folder, plays, last_day, *, change_page=None, **more):
@@ -1335,6 +1341,8 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     result, build = _strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    # No query of either page failed: the build printed no line that says one did.
+    assert QUERY_FAILED not in result.stdout + result.stderr
     overview = _built_text(build)
     # The page as it first loads: the last 30 days, with zeros and each empty state.
     # A table's rows and a chart are drawn in the browser, so the built file holds a table
@@ -1394,3 +1402,33 @@ def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(
 
     assert result.returncode != 0
     assert not (build / "index.html").exists()
+
+
+@needs_node
+def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_path):
+    """Why `make dashboard-build` reads the build's output and does not trust its exit.
+
+    Evidence's strict build stops for a component that shows an error: an empty one with
+    no empty state (the test above), or a `<Value>` whose query failed. A query that fails
+    behind a table, a chart, a big value, a dropdown or an `{#each}` only draws an error
+    box: Evidence exits 0 and writes the site. All it does is print a line that names the
+    query, with the marker the Makefile looks for. The marker is read out of the Makefile
+    here, so if Evidence ever words the line another way this test fails, and not the
+    Makefile's check quietly.
+    """
+
+    def with_a_column_that_is_not_there(page):
+        # The top songs query, which only a DataTable reads.
+        last_column = "    song,\n    artist,\n    cast(plays as integer) as plays\n"
+        assert page.count(last_column) == 1
+        return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
+
+    result, build = _strict_build(
+        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
+    )
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert (build / "index.html").is_file()
+    printed = (result.stdout + result.stderr).splitlines()
+    named = [line for line in printed if QUERY_FAILED in line]
+    assert named and all("top_songs" in line for line in named), printed[-40:]
