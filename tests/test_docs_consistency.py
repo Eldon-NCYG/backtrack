@@ -11266,6 +11266,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "and ends the wrong way round pick no days.",
             "Each box takes a whole day, month or year and nothing else: a day half typed, such "
             "as `2026-12-5`, picks no days too.",
+            "So does a month or a day no calendar has, such as `2026-13` or `2026-12-32`.",
+            "A day that is well formed but that its month does not have, such as `2026-02-31`, "
+            "is not refused: it is compared as text like any day, so a range from it starts on "
+            "1 March and a range to it ends on 28 February.",
             "The grain is a second row of buttons: days, weeks or months.",
         ),
         '"Last" counts back from the last day of `dim_date`': (

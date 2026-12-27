@@ -452,6 +452,38 @@ def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_
     ) in _page_text(OVERVIEW)
 
 
+def test_a_custom_range_refuses_a_month_or_a_day_that_no_calendar_has(zone):
+    # The warehouse here runs from 1 January 2025 to 31 December 2026.
+    con = _site([], "2026-12-31", zone, first_day="2025-01-01")
+
+    def typed(custom_from, custom_to):
+        row = _one(con, "period", picked("custom", custom_from=custom_from, custom_to=custom_to))
+        return row["start_day"], row["end_day"]
+
+    # Month 13 and month 0, day 0 and day 32. As text, `2026-13` in the To box would sort
+    # after every day of 2026 and pick them all.
+    for no_such in ("2026-13", "2026-00", "2026-12-00", "2026-12-32"):
+        for custom_from, custom_to in (
+            (no_such, ""),
+            ("", no_such),
+            (no_such, "2026-12-31"),
+            ("2025-01-01", no_such),
+        ):
+            assert typed(custom_from, custom_to) == (None, None), (custom_from, custom_to)
+    # The first and the last month and day there are do pick.
+    assert typed("2026-01", "2026-12") == ("2026-01-01", "2026-12-31")
+    assert typed("2026-10-01", "2026-10-31") == ("2026-10-01", "2026-10-31")
+    assert typed("2026-09-10", "2026-09-29") == ("2026-09-10", "2026-09-29")
+
+    # A day that is well formed but that its month does not have is not refused: it is
+    # compared as text, like any day. 31 February sorts after every day of February, so a
+    # range from it starts on 1 March and a range to it ends on 28 February.
+    assert typed("2026-02-31", "") == ("2026-03-01", "2026-12-31")
+    assert typed("", "2026-02-31") == ("2025-01-01", "2026-02-28")
+    assert typed("2026-02-31", "2026-03-02") == ("2026-03-01", "2026-03-02")
+    assert typed("2026-02-27", "2026-02-31") == ("2026-02-27", "2026-02-28")
+
+
 def test_a_quote_typed_in_either_box_of_the_custom_range_picks_no_days(zone):
     # Evidence's text box doubles a single quote before it puts the text in a query, and
     # `picked` does the same. So a typed quote is a character of the text, never the end of

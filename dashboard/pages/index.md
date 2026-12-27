@@ -50,9 +50,12 @@ month_picked as (
 -- A custom range's two ends are typed, and compared with each day as text. A month or a
 -- year in place of a day is all of it ('~' sorts after every digit), and an empty box is
 -- the first or the last day. Each box takes those four forms only: nothing, YYYY, YYYY-MM
--- or YYYY-MM-DD. Anything else picks no days: as text, a day half typed such as
--- '2026-12-5' would sort after every day of its month and pick them all. The digits are
--- written out, so the pattern has no curly bracket for the page's own markup to read.
+-- or YYYY-MM-DD, with a month from 01 to 12 and a day from 01 to 31. Anything else picks
+-- no days: as text, a day half typed such as '2026-12-5' would sort after every day of
+-- its month and pick them all, and so would month 13 after every day of its year. A day
+-- its month does not have, such as '2026-02-31', is well formed and is compared as text
+-- like any day. The digits are written out, so the pattern has no curly bracket for the
+-- page's own markup to read.
 custom_typed as (
     select
         '${inputs.custom_from}' as from_text,
@@ -67,10 +70,12 @@ custom_picked as (
     cross join custom_typed
     where
         regexp_matches(
-            custom_typed.from_text, '^([0-9][0-9][0-9][0-9](-[0-9][0-9](-[0-9][0-9])?)?)?$'
+            custom_typed.from_text,
+            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
         )
         and regexp_matches(
-            custom_typed.to_text, '^([0-9][0-9][0-9][0-9](-[0-9][0-9](-[0-9][0-9])?)?)?$'
+            custom_typed.to_text,
+            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
         )
         and days.day >= custom_typed.from_text
         and (custom_typed.to_text = '' or days.day <= custom_typed.to_text || '~')
