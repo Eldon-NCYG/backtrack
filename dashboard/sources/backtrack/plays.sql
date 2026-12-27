@@ -4,11 +4,14 @@
 --
 -- Each join finds one row at most, so a play is never repeated:
 -- - its day in dim_date, for the day of the week (1 is Monday, 7 is Sunday);
--- - its track in dim_track;
+-- - its track in dim_track, for the track's name and the album it is on. The album is the
+--   track's and not the play's own, so every play of a track is under one album, and a
+--   track with no album yet has none;
 -- - its track's primary artist only (artist_position = 0), then that artist's name. A track
 --   with several artists is still one row, and a track with no artist yet has no artist.
--- The playlist's name is not joined here: a total of all plays never comes from a join to
--- dim_playlist (ADR 0010). playlists.sql has the names, for the one list that needs them.
+-- The album's and the playlist's names are not joined here. albums.sql and playlists.sql
+-- have them, for the lists that show them: a total of all plays never comes from a join to
+-- dim_playlist (ADR 0010).
 --
 -- A page counts a play only when is_counted is true: a skipped or a short play is a row
 -- here and is in no figure. date_nz is text and hour_nz a whole number, both from dbt. The
@@ -19,6 +22,7 @@ select
     days.day_of_week,
     plays.track_id,
     tracks.track_name,
+    tracks.album_id,
     primary_artist.artist_id,
     artists.artist_name,
     plays.session_id,

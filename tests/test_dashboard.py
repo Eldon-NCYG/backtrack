@@ -99,6 +99,8 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/sources/backtrack/first_plays.sql",
         "dashboard/sources/backtrack/sessions.sql",
         "dashboard/sources/backtrack/playlists.sql",
+        "dashboard/sources/backtrack/albums.sql",
+        "dashboard/sources/backtrack/monthly_top.sql",
         "dashboard/sources/backtrack/check_totals.sql",
         "dashboard/pages/index.md",
         "dashboard/pages/data-health.md",

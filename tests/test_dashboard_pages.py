@@ -63,6 +63,7 @@ PLAY_COLUMNS = [
     "day_of_week",
     "track_id",
     "track_name",
+    "album_id",
     "artist_id",
     "artist_name",
     "session_id",
@@ -94,14 +95,15 @@ def test_the_play_grain_query_has_exactly_the_rows_of_fct_plays(zone):
     assert len(rows) == _count(con, "select count(*) from marts.fct_plays") == 4
     assert rows == [
         # date_nz is text, hour_nz a whole number, and Saturday is day 6 of a Monday week.
-        ("2026-11-07", 23, 6, "trio", "Trio", "first", "First", "session-2026-11-07", None)
-        + (None, True, False, 200_000),
-        ("2026-11-08", 0, 7, "trio", "Trio", "first", "First", "session-2026-11-08", None)
-        + (None, False, True, 2_000),
-        ("2026-11-08", 7, 7, "solo", "Solo", "solo-artist", "Solo Artist", "session-2026-11-08")
-        + ("road-trip", "playlist", True, None, None),
-        ("2026-11-08", 8, 7, "nameless", "Nameless", None, None, "session-2026-11-08", None)
-        + ("album", True, None, None),
+        # The album is the track's own in dim_track (the Charts page ranks albums by it).
+        ("2026-11-07", 23, 6, "trio", "Trio", "trio-album", "first", "First")
+        + ("session-2026-11-07", None, None, True, False, 200_000),
+        ("2026-11-08", 0, 7, "trio", "Trio", "trio-album", "first", "First")
+        + ("session-2026-11-08", None, None, False, True, 2_000),
+        ("2026-11-08", 7, 7, "solo", "Solo", "solo-album", "solo-artist", "Solo Artist")
+        + ("session-2026-11-08", "road-trip", "playlist", True, None, None),
+        ("2026-11-08", 8, 7, "nameless", "Nameless", "nameless-album", None, None)
+        + ("session-2026-11-08", None, "album", True, None, None),
     ]
 
 
@@ -244,8 +246,12 @@ def test_the_other_source_queries_carry_the_first_plays_the_sessions_and_the_pla
     assert rows("first_plays") == [("song-a", "2026-11-07")]
     # A session is on the day it started, with how many of its plays count.
     assert rows("sessions") == [("late", "2026-11-07", 2), ("skipped-only", "2026-11-06", 0)]
-    # A playlist Spotify made has no name the sync could read.
-    assert rows("playlists") == [("mine", "Mine", True), ("theirs", "Spotify-made playlist", False)]
+    # A playlist Spotify made has no name the sync could read. Each row ends with the
+    # playlist's owner and cover, which the Charts page shows and neither playlist has here.
+    assert rows("playlists") == [
+        ("mine", "Mine", True, None, None),
+        ("theirs", "Spotify-made playlist", False, None, None),
+    ]
 
 
 def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_play(zone):
@@ -255,7 +261,7 @@ def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_pla
 
     for name in source_queries():
         assert _count(con, f"select count(*) from backtrack.{name}") >= 1, name
-    assert con.execute("select * from backtrack.playlists").fetchall() == [(None, None, None)]
+    assert con.execute("select * from backtrack.playlists").fetchall() == [(None,) * 5]
     assert con.execute("select * from backtrack.first_plays").fetchall() == [(None, None)]
 
     # The stand-in rows are no playlist and no song: every figure is still zero.
