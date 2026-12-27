@@ -1400,7 +1400,8 @@ def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
     # a line's name into markup as it is.
     text = _page_text(CHARTS)
     assert text.count("contentType=html") == text.count("<Column id=cover ") == 2
-    assert text.count("echartsOptions={{tooltip: {formatter: null}}}") == 1
+    assert text.count("echartsOptions={{tooltip: {formatter: null}, ") == 1
+    assert text.count("echartsOptions=") == 1
 
 
 # What the page holds besides its queries.
@@ -1420,11 +1421,24 @@ TOP_TABLE = (
 </DataTable>
 """
 )
+# A line chart, written as the two components Evidence's own LineChart is made of. LineChart
+# does not hand `showAllXAxisLabels` on, and without it an axis of text draws every label,
+# each cut down to a letter or two: 30 days read "1… 1… 1…". The Chart takes it, as the
+# Overview's bar chart does, and then shows only the labels that fit. A line's first and
+# last points sit on the chart's edges, where a label centred on them is cut in half, so
+# those two labels are lined up inwards. The tooltip is the chart library's own, which
+# writes a name as text: Evidence's puts a line's name into markup as it is.
+CHART_OPTIONS = (
+    "{{tooltip: {formatter: null}, "
+    "xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}}}"
+)
 CHART = (
-    "<LineChart data={top_over_time} x=label y=plays series=line sort=false markers=true "
-    'legend=true showAllXAxisLabels=false title="The top 4 {inputs.tab}, plays per '
-    '{inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}}} '
-    'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period." />\n'
+    "<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true "
+    'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per '
+    f'{{inputs.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
+    'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">\n'
+    "    <Line markers=true />\n"
+    "</Chart>\n"
 )
 ONES_TABLE = (
     "<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass "
@@ -1473,7 +1487,7 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     assert cards.rstrip().endswith("{/if}")
     assert [cards.count(card) for card in (TOP_TABLE, CHART, ONES_TABLE)] == [1, 1, 1]
     assert cards.index(TOP_TABLE) < cards.index(CHART) < cards.index(ONES_TABLE)
-    assert (cards.count("<DataTable "), cards.count("<LineChart ")) == (2, 1)
+    assert (cards.count("<DataTable "), cards.count("<Chart "), cards.count("<Line ")) == (2, 1, 1)
     assert text.count("<DataTable ") == 2
     # A period that starts before the first sync day says since when the tab counts.
     assert (
