@@ -21,9 +21,11 @@ import io
 import ipaddress
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -61,6 +63,7 @@ def _project(
     build_half_written: bool = False,
     build_out: str = "Building the pages",
     build_err: str = "",
+    build_waits: bool = False,
     network: bool = True,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
@@ -69,6 +72,8 @@ def _project(
     given it prints a warehouse that exists, inside the folder. `build_out` and `build_err`
     are what the stand-in for the build step prints, on standard output and on standard
     error. With `build_half_written` it writes its site even when it then exits non-zero.
+    With `build_waits` it stops for a minute before it writes its site, as a build that
+    is still running when it is interrupted.
     """
     (folder / "Makefile").write_text(MAKEFILE)
     source = folder / "dashboard" / "sources" / "backtrack"
@@ -124,6 +129,7 @@ def _project(
         # What the temporary folder holds while it runs is kept, when a test names one.
         '  build:strict) [ -n "$TMPDIR" ] && ls "$TMPDIR" > ../during_build;'
         f" echo '{build_out}'; echo '{build_err}' >&2;"
+        f"{' sleep 60;' if build_waits else ''}"
         f" [ {0 if build_half_written else build_exit} = 0 ] && mkdir -p build &&"
         " echo site > build/index.html;"
         f" exit {build_exit} ;;\n"
@@ -170,9 +176,10 @@ def _build_in_a_scratch_folder(folder: Path, *, trailing_slash: bool = False):
 
     Returns make's result, the folder, and what the folder held while the build step ran.
     The recipe keeps the build's output in a folder it makes under TMPDIR and must remove
-    it on every path. Listing the folder afterwards proves nothing unless the recipe's
-    folder was in it to begin with, and `mktemp -d` with no template ignores TMPDIR on a
-    Mac. So the stand-in for the build lists it too. A Mac's own TMPDIR ends in a slash.
+    it on every path it runs to its end. Listing the folder afterwards proves nothing unless
+    the recipe's folder was in it to begin with, and `mktemp -d` with no template ignores
+    TMPDIR on a Mac. So the stand-in for the build lists it too. A Mac's own TMPDIR ends in
+    a slash.
     """
     scratch = folder / "scratch"
     scratch.mkdir()
@@ -337,6 +344,89 @@ def test_the_builds_output_is_shown_and_a_build_with_no_failed_query_passes(tmp_
     assert QUERY_STOPPED_THE_BUILD not in result.stderr
     assert (tmp_path / "dashboard" / "build" / "index.html").read_text() == "site\n"
     _assert_the_scratch_folder_was_used_and_is_gone(scratch, held)
+
+
+def _comments(makefile: str) -> str:
+    """The Makefile's comment lines as one run of words, so a sentence is read whole."""
+    return " ".join(
+        line.lstrip("#").strip() for line in makefile.splitlines() if line.startswith("#")
+    )
+
+
+def test_an_interrupted_build_leaves_its_scratch_folder_and_no_site(tmp_path):
+    # Ctrl-C stops the recipe where it is, so the line that removes the scratch folder
+    # never runs: the folder stays under TMPDIR with what the build had printed. No site is
+    # left, since the last one was removed before the source step. The Makefile's comment
+    # says both, and a recipe that cleared the folder on an interrupt would fail here, to
+    # be changed together with the comment.
+    log = _project(tmp_path, build_waits=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (tmp_path / "dashboard" / "build").mkdir()
+    (tmp_path / "dashboard" / "build" / "index.html").write_text("the last build's site\n")
+
+    # Ctrl-C sends the signal to every process the command started, so make runs in a group
+    # of its own and the whole group is signalled. The signal is set back to what it is in
+    # a terminal first: a test run started in the background would hand down "ignore".
+    process = subprocess.Popen(
+        [
+            "make",
+            "--no-print-directory",
+            "dashboard-build",
+            f"TMPDIR={scratch}",
+            "PY=./python",
+            "DBT=./dbt",
+            "NPM=../npm",
+            "EVIDENCE=../evidence",
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={"PATH": "/usr/bin:/bin"},
+        start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    try:
+        # The stand-in for the build step lists TMPDIR as it starts, then waits.
+        during = tmp_path / "during_build"
+        deadline = time.monotonic() + 30
+        while not (during.exists() and during.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert during.read_text().split(), "the build step never started"
+        os.killpg(process.pid, signal.SIGINT)
+        status = process.wait(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+    assert status != 0
+    assert [line.split(" in ")[0] for line in _lines(log)][-1] == "evidence build:strict"
+    # The folder is still there, with the copy of the build's output and nothing else: the
+    # file that says the build exited 0 was never written.
+    (left,) = scratch.iterdir()
+    assert left.name.startswith("backtrack-dashboard-build.")
+    assert [path.name for path in left.iterdir()] == ["output"]
+    # No site: not the one before, and none from the build that was stopped.
+    assert not (tmp_path / "dashboard" / "build").exists()
+
+
+def test_the_makefile_says_what_an_interrupted_build_leaves_behind():
+    comments = _comments(MAKEFILE)
+    assert "The scratch folder is removed on every path." not in comments
+    for piece in (
+        "The scratch folder is removed on every path the recipe runs to its end, pass or fail.",
+        "A build that is interrupted (Ctrl-C) stops before that: once the build step has "
+        "started, the folder stays under TMPDIR, holding what the build had printed and no "
+        "rows.",
+        "It leaves no site: the last one is removed before the source step, and Evidence "
+        "copies the new one into dashboard/build/ only when its build has finished.",
+        "A build interrupted during that copy would leave a site half written, which the "
+        "next build removes first.",
+        "The folder is made under TMPDIR by a template that names the place: `mktemp -d` "
+        "with no template ignores TMPDIR on a Mac",
+    ):
+        assert piece in comments, piece
 
 
 def test_the_build_is_the_strict_one_and_never_the_plain_one(tmp_path):
