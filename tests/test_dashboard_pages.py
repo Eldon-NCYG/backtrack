@@ -6,7 +6,7 @@ tests/dashboard_pages.py explains. Every test that involves a day or an hour run
 three session time zones: a day reaches a page as text and an hour as a whole number, so
 the zone must change nothing.
 
-None of this needs Node. The four real builds at the end do, and are skipped without it.
+None of this needs Node. The five real builds at the end do, and are skipped without it.
 """
 
 import os
@@ -1838,7 +1838,7 @@ def test_only_the_new_favourites_cards_are_written_by_hand():
         ), page
 
 
-# Four real builds, with Evidence itself, on crafted warehouses. They need Node and the
+# Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
 # from the default fake data.
@@ -2034,3 +2034,31 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
     printed = (result.stdout + result.stderr).splitlines()
     named = [line for line in printed if QUERY_FAILED in line]
     assert named and all("top_songs" in line for line in named), printed[-40:]
+
+
+@needs_node
+def test_evidences_strict_build_fails_when_a_query_a_value_reads_fails(tmp_path):
+    """The other half of what the docs say of the strict build: a `<Value>` stops it.
+
+    The same kind of fault as in the test above, a column that is not there, planted in
+    the period query. A `<Value>` reads that query (the "Showing ..." line), and a `<Value>`
+    whose query failed shows an error, which the strict build does stop for: Evidence
+    itself exits non-zero and writes no page.
+    """
+
+    def with_a_column_that_is_not_there(page):
+        # The last select of the period query.
+        columns = "    days,\n    range_label,\n"
+        assert page.count(columns) == 1
+        assert "<Value data={period} column=range_label />" in page
+        return page.replace(columns, columns.replace("days,", "days_held,"))
+
+    result, build = _strict_build(
+        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
+    )
+
+    assert result.returncode != 0
+    assert not (build / "index.html").exists()
+    # Evidence names the query here too, on a line with the same marker.
+    printed = (result.stdout + result.stderr).splitlines()
+    assert [line for line in printed if QUERY_FAILED in line and "period" in line], printed[-40:]
