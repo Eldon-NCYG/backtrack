@@ -9,25 +9,25 @@ the zone must change nothing.
 None of this needs Node. The five real builds at the end do, and are skipped without it.
 """
 
-import os
 import re
 import shutil
-import subprocess
 
 import duckdb
 import pytest
 from dashboard_pages import (
-    DASHBOARD,
     PAGES,
-    ROOT,
+    QUERY_FAILED,
     ZONES,
     Play,
+    built_text,
     crafted_warehouse,
     load_sources,
+    needs_node,
     page_queries,
     picked,
     run_page_query,
     source_queries,
+    strict_build,
 )
 from test_dashboard import Table, _reads
 
@@ -1849,65 +1849,8 @@ def test_only_the_new_favourites_cards_are_written_by_hand():
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
-# from the default fake data.
-EVIDENCE = DASHBOARD / "node_modules" / ".bin" / "evidence"
-needs_node = pytest.mark.skipif(
-    not EVIDENCE.exists() or shutil.which("node") is None,
-    reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
-)
-# What Evidence prints when a page's query fails, as the Makefile has it: the text
-# `make dashboard-build` looks for in the build's output.
-(QUERY_FAILED,) = re.findall(
-    r"^QUERY_FAILED := (.+)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE
-)
-
-
-def _strict_build(folder, plays, last_day, *, change_page=None, **more):
-    """`evidence sources --strict` then `evidence build:strict`, as the Makefile runs them.
-
-    The dashboard's own files are copied to `folder`, with the installed packages linked
-    in, and the warehouse is a crafted one in a file beside them.
-    """
-    warehouse = folder / "listening.duckdb"
-    crafted_warehouse(plays, last_day, path=warehouse, **more).close()
-    site = folder / "dashboard"
-    site.mkdir()
-    for name in ("pages", "sources"):
-        shutil.copytree(DASHBOARD / name, site / name)
-    for name in ("evidence.config.yaml", "package.json", "package-lock.json", ".npmrc"):
-        shutil.copy(DASHBOARD / name, site / name)
-    (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
-    if change_page:
-        page = site / "pages" / OVERVIEW
-        page.write_text(change_page(page.read_text(encoding="utf-8")), encoding="utf-8")
-    home = folder / "home"
-    home.mkdir()
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(home),
-        "SEND_ANONYMOUS_USAGE_STATS": "no",
-        "npm_config_offline": "true",
-        "EVIDENCE_SOURCE__backtrack__filename": os.path.relpath(
-            warehouse, site / "sources" / "backtrack"
-        ),
-    }
-    for step in (["sources", "--strict"], ["build:strict"]):
-        result = subprocess.run(
-            [str(site / "node_modules" / ".bin" / "evidence"), *step],
-            cwd=site,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            break
-    return result, site / "build"
-
-
-def _built_text(build, page=""):
-    """What a built page says, with its tags taken out."""
-    html = (build / page / "index.html").read_text(encoding="utf-8")
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+# from the default fake data. `strict_build` is in tests/dashboard_pages.py, where the
+# Charts page's real builds find it too.
 
 
 # Nothing was played in the 30 days before 8 November 2026, no play says where it was
@@ -1917,12 +1860,12 @@ QUIET_PLAYS = [Play(f"2026-0{month}-01", "song-a") for month in range(1, 9)]
 
 @needs_node
 def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
-    result, build = _strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
+    result, build = strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     # No query of either page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
-    overview = _built_text(build)
+    overview = built_text(build)
     # The page as it first loads: the last 30 days, with zeros and each empty state.
     # A table's rows and a chart are drawn in the browser, so the built file holds a table
     # only when it is empty.
@@ -1934,7 +1877,7 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
     # The Data health page is built too.
-    health = _built_text(build, "data-health").replace("&#39;", "'")
+    health = built_text(build, "data-health").replace("&#39;", "'")
     assert "Data as of 8 November 2026" in health
     for sentence in WHAT_THE_CHECK_PROVES:
         assert sentence in health, sentence
@@ -1953,12 +1896,12 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
         *[Play("2026-11-06", "song-seven")] * 7,
     ]
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, plays, LAST_DAY, playlists={"road-trip": "Road trip", "made-by-spotify": None}
     )
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
-    overview = _built_text(build)
+    overview = built_text(build)
     cards = overview.split("New favourites", 2)[-1].split("Most played")[0]
     assert "#1 Song Done Song Done Artist 9 plays in its first two weeks" in cards
     assert "#2 Song Fresh Song Fresh Artist 8 plays in its first 4 days" in cards
@@ -2006,7 +1949,7 @@ def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(
         assert f"{table} emptySet=pass" in page
         return page.replace(f"{table} emptySet=pass", table)
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state
     )
 
@@ -2033,7 +1976,7 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
         assert page.count(last_column) == 1
         return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
     )
 
@@ -2061,7 +2004,7 @@ def test_evidences_strict_build_fails_when_a_query_a_value_reads_fails(tmp_path)
         assert "<Value data={period} column=range_label />" in page
         return page.replace(columns, columns.replace("days,", "days_held,"))
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
     )
 
