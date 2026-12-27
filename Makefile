@@ -157,7 +157,9 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    when Evidence exited 0: a pipe keeps only its last command's exit status, and
 #    make's shell has no `pipefail`. No such file fails the target, and so does the
 #    marker in the output. Either way dashboard/build/ is removed first, so a build
-#    that failed never leaves a site behind, whole or half written
+#    that failed never leaves a site behind, whole or half written. The scratch folder
+#    is removed on every path. It is made under TMPDIR by a template that names the
+#    place: `mktemp -d` with no template ignores TMPDIR on a Mac
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
@@ -167,7 +169,7 @@ dashboard-build: ## build the dashboard's static site in dashboard/build from th
 		cd dashboard && \
 		rm -rf build .evidence/template/static/data && \
 		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) sources --strict && \
-		scratch="$$(mktemp -d)" && \
+		scratch="$$(mktemp -d "$${TMPDIR:-/tmp}/backtrack-dashboard-build.XXXXXX")" && \
 		{ SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build:strict && touch "$$scratch/exited-0"; } 2>&1 | tee "$$scratch/output" && \
 		if [ ! -e "$$scratch/exited-0" ]; then rm -rf "$$scratch" build; exit 1; fi && \
 		if grep -qF '$(QUERY_FAILED)' "$$scratch/output"; then rm -rf "$$scratch" build; echo 'Build stopped: a page query failed (its "$(QUERY_FAILED)" line above names it). No site was written.' >&2; exit 1; fi && \

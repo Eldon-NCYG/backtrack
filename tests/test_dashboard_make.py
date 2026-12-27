@@ -121,7 +121,9 @@ def _project(
         f"  sources) exit {sources_exit} ;;\n"
         # The strict build: it says what it is doing, and when a component shows an error
         # it exits non-zero and writes no site, unless the test has it leave one half made.
-        f"  build:strict) echo '{build_out}'; echo '{build_err}' >&2;"
+        # What the temporary folder holds while it runs is kept, when a test names one.
+        '  build:strict) [ -n "$TMPDIR" ] && ls "$TMPDIR" > ../during_build;'
+        f" echo '{build_out}'; echo '{build_err}' >&2;"
         f" [ {0 if build_half_written else build_exit} = 0 ] && mkdir -p build &&"
         " echo site > build/index.html;"
         f" exit {build_exit} ;;\n"
@@ -161,6 +163,27 @@ def _lines(log: Path) -> list[str]:
 
 def _filename(line: str) -> str:
     return line.partition(" filename=")[2]
+
+
+def _build_in_a_scratch_folder(folder: Path, *, trailing_slash: bool = False):
+    """Run `make dashboard-build` with TMPDIR set to an empty folder of the test's own.
+
+    Returns make's result, the folder, and what the folder held while the build step ran.
+    The recipe keeps the build's output in a folder it makes under TMPDIR and must remove
+    it on every path. Listing the folder afterwards proves nothing unless the recipe's
+    folder was in it to begin with, and `mktemp -d` with no template ignores TMPDIR on a
+    Mac. So the stand-in for the build lists it too. A Mac's own TMPDIR ends in a slash.
+    """
+    scratch = folder / "scratch"
+    scratch.mkdir()
+    result = _make(folder, "dashboard-build", f"TMPDIR={scratch}{'/' if trailing_slash else ''}")
+    during = folder / "during_build"
+    return result, scratch, during.read_text().split() if during.exists() else []
+
+
+def _assert_the_scratch_folder_was_used_and_is_gone(scratch: Path, held: list[str]) -> None:
+    assert len(held) == 1 and held[0].startswith("backtrack-dashboard-build."), held
+    assert list(scratch.iterdir()) == []
 
 
 # make dashboard-build
@@ -266,16 +289,15 @@ def test_a_site_the_strict_build_left_half_written_when_it_failed_is_removed(tmp
     # Evidence may have written a part of the site by the time it stops. Whatever is in
     # build/ after a build that failed is no site to serve, so make removes it.
     log = _project(tmp_path, build_exit=1, build_half_written=True)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
 
-    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+    result, scratch, held = _build_in_a_scratch_folder(tmp_path)
 
     assert result.returncode != 0
     assert [line.split(" in ")[0] for line in _lines(log)][-1] == "evidence build:strict"
     assert not (tmp_path / "dashboard" / "build").exists()
     assert QUERY_STOPPED_THE_BUILD not in result.stderr
-    assert list(scratch.iterdir()) == []
+    # No copy of what the build printed is left behind on this path either.
+    _assert_the_scratch_folder_was_used_and_is_gone(scratch, held)
 
 
 @pytest.mark.parametrize("printed_on", ["build_out", "build_err"])
@@ -283,10 +305,8 @@ def test_when_a_page_query_fails_and_evidence_still_exits_0_make_fails_and_no_si
     tmp_path, printed_on
 ):
     log = _project(tmp_path, **{printed_on: A_FAILED_QUERY})
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
 
-    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+    result, scratch, held = _build_in_a_scratch_folder(tmp_path)
 
     assert result.returncode != 0
     # The build ran to its end and exited 0: the stand-in wrote its site, as Evidence does.
@@ -296,7 +316,7 @@ def test_when_a_page_query_fails_and_evidence_still_exits_0_make_fails_and_no_si
     assert result.stderr.splitlines().count(QUERY_STOPPED_THE_BUILD) == 1
     assert not (tmp_path / "dashboard" / "build").exists()
     # No copy of what the build printed is left behind.
-    assert list(scratch.iterdir()) == []
+    _assert_the_scratch_folder_was_used_and_is_gone(scratch, held)
 
 
 def test_the_builds_output_is_shown_and_a_build_with_no_failed_query_passes(tmp_path):
@@ -305,10 +325,9 @@ def test_the_builds_output_is_shown_and_a_build_with_no_failed_query_passes(tmp_
         build_out="Building 2 pages",
         build_err="A warning that names no failed query: Error in a chunk, Query cached",
     )
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
 
-    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+    # The temporary folder is named as a Mac names its own, with a slash at the end.
+    result, scratch, held = _build_in_a_scratch_folder(tmp_path, trailing_slash=True)
 
     assert result.returncode == 0, result.stderr
     # Both of the build's streams reach the terminal.
@@ -317,7 +336,7 @@ def test_the_builds_output_is_shown_and_a_build_with_no_failed_query_passes(tmp_
     assert "A warning that names no failed query: Error in a chunk, Query cached" in shown
     assert QUERY_STOPPED_THE_BUILD not in result.stderr
     assert (tmp_path / "dashboard" / "build" / "index.html").read_text() == "site\n"
-    assert list(scratch.iterdir()) == []
+    _assert_the_scratch_folder_was_used_and_is_gone(scratch, held)
 
 
 def test_the_build_is_the_strict_one_and_never_the_plain_one(tmp_path):
