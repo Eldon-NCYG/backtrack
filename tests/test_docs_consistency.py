@@ -11497,8 +11497,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         ),
         "Playlists only since the first sync, here too.": (
             "On the Playlists tab a period that ends before the first sync day shows one "
-            "sentence in place of the three cards, and never a zero.",
+            "sentence in place of the top 15 and of the top 4 over time, and never a zero.",
+            "The number one of every month stays on the page then, since it does not follow "
+            "the period.",
             "A period that starts before it says since when it counts.",
+            "On a warehouse the sync has not reached, the tab shows such a sentence for every "
+            "period, and the number ones say that no month has one yet.",
         ),
         "Covers.": (
             "A cover is the image at the URL the warehouse holds, drawn whole in a small "

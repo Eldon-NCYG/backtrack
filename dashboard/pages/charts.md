@@ -705,10 +705,13 @@ select
             'The most played album of each New Zealand month, whichever period is picked.'
         else
             'The most played playlist of each New Zealand month, whichever period is '
-            || 'picked. The months start with the first play that says where it was '
-            || 'started from, on '
-            || coalesce(first_sync.first_day_label, 'no day yet')
-            || '.'
+            || 'picked. '
+            || coalesce(
+                'The months start with the first play that says where it was started from, on '
+                || first_sync.first_day_label
+                || '.',
+                'No play here says where it was started from, so no month has a number one yet.'
+            )
     end as months
 from ${period} as period
 cross join ${first_sync} as first_sync
@@ -1015,16 +1018,16 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
     <Line markers=true />
 </Chart>
 
+{/if}
+
 ## The number one of every month
 
 <Value data={notes} column=months />
 
-<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No plays yet.">
+<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>
-
-{/if}

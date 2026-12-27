@@ -1194,6 +1194,14 @@ def test_a_period_before_the_first_sync_has_a_sentence_and_no_playlist_figure(zo
     }
     for name in ("ranking", "top", "top_over_time"):
         assert _q(con, name, inputs) == [], name
+    # The number ones never follow the period: with that period picked they are the rows
+    # they always are, from the month of the first sync day on.
+    ones = _q(con, "number_ones", inputs)
+    assert [(row["year_month"], row["name"], row["plays"]) for row in ones] == [
+        ("2026-11", "Road Trip", 3),
+        ("2026-10", "Road Trip", 1),
+    ]
+    assert ones == _q(con, "number_ones", {"tab": "playlists"})
 
     # A period that starts before it and ends on it says since when it counts.
     partly, _ = state("2026-10-01", "2026-10-20")
@@ -1218,6 +1226,14 @@ def test_a_period_before_the_first_sync_has_a_sentence_and_no_playlist_figure(zo
     }
     assert _q(unsynced, "first_sync", {}) == [{"first_day": None, "first_day_label": None}]
     assert _q(unsynced, "ranking", inputs) == []
+    # The number ones stay on the page there too. No month has one, and the sentence above
+    # them says why: it names no day, and does not say the warehouse has no plays.
+    assert _q(unsynced, "number_ones", inputs) == []
+    assert _note(unsynced, inputs, "months") == (
+        "The most played playlist of each New Zealand month, whichever period is picked. "
+        "No play here says where it was started from, so no month has a number one yet."
+    )
+    assert len(_q(unsynced, "number_ones", {**inputs, "tab": "songs"})) == 1
 
 
 def test_the_first_sync_day_is_the_first_play_with_a_context_and_not_the_first_from_a_playlist(
@@ -1480,9 +1496,11 @@ CHART = (
     "    <Line markers=true />\n"
     "</Chart>\n"
 )
+# The table has no rows on the Playlists tab of a warehouse the sync has not reached, which
+# has plays all the same: its empty state says nothing of plays.
 ONES_TABLE = (
     "<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass "
-    'emptyMessage="No plays yet.">'
+    'emptyMessage="No month has a number one yet.">'
     """
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
@@ -1522,11 +1540,24 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     for picker in ("<ButtonGroup", "<Dropdown", "<TextInput"):
         assert picker not in cards, picker
     assert text.count("<ButtonGroup ") == 3
-    # In place of all three cards, the Playlists tab has one sentence when the period
-    # ends before the first sync day. Otherwise the three cards, in order.
-    assert cards.rstrip().endswith("{/if}")
-    assert [cards.count(card) for card in (TOP_TABLE, CHART, ONES_TABLE)] == [1, 1, 1]
-    assert cards.index(TOP_TABLE) < cards.index(CHART) < cards.index(ONES_TABLE)
+    # In place of the top 15 and of the top 4 over time, the Playlists tab has one sentence
+    # when the period ends before the first sync day. Otherwise those two cards, in order.
+    of_the_period, closed, always = cards.partition(
+        "\n{/if}\n\n## The number one of every month\n"
+    )
+    assert closed
+    assert [of_the_period.count(card) for card in (TOP_TABLE, CHART)] == [1, 1]
+    assert of_the_period.index(TOP_TABLE) < of_the_period.index(CHART)
+    # The `{/if}` comes straight after the chart.
+    assert of_the_period.endswith(CHART)
+    # The number ones never follow the period, so no `{#if}` holds them: they are on the
+    # page whatever is picked, the period before the first sync day included.
+    assert always.count(ONES_TABLE) == 1
+    assert always.rstrip().endswith("</DataTable>")
+    assert "{#if" not in always
+    assert "{/if}" not in always
+    assert ONES_TABLE not in of_the_period
+    assert "The number one of every month" not in of_the_period
     assert (cards.count("<DataTable "), cards.count("<Chart "), cards.count("<Line ")) == (2, 1, 1)
     assert text.count("<DataTable ") == 2
     # A period that starts before the first sync day says since when the tab counts.
@@ -1536,10 +1567,14 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
         "<Value data={playlist_state} column=note />\n"
         "\n"
         "{/if}\n"
-    ) in cards
-    # Each sentence the notes query writes is shown.
-    for column in ("rule", "moves", "share", "months"):
-        assert cards.count(f"<Value data={{notes}} column={column} />") == 1, column
+    ) in of_the_period
+    # Each sentence the notes query writes is shown: the three about the period with its
+    # cards, and the one about the number ones with them.
+    for column in ("rule", "moves", "share"):
+        assert of_the_period.count(f"<Value data={{notes}} column={column} />") == 1, column
+        assert f"column={column} " not in always, column
+    assert always.count("<Value data={notes} column=months />") == 1
+    assert "column=months " not in of_the_period
 
 
 def test_the_nav_lists_the_overview_then_charts_then_data_health():
@@ -1642,7 +1677,7 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     assert "Share is each row's part of all the period's counted plays." in charts
     assert "The most played song of each New Zealand month, whichever period is picked." in charts
     # The number ones are not the period's: the table is drawn, with no empty state.
-    assert "No plays yet." not in charts
+    assert "No month has a number one yet." not in charts
 
     # The nav lists the three pages in order. Evidence names the first after its place and
     # not after its title: the Overview is "Home" there.
