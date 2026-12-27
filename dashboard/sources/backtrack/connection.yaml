@@ -1,0 +1,6 @@
+# The one source: the warehouse, a DuckDB file. Its path is not written here.
+# `make dashboard-build` asks the loader which warehouse to read (ADR 0023) and hands
+# the path to Evidence in EVIDENCE_SOURCE__backtrack__filename, relative to this folder.
+name: backtrack
+type: duckdb
+options: {}

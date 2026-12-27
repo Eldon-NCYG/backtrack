@@ -76,3 +76,39 @@ jobs:
         run: terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
       - name: Validate
         run: terraform -chdir=infra validate
+
+  # The dashboard: builds the Evidence site from fake data, so a source query that fails
+  # or a build that breaks fails here. A job of its own: the test job installs no Node
+  # package and takes as long as it did. Nothing is kept from the build or sent anywhere.
+  dashboard:
+    runs-on: ubuntu-latest
+    # About three times a run: a few minutes, most of it the two installs.
+    timeout-minutes: 15
+    env:
+      UV_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The version on the laptop, so both build the same way.
+          node-version: 24.13.0
+          # Keeps what npm downloads between runs, for as long as the lock file is the
+          # same. The packages are still installed from it afresh on every run.
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Install
+        run: make setup
+      # The same fake raw zone and warehouse as the test job builds. Nothing real is read.
+      - name: Fake data
+        run: make fake
+      - name: Load and build
+        run: make all
+      # Installs the Node packages exactly as the lock file lists them, then builds the
+      # site from the fake warehouse, with Evidence's usage statistics off.
+      - name: Build the dashboard
+        run: make dashboard-build

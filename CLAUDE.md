@@ -119,6 +119,8 @@ make build     # dbt build: run and test every model
 make test      # pytest
 make lint      # ruff
 make all       # load + build
+make dashboard-build  # build the dashboard's static site in dashboard/build from the warehouse `make load` fills (the first run installs the Node packages from the lock file)
+make dashboard  # build the dashboard, then serve it on this laptop only; `REFRESH=1` runs `make all` first, `PHONE=1` serves it to the home network
 ```
 
 ## Folder map
