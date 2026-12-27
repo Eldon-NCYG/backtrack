@@ -600,9 +600,13 @@ day_parts as (
     from period_days
 ),
 
-part_count as (
-    select max(part) as parts
+-- The parts the period has, each with its last day: 12, or one per day of a shorter period.
+part_ends as (
+    select
+        part,
+        max(day) as last_day
     from day_parts
+    group by part
 ),
 
 part_plays as (
@@ -620,21 +624,34 @@ part_plays as (
         day_parts.part
 ),
 
--- Every part is in every row's trend, with 0 where the item had no play.
+-- Every part is in every row's trend, with 0 where the item had no play. On the Playlists
+-- tab a part that ends before the first sync day has no figure at all, as on the chart
+-- below: not a 0, which would say the playlist was not played. The small line has a gap
+-- there.
 trends as (
     select
         top.item_id,
         list(
-            {'part': parts.made_up_day, 'plays': cast(coalesce(part_plays.plays, 0) as integer)}
+            {
+                'part': parts.made_up_day,
+                'plays': case
+                    when
+                        '${inputs.tab}' = 'playlists'
+                        and part_ends.last_day < first_sync.first_day
+                        then null
+                    else cast(coalesce(part_plays.plays, 0) as integer)
+                end
+            }
             order by parts.part
         ) as trend
     from top
     cross join parts
-    cross join part_count
+    inner join part_ends
+        on parts.part = part_ends.part
+    cross join ${first_sync} as first_sync
     left join part_plays
         on top.item_id = part_plays.item_id
         and parts.part = part_plays.part
-    where parts.part <= part_count.parts
     group by top.item_id
 )
 

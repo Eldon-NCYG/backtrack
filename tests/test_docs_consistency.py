@@ -11459,6 +11459,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "Each row has a small line of its counted plays across the period cut into 12 "
             "parts, as equal as whole days allow, or one part per day when the period is "
             "shorter than 12 days, with 0 where it had none.",
+            "On the Playlists tab a part that ends before the first sync day has no figure, "
+            "so the line starts where the figures do.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '
