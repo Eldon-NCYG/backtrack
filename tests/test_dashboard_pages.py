@@ -363,8 +363,8 @@ def test_a_custom_range_is_two_typed_days_compared_with_the_same_number_just_bef
         "2026-02-28",
         "the day before",
     )
-    # A month or a year typed in place of a day is all of it, at either end. So is a day
-    # half typed: the page counts on while the rest is typed.
+    # A month or a year typed in place of a day is all of it, at either end. A day half
+    # typed is none of the three, and picks no days until the rest is typed.
     assert _custom(zone, "2026-02", "2026-03") == (
         "2026-02-01",
         "2026-03-31",
@@ -372,12 +372,58 @@ def test_a_custom_range_is_two_typed_days_compared_with_the_same_number_just_bef
         "2026-01-31",
     )
     assert _custom(zone, "2026", "2026")[:2] == ("2026-01-01", "2026-11-08")
-    assert _custom(zone, "2026-03-1", "2026-03-1")[:2] == ("2026-03-10", "2026-03-19")
+    assert _custom(zone, "2026-03-1", "2026-03-1")[:2] == (None, None)
     assert _custom(zone, "2025-12-30", "2026")[:2] == ("2025-12-30", "2026-11-08")
     # An empty box is the warehouse's first day, or its last. Both empty is every day.
     assert _custom(zone, "", "2025-01-03") == ("2025-01-01", "2025-01-03", None, None)
     assert _custom(zone, "2026-11-07", "")[:2] == ("2026-11-07", "2026-11-08")
     assert _custom(zone, "", "")[:2] == ("2025-01-01", "2026-11-08")
+
+
+def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_else(zone):
+    # The warehouse here runs from 1 January 2025 to 31 December 2026.
+    con = _site([], "2026-12-31", zone, first_day="2025-01-01")
+
+    def typed(custom_from, custom_to):
+        row = _one(con, "period", picked("custom", custom_from=custom_from, custom_to=custom_to))
+        return row["start_day"], row["end_day"], row["range_label"]
+
+    # The four forms the From box takes: empty, a year, a month and a day.
+    for custom_from, start_day in (
+        ("", "2025-01-01"),
+        ("2026", "2026-01-01"),
+        ("2026-12", "2026-12-01"),
+        ("2026-12-05", "2026-12-05"),
+    ):
+        assert typed(custom_from, "")[:2] == (start_day, "2026-12-31"), custom_from
+    # And the To box: a year or a month runs to its last day.
+    for custom_to, end_day in (
+        ("", "2026-12-31"),
+        ("2025", "2025-12-31"),
+        ("2026-02", "2026-02-28"),
+        ("2026-12-05", "2026-12-05"),
+    ):
+        assert typed("", custom_to)[:2] == ("2025-01-01", end_day), custom_to
+
+    # Anything else in either box picks no days, whatever the other box holds. As text,
+    # `2026-12-5` in the To box would sort after every day of December and pick them all.
+    for not_whole in ("2026-12-5", "2026-1", "20261205", "2026-12-05x", "-"):
+        for custom_from, custom_to in (
+            (not_whole, ""),
+            ("", not_whole),
+            (not_whole, "2026-12-31"),
+            ("2025-01-01", not_whole),
+        ):
+            assert typed(custom_from, custom_to) == (None, None, "no days"), (
+                custom_from,
+                custom_to,
+            )
+    # The line under the two boxes says so.
+    assert (
+        "Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands "
+        "for all of it, and an empty box is the first or the last day. Anything else, such "
+        "as a day half typed, picks no days.\n"
+    ) in _page_text(OVERVIEW)
 
 
 def test_a_custom_range_that_holds_no_day_picks_none_and_says_so(zone):

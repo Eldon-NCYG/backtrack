@@ -49,7 +49,10 @@ month_picked as (
 
 -- A custom range's two ends are typed, and compared with each day as text. A month or a
 -- year in place of a day is all of it ('~' sorts after every digit), and an empty box is
--- the first or the last day. Text that is not digits and dashes picks no days.
+-- the first or the last day. Each box takes those four forms only: nothing, YYYY, YYYY-MM
+-- or YYYY-MM-DD. Anything else picks no days: as text, a day half typed such as
+-- '2026-12-5' would sort after every day of its month and pick them all. The digits are
+-- written out, so the pattern has no curly bracket for the page's own markup to read.
 custom_typed as (
     select
         '${inputs.custom_from}' as from_text,
@@ -63,7 +66,12 @@ custom_picked as (
     from backtrack.days as days
     cross join custom_typed
     where
-        regexp_matches(custom_typed.from_text || custom_typed.to_text, '^[0-9-]*$')
+        regexp_matches(
+            custom_typed.from_text, '^([0-9][0-9][0-9][0-9](-[0-9][0-9](-[0-9][0-9])?)?)?$'
+        )
+        and regexp_matches(
+            custom_typed.to_text, '^([0-9][0-9][0-9][0-9](-[0-9][0-9](-[0-9][0-9])?)?)?$'
+        )
         and days.day >= custom_typed.from_text
         and (custom_typed.to_text = '' or days.day <= custom_typed.to_text || '~')
 ),
@@ -709,7 +717,7 @@ Data as of <Value data={freshness} column=last_day_long />
 
 {#if inputs.period === 'custom'}
 
-Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands for all of it, and an empty box is the first or the last day.
+Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands for all of it, and an empty box is the first or the last day. Anything else, such as a day half typed, picks no days.
 
 {/if}
 

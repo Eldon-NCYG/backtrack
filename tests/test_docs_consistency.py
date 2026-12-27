@@ -11263,6 +11263,8 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "A custom range is two typed days, such as `2026-12-25`: a month or a year in "
             "place of a day stands for all of it, an empty box is the first or the last day, "
             "and ends the wrong way round pick no days.",
+            "Each box takes a whole day, month or year and nothing else: a day half typed, such "
+            "as `2026-12-5`, picks no days too.",
             "The grain is a second row of buttons: days, weeks or months.",
         ),
         '"Last" counts back from the last day of `dim_date`': (
