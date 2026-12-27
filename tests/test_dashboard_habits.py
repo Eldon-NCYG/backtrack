@@ -463,6 +463,31 @@ def test_each_session_total_is_compared_in_words_as_the_overviews_totals_are(zon
     ] * 4
 
 
+def _sessions_of(day, counted):
+    """A session for each number, started on one day, with that many counted plays."""
+    return [
+        at(day, f"{1 + index:02d}:{minute:02d}:00", session=f"{day}-{index}")
+        for index, plays in enumerate(counted)
+        for minute in range(plays)
+    ]
+
+
+def test_plays_per_session_takes_a_half_up_to_the_next_tenth(zone):
+    # 9 counted plays in 4 sessions is 2.25, which shows as 2.3, not 2.2. The day before
+    # has 7 in 3, which is 2.33 and shows as 2.3 too: the same, compared as it is shown.
+    plays = _sessions_of("2026-03-02", [2, 2, 3]) + _sessions_of("2026-03-03", [2, 2, 2, 3])
+    con = _session_site(zone, plays)
+    totals = _one(con, "session_totals", _custom("2026-03-03", "2026-03-03"))
+    assert (totals["sessions"], totals["plays_per_session"]) == (4, "2.3")
+    assert totals["plays_per_session_change"] == "Same as the day before"
+    # 43 in 20 is 2.15, which shows as 2.2, and 3 in 2 is 1.5 exactly.
+    more = _session_site(zone, _sessions_of("2026-03-03", [2] * 17 + [3] * 3))
+    one_day = _custom("2026-03-03", "2026-03-03")
+    assert _one(more, "session_totals", one_day)["plays_per_session"] == "2.2"
+    fewer = _session_site(zone, _sessions_of("2026-03-03", [1, 2]))
+    assert _one(fewer, "session_totals", one_day)["plays_per_session"] == "1.5"
+
+
 # The busiest hour and day.
 
 
@@ -1752,7 +1777,9 @@ def test_on_the_fake_warehouse_every_habits_figure_is_the_marts_own(built, tmp_p
         counted_in_sessions = count(
             f"select sum(tracks_played) from marts.fct_sessions where {within}", first, end
         )
-        tenths = round(10 * counted_in_sessions / len(lengths))
+        # A half goes up, as the page's does: Python's own `round` takes a half to the even
+        # number, so 2.25 would read "2.2" here and "2.3" on the page.
+        tenths = (20 * counted_in_sessions + len(lengths)) // (2 * len(lengths))
         assert totals["plays_per_session"] == f"{tenths // 10}.{tenths % 10}", period
         assert sum(count_ for _, count_ in _lengths(con, inputs)) == len(lengths), period
 
