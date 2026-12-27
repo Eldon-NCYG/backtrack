@@ -509,6 +509,63 @@ def test_the_items_query_names_each_item_of_the_tab_once(zone):
     ]
 
 
+def test_a_song_with_no_name_is_ranked_and_listed_as_no_name(zone):
+    plays = [Play(LAST_DAY, "song-a")] * 2 + [Play(LAST_DAY, "song-b")]
+    con = _site(plays, LAST_DAY, zone, track_names={"song-a": None})
+    assert con.execute(
+        "select track_id, track_name from backtrack.plays group by all order by all"
+    ).fetchall() == [("song-a", None), ("song-b", "Song B")]
+
+    inputs = picked("all", tab="songs")
+    assert [(row["rank"], row["name"], row["plays"]) for row in _q(con, "top", inputs)] == [
+        (1, "(no name)", 2),
+        (2, "Song B", 1),
+    ]
+    assert _ranked(con, inputs)[0] == (1, "(no name)", "Song A Artist", 2, "")
+    assert list(_lines(con, inputs)) == ["#1 (no name)", "#2 Song B"]
+    assert [(row["name"], row["plays"]) for row in _q(con, "number_ones", {"tab": "songs"})] == [
+        ("(no name)", 2)
+    ]
+    # It is sorted by the words shown for it: "(no name)" comes before "Song B" in a tie.
+    con = _site([plays[0], plays[2]], LAST_DAY, zone, track_names={"song-a": None})
+    assert [row["name"] for row in _q(con, "ranking", inputs)] == ["(no name)", "Song B"]
+    assert [row["name"] for row in _q(con, "number_ones", {"tab": "songs"})] == ["(no name)"]
+
+
+def test_each_tab_says_what_it_counts_and_what_its_number_ones_are(zone):
+    con = _chart_site(zone)
+    most_played = "The most played {} of each New Zealand month, whichever period is picked."
+    sentences = {
+        "songs": (
+            "A song's plays are its counted plays in the period.",
+            most_played.format("song"),
+        ),
+        "artists": (
+            "An artist's plays are the plays of the songs they are the primary artist of. "
+            "A featured artist gets no play for the feature, and a song with no artist yet "
+            "is in no row.",
+            most_played.format("artist"),
+        ),
+        "albums": (
+            "An album's plays are the plays of the songs on it. A song with no album yet is "
+            "in no row.",
+            most_played.format("album"),
+        ),
+        "playlists": (
+            "A playlist's plays are the plays started from it.",
+            most_played.format("playlist")
+            + " The months start with the first play that says where it was started from, "
+            "on 20 Oct 2026.",
+        ),
+    }
+    assert list(sentences) == TABS
+    for tab, (rule, months) in sentences.items():
+        for period in PERIODS:
+            inputs = picked(period, month="2026-11", custom_from="2026-11-02", tab=tab)
+            assert _note(con, inputs, "rule") == rule, (tab, period)
+            assert _note(con, inputs, "months") == months, (tab, period)
+
+
 def test_a_tie_goes_to_the_name_that_sorts_first_and_then_to_the_id(zone):
     # Four items of each kind with one play each. Their IDs sort the other way round from
     # their names, and two of them share a name.
@@ -650,6 +707,101 @@ def test_a_tie_in_the_period_before_goes_to_the_name_that_sorts_first_too(zone):
             (1, "Alpha", 2, "Same"),
             (2, "Beta", 1, "Same"),
         ], tab
+
+
+def test_a_calendar_month_is_compared_with_the_whole_month_before_it(zone):
+    con = _chart_site(zone)
+    # November, as far as the warehouse holds it, against all of October. October: Echo 4,
+    # Anthem 2 and Chant 1. November: Drone 5, Anthem 3, Ballad 2, Chant 2 and Echo 1.
+    month = picked("month", month="2026-11", tab="songs")
+    assert _ranked(con, month) == [
+        (1, "Drone", "(no artist yet)", 5, "NEW"),
+        (2, "Anthem", "Ada", 3, "Same"),
+        (3, "Ballad", "Ada", 2, "NEW"),
+        (4, "Chant", "Bo", 2, "▼ 1"),
+        (5, "Echo", "Guest", 1, "▼ 4"),
+    ]
+    # October's artists: Guest 4, Ada 2 and Bo 1. November's: Ada 5, Bo 2 and Guest 1.
+    assert _ranked(con, {**month, "tab": "artists"}) == [
+        (1, "Ada", "", 5, "▲ 1"),
+        (2, "Bo", "", 2, "▲ 1"),
+        (3, "Guest", "", 1, "▼ 2"),
+    ]
+    assert _ranked(con, {**month, "tab": "albums"}) == [
+        (1, "Debut", "Ada", 5, "▲ 1"),
+        (2, "Second", "Bo", 2, "▲ 1"),
+        (3, "Single", "Guest", 1, "▼ 2"),
+    ]
+    assert _note(con, month, "moves") == (
+        "Moved is each row's rank against its rank in October 2026: "
+        "▲ up, ▼ down, Same, or NEW when it had no counted play then."
+    )
+    # The table shows the same markers.
+    assert [row["moved"] for row in _q(con, "top", month)] == ["NEW", "Same", "NEW", "▼ 1", "▼ 4"]
+
+    # October has no whole month before it: the warehouse starts on 1 October.
+    october = picked("month", month="2026-10", tab="songs")
+    assert [(row["name"], row["plays"], row["moved"]) for row in _q(con, "ranking", october)] == [
+        ("Echo", 4, ""),
+        ("Anthem", 2, ""),
+        ("Chant", 1, ""),
+    ]
+    assert _note(con, october, "moves") == (
+        "No whole period before this one, so no row shows how far it moved."
+    )
+
+
+def test_the_last_12_months_are_compared_with_the_12_months_before_them(zone):
+    # The last 12 months are 9 November 2025 to 8 November 2026, and the 12 before them
+    # 9 November 2024 to 8 November 2025.
+    plays = [
+        # The day before the 12 months before: part of neither ranking.
+        *[Play("2024-11-08", "gamma")] * 3,
+        # The 12 months before: Alpha twice, on their first day and their last, and Beta once.
+        Play("2024-11-09", "alpha"),
+        Play("2025-11-08", "alpha"),
+        Play("2025-06-01", "beta"),
+        # The last 12 months: Beta 3 times, on their first day and their last and between,
+        # Alpha once and Gamma once.
+        Play("2025-11-09", "beta"),
+        Play("2026-02-01", "beta"),
+        Play("2026-11-08", "beta"),
+        Play("2026-05-01", "alpha"),
+        Play("2026-05-02", "gamma"),
+    ]
+    # A warehouse that starts on 1 November 2024 holds every day of the 12 months before.
+    con = _site(plays, LAST_DAY, zone, first_day="2024-11-01")
+    inputs = picked("12m", tab="songs")
+    (period,) = _q(con, "period", inputs)
+    assert (period["start_day"], period["end_day"]) == ("2025-11-09", "2026-11-08")
+    assert (period["previous_start_day"], period["previous_end_day"]) == (
+        "2024-11-09",
+        "2025-11-08",
+    )
+    assert _ranked(con, inputs) == [
+        (1, "Beta", "Beta Artist", 3, "▲ 1"),
+        (2, "Alpha", "Alpha Artist", 1, "▼ 1"),
+        # Gamma's 3 plays of 8 November 2024 would have made it first then. They are a day
+        # too early, so it had no counted play in the 12 months before: new.
+        (3, "Gamma", "Gamma Artist", 1, "NEW"),
+    ]
+    assert _note(con, inputs, "moves") == (
+        "Moved is each row's rank against its rank in the 12 months before: "
+        "▲ up, ▼ down, Same, or NEW when it had no counted play then."
+    )
+    assert [row["moved"] for row in _q(con, "top", inputs)] == ["▲ 1", "▼ 1", "NEW"]
+
+    # A warehouse that starts a day into the 12 months before does not hold all of them: no
+    # row has a marker, and the page says so.
+    con = _site(plays[4:], LAST_DAY, zone, first_day="2024-11-10")
+    assert [(row["name"], row["plays"], row["moved"]) for row in _q(con, "ranking", inputs)] == [
+        ("Beta", 3, ""),
+        ("Alpha", 1, ""),
+        ("Gamma", 1, ""),
+    ]
+    assert _note(con, inputs, "moves") == (
+        "No whole period before this one, so no row shows how far it moved."
+    )
 
 
 def test_no_row_has_a_marker_when_there_is_no_whole_period_before(zone):
@@ -1038,6 +1190,53 @@ def test_a_month_with_no_counted_play_has_a_row_that_says_so(zone):
     # A month's row with no item has no cover, and one with an item has the item's.
     covers = [row["cover"] for row in _q(con, "number_ones", {"tab": "albums"})]
     assert covers == ["", _cover("album", "lp", "https://covers.example/lp.jpg"), "", ""]
+
+
+def test_a_months_tie_goes_to_the_name_that_sorts_first_and_then_to_the_id_on_every_tab(zone):
+    # October: four items of each kind with one play each. Their IDs sort the other way
+    # round from their names, and two of them share a name. November: the two that share a
+    # name, one play each, the one whose ID sorts second played first.
+    names = {"z-id": "Alpha", "a-id": "Beta", "m-id-1": "Gamma", "m-id-2": "Gamma"}
+    plays = [Play("2026-10-15", track, playlist=f"list-{track}") for track in names] + [
+        Play("2026-11-05", track, playlist=f"list-{track}") for track in ("m-id-2", "m-id-1")
+    ]
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        track_names=names,
+        artists={track: [f"artist-{track}"] for track in names},
+        artist_names={f"artist-{track}": name for track, name in names.items()},
+        albums={track: f"album-{track}" for track in names},
+        album_names={f"album-{track}": name for track, name in names.items()},
+        playlists={f"list-{track}": name for track, name in names.items()},
+        covers={f"list-{track}": f"https://covers.example/list-{track}.jpg" for track in names},
+    )
+    # The songs' rows are the mart's, which ranks all four of October first.
+    assert _rows(con, "monthly_top") == [
+        ("2026-10", "a-id", 1),
+        ("2026-10", "m-id-1", 1),
+        ("2026-10", "m-id-2", 1),
+        ("2026-10", "z-id", 1),
+        ("2026-11", "m-id-1", 1),
+        ("2026-11", "m-id-2", 1),
+    ]
+
+    for tab in TABS:
+        ones = _q(con, "number_ones", {"tab": tab})
+        assert [(row["year_month"], row["name"], row["plays"]) for row in ones] == [
+            ("2026-11", "Gamma", 1),
+            # Alpha, whose ID sorts last of the four.
+            ("2026-10", "Alpha", 1),
+        ], tab
+        # A row's cover says which item it is: a playlist's own, and for the other three
+        # kinds the cover of the one album it is on. Of the two named Gamma, November's
+        # number one is the one whose ID sorts first.
+        kind, prefix = ("playlist", "list-") if tab == "playlists" else ("album", "album-")
+        assert [row["cover"] for row in ones] == [
+            _cover(kind, f"{prefix}{track}", f"https://covers.example/{prefix}{track}.jpg")
+            for track in ("m-id-1", "z-id")
+        ], tab
 
 
 def test_the_months_run_from_the_first_plays_month_to_the_last_plays(zone):
@@ -1856,7 +2055,19 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
 
 
 @needs_node
-def test_the_strict_build_takes_names_that_look_like_markup(tmp_path):
+def test_the_strict_build_passes_on_a_warehouse_whose_names_look_like_markup(tmp_path):
+    """The build takes such names: it passes, and no query fails on them.
+
+    This test does not show that a name is drawn as text and never as markup, and it can't.
+    A table's rows and the chart are drawn in the browser, so the built files hold no name
+    at all, whichever way the page would draw one. That a name is text is held by two
+    other things. One is the pin in
+    `test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup`: only the two cover
+    columns are drawn as markup, no part of a name is in a cover, and the chart's tooltip is
+    the chart library's own, which writes text. The other is a look with a real browser at
+    a site built from names like these, on all four tabs, in the number ones, the legend
+    and the tooltip.
+    """
     result, build = strict_build(
         tmp_path,
         [Play(LAST_DAY, "song-a", playlist="mix-a")],
@@ -1872,8 +2083,8 @@ def test_the_strict_build_takes_names_that_look_like_markup(tmp_path):
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     assert QUERY_FAILED not in result.stdout + result.stderr
-    # The rows are drawn in the browser, where the check with a real browser reads them.
-    # What the built files hold of a name is never markup: not one of its tags is in them.
+    # The built files hold none of a name's tags. That is so because they hold no row, and
+    # it would still be so if the Name column were drawn as markup.
     for page in ("", "charts"):
         html = (build / page / "index.html").read_text(encoding="utf-8")
         assert "<b>Bold</b>" not in html, page
