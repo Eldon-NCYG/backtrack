@@ -130,6 +130,7 @@ KEY_EXPRESSION = (
 ROW_TEST = "assert_fct_plays_has_the_rows_of_stg_plays"
 ALBUM_TEST = "assert_fct_plays_album_matches_dim_track"
 TOTALS_TEST = "assert_mart_monthly_top_plays_add_up_to_fct_plays"
+FIRST_PLAY_TEST = "assert_mart_track_first_play_is_the_first_counted_play"
 NZ = ZoneInfo("Pacific/Auckland")
 UTC = ZoneInfo("UTC")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -1810,7 +1811,7 @@ def test_the_three_models_have_these_tests_and_no_others(built):
         assert found[node["unique_id"]] == "pass", node["unique_id"]
 
 
-def test_the_three_singular_tests_are_the_only_other_tests_that_read_the_facts(built):
+def test_the_four_singular_tests_are_the_only_other_tests_that_read_the_facts(built):
     nodes = manifest(built["target"])["nodes"]
     singular = sorted(
         node["name"]
@@ -1819,8 +1820,10 @@ def test_the_three_singular_tests_are_the_only_other_tests_that_read_the_facts(b
         and "test_metadata" not in node
         and {model_id(PLAYS), model_id(SESSIONS), model_id(INT)} & set(node["depends_on"]["nodes"])
     )
-    # The third came with mart_monthly_top: its plays add up to the rows of fct_plays.
-    assert singular == [ALBUM_TEST, ROW_TEST, TOTALS_TEST]
+    # The third came with mart_monthly_top: its plays add up to the rows of fct_plays. The
+    # fourth came with mart_track_first_play (phase 4): each row is its pair's first counted
+    # play in fct_plays.
+    assert singular == [ALBUM_TEST, ROW_TEST, TOTALS_TEST, FIRST_PLAY_TEST]
 
 
 @pytest.mark.parametrize(
@@ -2458,7 +2461,8 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert {model: rows_of(warehouse, model) for model in TYPES} == first
-    # Seven views and ten tables, each where it belongs, in the one fake warehouse.
+    # Seven views and eleven tables, each where it belongs, in the one fake warehouse. Ten
+    # tables until phase 4 added mart_track_first_play.
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
@@ -2466,7 +2470,7 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     )
     assert made == [
         ("intermediate", "VIEW", 1),
-        ("marts", "BASE TABLE", 10),
+        ("marts", "BASE TABLE", 11),
         ("staging", "VIEW", 6),
     ]
     assert duckdb_files_under(tmp_path) == {warehouse}
