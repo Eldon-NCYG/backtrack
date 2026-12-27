@@ -77,7 +77,7 @@ order by position
 
 Data as of <Value data={freshness} column=last_day_long />
 
-Can the other pages be trusted? Each figure below is worked out twice, for all time: once the way the pages do it, in the browser, from the rows the site was built with, and once by the warehouse, straight from the marts. The two must be the same.
+Each figure below is counted twice, for all time: once in the browser, from the rows the site was built with, counted the way the pages count, and once by the warehouse, straight from the marts. A difference means the site's rows don't match the marts. It is not a check of each page's own queries.
 
 <DataTable data={checks} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Nothing to check: the warehouse gave no figures.">
     <Column id=figure title="Figure" />

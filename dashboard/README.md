@@ -11,7 +11,7 @@ Two pages, and the two pickers.
 | Page | File | What is built |
 |---|---|---|
 | Overview | `pages/index.md` | The period picker and the grain picker, the five totals, new favourites, top songs, artists and playlists, plays over time, and the listening clock. Covers, rank movement and the genre mix are not built. |
-| Data health | `pages/data-health.md` | One check: three all-time figures counted the way the pages count them, beside the same figures counted again from the marts. It has no picker. The rest of the page is not built. |
+| Data health | `pages/data-health.md` | One check, that the rows the site was built with match the marts: three all-time figures counted in the browser from those rows, the way the pages count, beside the same figures counted by the warehouse from the marts. It does not check each page's own queries. It has no picker. The rest of the page is not built. |
 
 Charts, Habits and the detail pages are not built yet.
 

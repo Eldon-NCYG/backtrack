@@ -1241,6 +1241,26 @@ def test_the_check_block_says_so_when_a_figure_differs(zone):
     assert _checks(con)[0] == ("Plays", 14, None, "✗ Different")
 
 
+# What the check proves, as the page says it: that the rows the site was built with match
+# the marts. It does not prove that each page's own queries are right, and the page must
+# not say the other pages can be trusted on the strength of it.
+WHAT_THE_CHECK_PROVES = (
+    "Each figure below is counted twice, for all time: once in the browser, from the rows the "
+    "site was built with, counted the way the pages count, and once by the warehouse, straight "
+    "from the marts.",
+    "A difference means the site's rows don't match the marts.",
+    "It is not a check of each page's own queries.",
+)
+
+
+def test_the_data_health_page_says_what_its_check_proves_and_no_more():
+    text = _page_text(DATA_HEALTH)
+
+    assert f"\n{' '.join(WHAT_THE_CHECK_PROVES)}\n" in text
+    assert "Can the other pages be trusted?" not in text
+    assert "trusted" not in text
+
+
 # The queries on the warehouse dbt builds from the fake data.
 
 
@@ -1612,9 +1632,11 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
     # The Data health page is built too.
-    health = _built_text(build, "data-health")
+    health = _built_text(build, "data-health").replace("&#39;", "'")
     assert "Data as of 8 November 2026" in health
-    assert "Can the other pages be trusted?" in health
+    for sentence in WHAT_THE_CHECK_PROVES:
+        assert sentence in health, sentence
+    assert "Can the other pages be trusted?" not in health
 
 
 @needs_node

@@ -11245,9 +11245,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
-        "One check: three all-time figures counted the way the pages count them, beside the "
-        "same figures counted again from the marts. It has no picker. The rest of the page "
-        "is not built."
+        "One check, that the rows the site was built with match the marts: three all-time "
+        "figures counted in the browser from those rows, the way the pages count, beside the "
+        "same figures counted by the warehouse from the marts. It does not check each page's "
+        "own queries. It has no picker. The rest of the page is not built."
     )
 
     # The rules this step settled, each in a bullet of its own.
