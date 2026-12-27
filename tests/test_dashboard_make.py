@@ -58,6 +58,7 @@ def _project(
     dbt_exit: int = 0,
     sources_exit: int = 0,
     build_exit: int = 0,
+    build_half_written: bool = False,
     build_out: str = "Building the pages",
     build_err: str = "",
     network: bool = True,
@@ -67,7 +68,7 @@ def _project(
     `printer` is the shell that stands in for `-m ingestion.warehouse_path`. With none
     given it prints a warehouse that exists, inside the folder. `build_out` and `build_err`
     are what the stand-in for the build step prints, on standard output and on standard
-    error.
+    error. With `build_half_written` it writes its site even when it then exits non-zero.
     """
     (folder / "Makefile").write_text(MAKEFILE)
     source = folder / "dashboard" / "sources" / "backtrack"
@@ -119,9 +120,10 @@ def _project(
         'case "$1" in\n'
         f"  sources) exit {sources_exit} ;;\n"
         # The strict build: it says what it is doing, and when a component shows an error
-        # it exits non-zero and writes no site.
+        # it exits non-zero and writes no site, unless the test has it leave one half made.
         f"  build:strict) echo '{build_out}'; echo '{build_err}' >&2;"
-        f" [ {build_exit} = 0 ] && mkdir -p build && echo site > build/index.html;"
+        f" [ {0 if build_half_written else build_exit} = 0 ] && mkdir -p build &&"
+        " echo site > build/index.html;"
         f" exit {build_exit} ;;\n"
         # The plain build, as the real one behaves: a page that failed still gives a site,
         # with the error on the page, and exit 0. Nothing here should ever run it.
@@ -258,6 +260,22 @@ def test_when_a_page_fails_the_strict_build_fails_make_and_no_site_is_written(tm
     # (make prints the recipe on standard output, and the line is in it, so only standard
     # error says whether the line was printed.)
     assert QUERY_STOPPED_THE_BUILD not in result.stderr
+
+
+def test_a_site_the_strict_build_left_half_written_when_it_failed_is_removed(tmp_path):
+    # Evidence may have written a part of the site by the time it stops. Whatever is in
+    # build/ after a build that failed is no site to serve, so make removes it.
+    log = _project(tmp_path, build_exit=1, build_half_written=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    result = _make(tmp_path, "dashboard-build", f"TMPDIR={scratch}")
+
+    assert result.returncode != 0
+    assert [line.split(" in ")[0] for line in _lines(log)][-1] == "evidence build:strict"
+    assert not (tmp_path / "dashboard" / "build").exists()
+    assert QUERY_STOPPED_THE_BUILD not in result.stderr
+    assert list(scratch.iterdir()) == []
 
 
 @pytest.mark.parametrize("printed_on", ["build_out", "build_err"])

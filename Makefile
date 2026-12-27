@@ -155,8 +155,9 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    "$(QUERY_FAILED)", exits 0 and writes the site all the same. So the output is shown
 #    as it comes and copied to a scratch folder (`tee`), with an empty file beside it
 #    when Evidence exited 0: a pipe keeps only its last command's exit status, and
-#    make's shell has no `pipefail`. No such file fails the target, as Evidence's own
-#    failure did before. The marker in the output removes the site and fails it too
+#    make's shell has no `pipefail`. No such file fails the target, and so does the
+#    marker in the output. Either way dashboard/build/ is removed first, so a build
+#    that failed never leaves a site behind, whole or half written
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
@@ -168,7 +169,7 @@ dashboard-build: ## build the dashboard's static site in dashboard/build from th
 		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) sources --strict && \
 		scratch="$$(mktemp -d)" && \
 		{ SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build:strict && touch "$$scratch/exited-0"; } 2>&1 | tee "$$scratch/output" && \
-		if [ ! -e "$$scratch/exited-0" ]; then rm -rf "$$scratch"; exit 1; fi && \
+		if [ ! -e "$$scratch/exited-0" ]; then rm -rf "$$scratch" build; exit 1; fi && \
 		if grep -qF '$(QUERY_FAILED)' "$$scratch/output"; then rm -rf "$$scratch" build; echo 'Build stopped: a page query failed (its "$(QUERY_FAILED)" line above names it). No site was written.' >&2; exit 1; fi && \
 		rm -rf "$$scratch"
 
