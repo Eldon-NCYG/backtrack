@@ -105,6 +105,32 @@ def test_the_play_grain_query_has_exactly_the_rows_of_fct_plays(zone):
     ]
 
 
+def test_the_play_grain_query_keeps_a_play_whose_track_or_day_has_no_row_of_its_own(zone):
+    # dbt's tests hold every play to a track in dim_track and a day in dim_date. The query
+    # still joins both from the left: a play that lost either would be a play all the same,
+    # and the Data health page's count would differ if the query dropped it.
+    plays = [
+        Play("2026-11-06", "song-kept"),
+        Play("2026-11-07", "song-with-no-row"),
+        Play("2026-11-08", "song-kept"),
+    ]
+    con = crafted_warehouse(plays, "2026-11-08", time_zone=zone)
+    con.execute("delete from marts.dim_track where track_id = 'song-with-no-row'")
+    con.execute("delete from marts.dim_date where date_day = date '2026-11-08'")
+    load_sources(con)
+
+    rows = con.execute(
+        "select date_nz, day_of_week, track_id, track_name from backtrack.plays order by date_nz"
+    ).fetchall()
+
+    assert len(rows) == _count(con, "select count(*) from marts.fct_plays") == 3
+    assert rows == [
+        ("2026-11-06", 5, "song-kept", "Song Kept"),
+        ("2026-11-07", 6, "song-with-no-row", None),
+        ("2026-11-08", None, "song-kept", "Song Kept"),
+    ]
+
+
 def test_no_source_query_hands_a_page_a_date_or_a_timestamp(zone):
     # A DATE reaches the browser as a timestamp at midnight UTC and can show as the day
     # before, and a timestamp loses its zone. So a day is handed over as text and an hour
@@ -686,6 +712,49 @@ def test_all_time_totals_are_every_counted_play(zone):
     assert totals["plays"] == _count(con, "select count(*) from marts.fct_plays where is_counted")
 
 
+def test_different_songs_and_artists_are_counted_by_id_and_not_by_name(zone):
+    # Two songs share a name, as a song and its live version do, and so do two artists.
+    plays = [Play("2026-11-07", "song-1"), Play("2026-11-08", "song-2")]
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        track_names={"song-1": "Same Name", "song-2": "Same Name"},
+        artists={"song-1": ["artist-1"], "song-2": ["artist-2"]},
+        artist_names={"artist-1": "Same Artist", "artist-2": "Same Artist"},
+    )
+    assert con.execute(
+        "select distinct track_name, artist_name from backtrack.plays"
+    ).fetchall() == [("Same Name", "Same Artist")]
+
+    for period in ("7d", "all"):
+        totals = _one(con, "totals", picked(period))
+        assert (totals["songs"], totals["artists"]) == (2, 2), period
+    # The Data health page's own count of songs is by ID too.
+    assert _checks(con)[1] == ("Different songs", 2, 2, "✓ Same")
+
+
+def test_a_percentage_is_rounded_to_the_nearest_whole_number(zone):
+    # 9 plays on 5 November, then 3, 5 and 3.
+    plays = (
+        [Play("2026-11-05")] * 9
+        + [Play("2026-11-06")] * 3
+        + [Play("2026-11-07")] * 5
+        + [Play("2026-11-08")] * 3
+    )
+    con = _site(plays, LAST_DAY, zone)
+
+    def plays_change(day):
+        return _one(con, "totals", picked("custom", custom_from=day, custom_to=day))["plays_change"]
+
+    # 3 against 9 is 6 fewer, 66.67%: 67 and not 66.
+    assert plays_change("2026-11-06") == "▼ 67% vs the day before"
+    # 5 against 3 is 2 more, 66.67% again.
+    assert plays_change("2026-11-07") == "▲ 67% vs the day before"
+    # 3 against 5 is 2 fewer, 40%.
+    assert plays_change("2026-11-08") == "▼ 40% vs the day before"
+
+
 def test_a_session_counts_once_in_the_period_it_started_in(zone):
     # The late session has a play on each side of midnight, 1 and 2 November. Whichever
     # way the days are cut, each session is in exactly one period.
@@ -930,6 +999,33 @@ def test_each_card_has_a_bar_for_each_of_its_14_days(zone):
     ]
 
 
+def test_a_skipped_play_is_in_no_bar_of_a_new_favourites_card(zone):
+    # Eight plays on 1 October make the song a favourite. Two skips on the 3rd, and a play
+    # and a skip on the 4th, are inside its 14 days.
+    plays = [
+        *[Play("2026-10-01", "found")] * 8,
+        *[Play("2026-10-03", "found", counted=False, skipped=True)] * 2,
+        Play("2026-10-04", "found"),
+        Play("2026-10-04", "found", counted=False, skipped=True),
+    ]
+    con = _site(plays, FAVOURITES_LAST_DAY, zone)
+
+    (song,) = run_page_query(con, OVERVIEW, "new_favourites", picked("all"))
+    bars = run_page_query(con, OVERVIEW, "new_favourite_days", picked("all"))
+
+    assert song["plays"] == 9
+    assert [(day["day_of_14"], day["plays"]) for day in bars] == [
+        (1, 8),
+        (2, 0),
+        (3, 0),
+        (4, 1),
+        *[(day, 0) for day in range(5, 15)],
+    ]
+    assert [day["title"] for day in bars[2:4]] == ["Day 3: 0 plays", "Day 4: 1 play"]
+    # The bars of a card add up to the plays on it.
+    assert sum(day["plays"] for day in bars) == song["plays"]
+
+
 # The top songs, artists and playlists.
 
 TOP_PLAYS = [
@@ -987,6 +1083,44 @@ def test_top_artists_count_a_play_under_its_primary_artist_only(zone):
     assert _top(zone, "top_artists", picked("7d")) == [
         {"rank": 1, "artist": "X", "plays": 6},
         {"rank": 2, "artist": "Y", "plays": 3},
+    ]
+
+
+def test_top_artists_rank_by_plays_first_and_a_tie_goes_to_the_name_that_sorts_first(zone):
+    # Zulu out-plays Alpha, whose name sorts first. Mike and November tie on 3, and the
+    # artist whose name sorts first has the ID that sorts last.
+    plays = (
+        [Play("2026-11-08", "song-1")] * 2
+        + [Play("2026-11-08", "song-2")] * 5
+        + [Play("2026-11-08", "song-3")] * 3
+        + [Play("2026-11-08", "song-4")] * 3
+    )
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        artists={"song-1": ["a"], "song-2": ["b"], "song-3": ["c"], "song-4": ["d"]},
+        artist_names={"a": "Alpha", "b": "Zulu", "c": "November", "d": "Mike"},
+    )
+
+    assert run_page_query(con, OVERVIEW, "top_artists", picked("7d")) == [
+        {"rank": 1, "artist": "Zulu", "plays": 5},
+        {"rank": 2, "artist": "Mike", "plays": 3},
+        {"rank": 3, "artist": "November", "plays": 3},
+        {"rank": 4, "artist": "Alpha", "plays": 2},
+    ]
+
+
+def test_a_tie_in_the_top_songs_goes_to_the_name_that_sorts_first_and_not_to_the_id(zone):
+    # Two songs tie on 2 plays. The one whose name sorts first has the ID that sorts last.
+    plays = [Play("2026-11-08", "song-1")] * 2 + [Play("2026-11-08", "song-2")] * 2
+    con = _site(plays, LAST_DAY, zone, track_names={"song-1": "Zebra", "song-2": "Apple"})
+
+    songs = run_page_query(con, OVERVIEW, "top_songs", picked("7d"))
+
+    assert [(song["rank"], song["song"], song["plays"]) for song in songs] == [
+        (1, "Apple", 2),
+        (2, "Zebra", 2),
     ]
 
 
@@ -1093,6 +1227,59 @@ def test_a_period_before_the_first_sync_has_no_playlist_figures_at_all(zone):
         )
         == []
     )
+
+
+# The first play that says where it was started from here is from an album, on 1 November
+# 2026. The first from a playlist is four days later. `Play(playlist=...)` alone sets both
+# the context and the playlist, so with it the two days are always the same day.
+FIRST_CONTEXT_PLAYS = [
+    Play("2026-10-28", "song-a"),
+    Play("2026-11-01", "song-a", context="album"),
+    Play("2026-11-05", "song-a", playlist="road-trip"),
+]
+
+
+def _playlist_state(zone, custom_from, custom_to):
+    con = _site(FIRST_CONTEXT_PLAYS, LAST_DAY, zone)
+    inputs = picked("custom", custom_from=custom_from, custom_to=custom_to)
+    row = _one(con, "playlist_state", inputs)
+    return row["state"], row["note"]
+
+
+def test_the_first_sync_day_is_the_first_play_with_a_context_and_not_the_first_from_a_playlist(
+    zone,
+):
+    # A play from an album has a context and no playlist: only the sync records either.
+    con = _site(FIRST_CONTEXT_PLAYS, LAST_DAY, zone)
+    assert con.execute(
+        "select date_nz, context_type, playlist_id from backtrack.plays "
+        "where context_type is not null order by date_nz"
+    ).fetchall() == [("2026-11-01", "album", None), ("2026-11-05", "playlist", "road-trip")]
+
+    # 2 to 4 November is after the album play and before the playlist play: the playlists
+    # are counted for all of it, and there are none.
+    assert _playlist_state(zone, "2026-11-02", "2026-11-04") == ("since", "")
+    # The notes name 1 November, not the 5th.
+    assert _playlist_state(zone, "2026-10-28", "2026-10-31") == (
+        "before",
+        "No playlist figures for this period. Only the sync records which playlist a play "
+        "came from, and the first play that says where it was started from is on 1 Nov 2026.",
+    )
+    assert _playlist_state(zone, "2026-10-28", "2026-11-08") == (
+        "partly",
+        "Counted since the first play that says where it was started from, on 1 Nov 2026. "
+        "Older plays don't say which playlist they came from.",
+    )
+
+
+def test_a_period_that_ends_on_the_first_sync_day_is_counted_in_part(zone):
+    # The first sync day is 1 November. A period that ends on it holds that day's plays.
+    assert _playlist_state(zone, "2026-10-28", "2026-11-01")[0] == "partly"
+    # One that ends the day before holds none, and one that starts on it holds only days
+    # the sync has reached.
+    assert _playlist_state(zone, "2026-10-28", "2026-10-31")[0] == "before"
+    assert _playlist_state(zone, "2026-11-01", "2026-11-01")[0] == "since"
+    assert _playlist_state(zone, "2026-11-01", "2026-11-08")[0] == "since"
 
 
 def test_a_warehouse_the_sync_has_not_reached_has_no_playlist_figures(zone):
@@ -1392,6 +1579,53 @@ def test_the_period_picker_offers_six_periods_and_the_grain_picker_three(zone):
         "month.value",
         "period",
     ]
+
+
+FIVE_TOTALS = [
+    ("plays", "Plays"),
+    ("songs", "Different songs"),
+    ("artists", "Different artists"),
+    ("new_songs", "Songs new to me"),
+    ("sessions", "Sessions"),
+]
+
+
+def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_words_otherwise():
+    # The totals query is held above. This holds what draws it: five big values, with no
+    # comparison when all time is picked (there is no period before all time), and each
+    # with its own line of words otherwise.
+    page = _page_text(OVERVIEW)
+    branches = re.findall(
+        r"^\{#if inputs\.period === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
+        page,
+        re.MULTILINE | re.DOTALL,
+    )
+    ((all_time, compared),) = branches
+
+    def drawn(branch):
+        return [line for line in branch.splitlines() if line]
+
+    assert drawn(all_time) == [
+        f'<BigValue data={{totals}} value={name} title="{title}" />' for name, title in FIVE_TOTALS
+    ]
+    # The words are the query's own (`comparisonDelta=false`): Evidence draws no arrow or
+    # colour of its own beside them, and gives them no title.
+    assert drawn(compared) == [
+        f'<BigValue data={{totals}} value={name} title="{title}" comparison={name}_change '
+        'comparisonDelta=false comparisonTitle="" />'
+        for name, title in FIVE_TOTALS
+    ]
+    # No other big value, and each column they read is one the query gives.
+    assert page.count("<BigValue ") == 10
+    totals = _one(_site([], LAST_DAY, "UTC"), "totals", picked("all"))
+    assert list(totals) == [
+        column for name, _ in FIVE_TOTALS for column in (name, f"{name}_change")
+    ]
+
+    # The new favourites' rule, as the page says it and as the query has it.
+    assert "A song needs 8 plays to make the list.\n" in page
+    assert "\nNo song first played in this period reached 8 plays in its first 14 days.\n" in page
+    assert "    where first_14_days.plays >= 8\n" in page_queries(OVERVIEW)["new_favourites"]
 
 
 def test_every_page_shows_the_freshness_line():

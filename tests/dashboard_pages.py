@@ -51,6 +51,7 @@ def crafted_warehouse(
     last_day: str,
     *,
     artists: dict[str, list[str]] | None = None,
+    artist_names: dict[str, str] | None = None,
     track_names: dict[str, str | None] | None = None,
     playlists: dict[str, str | None] | None = None,
     first_day: str | None = None,
@@ -63,11 +64,14 @@ def crafted_warehouse(
     from the first play's day (or `first_day`) to `last_day`, with no gaps, as the real one
     does. A track's artists are `artists[track]`, in credit order, and one artist named
     after the track when it is not listed. An empty list is a track with no artist, as a
-    track only the export has. A session is one day's plays unless a play names its own:
+    track only the export has. An artist's name is its ID in title case unless
+    `artist_names` gives another, so two IDs can share a name, as two tracks can through
+    `track_names`. A session is one day's plays unless a play names its own:
     it belongs to its first play's day, and `tracks_played` is how many of its plays count.
     `mart_track_first_play` is each track's first counted play.
     """
     artists = artists or {}
+    artist_names = artist_names or {}
     track_names = track_names or {}
     playlists = playlists or {}
     con = duckdb.connect(str(path)) if path else duckdb.connect()
@@ -162,7 +166,7 @@ def crafted_warehouse(
                 known_artists.add(artist)
                 con.execute(
                     "insert into marts.dim_artist values (?, ?)",
-                    [artist, artist.replace("-", " ").title()],
+                    [artist, artist_names.get(artist, artist.replace("-", " ").title())],
                 )
 
     con.execute(
