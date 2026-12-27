@@ -1645,10 +1645,13 @@ TOP_TABLE = (
 # Overview's bar chart does, and then shows only the labels that fit. A line's first and
 # last points sit on the chart's edges, where a label centred on them is cut in half, so
 # those two labels are lined up inwards. The tooltip is the chart library's own, which
-# writes a name as text: Evidence's puts a line's name into markup as it is.
+# writes a name as text: Evidence's puts a line's name into markup as it is. A count of
+# plays is a whole number, so the scale steps in whole plays: left alone, a chart of two
+# or three plays a day steps in halves and rounds their labels, and reads 0, 1, 1, 2, 2, 3.
 CHART_OPTIONS = (
     "{{tooltip: {formatter: null}, "
-    "xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}}}"
+    "xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, "
+    "yAxis: {minInterval: 1}}}"
 )
 CHART = (
     "<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true "
