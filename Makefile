@@ -22,6 +22,9 @@ LAMBDA_SOURCES := ingestion/__init__.py ingestion/raw_zone.py ingestion/api/__in
 NPM := npm
 EVIDENCE := node_modules/.bin/evidence
 DASHBOARD_PORT ?= 8000
+# What Evidence prints when a page's query fails, on a line that names the query.
+# `make dashboard-build` looks for it in the build's output (see that target).
+QUERY_FAILED := Error in Query
 # Evidence reads the warehouse's path as relative to the source's folder, and an absolute
 # path fails there. This prints the first path as seen from the second.
 RELATIVE_PATH := import os, sys; print(os.path.relpath(sys.argv[1], os.path.realpath(sys.argv[2])))
@@ -143,9 +146,20 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    ever holds the rows of the warehouse it was built from
 # 5. `evidence sources --strict` runs each query in dashboard/sources/ on the warehouse
 #    and saves its rows under dashboard/.evidence/. --strict makes a failed query stop it
-# 6. `evidence build:strict` writes the site to dashboard/build/. Strict makes a page
-#    stop the build when one of its queries fails or one of its components shows an
-#    error. The plain `evidence build` would write the site with the error on the page
+# 6. `evidence build:strict` writes the site to dashboard/build/. Strict makes the build
+#    stop when a component on a page shows an error: one handed no rows that has no
+#    empty state, or a `<Value>` whose query failed. The plain `evidence build` would
+#    write the site with the error on the page
+# 7. the build's output is read for a failed page query. A query that fails behind a
+#    table, a chart or an {#each} only draws an error box: Evidence prints a line with
+#    "$(QUERY_FAILED)", exits 0 and writes the site all the same. So the output is shown
+#    as it comes and copied to a scratch folder (`tee`), with an empty file beside it
+#    when Evidence exited 0: a pipe keeps only its last command's exit status, and
+#    make's shell has no `pipefail`. No such file fails the target, and so does the
+#    marker in the output. Either way dashboard/build/ is removed first, so a build
+#    that failed never leaves a site behind, whole or half written. The scratch folder
+#    is removed on every path. It is made under TMPDIR by a template that names the
+#    place: `mktemp -d` with no template ignores TMPDIR on a Mac
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
@@ -155,7 +169,11 @@ dashboard-build: ## build the dashboard's static site in dashboard/build from th
 		cd dashboard && \
 		rm -rf build .evidence/template/static/data && \
 		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) sources --strict && \
-		SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build:strict
+		scratch="$$(mktemp -d "$${TMPDIR:-/tmp}/backtrack-dashboard-build.XXXXXX")" && \
+		{ SEND_ANONYMOUS_USAGE_STATS=no npm_config_offline=true EVIDENCE_SOURCE__backtrack__filename="$$relative" $(EVIDENCE) build:strict && touch "$$scratch/exited-0"; } 2>&1 | tee "$$scratch/output" && \
+		if [ ! -e "$$scratch/exited-0" ]; then rm -rf "$$scratch" build; exit 1; fi && \
+		if grep -qF '$(QUERY_FAILED)' "$$scratch/output"; then rm -rf "$$scratch" build; echo 'Build stopped: a page query failed (its "$(QUERY_FAILED)" line above names it). No site was written.' >&2; exit 1; fi && \
+		rm -rf "$$scratch"
 
 # Builds the site from what is already loaded, then serves the built folder with Python's
 # own web server until Ctrl-C. It listens on this laptop only (127.0.0.1).

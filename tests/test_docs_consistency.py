@@ -10865,11 +10865,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "make all first, PHONE=1 serves it to the home network)"
     ) in commands
     (built,) = [
-        line for line in run_it.splitlines() if line.startswith("The dashboard's first piece")
+        line for line in run_it.splitlines() if line.startswith("The dashboard's first pages")
     ]
     for piece in (
-        "The dashboard's first piece is built (phase 4): an Evidence project in `dashboard/` "
-        "with one page, which shows the last day the warehouse holds.",
+        "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
+        "with the Overview page and the start of the Data health page.",
         "It needs Node 24 and npm.",
         "`make dashboard-build` builds a static site in `dashboard/build` from the warehouse "
         "`make build` reads, and stops if there is no warehouse yet.",
@@ -10880,17 +10880,25 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard PHONE=1` serves it to the home network and prints the address to "
         "open on a phone: the site has no login, so anyone on that network can open it.",
         "[dashboard/README.md](dashboard/README.md)",
+        "and Data health checks that the rows the site was built with match the marts.",
     ):
         assert piece in built, piece
+    # What the Data health page checks is the site's rows against the marts. No doc says
+    # it checks that the pages count right: it does not run a page's own queries.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "pages count what the marts hold" not in text, path.relative_to(ROOT)
 
     # The dashboard plan: what is built so far, then how it is built and opened.
     plan = _read("dashboard/README.md")
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert "One page, `pages/index.md`." in so_far
+    assert so_far.strip().startswith("Two pages, and the two pickers.")
+    assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
+    assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "None of the pages in the table below is built yet." in so_far
+    assert "Charts, Habits and the detail pages are not built yet." in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
         "It needs Node 24 and npm.",
@@ -10902,8 +10910,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "**The source step** (`evidence sources --strict`)",
         "`--strict` makes a failed query stop the build.",
         "**The build step** (`evidence build:strict`)",
-        "Strict makes a page stop the build when one of its queries fails or one of its "
-        "components shows an error.",
+        "Strict makes the build stop when a component on a page shows an error: one handed no "
+        "rows that has no empty state, or a `<Value>` whose query failed.",
+        "A query that fails behind a table or a chart only draws an error box there, and "
+        "Evidence still exits 0 and writes the site.",
+        "So the Makefile reads the build's output, and when it names a failed query it removes "
+        "the site and stops.",
         "A component handed no rows counts as an error too, so a page that can have none says "
         "what to show then: `emptySet` on the component, or an `{#if}` around it.",
         "So the site shows the warehouse as it was when the site was built.",
@@ -10928,6 +10940,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert "$(EVIDENCE) build:strict" in makefile
     assert "`evidence build`)" not in how
     assert "doesn't catch" not in how
+    # What the Makefile reads the output for is Evidence's own line for a failed query, and
+    # neither the plan nor the Makefile still says the strict build stops for one.
+    assert "\nQUERY_FAILED := Error in Query\n" in makefile
+    assert "grep -qF '$(QUERY_FAILED)'" in makefile
+    for text in (plan, makefile):
+        assert "one of its queries fails" not in text
     # Each file the table names is one the folder has.
     for name in ("package.json", "package-lock.json", "evidence.config.yaml"):
         assert f"`{name}`" in how and (ROOT / "dashboard" / name).is_file(), name
@@ -10944,7 +10962,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with one page so far",
+        "The Evidence project in `dashboard/` exists, with two pages so far: the Overview, and "
+        "a Data health page that checks that the rows the site was built with match the marts.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
         "no database behind them.",
         "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
@@ -10966,13 +10985,15 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         line for line in spec.splitlines() if line.startswith("**Built so far in step 1:**")
     ]
     for piece in (
-        "the Evidence project in `dashboard/`, with one page that shows the last day the "
-        "warehouse holds",
+        "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
+        "pickers, five totals, new favourites, the top lists, plays over time and the listening "
+        "clock) and the start of the Data health page (a check that the rows the site was built "
+        "with match the marts).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        "The pages themselves come next",
+        "Charts, Habits, the detail pages and the rest of Data health come next",
     ):
         assert piece in built_so_far, piece
     assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
@@ -11213,5 +11234,144 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
             "seventeen models",
             "builds and tests the seventeen",
             "ten tables",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+
+def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+
+    # What each of the two pages holds, and what it does not hold yet.
+    overview = _table_row(so_far, "Overview")[2]
+    assert overview == (
+        "The period picker and the grain picker, the five totals, new favourites, top songs, "
+        "artists and playlists, plays over time, and the listening clock. Covers, rank "
+        "movement and the genre mix are not built."
+    )
+    health = _table_row(so_far, "Data health")[2]
+    assert health == (
+        "One check, that the rows the site was built with match the marts: three all-time "
+        "figures counted in the browser from those rows, the way the pages count, beside the "
+        "same figures counted by the warehouse from the marts. It does not check each page's "
+        "own queries. It has no picker. The rest of the page is not built."
+    )
+
+    # The rules this step settled, each in a bullet of its own.
+    for lead, pieces in {
+        "One query at the grain of a play.": (
+            "`sources/backtrack/plays.sql` hands the pages one row per play: exactly the rows "
+            "of `fct_plays`, each with its song and its primary artist.",
+            "A play is counted when `is_counted` is true.",
+        ),
+        "The pickers are on the Overview page": (
+            "The period is a row of buttons, and starts on the last 30 days.",
+            "A calendar month is picked from a list of the months the warehouse holds.",
+            "A custom range is two typed days, such as `2026-12-25`: a month or a year in "
+            "place of a day stands for all of it, an empty box is the first or the last day, "
+            "and ends the wrong way round pick no days.",
+            "Each box takes a whole day, month or year and nothing else: a day half typed, such "
+            "as `2026-12-5`, picks no days too.",
+            "So does a month or a day no calendar has, such as `2026-13` or `2026-12-32`.",
+            "A day that is well formed but that its month does not have, such as `2026-02-31`, "
+            "is not refused: it is compared as text like any day, so a range from it starts on "
+            "1 March and a range to it ends on 28 February.",
+            "The grain is a second row of buttons: days, weeks or months.",
+        ),
+        '"Last" counts back from the last day of `dim_date`': (
+            "the day in the freshness line, and not from today.",
+            "The last 7 days are that day and the six before it.",
+            "The last 12 months start the day after the same date a year earlier.",
+        ),
+        "No day is worked out in the browser.": (
+            "The warehouse hands each day over as text and as a count of days",
+            "uses neither of Evidence's own date pickers: the range they give ends a day early "
+            "in New Zealand.",
+        ),
+        "A session belongs to the day it started": (
+            "(`fct_sessions.date_nz`) and counts when it has a counted play (`tracks_played` "
+            "above 0).",
+            "A session that runs past midnight at the edge of a period counts once, in the "
+            "period it started in.",
+        ),
+        "An artist's plays are the plays of the songs they are the primary artist of": (
+            'in the "different artists" total and in the top artists.',
+            "A featured artist gets no play for the feature.",
+            "A song with no artist yet is left out of the top artists.",
+        ),
+        "The first sync is the first play that says where it was started from.": (
+            "a note in place of the list when the period ends before that day",
+        ),
+        "A total's comparison is a line of words": (
+            '"About the same as" when the two differ by less than half a percent',
+            '"Up from none in" when the period before had none',
+            '"No whole period before this one" when the warehouse does not hold every day of '
+            "the period before.",
+            "A part of a period is never compared with: the 7 days before must all be there, "
+            "and a month is compared only with the whole calendar month before it.",
+        ),
+        "The top lists hold ten rows.": ("A tie goes to the name that sorts first.",),
+        "Numbers reach the browser as decimals.": (
+            "a page makes a count a whole number again before it shows it.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+
+    # A song with no artist yet has plays and no artist, so the artists' plays are not said
+    # to add up to the total: not in the plan, and not on the page.
+    overview_page = _read("dashboard/pages/index.md")
+    assert (
+        "\nAn artist's plays are the plays of the songs they are the primary artist of. A "
+        "featured artist gets no play for the feature.\n"
+    ) in overview_page
+    for text in (plan, overview_page):
+        assert "add up to the total" not in text
+
+    how = _section(plan, "## How it is built and opened")
+    always = _bullet(how, "A source query always gives a row.")
+    assert "`playlists.sql` and `first_plays.sql`, give one row of nulls then" in always
+
+    # The rule every page keeps, and the new favourites rule as the owner settled it:
+    # "Still counting" is no way round the eight plays.
+    rules = _section(plan, "## Rules for every page")
+    picker = _bullet(rules, "One period picker.")
+    assert '"Last" counts back from the last day of `dim_date`, not from today.' in picker
+    compared = _bullet(rules, "Compared with the period before.")
+    assert (
+        "Only a whole period is compared with: when the warehouse does not hold every day of "
+        "the period before, the page says so and compares nothing."
+    ) in compared
+    assert "Nothing before this period" not in plan
+    favourites = _section(plan, "## New favourites")
+    assert "- It needs at least 8 plays in those 14 days." in favourites.splitlines()
+    assert (
+        "- A song first played less than 14 days before the last day of `dim_date` shows as "
+        '"Still counting", with its plays so far. It needs its 8 plays too: a song with fewer '
+        "gets no card, however new it is."
+    ) in favourites.splitlines()
+    assert (
+        "- The top five show as cards, each with a bar for every one of the 14 days. A tie "
+        "goes to the song found first."
+    ) in favourites.splitlines()
+    assert "less than 14 days ago" not in plan
+
+    # The plan names the files that are there, and each page file is in its table.
+    pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
+    assert pages == ["data-health.md", "index.md"]
+    for page in pages:
+        assert f"`pages/{page}`" in so_far, page
+    for source in ("plays", "playlists", "first_plays"):
+        assert (ROOT / "dashboard" / "sources" / "backtrack" / f"{source}.sql").is_file()
+
+    # No doc still says the dashboard is one page, or that no page is built.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "with one page",
+            "One page, `pages/index.md`",
+            "None of the pages in the table below is built yet",
+            "The pages themselves come next",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
