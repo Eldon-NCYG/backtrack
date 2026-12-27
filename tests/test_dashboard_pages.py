@@ -6,7 +6,7 @@ tests/dashboard_pages.py explains. Every test that involves a day or an hour run
 three session time zones: a day reaches a page as text and an hour as a whole number, so
 the zone must change nothing.
 
-None of this needs Node. The two real builds at the end do, and are skipped without it.
+None of this needs Node. The four real builds at the end do, and are skipped without it.
 """
 
 import os
@@ -1806,7 +1806,7 @@ def test_only_the_new_favourites_cards_are_written_by_hand():
         ), page
 
 
-# Two real builds, with Evidence itself, on crafted warehouses. They need Node and the
+# Four real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
 # from the default fake data.
