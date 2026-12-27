@@ -270,26 +270,36 @@ compared as (
     group by figure
 ),
 
+changed as (
+    select
+        figure,
+        amount,
+        amount_before,
+        case
+            when amount_before > 0 then
+                cast(round(100.0 * abs(amount - amount_before) / amount_before) as integer)
+        end as percent
+    from compared
+),
+
+-- "Same as" is for two amounts that are the same. Two that differ by less than half a
+-- percent are "About the same as": "▲ 0%" would be an arrow with nothing behind it.
 worded as (
     select
-        compared.figure,
-        compared.amount,
+        changed.figure,
+        changed.amount,
         case
             when not period.has_comparison then 'No whole period before this one'
-            when compared.amount = compared.amount_before then 'Same as ' || period.compared_with
-            when compared.amount_before = 0 then 'Up from none in ' || period.compared_with
+            when changed.amount = changed.amount_before then 'Same as ' || period.compared_with
+            when changed.amount_before = 0 then 'Up from none in ' || period.compared_with
+            when changed.percent = 0 then 'About the same as ' || period.compared_with
             else
-                case when compared.amount > compared.amount_before then '▲ ' else '▼ ' end
-                || cast(
-                    round(
-                        100.0 * abs(compared.amount - compared.amount_before)
-                        / compared.amount_before
-                    ) as integer
-                )
+                case when changed.amount > changed.amount_before then '▲ ' else '▼ ' end
+                || changed.percent
                 || '% vs '
                 || period.compared_with
         end as change
-    from compared
+    from changed
     cross join ${period} as period
 )
 

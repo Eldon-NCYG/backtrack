@@ -733,6 +733,28 @@ def test_a_total_that_was_zero_before_is_not_given_a_percentage(zone):
     assert (first["plays"], first["plays_change"]) == (5, "No whole period before this one")
 
 
+def test_a_change_that_rounds_to_0_percent_is_about_the_same_and_has_no_arrow(zone):
+    # 202 plays on 4 November, then 201, 202, 204 and 204.
+    plays = [
+        Play(f"2026-11-0{day}")
+        for day, count in ((4, 202), (5, 201), (6, 202), (7, 204), (8, 204))
+        for _ in range(count)
+    ]
+    con = _site(plays, LAST_DAY, zone)
+
+    def change(day):
+        return _one(con, "totals", picked("custom", custom_from=day, custom_to=day))["plays_change"]
+
+    # One play fewer than 202 is 0.495% down, and one more than 201 is 0.498% up. Neither
+    # is "▼ 0%" or "▲ 0%": the two amounts differ, by less than the page shows.
+    assert change("2026-11-05") == "About the same as the day before"
+    assert change("2026-11-06") == "About the same as the day before"
+    # Two more than 202 is 0.99%, which rounds to 1.
+    assert change("2026-11-07") == "▲ 1% vs the day before"
+    # "Same as" is kept for amounts that are the same.
+    assert change("2026-11-08") == "Same as the day before"
+
+
 # New favourites.
 
 # The warehouse ends on 30 November 2026. A song's 14 days are its first day and the 13

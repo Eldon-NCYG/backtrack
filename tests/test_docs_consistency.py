@@ -11292,6 +11292,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "a note in place of the list when the period ends before that day",
         ),
         "A total's comparison is a line of words": (
+            '"About the same as" when the two differ by less than half a percent',
             '"Up from none in" when the period before had none',
             '"No whole period before this one" when the warehouse does not hold every day of '
             "the period before.",
