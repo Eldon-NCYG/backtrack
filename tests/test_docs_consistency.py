@@ -11285,7 +11285,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
         ),
         "An artist's plays are the plays of the songs they are the primary artist of": (
             'in the "different artists" total and in the top artists.',
-            "So the artists' plays add up to the total",
+            "A featured artist gets no play for the feature.",
             "A song with no artist yet is left out of the top artists.",
         ),
         "The first sync is the first play that says where it was started from.": (
@@ -11307,6 +11307,16 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
         bullet = _bullet(so_far, lead)
         for piece in pieces:
             assert piece in bullet, piece
+
+    # A song with no artist yet has plays and no artist, so the artists' plays are not said
+    # to add up to the total: not in the plan, and not on the page.
+    overview_page = _read("dashboard/pages/index.md")
+    assert (
+        "\nAn artist's plays are the plays of the songs they are the primary artist of. A "
+        "featured artist gets no play for the feature.\n"
+    ) in overview_page
+    for text in (plan, overview_page):
+        assert "add up to the total" not in text
 
     how = _section(plan, "## How it is built and opened")
     always = _bullet(how, "A source query always gives a row.")

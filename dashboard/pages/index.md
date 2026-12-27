@@ -801,7 +801,7 @@ No song first played in this period reached 8 plays in its first 14 days.
 
 ## Most played
 
-An artist's plays are the plays of the songs they are the primary artist of, so the artists' plays add up to the total.
+An artist's plays are the plays of the songs they are the primary artist of. A featured artist gets no play for the feature.
 
 <Grid cols=2>
 
