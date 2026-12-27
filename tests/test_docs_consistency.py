@@ -11778,8 +11778,15 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "How many of the period's plays were skipped, and their share of the plays that say "
             "whether they were (`skipped` is not null), to one decimal.",
             "Only the export says, so a play only the sync has is in neither figure.",
-            "Both are compared with the period before: the count in the Overview's words, and "
-            "the share as up or down from the share before.",
+            "The share is compared with the period before, as up or down from the share before: "
+            "it is out of the plays that say, so it is like with like.",
+            "The count is compared, in the Overview's words, only when every play of both "
+            "periods says whether it was skipped.",
+            "The export stops while the sync carries on, so a period that reaches past the "
+            "export's last play has only a part of its skips, and set against a whole period "
+            "the same listening would read as a fall.",
+            'Then the count shows no comparison, and its line says which period is short: "Not '
+            'compared: not every play in this period says", or the same of the period before.',
             "A period with no play that says shows a sentence, and neither a zero nor a share.",
             "The page names the last day a play says, read from the plays.",
             "A skipped play is never a counted play, so it is in no other count on the page.",
@@ -11806,7 +11813,13 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "cast((epoch_us(ended_at) - epoch_us(started_at)) // 60000000 as integer) as minutes"
     ) in source
     assert "ended_at - started_at" not in source
-    for words in ("'No sessions in '", "'Up from 0 min in '", "'Up from none in '"):
+    for words in (
+        "'No sessions in '",
+        "'Up from 0 min in '",
+        "'Up from none in '",
+        "'Not compared: not every play in this period says'",
+        "'Not compared: not every play in ' || period.compared_with || ' says'",
+    ):
         assert words in page, words
     # The one chart option the plan names is the only one the page hands a chart.
     assert page.count("echartsOptions=") == 1

@@ -834,16 +834,17 @@ with spans as (
 
 -- Only a play that says whether it was skipped is looked at, counted or not: a skipped
 -- play never counts. The share is kept in tenths of a percent, as a whole number, so it
--- is compared as it is shown.
+-- is compared as it is shown. `unsaid` is the plays that don't say: only the export
+-- says, and it stops while the sync carries on.
 counts as (
     select
         spans.span,
         count(plays.skipped) as recorded,
-        count(*) filter (where plays.skipped) as skipped
+        count(*) filter (where plays.skipped) as skipped,
+        count(plays.date_nz) - count(plays.skipped) as unsaid
     from spans
     left join backtrack.plays as plays
-        on plays.skipped is not null
-        and plays.date_nz between spans.start_day and spans.end_day
+        on plays.date_nz between spans.start_day and spans.end_day
     group by spans.span
 ),
 
@@ -851,8 +852,10 @@ compared as (
     select
         max(recorded) filter (where span = 'now') as recorded,
         max(skipped) filter (where span = 'now') as skipped,
+        max(unsaid) filter (where span = 'now') as unsaid,
         max(recorded) filter (where span = 'before') as recorded_before,
-        max(skipped) filter (where span = 'before') as skipped_before
+        max(skipped) filter (where span = 'before') as skipped_before,
+        max(unsaid) filter (where span = 'before') as unsaid_before
     from counts
 ),
 
@@ -860,8 +863,10 @@ shared as (
     select
         recorded,
         skipped,
+        unsaid,
         recorded_before,
         skipped_before,
+        unsaid_before,
         case
             when recorded > 0 then cast(round(1000.0 * skipped / recorded) as integer)
         end as tenths,
@@ -898,6 +903,12 @@ select
         when not period.has_comparison then 'No whole period before this one'
         when shared.recorded_before = 0 then
             'No play in ' || period.compared_with || ' says whether it was skipped'
+        -- The count is compared only like with like: when a play of either period does
+        -- not say, the count is of a part of it, and a part is not set against a whole.
+        -- The share below is out of the plays that say, so it is still compared.
+        when shared.unsaid > 0 then 'Not compared: not every play in this period says'
+        when shared.unsaid_before > 0 then
+            'Not compared: not every play in ' || period.compared_with || ' says'
         when shared.skipped = shared.skipped_before then 'Same as ' || period.compared_with
         when shared.skipped_before = 0 then 'Up from none in ' || period.compared_with
         when shared.percent = 0 then 'About the same as ' || period.compared_with

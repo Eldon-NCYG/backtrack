@@ -1088,9 +1088,11 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     assert _one(con, "skips", WEEK) == {
         "recorded": 8,
         "skipped": 3,
-        # 3 of 8, against 1 of 4.
+        # 3 of 8, against 1 of 4: the share is out of the plays that say, so it is compared.
         "share": "37.5%",
-        "skipped_change": "▲ 200% vs the 7 days before",
+        # The count is not: two of the period's plays don't say, so 3 is not all of its
+        # skips for sure, and 3 against 1 would compare a part with a part.
+        "skipped_change": "Not compared: not every play in this period says",
         "share_change": "Up from 25.0% in the 7 days before",
         # The page says "The share is" and then this.
         "out_of": "out of the 8 plays in this period that say whether they were skipped.",
@@ -1135,15 +1137,72 @@ def test_a_period_with_no_play_that_says_has_neither_a_zero_nor_a_share(zone):
 
 
 def _skip_changes(zone, before, now, first_day=FIRST_DAY):
-    """The two comparisons for 3 March against the day before. Each day is (skipped, not)."""
+    """The two comparisons for 3 March against the day before. Each day is (skipped, not).
+
+    Every play of both days says whether it was skipped, so the count is compared too.
+    """
     plays = []
     for day, (skipped, kept) in (("2026-03-02", before), ("2026-03-03", now)):
         plays += [Play(day, counted=False, skipped=True)] * skipped
         plays += [Play(day, skipped=False)] * kept
-    plays.append(Play("2026-03-03"))
     con = _session_site(zone, plays, first_day=first_day)
     skips = _one(con, "skips", _custom("2026-03-03", "2026-03-03"))
     return skips["skipped_change"], skips["share_change"]
+
+
+def _same_listening(says):
+    """Fourteen days of the same listening, 2 to 15 March: 8 plays kept and 2 skipped a day.
+
+    `says` is the days whose plays say whether they were skipped, as the export's do. A
+    play of any other day says nothing, as one only the sync has.
+    """
+    plays = []
+    for number in range(2, 16):
+        day = f"2026-03-{number:02d}"
+        said = day in says
+        plays += [Play(day, skipped=False if said else None)] * 8
+        plays += [Play(day, counted=False, skipped=True if said else None)] * 2
+    return plays
+
+
+def test_the_count_of_skips_is_compared_only_when_every_play_of_both_periods_says(zone):
+    # Only the export says whether a play was skipped, and it stops while the sync carries
+    # on. The period is 9 to 15 March, against 2 to 8 March, and the listening is the same
+    # on every one of the 14 days.
+    week = _custom("2026-03-09", "2026-03-15")
+    before = "the 7 days before"
+    days = [f"2026-03-{number:02d}" for number in range(2, 16)]
+
+    def skips(says):
+        found = _one(_session_site(zone, _same_listening(says)), "skips", week)
+        return [found[name] for name in ("skipped", "share", "skipped_change", "share_change")]
+
+    # Every play of both periods says: 14 skips after 14, and 20% after 20%.
+    assert skips(days) == [14, "20.0%", f"Same as {before}", f"Same as {before}"]
+    # The export stops inside the period, after the 12th. The 8 skips it has are those of
+    # four days, and the period before has seven days' worth: nothing changed, and the
+    # count would read "▼ 43%". It is not compared, and its line says why. The share is
+    # out of the plays that say, so it still is: 8 of 40 after 14 of 70.
+    assert skips(days[:11]) == [
+        8,
+        "20.0%",
+        "Not compared: not every play in this period says",
+        f"Same as {before}",
+    ]
+    # The export stops inside the period before, after the 5th: no play of the period
+    # says, so there is no count, no share and nothing compared.
+    assert skips(days[:4]) == [None, None, None, None]
+    # The period is whole and the period before is not: its first two days' plays don't
+    # say, as an old export's may not. 14 against the 10 it has would read "▲ 40%".
+    assert skips(days[2:]) == [
+        14,
+        "20.0%",
+        f"Not compared: not every play in {before} says",
+        f"Same as {before}",
+    ]
+    # No play at all in the period before says: that is said first, of both figures.
+    nothing_before = f"No play in {before} says whether it was skipped"
+    assert skips(days[7:]) == [14, "20.0%", nothing_before, nothing_before]
 
 
 def test_skips_are_compared_with_the_period_before_in_words(zone):
