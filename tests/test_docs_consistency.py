@@ -10880,8 +10880,14 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard PHONE=1` serves it to the home network and prints the address to "
         "open on a phone: the site has no login, so anyone on that network can open it.",
         "[dashboard/README.md](dashboard/README.md)",
+        "and Data health checks that the rows the site was built with match the marts.",
     ):
         assert piece in built, piece
+    # What the Data health page checks is the site's rows against the marts. No doc says
+    # it checks that the pages count right: it does not run a page's own queries.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "pages count what the marts hold" not in text, path.relative_to(ROOT)
 
     # The dashboard plan: what is built so far, then how it is built and opened.
     plan = _read("dashboard/README.md")
@@ -10957,7 +10963,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
         "The Evidence project in `dashboard/` exists, with two pages so far: the Overview, and "
-        "a Data health page that checks the pages count what the marts hold.",
+        "a Data health page that checks that the rows the site was built with match the marts.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
         "no database behind them.",
         "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
@@ -10981,8 +10987,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
         "pickers, five totals, new favourites, the top lists, plays over time and the listening "
-        "clock) and the start of the Data health page (a check that the pages count what the "
-        "marts hold).",
+        "clock) and the start of the Data health page (a check that the rows the site was built "
+        "with match the marts).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
