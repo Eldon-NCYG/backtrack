@@ -431,6 +431,14 @@ def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_
     ):
         assert typed("", custom_to)[:2] == ("2025-01-01", end_day), custom_to
 
+    # In the From box, text that is no whole form and sorts before some of the warehouse's
+    # days would pick every day after it, if it were compared: a day half typed in an
+    # earlier year, a month half typed, and digits with no dashes. Each picks none.
+    sorts_before = ("2025-12-5", "2025-1", "20251205")
+    assert {custom_from: typed(custom_from, "") for custom_from in sorts_before} == dict.fromkeys(
+        sorts_before, (None, None, "no days")
+    )
+
     # Anything else in either box picks no days, whatever the other box holds. As text,
     # `2026-12-5` in the To box would sort after every day of December and pick them all.
     for not_whole in ("2026-12-5", "2026-1", "20261205", "2026-12-05x", "-"):
