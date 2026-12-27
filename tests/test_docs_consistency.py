@@ -11711,6 +11711,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "A session of exactly 15, 30, 60 or 120 minutes is in the longer of the two.",
             "All five bars are there whenever the period has a session, and they add up to the "
             "Sessions total.",
+            "The axis that counts them steps in whole sessions: the chart is handed that one "
+            "option through its own `echartsOptions`, the only one on the page.",
         ),
         "Skips.": (
             "How many of the period's plays were skipped, and their share of the plays that say "
@@ -11742,6 +11744,9 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
     ) in _read("dashboard/sources/backtrack/sessions.sql")
     for words in ("'No sessions in '", "'Up from 0 min in '", "'Up from none in '"):
         assert words in page, words
+    # The one chart option the plan names is the only one the page hands a chart.
+    assert page.count("echartsOptions=") == 1
+    assert " echartsOptions={{xAxis: {minInterval: 1}}} " in page
     # The five groups and the five lengths, in the page's order.
     for names in (
         ("Playlists", "Albums", "Artist pages", "Spotify-made playlists", "Not recorded"),

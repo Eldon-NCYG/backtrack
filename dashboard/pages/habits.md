@@ -1032,7 +1032,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 ## How long sessions last
 
-<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" emptySet=pass emptyMessage="No session started in this period." />
+<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
 
 ## Skips
 

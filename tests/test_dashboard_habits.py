@@ -1344,9 +1344,13 @@ STARTS = (
     "\n"
     "{/if}\n"
 )
+# The bars lie on their sides, so the axis that counts sessions is the chart library's x
+# axis. Left alone it splits a count of one into fifths and labels them "0 0 0 1 1 1", so
+# the chart's own `echartsOptions` hands it the one option that keeps its steps whole.
 LENGTHS_CHART = (
     "<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true "
-    'title="Sessions by length" yAxisTitle="Sessions" emptySet=pass '
+    'title="Sessions by length" yAxisTitle="Sessions" '
+    "echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass "
     'emptyMessage="No session started in this period." />\n'
 )
 NOT_RECORDED = (
