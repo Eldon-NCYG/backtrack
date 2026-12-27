@@ -452,6 +452,34 @@ def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_
     ) in _page_text(OVERVIEW)
 
 
+def test_a_quote_typed_in_either_box_of_the_custom_range_picks_no_days(zone):
+    # Evidence's text box doubles a single quote before it puts the text in a query, and
+    # `picked` does the same. So a typed quote is a character of the text, never the end of
+    # it, and text with a quote in it is no day, month or year.
+    assert picked("custom", custom_from="2026'", custom_to="'")["custom_from"] == "2026''"
+    assert picked("custom", custom_from="2026'", custom_to="'")["custom_to"] == "''"
+    # Evidence leaves the quote alone in a box marked `unsafe`. Neither box is.
+    assert "unsafe" not in _page_text(OVERVIEW)
+    con = _site([Play("2026-11-08")], LAST_DAY, zone, first_day="2025-01-01")
+
+    for custom_from, custom_to in (
+        ("2026'", ""),
+        ("", "2026'"),
+        ("'", "'"),
+        ("2026-11-01' or '1' = '1", ""),
+    ):
+        inputs = picked("custom", custom_from=custom_from, custom_to=custom_to)
+        period = _one(con, "period", inputs)
+        assert (period["start_day"], period["end_day"], period["range_label"]) == (
+            None,
+            None,
+            "no days",
+        ), (custom_from, custom_to)
+        assert _one(con, "totals", inputs)["plays"] == 0
+    # The same boxes with no quote hold the play.
+    assert _one(con, "totals", picked("custom", custom_from="2026", custom_to=""))["plays"] == 1
+
+
 def test_a_custom_range_that_holds_no_day_picks_none_and_says_so(zone):
     # Ends the wrong way round, text that is no day, and days the warehouse doesn't hold.
     for custom_from, custom_to in (

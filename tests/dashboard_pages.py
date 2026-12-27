@@ -299,11 +299,18 @@ def picked(
     custom_to: str = "",
     grain: str = "day",
 ) -> dict[str, object]:
-    """The pickers' values as a page's queries read them: `${inputs.period}` and so on."""
+    """The pickers' values as a page's queries read them: `${inputs.period}` and so on.
+
+    The two ends of a custom range are typed, and Evidence's text box doubles every single
+    quote in what was typed before it puts it in a query (`replaceAll("'", "''")` in its
+    TextInput component, unless the box is marked `unsafe`, which the page's are not). The
+    same is done here. Without it a typed quote would end the text in this harness and
+    break the query, which it does not do in the browser.
+    """
     return {
         "period": period,
         "month.value": month,
-        "custom_from": custom_from,
-        "custom_to": custom_to,
+        "custom_from": custom_from.replace("'", "''"),
+        "custom_to": custom_to.replace("'", "''"),
         "grain": grain,
     }
