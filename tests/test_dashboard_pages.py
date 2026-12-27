@@ -757,6 +757,51 @@ def test_a_top_list_shows_ten_rows_at_most(zone):
         assert [row["rank"] for row in rows] == list(range(1, 11)), name
 
 
+def test_every_list_and_chart_counts_the_periods_first_and_last_day_and_none_outside(zone):
+    # Monday 2 to Friday 6 November 2026, with a play on each edge and one just past each.
+    plays = [
+        Play("2026-11-01", "song-before", hour=4, playlist="list-before"),
+        Play("2026-11-02", "song-first", hour=6, playlist="list-first"),
+        Play("2026-11-06", "song-last", hour=7, playlist="list-last"),
+        Play("2026-11-07", "song-after", hour=9, playlist="list-after"),
+    ]
+    names = {f"list-{edge}": f"List {edge}" for edge in ("before", "first", "last", "after")}
+    con = _site(plays, LAST_DAY, zone, playlists=names)
+    inputs = picked("custom", custom_from="2026-11-02", custom_to="2026-11-06")
+
+    def rows(name):
+        return run_page_query(con, OVERVIEW, name, inputs)
+
+    totals = _one(con, "totals", inputs)
+    assert [totals[name] for name in ("plays", "songs", "artists", "new_songs", "sessions")] == [
+        2,
+        2,
+        2,
+        2,
+        2,
+    ]
+    assert [row["song"] for row in rows("top_songs")] == ["Song First", "Song Last"]
+    assert [row["artist"] for row in rows("top_artists")] == [
+        "Song First Artist",
+        "Song Last Artist",
+    ]
+    assert [row["playlist"] for row in rows("top_playlists")] == ["List first", "List last"]
+    over_time = rows("plays_over_time")
+    assert [(row["label"], row["plays"]) for row in over_time] == [
+        ("2 Nov 2026", 1),
+        ("3 Nov 2026", 0),
+        ("4 Nov 2026", 0),
+        ("5 Nov 2026", 0),
+        ("6 Nov 2026", 1),
+    ]
+    clock = {
+        (cell["weekday"], cell["hour"]): cell["plays"]
+        for cell in rows("listening_clock")
+        if cell["plays"]
+    }
+    assert clock == {("Mon", "06"): 1, ("Fri", "07"): 1}
+
+
 def test_a_period_before_the_first_sync_has_no_playlist_figures_at_all(zone):
     # Only the sync says where a play was started from. Here the first play that says so
     # is on 3 November 2026.
