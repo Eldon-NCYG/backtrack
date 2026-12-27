@@ -44,6 +44,9 @@ ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
 ADR_0034 = "0034-ingestion-has-one-folder-per-source.md"
 ADR_0035 = "0035-a-songs-first-play-is-its-first-counted-play.md"
+ADR_0036 = "0036-a-sessions-length-is-the-time-from-its-first-play-to-its-last.md"
+ADR_0011 = "0011-count-plays-not-minutes.md"
+ADR_0036_POINTER = f"- **Changed by:** [ADR 0036]({ADR_0036}). "
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -2783,9 +2786,21 @@ def _header_before_adr_0032(name: str) -> list[str]:
 
     ADR 0032 added one to the foot of the headers of ADRs 0011, 0021 and 0024. The tests
     of the ADRs before it check where their own pointers sit, so they read the header
-    without that line, and ADR 0032's test checks the line itself.
+    without that line, and ADR 0032's test checks the line itself. ADR 0036's pointers
+    came later still, so they are left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0032_POINTER)]
+    older = _header_before_adr_0036(name)
+    return [line for line in older if not line.startswith(ADR_0032_POINTER)]
+
+
+def _header_before_adr_0036(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0036, which put its pointer in last.
+
+    ADR 0036 added one to the foot of the headers of ADRs 0011 and 0032. The tests of
+    the ADRs before it check that their own pointer closes a header, so they read the
+    header without that line, and ADR 0036's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0036_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -6302,7 +6317,12 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
     for said in (
         "`started_at` and `ended_at` are the session's first and last `played_at`",
         "`date_nz` is its first play's day",
-        "It has no length in minutes",
+        # The fact holds no length. The dashboard works one out from the two instants (the
+        # ADR 0036 test, further down), and nothing builds minutes listened.
+        "It has no length column",
+        "so `ms_played` could give minutes listened, and nothing builds that",
+        "The dashboard works out a session's length from the two instants, the time from its "
+        f"first play to its last ([ADR 0036](adr/{ADR_0036})).",
         # What the union changed (ADR 0032): the count is the counted plays, the skips are
         # there, and what `played_at` marks is no longer open.
         "A session is made of every play in it, counted or not.",
@@ -9173,17 +9193,18 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
     # The index lists it. It was the last line until ADR 0032 was written, which follows
-    # it, then ADR 0033, ADR 0034 and ADR 0035 after that: so it is the fifth line from
-    # the end now. ADR 0032's test reads the line after it, ADR 0033's the next, ADR
-    # 0034's the one after that and ADR 0035's the last.
+    # it, then ADR 0033, ADR 0034, ADR 0035 and ADR 0036 after that: so it is the sixth
+    # line from the end now. ADR 0032's test reads the line after it, ADR 0033's the next,
+    # ADR 0034's and ADR 0035's the two after that, and ADR 0036's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-2].startswith(f"- [0034]({ADR_0034}): ")
-    assert index[-3].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-4].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-5].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-3].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-4].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-5].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-6].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-5], piece
+        assert piece in index[-6], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9730,7 +9751,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         ),
     }
     for name, said in pointers.items():
-        older = _header(name)
+        # ADR 0036 put a pointer below this one on ADR 0011: its test reads that line.
+        older = _header_before_adr_0036(name)
         assert "- **Status:** accepted" in older, name
         assert older[-1] == ADR_0032_POINTER + said, name
         assert len([line for line in older if line.startswith(ADR_0032_POINTER)]) == 1, name
@@ -9744,10 +9766,10 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert ADR_0026 not in pointed
 
     # The index lists it with the three picks. It was the last line until ADR 0033 was
-    # written, which follows it, then ADR 0034 and ADR 0035 after that, whose test reads
-    # the last.
+    # written, which follows it, then ADR 0034, ADR 0035 and ADR 0036 after that, whose
+    # test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-4] == (
+    assert index[-5] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -10161,7 +10183,8 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
 
     # ADR 0032 points here from the last line of its header, with what changed and what
     # still stands, and no other ADR does. Its two lines on the album say so in place.
-    older = _header(ADR_0032)
+    # ADR 0036 put a pointer below it since, and its test reads that line.
+    older = _header_before_adr_0036(ADR_0032)
     assert older[-1] == ADR_0033_POINTER + (
         "A track only the export has is no longer always a name: with a found lookup answer "
         "it has its ISRC, its length, its album and its artists, and its rows in the bridges. "
@@ -10188,9 +10211,9 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     assert "the first real lookups are not loaded yet" not in union_adr
 
     # The index lists it. It was the last line until ADR 0034 was written, which follows
-    # it, and ADR 0035 after that, whose test reads the last.
+    # it, then ADR 0035 and ADR 0036 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-3] == (
+    assert index[-4] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10791,10 +10814,11 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     assert f'handler = "{entry}"' in _read("infra/modules/sync/sync_function.tf")
 
     # The index lists it, and the three docs that draw the repo's folders say the same. It
-    # was the last line until ADR 0035 came after it.
+    # was the last line until ADR 0035 came after it, and then ADR 0036.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-2] == (
+    assert index[-1].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-3] == (
         f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
         "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
         "stays in the root. A move only: "
@@ -11105,9 +11129,9 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         assert private not in adr.lower(), private
     assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-26"}
 
-    # The index lists it, last.
+    # The index lists it. It was the last line until ADR 0036 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1] == (
+    assert index[-2] == (
         f"- [0035]({ADR_0035}): a song's first play is its first counted play, not its first "
         "row of any kind, which could be a two-second skip. It is worked out in a mart of its "
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
@@ -11653,6 +11677,139 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # The data sources page still asks for the logo: it is the rule, and the plan says what
     # of it is built.
     assert "and show the Spotify logo" in _read("docs/data-sources.md")
+
+
+# ADR 0036: a session's length is the time from its first play to its last.
+
+
+def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0036}")
+    assert adr.startswith(
+        "# 0036: A session's length is the time from its first play to its last, in whole "
+        "minutes\n"
+    )
+    header = _header(ADR_0036)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-28" in header
+    # It changes what two older ADRs say, and each points back. Their own text stands.
+    changes = [line for line in header if line.startswith("- **Changes:**")]
+    assert len(changes) == 1
+    assert changes[0].startswith(
+        f"- **Changes:** [ADR 0011]({ADR_0011}) and [ADR 0032]({ADR_0032}). "
+    )
+    assert not [line for line in header if line.startswith("- **Changed by:**")]
+    pointer = ADR_0036_POINTER
+    pointed = {
+        path.name
+        for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
+        if any(line.startswith(pointer) for line in _header(path.name))
+    }
+    assert pointed == {ADR_0011, ADR_0032}
+    assert (
+        f"{pointer}One page shows time: the Habits page shows how long a session lasted, the "
+        "time from its first play to its last. That is not minutes listened, and every count "
+        "and every ranking still counts plays."
+    ) in _header(ADR_0011)
+    assert (
+        f"{pointer}A session has a length now: the time from its first play to its last, in "
+        "whole minutes, worked out from `started_at` and `ended_at` in the dashboard's "
+        "`sessions.sql` source query. `ms_played` is still not used for it."
+    ) in _header(ADR_0032)
+    # The words each older ADR was written with are still there.
+    assert "No page shows minutes or hours listened." in _read(f"docs/adr/{ADR_0011}")
+    assert "- A session has no length in minutes yet." in _read(f"docs/adr/{ADR_0032}")
+    for heading in (
+        "## Context",
+        "## Decision",
+        "## Why",
+        "## Alternatives considered",
+        "## Consequences",
+    ):
+        assert f"\n{heading}\n" in adr, heading
+
+    # The question, and the answer.
+    context = _section(adr, "## Context")
+    assert (
+        "The questions: does the dashboard show how long a session lasted, and if it does, "
+        "which length?"
+    ) in context
+    decision = _section(adr, "## Decision")
+    for piece in (
+        "**A session's length is the time from its first play to its last.**",
+        "It is `ended_at` less `started_at`, the two instants `fct_sessions` holds, in whole "
+        "minutes, rounded down.",
+        "**It is worked out in the `sessions.sql` source query**",
+        "No dbt model changes, and no page reads either instant.",
+        "**It is elapsed time, not minutes listened.**",
+        "**The Habits page is the one place the dashboard shows time.**",
+        "**Every count and every ranking on the dashboard still counts plays.**",
+        # What it leaves out, and why.
+        "**It leaves out the first song's own playing time.**",
+        "A session of one play is 0 minutes long.",
+        "**A skipped play at a session's edge still counts towards it.**",
+    ):
+        assert piece in decision, piece
+    # What it names is what the source query and the fact have.
+    source = _read("dashboard/sources/backtrack/sessions.sql")
+    assert "epoch_us(ended_at) - epoch_us(started_at)" in source
+    assert {"started_at", "ended_at"} <= set(_marts_columns("fct_sessions"))
+    assert "minutes" not in _marts_columns("fct_sessions")
+
+    # Why not the export's listen time, and the options not picked.
+    why = _section(adr, "## Why")
+    assert "Only the export has it" in _bullet(why, "`ms_played` is not.")
+    assert "would stop where the export stops" in _bullet(why, "`ms_played` is not.")
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("No lengths at all,", "as ADR 0011's words read"),
+        ("The sum of `ms_played`.", "only the export's plays have it"),
+        ("A column on `fct_sessions`.", "one page reads it"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+
+    # The repo is public: no link to a private place, no absolute path, no em dash, and no
+    # date but its own. It holds no figure from my listening: the only numbers are its
+    # date, the ADRs it names, the 30 minutes that end a session and the phase 4 spec.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    for private in ("notion", "mockup", "employer", "career"):
+        assert private not in adr.lower(), private
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-28"}
+    body = adr.partition("\n## Context\n")[2]
+    numbers = re.findall(r"\d+", re.sub(r"ADR \d{4}|\(\d{4}-[a-z0-9-]+\.md\)", "", body))
+    assert set(numbers) == {"0", "30", "4"}
+    assert "the phase 4 spec" in body
+
+    # The index lists it, last.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-1] == (
+        f"- [0036]({ADR_0036}): a session's length is the time from its first play to its "
+        "last, `ended_at` less `started_at` in whole minutes, worked out in the dashboard's "
+        "`sessions.sql` source query. It is elapsed time, not minutes listened, which only "
+        "the export could give. The Habits page is the one place the dashboard shows time: "
+        "every count and ranking still counts plays."
+    )
+
+    # The three docs that said there was no length, or that every number counts plays, say
+    # the one exception.
+    plan = _read("dashboard/README.md")
+    assert _bullet(plan, "Plays, not minutes.") == (
+        "- **Plays, not minutes.** Every number and ranking counts plays "
+        f"([ADR 0011](../docs/adr/{ADR_0011})). The one exception is on the Habits page: how "
+        "long a session lasted, the time from its first play to its last, which is not minutes "
+        f"listened ([ADR 0036](../docs/adr/{ADR_0036}))."
+    )
+    assert (
+        f"The decision and the options not picked are in [ADR 0036](../docs/adr/{ADR_0036})."
+    ) in _bullet(plan, "A session and its length.")
+    assert (
+        f"Every number counts plays, not minutes ([ADR 0011](../adr/{ADR_0011})). The one "
+        "exception is the length of a session on the Habits page, the time from its first play "
+        f"to its last ([ADR 0036](../adr/{ADR_0036}))."
+    ) in _read(PHASE_4)
+    data_model = _read("docs/data-model.md")
+    assert "It has no length in minutes" not in data_model
+    assert f"([ADR 0036](adr/{ADR_0036}))" in data_model
 
 
 def test_the_dashboard_plan_says_how_the_habits_page_counts():

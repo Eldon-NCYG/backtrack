@@ -4,6 +4,7 @@
 - **Date:** 2026-12-24
 - **Changes:** [ADR 0011](0011-count-plays-not-minutes.md), [ADR 0021](0021-staging-removes-the-repeats.md) and [ADR 0024](0024-staging-holds-the-play-only.md). A count is the counted rows of `fct_plays`, not every row. `stg_plays` reads the export as well as the API, so `source` is `api` or `export`, it has three more columns, and it removes the export's repeats too. Plays are still counted and not minutes, raw still keeps every copy, and `stg_plays` still holds the play only, on the same key.
 - **Changed by:** [ADR 0033](0033-the-catalogue-reads-the-track-lookups.md). A track only the export has is no longer always a name: with a found lookup answer it has its ISRC, its length, its album and its artists, and its rows in the bridges. `stg_tracks.source` is `api`, `lookup` or `export`. A play only the export has carries the album of its track in `fct_plays`, and the test that a play's album matches its track's leaves no play out. The union, its key and the rule for a counted play stand.
+- **Changed by:** [ADR 0036](0036-a-sessions-length-is-the-time-from-its-first-play-to-its-last.md). A session has a length now: the time from its first play to its last, in whole minutes, worked out from `started_at` and `ended_at` in the dashboard's `sessions.sql` source query. `ms_played` is still not used for it.
 
 ## Context
 
