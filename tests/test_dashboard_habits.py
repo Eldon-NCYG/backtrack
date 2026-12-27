@@ -312,6 +312,10 @@ def test_the_session_totals_are_the_hand_worked_ones(zone):
         "25 min",
         "2.0",
     ]
+    # 1 to 3 March: 8 plays in 3 sessions is 2.67, which to one decimal is the nearer
+    # tenth, 2.7, and not 2.6.
+    nearer = _one(con, "session_totals", _custom("2026-03-01", "2026-03-03"))
+    assert (nearer["sessions"], nearer["plays_per_session"]) == (3, "2.7")
     # All time: every session with a counted play, and the same figures whichever the
     # comparison would be.
     whole = _one(con, "session_totals", picked("all"))
