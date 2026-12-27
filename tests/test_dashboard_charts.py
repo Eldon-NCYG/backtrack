@@ -1551,11 +1551,13 @@ def test_the_nav_lists_the_overview_then_charts_then_data_health():
         _, front, _ = _page_text(page).split("---\n", 2)
         return dict(line.split(": ", 1) for line in front.splitlines())
 
+    # The Habits page came after this one, between it and Data health
+    # (tests/test_dashboard_habits.py).
     pages = sorted(path.name for path in PAGES.glob("*.md"))
-    assert pages == [CHARTS, "data-health.md", OVERVIEW]
+    assert pages == [CHARTS, "data-health.md", "habits.md", OVERVIEW]
     assert front_matter(OVERVIEW) == {"title": "Overview"}
     assert front_matter(CHARTS) == {"title": "Charts", "sidebar_position": "1"}
-    assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "2"}
+    assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "3"}
 
 
 def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with_no_play(zone):
@@ -1644,13 +1646,16 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     # The number ones are not the period's: the table is drawn, with no empty state.
     assert "No plays yet." not in charts
 
-    # The nav lists the three pages in order. Evidence names the first after its place and
-    # not after its title: the Overview is "Home" there.
+    # The nav lists the pages in order. Evidence names the first after its place and not
+    # after its title: the Overview is "Home" there.
     home = (build / "index.html").read_text(encoding="utf-8")
-    links = re.findall(r'<a [^>]*href="(/|/charts|/data-health)"[^>]*>\s*([^<]*?)\s*</a>', home)
+    links = re.findall(
+        r'<a [^>]*href="(/|/charts|/habits|/data-health)"[^>]*>\s*([^<]*?)\s*</a>', home
+    )
     assert list(dict.fromkeys(links)) == [
         ("/", "Home"),
         ("/charts", "Charts"),
+        ("/habits", "Habits"),
         ("/data-health", "Data health"),
     ]
 

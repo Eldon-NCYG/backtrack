@@ -34,6 +34,7 @@ from test_dashboard import Table, _reads
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
 CHARTS = "charts.md"
+HABITS = "habits.md"
 
 
 @pytest.fixture(params=ZONES)
@@ -1581,9 +1582,15 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    # The Charts page's queries are run by tests/test_dashboard_charts.py, which has the
-    # same test of its own. No other page is there to go unchecked.
-    assert sorted(path.name for path in PAGES.rglob("*.md")) == [CHARTS, DATA_HEALTH, OVERVIEW]
+    # The Charts page's queries are run by tests/test_dashboard_charts.py and the Habits
+    # page's by tests/test_dashboard_habits.py, each with the same test of its own. No
+    # other page is there to go unchecked.
+    assert sorted(path.name for path in PAGES.rglob("*.md")) == [
+        CHARTS,
+        DATA_HEALTH,
+        HABITS,
+        OVERVIEW,
+    ]
 
 
 # What the pages' own text holds: the pickers, the freshness line and the empty states.
@@ -1779,10 +1786,12 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         Table("", "marts", "fct_plays"),
         Table("", "marts", "fct_sessions"),
     }
-    # On the pages, only the Overview's top playlists list and the Charts page's list of
-    # items read the playlists' names, and only the new favourites and the totals read the
-    # first plays. The Charts page counts its plays before it joins that list of items
-    # (tests/test_dashboard_charts.py).
+    # On the pages, only the Overview's top playlists list, the Charts page's list of items
+    # and the Habits page's starting places read the playlists' names, and only the new
+    # favourites and the totals read the first plays. The Charts page counts its plays
+    # before it joins that list of items (tests/test_dashboard_charts.py), and the Habits
+    # page looks a play's playlist up in a list that has each one once
+    # (tests/test_dashboard_habits.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
@@ -1790,15 +1799,28 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
                 if table.name in reading:
                     reading[table.name].add((page, name))
     assert reading == {
-        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items")},
+        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items"), (HABITS, "starts")},
         "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
     }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
-# need no empty state. Every other component that takes rows has one.
-ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months", "notes")
+# need no empty state. Every other component that takes rows has one. The last five are
+# the Habits page's.
+ALWAYS_A_ROW = (
+    "freshness",
+    "period",
+    "totals",
+    "playlist_state",
+    "months",
+    "notes",
+    "session_totals",
+    "busiest",
+    "year_note",
+    "start_state",
+    "skips",
+)
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
 
@@ -1832,6 +1854,11 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
+    # The last five are the Habits page's alone: tests/test_dashboard_habits.py shows each
+    # always gives one row, whichever period is picked.
+    for name in ALWAYS_A_ROW[6:]:
+        assert name in page_queries(HABITS), name
+        assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1876,10 +1903,12 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
         # two, and one that holds the playlists' list. The Charts page has the covers'
         # three tags, in the one query that writes them, and the pickers' two wrappers.
+        # The Habits page has the pickers' two wrappers and nothing else.
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
         assert plain_tags == {
             OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
             CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],
+            HABITS: [*PICKER_WRAPPERS],
         }.get(page, []), page
     # The covers' tags are all in the Charts page's `items` query, and only there.
     for name, sql in page_queries(CHARTS).items():

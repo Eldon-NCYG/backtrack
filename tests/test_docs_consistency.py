@@ -10869,10 +10869,14 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page and the start of the Data health page.",
+        "with the Overview page, the Charts page, the Habits page and the start of the Data "
+        "health page.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
+        "The Habits page shows how I listen: session totals, the busiest hour and day, the "
+        "listening clock, every day for a year, where plays start, how long sessions last and "
+        "skips.",
         "It needs Node 24 and npm.",
         "`make dashboard-build` builds a static site in `dashboard/build` from the warehouse "
         "`make build` reads, and stops if there is no warehouse yet.",
@@ -10897,13 +10901,15 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert so_far.strip().startswith("Three pages, and the two pickers.")
+    assert so_far.strip().startswith("Four pages, and the two pickers.")
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
+    assert _table_row(so_far, "Habits")[1] == "`pages/habits.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "Habits and the detail pages are not built yet." in so_far
+    assert "\nThe detail pages are not built yet." in so_far
     assert "Charts, Habits" not in so_far
+    assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
         "It needs Node 24 and npm.",
@@ -10967,9 +10973,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with three pages so far: the Overview, "
-        "the Charts page, and a Data health page that checks that the rows the site was built "
-        "with match the marts.",
+        "The Evidence project in `dashboard/` exists, with four pages so far: the Overview, "
+        "the Charts page, the Habits page, and a Data health page that checks that the rows "
+        "the site was built with match the marts.",
+        "Another hands them each session with its length in whole minutes, so no page reads "
+        "an instant.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
         "no database behind them.",
         "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
@@ -10994,16 +11002,19 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
         "pickers, five totals, new favourites, the top lists, plays over time and the listening "
         "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
-        "top 15, the top 4 over time and the number one of every month) and the start of the "
-        "Data health page (a check that the rows the site was built with match the marts).",
+        "top 15, the top 4 over time and the number one of every month), the Habits page "
+        "(session totals, the busiest hour and day, the listening clock, every day for a year, "
+        "where plays start, how long sessions last and skips) and the start of the Data health "
+        "page (a check that the rows the site was built with match the marts).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        "Habits, the detail pages and the rest of Data health come next",
+        " The detail pages and the rest of Data health come next",
     ):
         assert piece in built_so_far, piece
     assert "Charts, Habits" not in built_so_far
+    assert "Habits, the detail pages" not in built_so_far
     assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
 
     # No doc gives `make dashboard` a port other than the Makefile's. (The Spotify runbook
@@ -11287,6 +11298,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "The grain is a second row of buttons: days, weeks or months.",
             "The Charts page carries its own copy of them, word for word, and a test fails "
             "when the two copies differ.",
+            "The Habits page carries the period picker the same way, and has no grain picker.",
         ),
         '"Last" counts back from the last day of `dim_date`': (
             "the day in the freshness line, and not from today.",
@@ -11372,11 +11384,20 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The plan names the files that are there, and each page file is in its table.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
-    assert pages == ["charts.md", "data-health.md", "index.md"]
+    assert pages == ["charts.md", "data-health.md", "habits.md", "index.md"]
     for page in pages:
         assert f"`pages/{page}`" in so_far, page
-    for source in ("plays", "playlists", "first_plays", "albums", "monthly_top"):
+    for source in (
+        "plays",
+        "playlists",
+        "first_plays",
+        "albums",
+        "monthly_top",
+        "sessions",
+        "calendar",
+    ):
         assert (ROOT / "dashboard" / "sources" / "backtrack" / f"{source}.sql").is_file()
+        assert f"`sources/backtrack/{source}.sql`" in plan or f"`{source}.sql`" in plan, source
 
     # No doc still says the dashboard is one page, or that no page is built.
     for path in _non_adr_docs():
@@ -11404,11 +11425,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # The nav's order is each page's own `sidebar_position`, and the Overview's link has
     # the name Evidence gives a site's first page.
     assert (
-        "The nav lists the three in this order: the Overview, which Evidence's nav calls Home, "
-        "then Charts, then Data health."
+        "The nav lists the four in this order: the Overview, which Evidence's nav calls Home, "
+        "then Charts, then Habits, then Data health."
     ) in so_far
     assert "\nsidebar_position: 1\n" in page
-    assert "\nsidebar_position: 2\n" in _read("dashboard/pages/data-health.md")
+    assert "\nsidebar_position: 2\n" in _read("dashboard/pages/habits.md")
+    assert "\nsidebar_position: 3\n" in _read("dashboard/pages/data-health.md")
     assert "sidebar_position" not in _read("dashboard/pages/index.md")
 
     # The rules this page settled, each in a bullet of its own.
@@ -11574,3 +11596,178 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # The data sources page still asks for the logo: it is the rule, and the plan says what
     # of it is built.
     assert "and show the Spotify logo" in _read("docs/data-sources.md")
+
+
+def test_the_dashboard_plan_says_how_the_habits_page_counts():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    page = _read("dashboard/pages/habits.md")
+
+    assert _table_row(so_far, "Habits")[2] == (
+        "Its own copy of the period picker, and no grain picker. Four session totals, the "
+        "busiest hour and day, the listening clock, every day for a year, where plays start, "
+        "how long sessions last, and skips. The days of the year that are in the period are "
+        "set apart by a gap, not faded."
+    )
+    assert "\nHow the Habits page counts, on top of that:\n" in so_far
+    assert so_far.index("How the Charts page counts") < so_far.index("How the Habits page counts")
+
+    # The rules this page settled, each in a bullet of its own.
+    for lead, pieces in {
+        "The period picker, and no grain picker.": (
+            "The picker's markup and its three queries are the Overview's, word for word, and a "
+            "test fails when the copies differ.",
+            "Nothing on the page is drawn by days, weeks or months, so no query reads a grain.",
+        ),
+        "A session and its length.": (
+            "A session is a run of plays with no more than 30 minutes between one and the next "
+            "(`int_sessions`).",
+            "Its length is `ended_at` less `started_at`, worked out by the warehouse in "
+            "`sources/backtrack/sessions.sql` and handed over in whole minutes, rounded down.",
+            "No page reads either instant.",
+            "A play's time marks its end "
+            "([ADR 0032](../docs/adr/0032-one-row-per-play-from-the-api-and-the-export.md)), so "
+            "the length runs from the end of the session's first play to the end of its last: "
+            "it leaves the first song's own length out, and a session of one play is 0 minutes "
+            "long.",
+            "A session is made of every play, counted or not, so a skipped play at either end "
+            "still stretches it.",
+        ),
+        "Four session totals.": (
+            "Sessions is the Overview's figure: the sessions that started in the period and "
+            "have a counted play.",
+            "Typical session is their median length, in whole minutes, rounded down.",
+            "Longest session is the longest of them.",
+            "Plays per session is their counted plays over their number, to one decimal.",
+            'A length shows as "38 min" under an hour and as "3h 05m" from an hour up.',
+        ),
+        "All four are compared with the period before, in the Overview's words.": (
+            "Each is compared as it is shown: a length in whole minutes, and plays per session "
+            "to one decimal.",
+            '"No sessions in" the period before is for a length or an average when the period '
+            "before had no session",
+            '"Up from 0 min in" is for a length when the sessions before were all of one play.',
+            "All time shows no comparison, and a period with no session shows one sentence in "
+            "place of the four figures.",
+        ),
+        "The busiest hour and day.": (
+            "The New Zealand hour (`hour_nz`) and the weekday with the most counted plays in "
+            "the period.",
+            "The day shows its share of the period's counted plays, to one decimal.",
+            "A tie goes to the earlier hour, and to the earlier weekday counting from Monday.",
+        ),
+        "The listening clock is the Overview's.": (
+            "counted plays by weekday and hour, all 7 by 24 cells, Monday first.",
+            "The page holds a copy of the query, and a test fails when the two differ.",
+        ),
+        "Every day for a year.": (
+            "One cell for each day of the year that ends on the period's last day: that day and "
+            "the days back to the day after the same date a year earlier.",
+            "That is 365 days, or 366 when a 29 February is among them, and it is the rule the "
+            "last 12 months follow.",
+            "Each cell has that day's counted plays, zero included.",
+            "A column is a week, with Monday at the top.",
+        ),
+        "A gap sets the period's days apart.": (
+            "Evidence's stock grid has no way to fade a cell.",
+            "So one empty column stands between the days outside the period and the days in it, "
+            "the week the period starts in is drawn as two columns when the period starts after "
+            "a Monday, and a column of days in the period says so in its name, which the "
+            "tooltip shows.",
+            "A sentence above the grid says which days it shows and on which day the period "
+            "starts.",
+            "A year that is all in the period has no gap",
+            "The faded look is left for the styling pass.",
+        ),
+        "A day the warehouse does not hold is blank.": (
+            "`sources/backtrack/calendar.sql` hands the page every day from a year before "
+            "`dim_date`'s first day to its last, and says which of them `dim_date` holds.",
+            "A day it does not hold is drawn with no count, not as zero",
+            "A cell's tooltip names its weekday and its week, not its date",
+        ),
+        "Where plays start: five groups.": (
+            "Each counted play of the period, from the first sync day on, is in one group by "
+            "its `context_type`.",
+            '`playlist` is "Playlists" when `dim_playlist` has the playlist\'s name and '
+            '"Spotify-made playlists" when it has none.',
+            '`album` is "Albums", `artist` is "Artist pages", and a play with no `context_type` '
+            'is "Not recorded".',
+            "All five are always listed, in that order, each with its plays and its share of "
+            "those plays.",
+            "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
+            'those plays are under "Not recorded".',
+            "The mockup drew seven groups, with those apart. The data can't tell them apart, so "
+            "there are five.",
+            "A test reads the values `stg_plays` accepts as `context_type` and fails when one "
+            "of them has no group here.",
+            "A playlist is looked up in a list that has each one once, so no join can drop or "
+            "repeat a play",
+            "A period that ends before the first sync day shows a sentence and no rows, never "
+            "a zero, and one that starts before it says since when it counts.",
+        ),
+        "How long sessions last: five lengths.": (
+            "under 15 minutes, 15 to 30 minutes, 30 to 60 minutes, 1 to 2 hours, and 2 hours or "
+            "more.",
+            "A session of exactly 15, 30, 60 or 120 minutes is in the longer of the two.",
+            "All five bars are there whenever the period has a session, and they add up to the "
+            "Sessions total.",
+        ),
+        "Skips.": (
+            "How many of the period's plays were skipped, and their share of the plays that say "
+            "whether they were (`skipped` is not null), to one decimal.",
+            "Only the export says, so a play only the sync has is in neither figure.",
+            "Both are compared with the period before: the count in the Overview's words, and "
+            "the share as up or down from the share before.",
+            "A period with no play that says shows a sentence, and neither a zero nor a share.",
+            "The page names the last day a play says, read from the plays.",
+            "A skipped play is never a counted play, so it is in no other count on the page.",
+        ),
+        "Stock components only.": (
+            "The page writes no markup of its own beyond the two wrappers that hold the month "
+            "list and the custom range's boxes.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+
+    # What the plan says is what the page and the models have.
+    sessions = _read("transform/models/intermediate/int_sessions.sql")
+    assert "more than 30 minutes" in sessions
+    assert (
+        "A session is a run of plays with no more than 30 minutes between one and the next."
+    ) in page
+    assert (
+        "cast(floor(epoch(ended_at - started_at) / 60) as integer) as minutes"
+    ) in _read("dashboard/sources/backtrack/sessions.sql")
+    for words in ("'No sessions in '", "'Up from 0 min in '", "'Up from none in '"):
+        assert words in page, words
+    # The five groups and the five lengths, in the page's order.
+    for names in (
+        ("Playlists", "Albums", "Artist pages", "Spotify-made playlists", "Not recorded"),
+        ("Under 15 min", "15 to 30 min", "30 to 60 min", "1 to 2 hours", "2 hours or more"),
+    ):
+        places = [page.index(f"({number}, '{name}'") for number, name in enumerate(names, start=1)]
+        assert places == sorted(places), names
+    # The sentence about what Spotify does not say is on the page as it is in the plan.
+    not_recorded = (
+        "Spotify gives no starting place for Liked Songs, radio, search or the queue, so those "
+        'plays are under "Not recorded".'
+    )
+    assert page.count(not_recorded) == 1 and plan.count(not_recorded) == 1
+    # The values the plan names are the ones staging accepts, and no other.
+    staging = _read("transform/models/staging/_staging.yml")
+    assert 'values: ["playlist", "album", "artist"]' in staging
+    # Seven groups were the mockup's. No doc says the page has them, or links to the mockup.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        assert "seven starting places" not in text, path.relative_to(ROOT)
+    assert "Where plays start: seven" not in plan
+
+    # The plan's table of pages still says what the page is for.
+    pages = _section(plan, "## Pages")
+    assert _table_row(pages, "Habits")[2] == (
+        "Session totals, the listening clock (day of week by hour, in NZ time), every day for a "
+        "year, where plays start, how long sessions last, and skips. Skips come from the "
+        "export, so they stop on the day it was requested."
+    )
