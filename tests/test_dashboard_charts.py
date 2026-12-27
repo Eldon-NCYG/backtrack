@@ -1110,6 +1110,21 @@ def test_the_songs_number_ones_are_the_marts_and_the_other_kinds_are_counted_fro
     reading = {name for name, sql in page_queries(CHARTS).items() if "monthly_top" in sql}
     assert reading == {"number_ones"}
 
+    # A month the mart has no row for, though plays count in it, which can't happen while
+    # the mart is right. The Songs tab then says the month has no number one, and nothing
+    # of a playlist: that sentence is the Playlists tab's alone.
+    con = crafted_warehouse(ONES_PLAYS, ONES_LAST_DAY, time_zone=zone, **ONES_SITE)
+    con.execute("delete from marts.mart_monthly_top where year_month = '2026-03'")
+    load_sources(con)
+    assert [(month, name, plays) for month, _, name, _, plays in _ones(con, "songs")][:2] == [
+        ("2026-04", "Alpha", 1),
+        ("2026-03", NO_PLAY, None),
+    ]
+    assert [name for _, _, name, _, _ in _ones(con, "playlists")] == [
+        "No counted play this month came from a playlist",
+        "Mix A",
+    ]
+
 
 def test_on_the_fake_warehouse_the_songs_number_ones_are_those_counted_from_the_plays(
     built, tmp_path, zone

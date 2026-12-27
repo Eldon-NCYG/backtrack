@@ -954,7 +954,8 @@ select
             case '${inputs.tab}'
                 when 'artists' then 'No counted play this month has an artist yet'
                 when 'albums' then 'No counted play this month has an album yet'
-                else 'No counted play this month came from a playlist'
+                when 'playlists' then 'No counted play this month came from a playlist'
+                else 'No counted play this month'
             end
     end as name,
     coalesce(items.detail, '') as detail,
