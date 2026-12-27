@@ -675,7 +675,10 @@ def test_a_period_of_a_year_or_more_has_every_day_in_it_and_no_empty_column(zone
         assert [row["day"] for row in days] == _every_day("2026-01-01", "2026-12-31")
         assert all(row["in_period"] for row in days)
         assert GAP not in columns
-        assert all(column.endswith(IN_THE_PERIOD) for column in columns)
+        # With nothing to tell the period's days from, no column says it is in the period:
+        # the sentence above the grid says every day is, and a short name fits the axis.
+        assert not any(column.endswith(IN_THE_PERIOD) for column in columns)
+        assert (columns[0], columns[-1]) == ("Week of 29 Dec 2025", "Week of 28 Dec 2026")
         # 1 January 2026 is a Thursday and 31 December a Thursday: 53 weeks.
         assert len(columns) == 53
         # The two days the clocks change in New Zealand each have one square, with that

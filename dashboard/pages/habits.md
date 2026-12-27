@@ -498,7 +498,8 @@ days_of_year as (
         calendar.held,
         calendar.week_start_number,
         calendar.week_label,
-        calendar.day_number >= year.period_start_number as in_period
+        calendar.day_number >= year.period_start_number as in_period,
+        year.period_start_number > year.start_number as has_days_outside
     from backtrack.calendar as calendar
     cross join ${year} as year
     where calendar.day_number between year.start_number and year.end_number
@@ -507,7 +508,8 @@ days_of_year as (
 -- The column each day is drawn in. A column is a week, from Monday. A day in the period
 -- is in a column of its own kind, so the week the period starts in is two columns when it
 -- starts after a Monday: the days before the period, then the days in it. The columns'
--- order leaves room between the two for the empty one.
+-- order leaves room between the two for the empty one. A column of days in the period
+-- says so in its name when the year has days outside it to be told from.
 placed as (
     select
         day,
@@ -515,7 +517,8 @@ placed as (
         held,
         in_period,
         4 * week_start_number + case when in_period then 2 else 0 end as column_order,
-        week_label || case when in_period then ', in the period' else '' end as week
+        week_label
+        || case when in_period and has_days_outside then ', in the period' else '' end as week
     from days_of_year
 ),
 

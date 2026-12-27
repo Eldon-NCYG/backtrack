@@ -11676,7 +11676,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "tooltip shows.",
             "A sentence above the grid says which days it shows and on which day the period "
             "starts.",
-            "A year that is all in the period has no gap",
+            "A year that is all in the period has no gap and no column that says so, and the "
+            "sentence says every day shown is in it.",
             "The faded look is left for the styling pass.",
         ),
         "A day the warehouse does not hold is blank.": (
