@@ -769,12 +769,35 @@ def test_a_song_found_exactly_14_days_before_the_last_day_is_no_longer_counting(
         ("fourteen", False),
         ("thirteen", True),
     ]
-    # Found 13 days ago, all 14 days are in the warehouse, the last of them still running.
-    assert songs[1]["plays_label"] == "plays in its first two weeks"
+    # Found 13 days ago, all 14 days are in the warehouse, the last of them still running:
+    # the card must not say both "first two weeks" and "Still counting".
+    assert songs[1]["plays_label"] == "plays in its first 14 days"
+    assert songs[0]["plays_label"] == "plays in its first two weeks"
     # A song found on the last day itself has had one day.
     con = _site([Play(FAVOURITES_LAST_DAY, "today")] * 8, FAVOURITES_LAST_DAY, zone)
     (today,) = run_page_query(con, OVERVIEW, "new_favourites", picked("7d"))
     assert (today["still_counting"], today["plays_label"]) == (True, "plays in its first day")
+
+
+@pytest.mark.parametrize(
+    ("first_day", "label", "still_counting"),
+    [
+        # Found 12 days before the last day, 30 November: the last day is its 13th.
+        ("2026-11-18", "plays in its first 13 days", True),
+        # 13 days before: the last day is its 14th, and that day may not be over.
+        ("2026-11-17", "plays in its first 14 days", True),
+        # 14 days before: its 14 days ended the day before the last day.
+        ("2026-11-16", "plays in its first two weeks", False),
+    ],
+)
+def test_a_card_says_two_weeks_only_when_the_song_is_no_longer_counting(
+    zone, first_day, label, still_counting
+):
+    con = _site([Play(first_day, "found")] * 8, FAVOURITES_LAST_DAY, zone)
+
+    (song,) = run_page_query(con, OVERVIEW, "new_favourites", picked("all"))
+
+    assert (song["plays_label"], song["still_counting"]) == (label, still_counting)
 
 
 def test_only_the_top_five_new_favourites_show_in_order(zone):

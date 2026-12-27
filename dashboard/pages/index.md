@@ -305,14 +305,18 @@ with last_day as (
     from backtrack.days
 ),
 
+-- A song first played less than 14 days before the last day is still counting: the last
+-- day may not be over, so the 14th day is not counted as done until the day after it.
 found as (
     select
         first_plays.track_id,
         days.day_number as first_number,
-        days.day_label as first_day_label
+        days.day_label as first_day_label,
+        last_day.last_number - days.day_number < 14 as still_counting
     from backtrack.first_plays as first_plays
     inner join backtrack.days as days
         on first_plays.first_day = days.day
+    cross join last_day
     cross join ${period} as period
     where first_plays.first_day between period.start_day and period.end_day
 ),
@@ -364,19 +368,18 @@ ranked as (
         coalesce(songs.artist_name, '(no artist yet)') as artist,
         first_14_days.plays,
         case
-            when last_day.last_number - found.first_number >= 13 then 'plays in its first two weeks'
+            when not found.still_counting then 'plays in its first two weeks'
             when first_14_days.days_so_far = 1 then 'plays in its first day'
             else 'plays in its first ' || first_14_days.days_so_far || ' days'
         end as plays_label,
         found.first_day_label,
-        last_day.last_number - found.first_number < 14 as still_counting,
+        found.still_counting,
         found.first_number
     from first_14_days
     inner join found
         on first_14_days.track_id = found.track_id
     inner join songs
         on first_14_days.track_id = songs.track_id
-    cross join last_day
     where first_14_days.plays >= 8
 )
 
