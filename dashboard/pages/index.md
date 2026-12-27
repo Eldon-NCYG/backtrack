@@ -576,11 +576,11 @@ select
             || 'and no play here says where it was started from.'
         when 'before' then
             'No playlist figures for this period. Only the sync records which playlist a play '
-            || 'came from, and its first play is on '
+            || 'came from, and the first play that says where it was started from is on '
             || first_day_label
             || '.'
         when 'partly' then
-            'Counted since the sync''s first play, on '
+            'Counted since the first play that says where it was started from, on '
             || first_day_label
             || '. Older plays don''t say which playlist they came from.'
         else ''

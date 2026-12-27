@@ -1073,12 +1073,12 @@ def test_a_period_before_the_first_sync_has_no_playlist_figures_at_all(zone):
     assert before == (
         "before",
         "No playlist figures for this period. Only the sync records which playlist a play "
-        "came from, and its first play is on 3 Nov 2026.",
+        "came from, and the first play that says where it was started from is on 3 Nov 2026.",
     )
     assert state(picked("7d")) == (
         "partly",
-        "Counted since the sync's first play, on 3 Nov 2026. Older plays don't say which "
-        "playlist they came from.",
+        "Counted since the first play that says where it was started from, on 3 Nov 2026. "
+        "Older plays don't say which playlist they came from.",
     )
     assert state(picked("custom", custom_from="2026-11-03", custom_to="2026-11-08")) == (
         "since",
@@ -1668,7 +1668,10 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     ]
     # The playlists' rows are drawn in the browser. The note beside them is in the file:
     # the period starts before the first play that says where it was started from.
-    assert "Counted since the sync's first play, on 19 Oct 2026." in overview.replace("&#39;", "'")
+    assert (
+        "Counted since the first play that says where it was started from, on 19 Oct 2026. "
+        "Older plays don't say which playlist they came from."
+    ) in overview.replace("&#39;", "'")
 
 
 @needs_node
