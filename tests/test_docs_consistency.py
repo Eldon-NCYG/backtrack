@@ -11461,6 +11461,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "shorter than 12 days, with 0 where it had none.",
             "On the Playlists tab a part that ends before the first sync day has no figure, "
             "so the line starts where the figures do.",
+            "A period of one day leaves the Trend cell blank: the trend is then one point, "
+            "and Evidence's small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '
@@ -11560,9 +11562,11 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # The pickers are a copy, and the plan says why they are not shared.
     pickers = _bullet(so_far, "The pickers are on the Overview page")
     assert (
-        "Evidence can share a query between pages, but a page would then name a query that "
-        "is not written on it, which the rule tests refuse and the tests could not run."
+        "Evidence can share a query between pages, so the copy is a choice: the rule tests and "
+        "the test harness read only the query blocks written on a page itself, and sharing "
+        "the pickers' queries would mean teaching both to follow shared files first."
     ) in pickers
+    assert "the tests could not run" not in plan
     assert "A page built later carries its own copy" not in plan
 
     # The one thing a page asks another server for, said where the build's rules are.
@@ -11584,12 +11588,24 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for piece in (
         "Spotify's API reference says the address of a playlist's image is temporary and "
         "expires in less than a day",
-        "A site built later than that shows the grey square for the playlist.",
+        "A page opened later than that shows the grey square for the playlist.",
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
     dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
     assert "Safari was not looked at." in dead
+    labels = _bullet(
+        limits, "A chart's axis shows every label after the appearance is switched."
+    )
+    for piece in (
+        'each cut down to a character or two, such as "1…", until a picker is next changed.',
+        "The Charts page's line chart and the Overview's bar chart both do it.",
+        "`showAllXAxisLabels=false`",
+    ):
+        assert piece in labels, piece
+    # Both charts hold the setting the limit is about.
+    assert " showAllXAxisLabels=false " in page
+    assert " showAllXAxisLabels=false " in _read("dashboard/pages/index.md")
     sources = _read("docs/data-sources.md")
     assert (
         "- The playlist's image is a link, like an album cover. The same rules apply: store "
