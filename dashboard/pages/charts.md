@@ -398,8 +398,14 @@ pictured as (
         and described.link_id = images.link_id
 )
 
--- The image is drawn whole in a 40 pixel square (object-fit: contain never crops), with
--- nothing over it. An item with no image gets a plain grey square and no link.
+-- The image is drawn whole in the middle of a 40 pixel square, with nothing over it: 40
+-- pixels are the most it can be each way, so it is scaled down and never cropped. An item
+-- with no image gets a plain grey square and no link.
+--
+-- The same grey square is behind every image, and the image has no width or height of its
+-- own. Chrome draws an image like that as nothing when its address does not load, so a
+-- dead cover looks like a row with no cover. Given a width and a height it draws a box
+-- with a broken-image icon in it.
 select
     item_id,
     name,
@@ -408,8 +414,8 @@ select
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
         else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify">'
-            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="display: block; width: 40px; height: 40px; object-fit: contain" />'
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
+            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
             || '</a>'
     end as cover
 from pictured

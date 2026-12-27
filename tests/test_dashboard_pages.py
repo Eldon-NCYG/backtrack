@@ -1847,9 +1847,11 @@ COVER_TAGS = [
     '<span title="No cover" style="display: block; width: 40px; height: 40px; '
     'background: rgba(128, 128, 128, 0.25)">',
     "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\" "
-    'target="_blank" rel="noopener noreferrer" title="Open on Spotify">',
+    'target="_blank" rel="noopener noreferrer" title="Open on Spotify" '
+    'style="display: grid; place-items: center; width: 40px; height: 40px; '
+    'background: rgba(128, 128, 128, 0.25)">',
     "<img src=\"' || image_url || '\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" "
-    'style="display: block; width: 40px; height: 40px; object-fit: contain" />',
+    'style="max-width: 40px; max-height: 40px" />',
 ]
 
 

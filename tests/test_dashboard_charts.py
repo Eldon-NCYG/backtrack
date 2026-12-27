@@ -1299,13 +1299,22 @@ NO_COVER = (
 )
 
 
+# The square a row with no cover shows is behind every cover too. An image with no size of
+# its own that does not load is drawn as nothing by Chrome, so a cover whose address is dead
+# leaves that square and looks like a row with no cover. Given a width and a height, the
+# same image is drawn as a box with a broken-image icon in it.
+SQUARE = "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"
+LINK_STYLE = f"display: grid; place-items: center; {SQUARE}"
+IMAGE_STYLE = "max-width: 40px; max-height: 40px"
+
+
 def _cover(kind, link_id, image):
     """The cover's markup: the image, whole, in a link to its album or playlist."""
     return (
         f'<a href="https://open.spotify.com/{kind}/{link_id}" target="_blank" '
-        'rel="noopener noreferrer" title="Open on Spotify">'
+        f'rel="noopener noreferrer" title="Open on Spotify" style="{LINK_STYLE}">'
         f'<img src="{image}" alt="" loading="lazy" referrerpolicy="no-referrer" '
-        'style="display: block; width: 40px; height: 40px; object-fit: contain" /></a>'
+        f'style="{IMAGE_STYLE}" /></a>'
     )
 
 
@@ -1337,9 +1346,21 @@ def test_a_cover_is_the_warehouses_image_whole_and_linked_to_its_album_or_playli
         # A playlist Spotify made has no image the sync could read.
         "Spotify-made playlist": NO_COVER,
     }
-    # The image is never cropped and nothing is drawn over it: it is fitted whole into its
-    # square, and the link holds the image and nothing else.
-    assert "object-fit: contain" in _album_cover("debut")
+    # The image is never cropped and nothing is drawn over it: the square's 40 pixels are
+    # the most it can be either way, so it is scaled down whole, and the link holds the
+    # image and nothing else.
+    tags = _Tags()
+    tags.feed(_album_cover("debut"))
+    (_, link), (_, image) = tags.tags
+    assert image["style"] == "max-width: 40px; max-height: 40px"
+    # A cover that does not load falls back to the square of a row with no cover: the
+    # link is that square, and the image has no width or height of its own, which is when
+    # a browser draws a dead image as nothing and not as a broken-image box.
+    assert link["style"] == "display: grid; place-items: center; " + SQUARE
+    assert NO_COVER == f'<span title="No cover" style="display: block; {SQUARE}"></span>'
+    for attribute in ("width", "height"):
+        assert attribute not in image
+        assert not re.search(rf"(?<![-\w]){attribute}:", image["style"]), attribute
     # The number ones show the same covers.
     assert [row["cover"] for row in _q(con, "number_ones", {"tab": "songs"})] == [
         NO_COVER,
@@ -1440,6 +1461,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "target": "_blank",
                     "rel": "noopener noreferrer",
                     "title": "Open on Spotify",
+                    "style": LINK_STYLE,
                 },
             ),
             (
@@ -1449,7 +1471,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "alt": "",
                     "loading": "lazy",
                     "referrerpolicy": "no-referrer",
-                    "style": "display: block; width: 40px; height: 40px; object-fit: contain",
+                    "style": IMAGE_STYLE,
                 },
             ),
         ]

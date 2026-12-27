@@ -11514,6 +11514,10 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "The warehouse holds no artist photo, so an artist's row shows the cover of the "
             "album of theirs with the most counted plays, and opens that album.",
             "A row with no cover shows a plain grey square, not a broken image.",
+            "That square is behind every cover too, and the image has no size of its own, "
+            "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "
+            "image when its address does not load, so a dead cover shows the grey square "
+            "there too.",
             "a name is never put in markup.",
             "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
@@ -11536,7 +11540,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        "object-fit: contain",
+        'style="max-width: 40px; max-height: 40px" />',
+        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
+        "place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\">'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
     ):
@@ -11563,6 +11569,30 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     ) in fetched
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
+
+    # What the page can't do, said in a list of its own under what is built, and the
+    # playlist image's limit said where the API's rules are too.
+    limits = so_far.split("\nKnown limits:\n", 1)[1]
+    expires = _bullet(
+        limits, "A playlist's cover shows only while the address the last sync saved still works."
+    )
+    for piece in (
+        "Spotify's API reference says the address of a playlist's image is temporary and "
+        "expires in less than a day",
+        "A site built later than that shows the grey square for the playlist.",
+        "An album's cover has no such note in the reference.",
+    ):
+        assert piece in expires, piece
+    dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
+    assert "Safari was not looked at." in dead
+    sources = _read("docs/data-sources.md")
+    assert (
+        "- The playlist's image is a link, like an album cover. The same rules apply: store "
+        "the URL, don't download it. Unlike an album cover's, the address is temporary: "
+        "Spotify's API reference says it expires in less than a day. The warehouse holds the "
+        "address the last sync saved for the playlist, so the dashboard shows a playlist's "
+        "cover only while that address still works.\n"
+    ) in sources
 
     # The rules every page keeps: what is not built of the covers' rule, and what the stock
     # chart does about a line's colour.
