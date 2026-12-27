@@ -1130,6 +1130,46 @@ def test_on_the_fake_warehouse_the_songs_number_ones_are_those_counted_from_the_
         assert len(_q(con, "top", picked("all", tab=tab))) == min(15, len(ranked)), tab
 
 
+def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, tmp_path):
+    # Evidence builds the page with its first tab picked. Every query has the tab's name in
+    # its own text, and DuckDB checks the columns of every branch whichever one is picked,
+    # so a bad column behind another tab fails the build too: two real builds below show
+    # it. A fault that only shows when a branch runs, such as a value that can't be cast,
+    # the build would not meet. So each query is run here on the fake warehouse behind each
+    # tab, for each period and each grain.
+    copy = tmp_path / "listening.duckdb"
+    shutil.copy(built["warehouse"], copy)
+    con = load_sources(duckdb.connect(str(copy)))
+    first, last = con.execute(
+        "select min(date_nz), max(date_nz) from backtrack.plays"
+    ).fetchall()[0]
+    queries = sorted(page_queries(CHARTS))
+
+    ran = 0
+    for tab in TABS:
+        for period in PERIODS:
+            for grain in ("day", "week", "month"):
+                inputs = picked(
+                    period,
+                    month=str(last)[:7],
+                    custom_from=str(first),
+                    custom_to=str(last),
+                    grain=grain,
+                    tab=tab,
+                )
+                for name in queries:
+                    rows = _q(con, name, inputs)
+                    ran += 1
+                    if name in ("first_sync", "freshness", "notes", "period", "playlist_state"):
+                        assert len(rows) == 1, (name, tab, period, grain)
+                # The fake history has plays of every kind, so in all time each card of
+                # each tab has rows.
+                if period in ("all", "custom"):
+                    for name in ("top", "top_over_time", "number_ones"):
+                        assert _q(con, name, inputs), (name, tab, period, grain)
+    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 864
+
+
 # Playlists, only since the first sync.
 
 
