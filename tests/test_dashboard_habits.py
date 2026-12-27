@@ -89,17 +89,34 @@ def test_a_sessions_length_is_handed_over_in_whole_minutes_by_the_warehouse(zone
         # it started. Its last play was skipped, and the session still runs to it.
         at("2026-03-05", "23:30:00", session="overnight"),
         at("2026-03-06", "02:35:00", session="overnight", counted=False, skipped=True),
+        # More than a day, across the night New Zealand's clocks go back: in 2026 that is
+        # 14:00 UTC on 4 April. From 08:00 UTC on the 4th to 10:00 UTC on the 5th is 26
+        # hours, though Auckland's calendar calls it a day and an hour.
+        at("2026-04-04", "08:00:00", session="clocks-go-back"),
+        at("2026-04-05", "10:00:00", session="clocks-go-back"),
+        # And across the night they go forward, 14:00 UTC on 26 September: from 02:00 UTC
+        # on the 26th to 01:30 UTC on the 27th is 23 and a half hours, though Auckland's
+        # calendar calls it a day and half an hour.
+        at("2026-09-26", "02:00:00", session="clocks-go-forward"),
+        at("2026-09-27", "01:30:00", session="clocks-go-forward"),
     ]
-    con = _site(plays, "2026-03-10", zone)
+    con = _site(plays, "2026-09-30", zone)
 
     columns = [column for column, *_ in con.execute("describe backtrack.sessions").fetchall()]
     assert columns == ["session_id", "date_nz", "tracks_played", "minutes"]
+    # The same rows whichever zone the site is built in: a length is the time that passed
+    # between two instants, and no zone's calendar has a say in it.
     assert con.execute("select * from backtrack.sessions order by date_nz").fetchall() == [
         ("exactly-15", "2026-03-02", 2, 15),
         ("just-under-15", "2026-03-03", 2, 14),
         ("one-play", "2026-03-04", 1, 0),
         ("overnight", "2026-03-05", 1, 185),
+        ("clocks-go-back", "2026-04-04", 2, 26 * 60),
+        ("clocks-go-forward", "2026-09-26", 2, 23 * 60 + 30),
     ]
+    # And so the page's longest session, for the day each of the two started on.
+    for day, longest in (("2026-04-04", "26h 00m"), ("2026-09-26", "23h 30m")):
+        assert _one(con, "session_totals", _custom(day, day))["longest"] == longest, day
     # A whole number, worked out from the session's two ends by the warehouse. Neither end
     # is handed over: no page can work a length, a day or an hour out of an instant.
     sql = (ROOT / "dashboard/sources/backtrack/sessions.sql").read_text(encoding="utf-8")
@@ -1638,15 +1655,18 @@ def test_on_the_fake_warehouse_every_habits_figure_is_the_marts_own(built, tmp_p
         within = "cast(date_nz as varchar) between ? and ?"
 
         # Sessions, straight from the mart: the count, the median and the longest length in
-        # whole minutes, and the plays per session.
-        lengths = [
-            minutes
-            for (minutes,) in con.execute(
-                "select cast(floor(epoch(ended_at - started_at) / 60) as integer) "
-                f"from marts.fct_sessions where tracks_played > 0 and {within} order by 1",
+        # whole minutes, and the plays per session. Each length is worked out here, from the
+        # session's two instants: both are moved to UTC first, since Python takes one time
+        # from another by the clock on the wall when the two are in one zone.
+        lengths = sorted(
+            (ended.astimezone(datetime.UTC) - started.astimezone(datetime.UTC))
+            // datetime.timedelta(minutes=1)
+            for started, ended in con.execute(
+                "select started_at, ended_at from marts.fct_sessions "
+                f"where tracks_played > 0 and {within}",
                 [first, end],
             ).fetchall()
-        ]
+        )
         totals = _one(con, "session_totals", inputs)
         assert totals["sessions"] == len(lengths) > 0, period
         middle = (lengths[(len(lengths) - 1) // 2] + lengths[len(lengths) // 2]) // 2

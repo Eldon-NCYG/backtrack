@@ -11681,6 +11681,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "(`int_sessions`).",
             "Its length is `ended_at` less `started_at`, worked out by the warehouse in "
             "`sources/backtrack/sessions.sql` and handed over in whole minutes, rounded down.",
+            "It is the time that passed between the two, the same whatever zone the site is "
+            "built in and whether or not the clocks changed in between.",
             "No page reads either instant.",
             "A play's time marks its end "
             "([ADR 0032](../docs/adr/0032-one-row-per-play-from-the-api-and-the-export.md)), so "
@@ -11797,9 +11799,13 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
     assert (
         "A session is a run of plays with no more than 30 minutes between one and the next."
     ) in page
+    # One count of microseconds less the other: the time that passed, whatever zone the
+    # site is built in. Taking one instant from the other goes by that zone's calendar.
+    source = _read("dashboard/sources/backtrack/sessions.sql")
     assert (
-        "cast(floor(epoch(ended_at - started_at) / 60) as integer) as minutes"
-    ) in _read("dashboard/sources/backtrack/sessions.sql")
+        "cast((epoch_us(ended_at) - epoch_us(started_at)) // 60000000 as integer) as minutes"
+    ) in source
+    assert "ended_at - started_at" not in source
     for words in ("'No sessions in '", "'Up from 0 min in '", "'Up from none in '"):
         assert words in page, words
     # The one chart option the plan names is the only one the page hands a chart.
