@@ -106,12 +106,18 @@ def test_the_albums_query_has_each_album_once_with_its_cover_and_primary_artist(
         covers={"plain": None},
     )
 
-    assert _columns(con, "albums") == ["album_id", "album_name", "artist_name", "image_url"]
+    assert _columns(con, "albums") == [
+        "album_id",
+        "album_name",
+        "artist_id",
+        "artist_name",
+        "image_url",
+    ]
     assert _rows(con, "albums") == [
-        # Two artists are credited: one row all the same, under the first.
-        ("duet", "The Duet", "Lead", "https://covers.example/duet.jpg"),
+        # Two artists are credited: one row all the same, under the first, by ID and by name.
+        ("duet", "The Duet", "lead", "Lead", "https://covers.example/duet.jpg"),
         # An album with no artist and no image is still an album.
-        ("plain", "Plain", None, None),
+        ("plain", "Plain", None, None, None),
     ]
     tables, refused = _reads(source_queries()["albums"])
     assert refused == []
@@ -189,7 +195,7 @@ def test_the_new_source_queries_give_a_row_on_a_warehouse_with_nothing_to_show(z
         albums={"song-a": None},
     )
 
-    assert _rows(con, "albums") == [(None, None, None, None)]
+    assert _rows(con, "albums") == [(None, None, None, None, None)]
     assert _rows(con, "monthly_top") == [(None, None, None)]
     assert _rows(con, "playlists") == [(None, None, None, None, None)]
 
@@ -1411,6 +1417,86 @@ def test_an_artists_cover_is_the_cover_of_their_most_played_album(zone):
     assert covers(one_day) == {"Ada": _album_cover("hit")}
     assert [row["cover"] for row in _q(con, "number_ones", {"tab": "artists"})] == [
         _album_cover("hit")
+    ]
+
+
+def test_an_artists_cover_is_an_album_of_their_own_before_one_they_are_only_on(zone):
+    # "various" is a compilation by someone else, Vee, who has no song on it. Cy's song on
+    # it has 3 plays and the one on Cy's own album 2. Dee and Eve have a song on it and one
+    # on an album of their own that has no image: Dee's has an empty address, Eve's none.
+    # Fay's two own albums tie on a play each, and the compilation has 2 plays of hers.
+    plays = (
+        [Play("2026-01-05", "cy-on-various")] * 3
+        + [Play("2026-01-06", "cy-on-own")] * 2
+        + [Play("2026-01-07", "dee-on-various")]
+        + [Play("2026-01-08", "dee-on-bare")] * 4
+        + [Play("2026-01-09", "eve-on-various")]
+        + [Play("2026-01-10", "eve-on-none")] * 4
+        + [Play("2026-01-11", "fay-on-various")] * 2
+        + [Play("2026-01-12", "fay-on-zulu"), Play("2026-01-13", "fay-on-alfa")]
+    )
+    on = {
+        "cy-on-various": "various",
+        "cy-on-own": "cy-own",
+        "dee-on-various": "various",
+        "dee-on-bare": "dee-bare",
+        "eve-on-various": "various",
+        "eve-on-none": "eve-none",
+        "fay-on-various": "various",
+        "fay-on-zulu": "fay-zulu",
+        "fay-on-alfa": "fay-alfa",
+    }
+    con = _site(
+        plays,
+        "2026-01-31",
+        zone,
+        artists={track: [track.split("-")[0]] for track in on},
+        albums=on,
+        album_names={"fay-zulu": "Alpha LP", "fay-alfa": "Zebra LP"},
+        album_artists={
+            "various": ["vee"],
+            "cy-own": ["cy"],
+            "dee-bare": ["dee"],
+            "eve-none": ["eve"],
+            "fay-zulu": ["fay"],
+            "fay-alfa": ["fay"],
+        },
+        covers={"dee-bare": "", "eve-none": None},
+    )
+    # The albums' own artists are as crafted: the compilation is Vee's alone.
+    assert con.execute(
+        "select album_id, artist_id from backtrack.albums order by all"
+    ).fetchall() == [
+        ("cy-own", "cy"),
+        ("dee-bare", "dee"),
+        ("eve-none", "eve"),
+        ("fay-alfa", "fay"),
+        ("fay-zulu", "fay"),
+        ("various", "vee"),
+    ]
+
+    rows = _q(con, "top", picked("all", tab="artists"))
+    assert {row["name"]: row["cover"] for row in rows} == {
+        # Cy's own album, though the compilation has more plays of Cy's.
+        "Cy": _album_cover("cy-own"),
+        # No album of their own has an image, whether its address is empty or not there:
+        # the most played album their songs are on that has one.
+        "Dee": _album_cover("various"),
+        "Eve": _album_cover("various"),
+        # Two own albums tie: the album name that sorts first, though its ID sorts second,
+        # and not the compilation, which has more plays of hers than either.
+        "Fay": _album_cover("fay-zulu"),
+    }
+    # Vee is the primary artist of no song, so Vee has no row, and the compilation's plays
+    # are its songs' artists' plays.
+    assert [(row["name"], row["plays"]) for row in rows] == [
+        ("Cy", 5),
+        ("Dee", 5),
+        ("Eve", 5),
+        ("Fay", 4),
+    ]
+    assert [row["cover"] for row in _q(con, "number_ones", {"tab": "artists"})] == [
+        _album_cover("cy-own")
     ]
 
 

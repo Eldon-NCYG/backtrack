@@ -11511,8 +11511,13 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "square and never cropped, with nothing over it, and it opens its album or "
             "playlist on Spotify.",
             "A song's cover is its album's.",
-            "The warehouse holds no artist photo, so an artist's row shows the cover of the "
-            "album of theirs with the most counted plays, and opens that album.",
+            "The warehouse holds no artist photo, so an artist's row shows an album's cover and "
+            "opens that album: of the albums that have an image and that the artist is the "
+            "primary artist of, the one with the most counted plays of the artist's songs, in "
+            "the whole warehouse and whatever period is picked.",
+            "An artist with no such album, whose songs are only on other artists' albums such "
+            "as a compilation, gets the most played of those.",
+            "A tie goes to the album name that sorts first.",
             "A row with no cover shows a plain grey square, not a broken image.",
             "That square is behind every cover too, and the image has no size of its own, "
             "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "

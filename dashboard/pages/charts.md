@@ -281,9 +281,12 @@ where is_counted
 -- its cover.
 --
 -- A song's cover is its album's, and an album's and a playlist's are their own. The
--- warehouse holds no artist photo, so an artist's row shows the cover of the album of
--- theirs with the most counted plays in the whole warehouse, whatever period is picked; a
--- tie goes to the album name that sorts first.
+-- warehouse holds no artist photo, so an artist's row shows an album's cover: of the
+-- albums that have an image and that the artist is the primary artist of, the one with
+-- the most counted plays of the artist's songs in the whole warehouse, whatever period
+-- is picked. An artist with no such album, whose songs are only on other artists' albums
+-- such as a compilation, gets the most played of those. A tie goes to the album name that
+-- sorts first.
 with artist_albums as (
     select
         plays.artist_id,
@@ -291,6 +294,7 @@ with artist_albums as (
         row_number() over (
             partition by plays.artist_id
             order by
+                coalesce(albums.artist_id = plays.artist_id, false) desc,
                 count(*) desc,
                 albums.album_name,
                 plays.album_id
@@ -306,7 +310,8 @@ with artist_albums as (
     group by
         plays.artist_id,
         plays.album_id,
-        albums.album_name
+        albums.album_name,
+        albums.artist_id
 ),
 
 described as (
