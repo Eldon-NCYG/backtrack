@@ -1247,11 +1247,12 @@ OTHER_FIGURES = [
 ]
 
 
-def test_a_skipped_play_is_in_no_other_figure_on_the_page(zone):
+def test_a_skipped_play_is_in_no_count_of_plays_and_one_inside_a_session_changes_no_figure(zone):
     # The sessions' plays, each started from an album, and then the same with skipped plays
     # put in: one in the middle of each session the period has, two of them from a
     # playlist, and two in sessions of their own on days with no other play. Every figure
-    # but the skips is as it was.
+    # but the skips is as it was. A skipped play at a session's edge is another matter: the
+    # two tests after this one.
     plays = [
         Play(play.day, hour=play.hour, at=play.at, session=play.session, context="album")
         for play in SESSION_PLAYS
@@ -1290,6 +1291,23 @@ def test_a_skipped_play_at_the_end_of_a_session_still_stretches_its_length(zone)
         "10 min",
         "2.0",
     )
+
+
+def test_a_skipped_play_that_opens_a_session_puts_it_on_the_day_it_was_skipped(zone):
+    # A session belongs to the day of its first play, counted or not. One skipped play late
+    # on 1 March opens it, and its two counted plays are early on the 2nd: the plays are
+    # the 2nd's, and the session and its 20 minutes are the 1st's.
+    plays = [
+        at("2026-03-01", "23:50:00", session="a", counted=False, skipped=True),
+        at("2026-03-02", "00:05:00", session="a"),
+        at("2026-03-02", "00:10:00", session="a"),
+    ]
+    con = _session_site(zone, plays)
+    first = _one(con, "session_totals", _custom("2026-03-01", "2026-03-01"))
+    assert (first["sessions"], first["longest"], first["plays_per_session"]) == (1, "20 min", "2.0")
+    assert _one(con, "session_totals", _custom("2026-03-02", "2026-03-02"))["sessions"] == 0
+    assert _one(con, "busiest", _custom("2026-03-01", "2026-03-01"))["plays"] == 0
+    assert _one(con, "busiest", _custom("2026-03-02", "2026-03-02"))["plays"] == 2
 
 
 # Every figure at once, at the period's two edges.

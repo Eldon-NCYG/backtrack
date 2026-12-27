@@ -11946,7 +11946,10 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             'compared: not every play in this period says", or the same of the period before.',
             "A period with no play that says shows a sentence, and neither a zero nor a share.",
             "The page names the last day a play says, read from the plays.",
-            "A skipped play is never a counted play, so it is in no other count on the page.",
+            "A skipped play is never a counted play, so it is in no count of plays on the page.",
+            # No more than that: a session is made of every play (ADR 0032).
+            "It is still a play of its session, so it can join two runs of plays into one "
+            "session, start a session on the day before, and stretch a session's length.",
         ),
         "Stock components only.": (
             "The page writes no markup of its own beyond the two wrappers that hold the month "
