@@ -457,7 +457,15 @@ select
     track_id,
     cast(day_of_14 as integer) as day_of_14,
     cast(plays as integer) as plays,
-    cast(round(100.0 * coalesce(plays, 0) / max(plays) over ()) as integer) as height
+    cast(round(100.0 * coalesce(plays, 0) / max(plays) over ()) as integer) as height,
+    'Day '
+    || day_of_14
+    || ': '
+    || case
+        when plays is null then 'still to come'
+        when plays = 1 then '1 play'
+        else plays || ' plays'
+    end as title
 from bars
 order by
     rank,
@@ -774,13 +782,13 @@ Songs first played in this period, ranked by their plays in the 14 days from tha
 <div class="mt-2 flex h-10 items-end gap-px">
 {#each new_favourite_days.filter((day) => day.track_id === song.track_id) as day}
 {#if day.plays === null}
-<div class="h-1 flex-1 border border-dashed border-base-300" title="Day {day.day_of_14}: still to come"></div>
+<div class="h-1 flex-1 border border-dashed border-base-300" title={day.title}></div>
 {:else}
-<div class="flex-1 rounded-sm bg-primary" style="height: {day.height}%; min-height: 1px" title="Day {day.day_of_14}: {day.plays} plays"></div>
+<div class="flex-1 rounded-sm bg-primary" style="height: {day.height}%; min-height: 1px" title={day.title}></div>
 {/if}
 {/each}
 </div>
-<div class="mt-2 text-xs text-base-content-muted">First played {song.first_day_label}{#if song.still_counting} · <b>Still counting</b>{/if}</div>
+<div class="mt-2 text-xs text-base-content-muted">First played {song.first_day_label}{#if song.still_counting}{' · '}<b>Still counting</b>{/if}</div>
 </div>
 {/each}
 </Grid>

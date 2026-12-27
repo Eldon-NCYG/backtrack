@@ -905,6 +905,12 @@ def test_each_card_has_a_bar_for_each_of_its_14_days(zone):
     assert heights[("song-edge", 2)] == 100
     assert heights[("song-hit", 1)] == 43
     assert heights[("song-hit", 2)] == 0
+    # What a bar says when pointed at: one play is "1 play", and never "1 plays".
+    titles = {(day["track_id"], day["day_of_14"]): day["title"] for day in october}
+    assert titles[("song-edge", 1)] == "Day 1: 1 play"
+    assert titles[("song-edge", 2)] == "Day 2: 7 plays"
+    assert titles[("song-edge", 3)] == "Day 3: 0 plays"
+    assert titles[("song-hit", 14)] == "Day 14: 3 plays"
 
     # A song still counting has no figure for a day that has not happened yet.
     recent = run_page_query(con, OVERVIEW, "new_favourite_days", picked("30d"))
@@ -915,6 +921,12 @@ def test_each_card_has_a_bar_for_each_of_its_14_days(zone):
         (12, None),
         (13, None),
         (14, None),
+    ]
+    assert [day["title"] for day in recent[10:]] == [
+        "Day 11: 3 plays",
+        "Day 12: still to come",
+        "Day 13: still to come",
+        "Day 14: still to come",
     ]
 
 
@@ -1612,8 +1624,9 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         Play("2026-10-12", "song-old"),
         # Found 20 days before the last day: its two weeks are over.
         *[Play("2026-10-19", "song-done", playlist="road-trip")] * 9,
-        # Found 3 days before the last day, and already at 8.
-        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 8,
+        # Found 3 days before the last day, and already at 8: seven that day and one the next.
+        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 7,
+        Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
         *[Play("2026-11-06", "song-seven")] * 7,
     ]
     result, build = _strict_build(
@@ -1628,6 +1641,31 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     assert cards.count("Still counting") == 1
     assert "Song Seven" not in cards
     assert "First played 19 Oct 2026" in cards and "First played 5 Nov 2026" in cards
+    # The dot stands between two spaces, and not against the year. The built file has it
+    # so either way. The browser then draws the card again from the page's script, where
+    # a space that opens an {#if} is dropped, and "2026· Still counting" is what shows.
+    # So the script must hold the dot with both its spaces.
+    assert "First played 5 Nov 2026 · Still counting" in cards
+    scripts = [
+        script.read_text(encoding="utf-8")
+        for script in sorted((build / "_app").rglob("*.js"))
+        if "Still counting" in script.read_text(encoding="utf-8")
+    ]
+    assert scripts
+    for script in scripts:
+        assert '" · "' in script
+        assert '"· "' not in script
+    # Each bar says its day and its plays when pointed at: "1 play", never "1 plays".
+    html = (build / "index.html").read_text(encoding="utf-8")
+    bars = re.findall(r'title="(Day \d+: [^"]*)"', html)
+    assert len(bars) == 28
+    assert bars[14:] == [
+        "Day 1: 7 plays",
+        "Day 2: 1 play",
+        "Day 3: 0 plays",
+        "Day 4: 0 plays",
+        *[f"Day {day}: still to come" for day in range(5, 15)],
+    ]
     # The playlists' rows are drawn in the browser. The note beside them is in the file:
     # the period starts before the first play that says where it was started from.
     assert "Counted since the sync's first play, on 19 Oct 2026." in overview.replace("&#39;", "'")
