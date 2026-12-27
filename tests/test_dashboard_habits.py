@@ -1054,10 +1054,8 @@ SKIP_PLAYS = [
     Play("2026-03-11", skipped=False),
     *[Play("2026-03-12")] * 2,
 ]
-SKIPS_NOTE = (
-    "Only the export says whether a play was skipped, and the last play that says is on "
-    "11 Mar 2026."
-)
+# The page says "Only the export says whether a play was skipped." and then this.
+SKIPS_NOTE = "The last play that says is on 11 Mar 2026."
 
 
 def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(zone):
@@ -1070,7 +1068,8 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
         "share": "37.5%",
         "skipped_change": "▲ 200% vs the 7 days before",
         "share_change": "Up from 25.0% in the 7 days before",
-        "out_of": "Out of the 8 plays in this period that say whether they were skipped.",
+        # The page says "The share is" and then this.
+        "out_of": "out of the 8 plays in this period that say whether they were skipped.",
         # The last day a play says, read from the plays: a day after the period, and the
         # day after the last skip.
         "note": SKIPS_NOTE,
@@ -1079,12 +1078,12 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     whole = _one(con, "skips", picked("all"))
     assert (whole["recorded"], whole["skipped"], whole["share"]) == (14, 5, "35.7%")
     assert whole["out_of"] == (
-        "Out of the 14 plays in this period that say whether they were skipped."
+        "out of the 14 plays in this period that say whether they were skipped."
     )
     # One play that says, and it was skipped.
     one = _one(con, "skips", _custom("2026-03-10", "2026-03-10"))
     assert (one["recorded"], one["skipped"], one["share"]) == (1, 1, "100.0%")
-    assert one["out_of"] == "Out of the 1 play in this period that says whether it was skipped."
+    assert one["out_of"] == "out of the 1 play in this period that says whether it was skipped."
     # One that says, and it was not: none skipped is a figure here, of a play that says.
     none = _one(con, "skips", _custom("2026-03-11", "2026-03-11"))
     assert (none["recorded"], none["skipped"], none["share"]) == (1, 0, "0.0%")
@@ -1108,9 +1107,7 @@ def test_a_period_with_no_play_that_says_has_neither_a_zero_nor_a_share(zone):
     never = _session_site(zone, [Play("2026-03-03"), Play("2026-03-04")])
     skips = _one(never, "skips", picked("all"))
     assert (skips["recorded"], skips["skipped"], skips["share"]) == (0, None, None)
-    assert skips["note"] == (
-        "Only the export says whether a play was skipped, and no play here says yet."
-    )
+    assert skips["note"] == "No play here says yet."
 
 
 def _skip_changes(zone, before, now, first_day=FIRST_DAY):
@@ -1330,7 +1327,8 @@ YEAR = (
     "\n"
     "<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order "
     "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 "
-    'title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />\n'
+    'leftPadding=24 title="Plays on each day" emptySet=pass '
+    'emptyMessage="No days in this period." />\n'
 )
 STARTS = (
     "<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass "
@@ -1495,9 +1493,14 @@ def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_
         f'<BigValue data={{skips}} value={name} title="{title}" comparison={name}_change {WORDS} />'
         for name, title in SKIP_VALUES
     ]
-    assert shown.rstrip().endswith("<Value data={skips} column=out_of />")
+    # What the share is out of, under the two figures. The line starts with words, so it
+    # is a paragraph of its own and not run on after the figures.
+    assert shown.rstrip().endswith("\n\nThe share is <Value data={skips} column=out_of />")
     # Where skips come from, and the last day a play says, is outside the `{#if}`.
-    assert section.endswith("{/if}\n\n<Value data={skips} column=note />\n")
+    assert section.endswith(
+        "{/if}\n\nOnly the export says whether a play was skipped. "
+        "<Value data={skips} column=note />\n"
+    )
     assert _page_text(HABITS).count("<BigValue ") == 8 + 2 + 4
 
 
@@ -1803,7 +1806,7 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert NOT_RECORDED in habits
     # Skips.
     assert "No play in this period says whether it was skipped." in habits
-    assert "Only the export says whether a play was skipped, and no play here says yet." in habits
+    assert "Only the export says whether a play was skipped. No play here says yet." in habits
     # No figure is drawn for a period with nothing in it.
     for title in ("Typical session", "Busiest hour", "Skipped plays", "Share skipped"):
         assert title not in habits, title

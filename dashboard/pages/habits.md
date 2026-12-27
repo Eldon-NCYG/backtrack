@@ -920,19 +920,15 @@ select
     end as share_change,
     case
         when shared.recorded = 1 then
-            'Out of the 1 play in this period that says whether it was skipped.'
+            'out of the 1 play in this period that says whether it was skipped.'
         when shared.recorded > 1 then
-            'Out of the '
+            'out of the '
             || cast(shared.recorded as integer)
             || ' plays in this period that say whether they were skipped.'
     end as out_of,
     case
-        when labelled.last_day_label is null then
-            'Only the export says whether a play was skipped, and no play here says yet.'
-        else
-            'Only the export says whether a play was skipped, and the last play that says is on '
-            || labelled.last_day_label
-            || '.'
+        when labelled.last_day_label is null then 'No play here says yet.'
+        else 'The last play that says is on ' || labelled.last_day_label || '.'
     end as note
 from shared
 cross join labelled
@@ -1016,7 +1012,7 @@ No plays in this period.
 
 <Value data={year_note} column=note />
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
 
 ## Where plays start
 
@@ -1054,7 +1050,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 {/if}
 
-<Value data={skips} column=out_of />
+The share is <Value data={skips} column=out_of />
 
 {:else}
 
@@ -1062,4 +1058,4 @@ No play in this period says whether it was skipped.
 
 {/if}
 
-<Value data={skips} column=note />
+Only the export says whether a play was skipped. <Value data={skips} column=note />
