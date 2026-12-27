@@ -11291,7 +11291,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
         ),
         "A total's comparison is a line of words": (
             '"Up from none in" when the period before had none',
-            '"Nothing before this period" when the warehouse holds no earlier day.',
+            '"No whole period before this one" when the warehouse does not hold every day of '
+            "the period before.",
+            "A part of a period is never compared with: the 7 days before must all be there, "
+            "and a month is compared only with the whole calendar month before it.",
         ),
         "The top lists hold ten rows.": ("A tie goes to the name that sorts first.",),
         "Numbers reach the browser as decimals.": (
@@ -11308,8 +11311,15 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The rule every page keeps, and the new favourites rule as the owner settled it:
     # "Still counting" is no way round the eight plays.
-    picker = _bullet(_section(plan, "## Rules for every page"), "One period picker.")
+    rules = _section(plan, "## Rules for every page")
+    picker = _bullet(rules, "One period picker.")
     assert '"Last" counts back from the last day of `dim_date`, not from today.' in picker
+    compared = _bullet(rules, "Compared with the period before.")
+    assert (
+        "Only a whole period is compared with: when the warehouse does not hold every day of "
+        "the period before, the page says so and compares nothing."
+    ) in compared
+    assert "Nothing before this period" not in plan
     favourites = _section(plan, "## New favourites")
     assert "- It needs at least 8 plays in those 14 days." in favourites.splitlines()
     assert (

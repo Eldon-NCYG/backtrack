@@ -34,23 +34,17 @@ last_day as (
         on days.day_number = edges.last_number
 ),
 
+-- The month before a calendar month is the whole of it, from its first day to its last,
+-- as the warehouse worked them out: not the days of it the warehouse happens to hold.
 month_picked as (
     select
         min(day_number) as start_number,
         max(day_number) as end_number,
-        min(month_before) as month_before
+        min(month_before_start_number) as before_start_number,
+        min(month_before_end_number) as before_end_number,
+        min(month_before_label) as before_label
     from backtrack.days
     where year_month = '${inputs.month.value}'
-),
-
-month_before as (
-    select
-        min(days.day_number) as start_number,
-        max(days.day_number) as end_number,
-        min(days.month_label) as month_label
-    from backtrack.days as days
-    inner join month_picked
-        on days.year_month = month_picked.month_before
 ),
 
 -- A custom range's two ends are typed, and compared with each day as text. A month or a
@@ -93,21 +87,21 @@ numbers as (
             when '7d' then edges.last_number - 13
             when '30d' then edges.last_number - 59
             when '12m' then last_day.two_years_before_number + 1
-            when 'month' then month_before.start_number
+            when 'month' then month_picked.before_start_number
             when 'custom' then 2 * custom_picked.start_number - custom_picked.end_number - 1
         end as previous_start_number,
         case '${inputs.period}'
             when '7d' then edges.last_number - 7
             when '30d' then edges.last_number - 30
             when '12m' then last_day.year_before_number
-            when 'month' then month_before.end_number
+            when 'month' then month_picked.before_end_number
             when 'custom' then custom_picked.start_number - 1
         end as previous_end_number,
         case '${inputs.period}'
             when '7d' then 'the 7 days before'
             when '30d' then 'the 30 days before'
             when '12m' then 'the 12 months before'
-            when 'month' then month_before.month_label
+            when 'month' then month_picked.before_label
             when 'custom' then
                 case
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
@@ -122,7 +116,6 @@ numbers as (
     from edges
     cross join last_day
     cross join month_picked
-    cross join month_before
     cross join custom_picked
 ),
 
@@ -132,6 +125,7 @@ marked as (
         days.day_label,
         days.day_number,
         numbers.compared_with,
+        numbers.previous_end_number - numbers.previous_start_number + 1 as previous_length,
         coalesce(
             days.day_number between numbers.start_number and numbers.end_number, false
         ) as in_period,
@@ -141,24 +135,41 @@ marked as (
         ) as in_previous
     from backtrack.days as days
     cross join numbers
+),
+
+-- A period is compared only with a whole period before it: every day of the days before
+-- must be in the warehouse. Seven days against the three the warehouse happens to hold
+-- would show as a rise.
+found as (
+    select
+        min(day) filter (where in_period) as start_day,
+        max(day) filter (where in_period) as end_day,
+        cast(count(*) filter (where in_period) as integer) as days,
+        coalesce(
+            arg_min(day_label, day_number) filter (where in_period)
+            || ' to '
+            || arg_max(day_label, day_number) filter (where in_period),
+            'no days'
+        ) as range_label,
+        min(day) filter (where in_previous) as previous_start_day,
+        max(day) filter (where in_previous) as previous_end_day,
+        coalesce(count(*) filter (where in_previous) = min(previous_length), false)
+            as has_comparison,
+        min(compared_with) as compared_with
+    from marked
 )
 
 select
     '${inputs.period}' as period,
-    min(day) filter (where in_period) as start_day,
-    max(day) filter (where in_period) as end_day,
-    cast(count(*) filter (where in_period) as integer) as days,
-    coalesce(
-        arg_min(day_label, day_number) filter (where in_period)
-        || ' to '
-        || arg_max(day_label, day_number) filter (where in_period),
-        'no days'
-    ) as range_label,
-    min(day) filter (where in_previous) as previous_start_day,
-    max(day) filter (where in_previous) as previous_end_day,
-    count(*) filter (where in_previous) > 0 as has_comparison,
-    min(compared_with) as compared_with
-from marked
+    start_day,
+    end_day,
+    days,
+    range_label,
+    case when has_comparison then previous_start_day end as previous_start_day,
+    case when has_comparison then previous_end_day end as previous_end_day,
+    has_comparison,
+    case when has_comparison then compared_with end as compared_with
+from found
 ```
 
 ```sql totals
@@ -256,7 +267,7 @@ worded as (
         compared.figure,
         compared.amount,
         case
-            when not period.has_comparison then 'Nothing before this period'
+            when not period.has_comparison then 'No whole period before this one'
             when compared.amount = compared.amount_before then 'Same as ' || period.compared_with
             when compared.amount_before = 0 then 'Up from none in ' || period.compared_with
             else

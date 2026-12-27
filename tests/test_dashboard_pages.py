@@ -135,7 +135,8 @@ def test_the_days_query_gives_each_day_as_text_with_its_week_month_and_number(zo
 
     rows = con.execute(
         "select day, day_label, day_number, week_start, week_label, year_month, month_label, "
-        "month_before, day_of_week from backtrack.days order by day"
+        "month_before_label, day_of_week, month_before_start_number, month_before_end_number "
+        "from backtrack.days order by day"
     ).fetchall()
 
     assert rows[0] == (
@@ -146,11 +147,15 @@ def test_the_days_query_gives_each_day_as_text_with_its_week_month_and_number(zo
         "Week of 21 Dec 2026",
         "2026-12",
         "December 2026",
-        "2026-11",
+        # The calendar month before, whole, whether or not the warehouse holds it: 1 to
+        # 30 November 2026 are 26 and 55 days before the 27th of December.
+        "November 2026",
         7,
+        20814 - 26 - 30,
+        20814 - 27,
     )
     # A week starts on Monday: Monday the 28th starts its own, and Sunday the 3rd is in it.
-    assert [(day, week, weekday) for day, _, _, week, _, _, _, _, weekday in rows] == [
+    assert [(day, week, weekday) for day, _, _, week, _, _, _, _, weekday, _, _ in rows] == [
         ("2026-12-27", "2026-12-21", 7),
         ("2026-12-28", "2026-12-28", 1),
         ("2026-12-29", "2026-12-28", 2),
@@ -162,8 +167,10 @@ def test_the_days_query_gives_each_day_as_text_with_its_week_month_and_number(zo
     ]
     # Day numbers count days, so they run on across the year's end with no gap.
     assert [number for _, _, number, *_ in rows] == list(range(20814, 20822))
-    # January's month before is December of the year before.
-    assert rows[-1][5:8] == ("2027-01", "January 2027", "2026-12")
+    # January's month before is December of the year before: all 31 days of it, from the
+    # 1st, though this warehouse starts on the 27th.
+    assert rows[-1][5:8] == ("2027-01", "January 2027", "December 2026")
+    assert rows[-1][9:] == (20814 - 26, 20814 + 4)
 
 
 def test_the_days_query_counts_a_year_back_to_the_same_date(zone):
@@ -180,6 +187,19 @@ def test_the_days_query_counts_a_year_back_to_the_same_date(zone):
         ("2024-02-28", 365, 730),
         ("2024-02-29", 366, 731),
         ("2024-03-01", 366, 731),
+    ]
+    # The month before a day of February is January, 31 days. Before the 1st of March it
+    # is February, which has 29 days that year and ends the day before.
+    months_before = con.execute(
+        "select day, month_before_label, "
+        "month_before_end_number - month_before_start_number + 1, "
+        "day_number - month_before_end_number "
+        "from backtrack.days order by day"
+    ).fetchall()
+    assert months_before == [
+        ("2024-02-28", "January 2024", 31, 28),
+        ("2024-02-29", "January 2024", 31, 29),
+        ("2024-03-01", "February 2024", 29, 1),
     ]
 
 
@@ -262,11 +282,20 @@ def test_last_7_and_last_30_days_end_on_the_last_day_the_warehouse_holds(zone):
 
 
 def test_last_12_months_runs_from_the_day_after_the_same_date_a_year_before(zone):
-    # The period before it starts before this warehouse does, so it is cut to what there is.
+    # The 12 months before start on 9 November 2024, before this warehouse does. A part of
+    # a period is never compared with, so there is no period before at all.
     assert _period(zone, picked("12m")) == (
         "2025-11-09",
         "2026-11-08",
-        "2025-01-01",
+        None,
+        None,
+        None,
+    )
+    # A warehouse that starts on that day holds them all.
+    assert _period(zone, picked("12m"), first_day="2024-11-09") == (
+        "2025-11-09",
+        "2026-11-08",
+        "2024-11-09",
         "2025-11-08",
         "the 12 months before",
     )
@@ -410,6 +439,126 @@ def test_a_period_longer_than_the_warehouse_is_cut_to_it_and_compared_with_nothi
     assert _one(con, "period", picked("7d"))["has_comparison"] is False
 
 
+# A period is compared only with a whole period before it. A warehouse that holds a part
+# of the days before would compare seven days with three and call it a rise.
+
+
+def _compared(plays, zone, inputs, first_day):
+    """What the period query says of the period before, and the plays total's words."""
+    con = _site(plays, LAST_DAY, zone, first_day=first_day)
+    period = _one(con, "period", inputs)
+    totals = _one(con, "totals", inputs)
+    return (
+        period["has_comparison"],
+        period["previous_start_day"],
+        period["previous_end_day"],
+        period["compared_with"],
+        totals["plays"],
+        totals["plays_change"],
+    )
+
+
+NOT_COMPARED = (False, None, None, None)
+NO_WHOLE_PERIOD = "No whole period before this one"
+
+
+def test_the_last_7_days_are_compared_only_when_all_7_days_before_are_held(zone):
+    # A play a day from 30 October to 8 November 2026. The last 7 days, 2 to 8 November,
+    # have 7 plays. The 7 days before them are 26 October to 1 November, with 3 plays.
+    plays = [Play(f"2026-10-{day}") for day in (30, 31)]
+    plays += [Play(f"2026-11-0{day}") for day in range(1, 9)]
+
+    # Ten days of history: three of the seven days before. Not "▲ 133%".
+    assert _compared(plays, zone, picked("7d"), "2026-10-30") == (*NOT_COMPARED, 7, NO_WHOLE_PERIOD)
+    # One day short of all seven.
+    assert _compared(plays, zone, picked("7d"), "2026-10-27") == (*NOT_COMPARED, 7, NO_WHOLE_PERIOD)
+    # All seven: 7 plays against 3 is 4 more, 133%.
+    assert _compared(plays, zone, picked("7d"), "2026-10-26") == (
+        True,
+        "2026-10-26",
+        "2026-11-01",
+        "the 7 days before",
+        7,
+        "▲ 133% vs the 7 days before",
+    )
+
+
+def test_the_last_30_days_are_compared_only_when_all_30_days_before_are_held(zone):
+    # The last 30 days are 10 October to 8 November, with 2 plays. The 30 days before are
+    # 10 September to 9 October, with 1.
+    plays = [Play("2026-10-09"), Play("2026-10-10"), Play("2026-11-08")]
+
+    # 59 days of history: the 30 days before lack their first day.
+    assert _compared(plays, zone, picked("30d"), "2026-09-11") == (
+        *NOT_COMPARED,
+        2,
+        NO_WHOLE_PERIOD,
+    )
+    # 60 days.
+    assert _compared(plays, zone, picked("30d"), "2026-09-10") == (
+        True,
+        "2026-09-10",
+        "2026-10-09",
+        "the 30 days before",
+        2,
+        "▲ 100% vs the 30 days before",
+    )
+
+
+def test_a_custom_range_is_compared_only_when_the_days_before_it_are_all_held(zone):
+    # 27 to 31 October has 2 plays. The 5 days before are 22 to 26 October, with 3.
+    plays = [Play("2026-10-25"), Play("2026-10-26"), Play("2026-10-26")]
+    plays += [Play("2026-10-27"), Play("2026-10-31")]
+    custom = picked("custom", custom_from="2026-10-27", custom_to="2026-10-31")
+
+    # The warehouse starts on the 25th: the days before straddle its first day.
+    assert _compared(plays, zone, custom, "2026-10-25") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
+    assert _compared(plays, zone, custom, "2026-10-23") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
+    # It starts on the 22nd: 2 plays against 3 is a third fewer.
+    assert _compared(plays, zone, custom, "2026-10-22") == (
+        True,
+        "2026-10-22",
+        "2026-10-26",
+        "the 5 days before",
+        2,
+        "▼ 33% vs the 5 days before",
+    )
+
+
+def test_a_month_is_compared_only_with_a_whole_calendar_month_before(zone):
+    # September has 4 plays, October 2 and November, so far, 3.
+    plays = [Play("2026-09-20")] * 4 + [Play("2026-10-05")] * 2 + [Play("2026-11-03")] * 3
+    october = picked("month", month="2026-10")
+    november = picked("month", month="2026-11")
+
+    # The warehouse starts on 15 September: September is not whole, so October is compared
+    # with nothing. October is whole, so November is compared with it: 3 against 2.
+    assert _compared(plays, zone, october, "2026-09-15") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
+    assert _compared(plays, zone, november, "2026-09-15") == (
+        True,
+        "2026-10-01",
+        "2026-10-31",
+        "October 2026",
+        3,
+        "▲ 50% vs October 2026",
+    )
+    # A warehouse that lacks only 1 September still has no whole September.
+    assert _compared(plays, zone, october, "2026-09-02") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
+    # From 1 September it does: 2 plays against 4.
+    assert _compared(plays, zone, october, "2026-09-01") == (
+        True,
+        "2026-09-01",
+        "2026-09-30",
+        "September 2026",
+        2,
+        "▼ 50% vs September 2026",
+    )
+    # The warehouse's first month, cut or whole, has no month before it.
+    september = picked("month", month="2026-09")
+    assert _compared(plays, zone, september, "2026-09-15") == (*NOT_COMPARED, 4, NO_WHOLE_PERIOD)
+    assert _compared(plays, zone, september, "2026-09-01") == (*NOT_COMPARED, 4, NO_WHOLE_PERIOD)
+
+
 def test_the_month_picker_lists_every_month_the_warehouse_holds_newest_first(zone):
     con = _site([], "2027-01-03", zone, first_day="2026-11-29")
 
@@ -448,8 +597,9 @@ TOTALS_PLAYS = [
 TOTALS_ARTISTS = {"song-a": ["x", "y"], "song-b": ["x"]}
 
 
-def _totals(zone, inputs):
-    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS)
+def _totals(zone, inputs, *, first_day=None):
+    """The five totals. The warehouse starts on the first play's day, 25 October, or earlier."""
+    con = _site(TOTALS_PLAYS, LAST_DAY, zone, artists=TOTALS_ARTISTS, first_day=first_day)
     return _one(con, "totals", inputs)
 
 
@@ -506,8 +656,10 @@ def test_a_session_counts_once_in_the_period_it_started_in(zone):
 
 
 def test_a_period_with_no_plays_gives_zeros_and_says_so(zone):
-    # Nothing was played from 27 to 31 October.
-    totals = _totals(zone, picked("custom", custom_from="2026-10-27", custom_to="2026-10-31"))
+    # Nothing was played from 27 to 31 October. The warehouse here starts on the 20th, so
+    # it holds all five days before them.
+    quiet = picked("custom", custom_from="2026-10-27", custom_to="2026-10-31")
+    totals = _totals(zone, quiet, first_day="2026-10-20")
 
     assert [totals[name] for name in ("plays", "songs", "artists", "new_songs", "sessions")] == [
         0,
@@ -519,6 +671,8 @@ def test_a_period_with_no_plays_gives_zeros_and_says_so(zone):
     # The five days before, 22 to 26 October, had six plays of two songs.
     assert totals["plays_change"] == "▼ 100% vs the 5 days before"
     assert totals["songs_change"] == "▼ 100% vs the 5 days before"
+    # A warehouse that starts on the 25th holds two of those five days: no comparison.
+    assert _totals(zone, quiet)["plays_change"] == "No whole period before this one"
 
 
 def test_a_total_that_was_zero_before_is_not_given_a_percentage(zone):
@@ -530,7 +684,7 @@ def test_a_total_that_was_zero_before_is_not_given_a_percentage(zone):
     assert (busy["plays"], busy["plays_change"]) == (3, "Up from none in the day before")
     # The warehouse's first day has nothing before it.
     first = _totals(zone, picked("custom", custom_from="2026-10-25", custom_to="2026-10-25"))
-    assert (first["plays"], first["plays_change"]) == (5, "Nothing before this period")
+    assert (first["plays"], first["plays_change"]) == (5, "No whole period before this one")
 
 
 # New favourites.

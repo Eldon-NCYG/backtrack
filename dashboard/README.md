@@ -26,7 +26,7 @@ How the two pages count:
 - **A session belongs to the day it started** (`fct_sessions.date_nz`) and counts when it has a counted play (`tracks_played` above 0). A session that runs past midnight at the edge of a period counts once, in the period it started in.
 - **An artist's plays are the plays of the songs they are the primary artist of**, in the "different artists" total and in the top artists. So the artists' plays add up to the total, and a featured artist gets no play for the feature. A song with no artist yet is left out of the top artists.
 - **The first sync is the first play that says where it was started from.** The top playlists show a note in place of the list when the period ends before that day, and say since when they count when the period starts before it.
-- **A total's comparison is a line of words**: up or down by a percentage, "Same as", "Up from none in" when the period before had none, or "Nothing before this period" when the warehouse holds no earlier day.
+- **A total's comparison is a line of words**: up or down by a percentage, "Same as", "Up from none in" when the period before had none, or "No whole period before this one" when the warehouse does not hold every day of the period before. A part of a period is never compared with: the 7 days before must all be there, and a month is compared only with the whole calendar month before it.
 - **The top lists hold ten rows.** A tie goes to the name that sorts first.
 - **Numbers reach the browser as decimals.** Evidence saves every number that way, so a page makes a count a whole number again before it shows it.
 
@@ -76,7 +76,7 @@ CI builds the site from fake data in a job of its own, so a source query that fa
 - **Plays, not minutes.** Every number and ranking counts plays ([ADR 0011](../docs/adr/0011-count-plays-not-minutes.md)).
 - **One period picker.** Last 7 days, last 30 days, a calendar month, last 12 months, all time, or a custom range. "Last" counts back from the last day of `dim_date`, not from today. Days are NZ days (`date_nz`), hours are NZ hours (`hour_nz`), and weeks start on Monday.
 - **A grain.** Charts over time can show days, weeks or months.
-- **Compared with the period before.** Totals and ranks are compared with the period of the same length just before it, or the month before for a calendar month. Anything not ranked then shows as new. All time has no comparison.
+- **Compared with the period before.** Totals and ranks are compared with the period of the same length just before it, or the month before for a calendar month. Only a whole period is compared with: when the warehouse does not hold every day of the period before, the page says so and compares nothing. Anything not ranked then shows as new. All time has no comparison.
 - **Playlists only since the first sync.** Only the sync records which playlist a play came from, so a period before the first sync shows an empty state, not zero. Playlists that Spotify made show as "Spotify-made playlist", and a total of all plays never comes from a join to `dim_playlist` ([ADR 0010](../docs/adr/0010-playlist-as-its-own-dimension.md)).
 - **Images are URLs**, shown the way Spotify requires ([data-sources.md](../docs/data-sources.md)).
 - **Charts:**
