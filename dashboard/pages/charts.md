@@ -281,9 +281,12 @@ where is_counted
 -- its cover.
 --
 -- A song's cover is its album's, and an album's and a playlist's are their own. The
--- warehouse holds no artist photo, so an artist's row shows the cover of the album of
--- theirs with the most counted plays in the whole warehouse, whatever period is picked; a
--- tie goes to the album name that sorts first.
+-- warehouse holds no artist photo, so an artist's row shows an album's cover: of the
+-- albums that have an image and that the artist is the primary artist of, the one with
+-- the most counted plays of the artist's songs in the whole warehouse, whatever period
+-- is picked. An artist with no such album, whose songs are only on other artists' albums
+-- such as a compilation, gets the most played of those. A tie goes to the album name that
+-- sorts first.
 with artist_albums as (
     select
         plays.artist_id,
@@ -291,6 +294,7 @@ with artist_albums as (
         row_number() over (
             partition by plays.artist_id
             order by
+                coalesce(albums.artist_id = plays.artist_id, false) desc,
                 count(*) desc,
                 albums.album_name,
                 plays.album_id
@@ -306,7 +310,8 @@ with artist_albums as (
     group by
         plays.artist_id,
         plays.album_id,
-        albums.album_name
+        albums.album_name,
+        albums.artist_id
 ),
 
 described as (
@@ -398,8 +403,14 @@ pictured as (
         and described.link_id = images.link_id
 )
 
--- The image is drawn whole in a 40 pixel square (object-fit: contain never crops), with
--- nothing over it. An item with no image gets a plain grey square and no link.
+-- The image is drawn whole in the middle of a 40 pixel square, with nothing over it: 40
+-- pixels are the most it can be each way, so it is scaled down and never cropped. An item
+-- with no image gets a plain grey square and no link.
+--
+-- The same grey square is behind every image, and the image has no width or height of its
+-- own. Chrome draws an image like that as nothing when its address does not load, so a
+-- dead cover looks like a row with no cover. Given a width and a height it draws a box
+-- with a broken-image icon in it.
 select
     item_id,
     name,
@@ -408,8 +419,8 @@ select
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
         else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify">'
-            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="display: block; width: 40px; height: 40px; object-fit: contain" />'
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
+            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
             || '</a>'
     end as cover
 from pictured
@@ -600,9 +611,13 @@ day_parts as (
     from period_days
 ),
 
-part_count as (
-    select max(part) as parts
+-- The parts the period has, each with its last day: 12, or one per day of a shorter period.
+part_ends as (
+    select
+        part,
+        max(day) as last_day
     from day_parts
+    group by part
 ),
 
 part_plays as (
@@ -620,21 +635,34 @@ part_plays as (
         day_parts.part
 ),
 
--- Every part is in every row's trend, with 0 where the item had no play.
+-- Every part is in every row's trend, with 0 where the item had no play. On the Playlists
+-- tab a part that ends before the first sync day has no figure at all, as on the chart
+-- below: not a 0, which would say the playlist was not played. The small line has a gap
+-- there.
 trends as (
     select
         top.item_id,
         list(
-            {'part': parts.made_up_day, 'plays': cast(coalesce(part_plays.plays, 0) as integer)}
+            {
+                'part': parts.made_up_day,
+                'plays': case
+                    when
+                        '${inputs.tab}' = 'playlists'
+                        and part_ends.last_day < first_sync.first_day
+                        then null
+                    else cast(coalesce(part_plays.plays, 0) as integer)
+                end
+            }
             order by parts.part
         ) as trend
     from top
     cross join parts
-    cross join part_count
+    inner join part_ends
+        on parts.part = part_ends.part
+    cross join ${first_sync} as first_sync
     left join part_plays
         on top.item_id = part_plays.item_id
         and parts.part = part_plays.part
-    where parts.part <= part_count.parts
     group by top.item_id
 )
 
@@ -705,10 +733,13 @@ select
             'The most played album of each New Zealand month, whichever period is picked.'
         else
             'The most played playlist of each New Zealand month, whichever period is '
-            || 'picked. The months start with the first play that says where it was '
-            || 'started from, on '
-            || coalesce(first_sync.first_day_label, 'no day yet')
-            || '.'
+            || 'picked. '
+            || coalesce(
+                'The months start with the first play that says where it was started from, on '
+                || first_sync.first_day_label
+                || '.',
+                'No play here says where it was started from, so no month has a number one yet.'
+            )
     end as months
 from ${period} as period
 cross join ${first_sync} as first_sync
@@ -923,7 +954,8 @@ select
             case '${inputs.tab}'
                 when 'artists' then 'No counted play this month has an artist yet'
                 when 'albums' then 'No counted play this month has an album yet'
-                else 'No counted play this month came from a playlist'
+                when 'playlists' then 'No counted play this month came from a playlist'
+                else 'No counted play this month'
             end
     end as name,
     coalesce(items.detail, '') as detail,
@@ -1011,20 +1043,20 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
+
+{/if}
 
 ## The number one of every month
 
 <Value data={notes} column=months />
 
-<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No plays yet.">
+<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>
-
-{/if}

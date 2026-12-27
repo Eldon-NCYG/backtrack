@@ -1423,6 +1423,22 @@ def test_plays_per_week_start_on_monday_and_per_month_follow_the_calendar(zone):
     ]
 
 
+def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
+    # A count of plays is a whole number. Left alone, a chart of two or three plays a day
+    # steps in halves and rounds their labels, so the scale reads 0, 1, 1, 2, 2, 3, 3, 4.
+    # `minInterval` is the chart library's own setting for the smallest step, handed on by
+    # Evidence's `echartsOptions`. The Charts page's line chart has the same.
+    text = (PAGES / OVERVIEW).read_text(encoding="utf-8")
+    assert text.count("<BarChart ") == 1
+    assert (
+        "<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false "
+        'title="Plays per {inputs.grain}" yAxisTitle="Plays" '
+        "echartsOptions={{yAxis: {minInterval: 1}}} "
+        'emptySet=pass emptyMessage="No days in this period." />\n'
+    ) in text
+    assert "yAxis: {minInterval: 1}}}" in (PAGES / CHARTS).read_text(encoding="utf-8")
+
+
 def test_the_listening_clock_has_all_168_cells_in_order_whatever_was_played(zone):
     weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     in_order = [(weekday, f"{hour:02}") for weekday in weekdays for hour in range(24)]
@@ -1879,9 +1895,11 @@ COVER_TAGS = [
     '<span title="No cover" style="display: block; width: 40px; height: 40px; '
     'background: rgba(128, 128, 128, 0.25)">',
     "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\" "
-    'target="_blank" rel="noopener noreferrer" title="Open on Spotify">',
+    'target="_blank" rel="noopener noreferrer" title="Open on Spotify" '
+    'style="display: grid; place-items: center; width: 40px; height: 40px; '
+    'background: rgba(128, 128, 128, 0.25)">',
     "<img src=\"' || image_url || '\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" "
-    'style="display: block; width: 40px; height: 40px; object-fit: contain" />',
+    'style="max-width: 40px; max-height: 40px" />',
 ]
 
 

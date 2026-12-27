@@ -11481,6 +11481,10 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "Each row has a small line of its counted plays across the period cut into 12 "
             "parts, as equal as whole days allow, or one part per day when the period is "
             "shorter than 12 days, with 0 where it had none.",
+            "On the Playlists tab a part that ends before the first sync day has no figure, "
+            "so the line starts where the figures do.",
+            "A period of one day leaves the Trend cell blank: the trend is then one point, "
+            "and Evidence's small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '
@@ -11519,17 +11523,30 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         ),
         "Playlists only since the first sync, here too.": (
             "On the Playlists tab a period that ends before the first sync day shows one "
-            "sentence in place of the three cards, and never a zero.",
+            "sentence in place of the top 15 and of the top 4 over time, and never a zero.",
+            "The number one of every month stays on the page then, since it does not follow "
+            "the period.",
             "A period that starts before it says since when it counts.",
+            "On a warehouse the sync has not reached, the tab shows such a sentence for every "
+            "period, and the number ones say that no month has one yet.",
         ),
         "Covers.": (
             "A cover is the image at the URL the warehouse holds, drawn whole in a small "
             "square and never cropped, with nothing over it, and it opens its album or "
             "playlist on Spotify.",
             "A song's cover is its album's.",
-            "The warehouse holds no artist photo, so an artist's row shows the cover of the "
-            "album of theirs with the most counted plays, and opens that album.",
+            "The warehouse holds no artist photo, so an artist's row shows an album's cover and "
+            "opens that album: of the albums that have an image and that the artist is the "
+            "primary artist of, the one with the most counted plays of the artist's songs, in "
+            "the whole warehouse and whatever period is picked.",
+            "An artist with no such album, whose songs are only on other artists' albums such "
+            "as a compilation, gets the most played of those.",
+            "A tie goes to the album name that sorts first.",
             "A row with no cover shows a plain grey square, not a broken image.",
+            "That square is behind every cover too, and the image has no size of its own, "
+            "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "
+            "image when its address does not load, so a dead cover shows the grey square "
+            "there too.",
             "a name is never put in markup.",
             "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
@@ -11552,7 +11569,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        "object-fit: contain",
+        'style="max-width: 40px; max-height: 40px" />',
+        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
+        "place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\">'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
     ):
@@ -11565,9 +11584,11 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # The pickers are a copy, and the plan says why they are not shared.
     pickers = _bullet(so_far, "The pickers are on the Overview page")
     assert (
-        "Evidence can share a query between pages, but a page would then name a query that "
-        "is not written on it, which the rule tests refuse and the tests could not run."
+        "Evidence can share a query between pages, so the copy is a choice: the rule tests and "
+        "the test harness read only the query blocks written on a page itself, and sharing "
+        "the pickers' queries would mean teaching both to follow shared files first."
     ) in pickers
+    assert "the tests could not run" not in plan
     assert "A page built later carries its own copy" not in plan
 
     # The one thing a page asks another server for, said where the build's rules are.
@@ -11579,6 +11600,42 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     ) in fetched
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
+
+    # What the page can't do, said in a list of its own under what is built, and the
+    # playlist image's limit said where the API's rules are too.
+    limits = so_far.split("\nKnown limits:\n", 1)[1]
+    expires = _bullet(
+        limits, "A playlist's cover shows only while the address the last sync saved still works."
+    )
+    for piece in (
+        "Spotify's API reference says the address of a playlist's image is temporary and "
+        "expires in less than a day",
+        "A page opened later than that shows the grey square for the playlist.",
+        "An album's cover has no such note in the reference.",
+    ):
+        assert piece in expires, piece
+    dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
+    assert "Safari was not looked at." in dead
+    labels = _bullet(
+        limits, "A chart's axis shows every label after the appearance is switched."
+    )
+    for piece in (
+        'each cut down to a character or two, such as "1…", until a picker is next changed.',
+        "The Charts page's line chart and the Overview's bar chart both do it.",
+        "`showAllXAxisLabels=false`",
+    ):
+        assert piece in labels, piece
+    # Both charts hold the setting the limit is about.
+    assert " showAllXAxisLabels=false " in page
+    assert " showAllXAxisLabels=false " in _read("dashboard/pages/index.md")
+    sources = _read("docs/data-sources.md")
+    assert (
+        "- The playlist's image is a link, like an album cover. The same rules apply: store "
+        "the URL, don't download it. Unlike an album cover's, the address is temporary: "
+        "Spotify's API reference says it expires in less than a day. The warehouse holds the "
+        "address the last sync saved for the playlist, so the dashboard shows a playlist's "
+        "cover only while that address still works.\n"
+    ) in sources
 
     # The rules every page keeps: what is not built of the covers' rule, and what the stock
     # chart does about a line's colour.

@@ -106,12 +106,18 @@ def test_the_albums_query_has_each_album_once_with_its_cover_and_primary_artist(
         covers={"plain": None},
     )
 
-    assert _columns(con, "albums") == ["album_id", "album_name", "artist_name", "image_url"]
+    assert _columns(con, "albums") == [
+        "album_id",
+        "album_name",
+        "artist_id",
+        "artist_name",
+        "image_url",
+    ]
     assert _rows(con, "albums") == [
-        # Two artists are credited: one row all the same, under the first.
-        ("duet", "The Duet", "Lead", "https://covers.example/duet.jpg"),
+        # Two artists are credited: one row all the same, under the first, by ID and by name.
+        ("duet", "The Duet", "lead", "Lead", "https://covers.example/duet.jpg"),
         # An album with no artist and no image is still an album.
-        ("plain", "Plain", None, None),
+        ("plain", "Plain", None, None, None),
     ]
     tables, refused = _reads(source_queries()["albums"])
     assert refused == []
@@ -189,7 +195,7 @@ def test_the_new_source_queries_give_a_row_on_a_warehouse_with_nothing_to_show(z
         albums={"song-a": None},
     )
 
-    assert _rows(con, "albums") == [(None, None, None, None)]
+    assert _rows(con, "albums") == [(None, None, None, None, None)]
     assert _rows(con, "monthly_top") == [(None, None, None)]
     assert _rows(con, "playlists") == [(None, None, None, None, None)]
 
@@ -503,6 +509,63 @@ def test_the_items_query_names_each_item_of_the_tab_once(zone):
     ]
 
 
+def test_a_song_with_no_name_is_ranked_and_listed_as_no_name(zone):
+    plays = [Play(LAST_DAY, "song-a")] * 2 + [Play(LAST_DAY, "song-b")]
+    con = _site(plays, LAST_DAY, zone, track_names={"song-a": None})
+    assert con.execute(
+        "select track_id, track_name from backtrack.plays group by all order by all"
+    ).fetchall() == [("song-a", None), ("song-b", "Song B")]
+
+    inputs = picked("all", tab="songs")
+    assert [(row["rank"], row["name"], row["plays"]) for row in _q(con, "top", inputs)] == [
+        (1, "(no name)", 2),
+        (2, "Song B", 1),
+    ]
+    assert _ranked(con, inputs)[0] == (1, "(no name)", "Song A Artist", 2, "")
+    assert list(_lines(con, inputs)) == ["#1 (no name)", "#2 Song B"]
+    assert [(row["name"], row["plays"]) for row in _q(con, "number_ones", {"tab": "songs"})] == [
+        ("(no name)", 2)
+    ]
+    # It is sorted by the words shown for it: "(no name)" comes before "Song B" in a tie.
+    con = _site([plays[0], plays[2]], LAST_DAY, zone, track_names={"song-a": None})
+    assert [row["name"] for row in _q(con, "ranking", inputs)] == ["(no name)", "Song B"]
+    assert [row["name"] for row in _q(con, "number_ones", {"tab": "songs"})] == ["(no name)"]
+
+
+def test_each_tab_says_what_it_counts_and_what_its_number_ones_are(zone):
+    con = _chart_site(zone)
+    most_played = "The most played {} of each New Zealand month, whichever period is picked."
+    sentences = {
+        "songs": (
+            "A song's plays are its counted plays in the period.",
+            most_played.format("song"),
+        ),
+        "artists": (
+            "An artist's plays are the plays of the songs they are the primary artist of. "
+            "A featured artist gets no play for the feature, and a song with no artist yet "
+            "is in no row.",
+            most_played.format("artist"),
+        ),
+        "albums": (
+            "An album's plays are the plays of the songs on it. A song with no album yet is "
+            "in no row.",
+            most_played.format("album"),
+        ),
+        "playlists": (
+            "A playlist's plays are the plays started from it.",
+            most_played.format("playlist")
+            + " The months start with the first play that says where it was started from, "
+            "on 20 Oct 2026.",
+        ),
+    }
+    assert list(sentences) == TABS
+    for tab, (rule, months) in sentences.items():
+        for period in PERIODS:
+            inputs = picked(period, month="2026-11", custom_from="2026-11-02", tab=tab)
+            assert _note(con, inputs, "rule") == rule, (tab, period)
+            assert _note(con, inputs, "months") == months, (tab, period)
+
+
 def test_a_tie_goes_to_the_name_that_sorts_first_and_then_to_the_id(zone):
     # Four items of each kind with one play each. Their IDs sort the other way round from
     # their names, and two of them share a name.
@@ -646,6 +709,101 @@ def test_a_tie_in_the_period_before_goes_to_the_name_that_sorts_first_too(zone):
         ], tab
 
 
+def test_a_calendar_month_is_compared_with_the_whole_month_before_it(zone):
+    con = _chart_site(zone)
+    # November, as far as the warehouse holds it, against all of October. October: Echo 4,
+    # Anthem 2 and Chant 1. November: Drone 5, Anthem 3, Ballad 2, Chant 2 and Echo 1.
+    month = picked("month", month="2026-11", tab="songs")
+    assert _ranked(con, month) == [
+        (1, "Drone", "(no artist yet)", 5, "NEW"),
+        (2, "Anthem", "Ada", 3, "Same"),
+        (3, "Ballad", "Ada", 2, "NEW"),
+        (4, "Chant", "Bo", 2, "▼ 1"),
+        (5, "Echo", "Guest", 1, "▼ 4"),
+    ]
+    # October's artists: Guest 4, Ada 2 and Bo 1. November's: Ada 5, Bo 2 and Guest 1.
+    assert _ranked(con, {**month, "tab": "artists"}) == [
+        (1, "Ada", "", 5, "▲ 1"),
+        (2, "Bo", "", 2, "▲ 1"),
+        (3, "Guest", "", 1, "▼ 2"),
+    ]
+    assert _ranked(con, {**month, "tab": "albums"}) == [
+        (1, "Debut", "Ada", 5, "▲ 1"),
+        (2, "Second", "Bo", 2, "▲ 1"),
+        (3, "Single", "Guest", 1, "▼ 2"),
+    ]
+    assert _note(con, month, "moves") == (
+        "Moved is each row's rank against its rank in October 2026: "
+        "▲ up, ▼ down, Same, or NEW when it had no counted play then."
+    )
+    # The table shows the same markers.
+    assert [row["moved"] for row in _q(con, "top", month)] == ["NEW", "Same", "NEW", "▼ 1", "▼ 4"]
+
+    # October has no whole month before it: the warehouse starts on 1 October.
+    october = picked("month", month="2026-10", tab="songs")
+    assert [(row["name"], row["plays"], row["moved"]) for row in _q(con, "ranking", october)] == [
+        ("Echo", 4, ""),
+        ("Anthem", 2, ""),
+        ("Chant", 1, ""),
+    ]
+    assert _note(con, october, "moves") == (
+        "No whole period before this one, so no row shows how far it moved."
+    )
+
+
+def test_the_last_12_months_are_compared_with_the_12_months_before_them(zone):
+    # The last 12 months are 9 November 2025 to 8 November 2026, and the 12 before them
+    # 9 November 2024 to 8 November 2025.
+    plays = [
+        # The day before the 12 months before: part of neither ranking.
+        *[Play("2024-11-08", "gamma")] * 3,
+        # The 12 months before: Alpha twice, on their first day and their last, and Beta once.
+        Play("2024-11-09", "alpha"),
+        Play("2025-11-08", "alpha"),
+        Play("2025-06-01", "beta"),
+        # The last 12 months: Beta 3 times, on their first day and their last and between,
+        # Alpha once and Gamma once.
+        Play("2025-11-09", "beta"),
+        Play("2026-02-01", "beta"),
+        Play("2026-11-08", "beta"),
+        Play("2026-05-01", "alpha"),
+        Play("2026-05-02", "gamma"),
+    ]
+    # A warehouse that starts on 1 November 2024 holds every day of the 12 months before.
+    con = _site(plays, LAST_DAY, zone, first_day="2024-11-01")
+    inputs = picked("12m", tab="songs")
+    (period,) = _q(con, "period", inputs)
+    assert (period["start_day"], period["end_day"]) == ("2025-11-09", "2026-11-08")
+    assert (period["previous_start_day"], period["previous_end_day"]) == (
+        "2024-11-09",
+        "2025-11-08",
+    )
+    assert _ranked(con, inputs) == [
+        (1, "Beta", "Beta Artist", 3, "▲ 1"),
+        (2, "Alpha", "Alpha Artist", 1, "▼ 1"),
+        # Gamma's 3 plays of 8 November 2024 would have made it first then. They are a day
+        # too early, so it had no counted play in the 12 months before: new.
+        (3, "Gamma", "Gamma Artist", 1, "NEW"),
+    ]
+    assert _note(con, inputs, "moves") == (
+        "Moved is each row's rank against its rank in the 12 months before: "
+        "▲ up, ▼ down, Same, or NEW when it had no counted play then."
+    )
+    assert [row["moved"] for row in _q(con, "top", inputs)] == ["▲ 1", "▼ 1", "NEW"]
+
+    # A warehouse that starts a day into the 12 months before does not hold all of them: no
+    # row has a marker, and the page says so.
+    con = _site(plays[4:], LAST_DAY, zone, first_day="2024-11-10")
+    assert [(row["name"], row["plays"], row["moved"]) for row in _q(con, "ranking", inputs)] == [
+        ("Beta", 3, ""),
+        ("Alpha", 1, ""),
+        ("Gamma", 1, ""),
+    ]
+    assert _note(con, inputs, "moves") == (
+        "No whole period before this one, so no row shows how far it moved."
+    )
+
+
 def test_no_row_has_a_marker_when_there_is_no_whole_period_before(zone):
     con = _chart_site(zone)
     for tab in TABS:
@@ -770,11 +928,50 @@ def test_the_trend_cuts_the_period_into_12_parts_as_equal_as_whole_days_allow(zo
     assert trends["Anthem"] == [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
     assert trends["Drone"] == [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 1]
 
-    # Whatever the period and the tab, a row's parts add up to its plays.
+    # Whatever the period and the tab, a row's parts add up to its plays. On the Playlists
+    # tab a part before the first sync day has no figure, and no play either.
     for tab in TABS:
         for period in ("7d", "30d", "all"):
             for *_, plays, trend in _table(con, picked(period, tab=tab)):
-                assert sum(trend) == plays, (tab, period)
+                assert sum(part for part in trend if part is not None) == plays, (tab, period)
+                assert tab == "playlists" or None not in trend, (tab, period)
+
+
+def test_on_the_playlists_tab_a_part_of_the_trend_before_the_first_sync_has_no_figure(zone):
+    con = _chart_site(zone)
+    # 1 October to 8 November is 39 days: parts of 4 days and 3 days. The first five end on
+    # the 17th or before, before the first sync day (the 20th): no figure, as on the chart,
+    # and not a 0, which would say the playlist was not played. The sixth is the 18th to the
+    # 20th and holds the first sync day: a figure, which is 0.
+    inputs = picked("custom", custom_from="2026-10-01", custom_to="2026-11-08", tab="playlists")
+    nothing = [None] * 5
+    assert _table(con, inputs) == [
+        (1, "", "Road Trip", "Fake Listener", 4, [*nothing, 0, 0, 0, 1, 1, 2, 0]),
+        (2, "", "Spotify-made playlist", "", 2, [*nothing, 0, 0, 0, 0, 0, 2, 0]),
+    ]
+    # A part with no figure still has its place in the trend's order.
+    for row in _q(con, "top", inputs):
+        assert [point["part"] for point in row["trend"]] == [
+            datetime.date(2000, 1, day) for day in range(1, 13)
+        ]
+    # Every other tab has a figure for every part of the same period.
+    for tab in ("songs", "artists", "albums"):
+        rows = _table(con, {**inputs, "tab": tab})
+        assert rows, tab
+        for *_, trend in rows:
+            assert len(trend) == 12, tab
+            assert None not in trend, tab
+    # A period that starts on the first sync day has a figure in every part, and one that
+    # starts the day before has none in its first part: a period of 12 days has a part a day.
+    since = picked("custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="playlists")
+    assert [trend for *_, trend in _table(con, since)] == [
+        [0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+    ]
+    day_before = picked("custom", custom_from="2026-10-19", custom_to="2026-10-30", tab="playlists")
+    assert [trend for *_, trend in _table(con, day_before)] == [
+        [None, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    ]
 
 
 def test_a_period_shorter_than_12_days_has_one_part_per_day(zone):
@@ -995,6 +1192,53 @@ def test_a_month_with_no_counted_play_has_a_row_that_says_so(zone):
     assert covers == ["", _cover("album", "lp", "https://covers.example/lp.jpg"), "", ""]
 
 
+def test_a_months_tie_goes_to_the_name_that_sorts_first_and_then_to_the_id_on_every_tab(zone):
+    # October: four items of each kind with one play each. Their IDs sort the other way
+    # round from their names, and two of them share a name. November: the two that share a
+    # name, one play each, the one whose ID sorts second played first.
+    names = {"z-id": "Alpha", "a-id": "Beta", "m-id-1": "Gamma", "m-id-2": "Gamma"}
+    plays = [Play("2026-10-15", track, playlist=f"list-{track}") for track in names] + [
+        Play("2026-11-05", track, playlist=f"list-{track}") for track in ("m-id-2", "m-id-1")
+    ]
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        track_names=names,
+        artists={track: [f"artist-{track}"] for track in names},
+        artist_names={f"artist-{track}": name for track, name in names.items()},
+        albums={track: f"album-{track}" for track in names},
+        album_names={f"album-{track}": name for track, name in names.items()},
+        playlists={f"list-{track}": name for track, name in names.items()},
+        covers={f"list-{track}": f"https://covers.example/list-{track}.jpg" for track in names},
+    )
+    # The songs' rows are the mart's, which ranks all four of October first.
+    assert _rows(con, "monthly_top") == [
+        ("2026-10", "a-id", 1),
+        ("2026-10", "m-id-1", 1),
+        ("2026-10", "m-id-2", 1),
+        ("2026-10", "z-id", 1),
+        ("2026-11", "m-id-1", 1),
+        ("2026-11", "m-id-2", 1),
+    ]
+
+    for tab in TABS:
+        ones = _q(con, "number_ones", {"tab": tab})
+        assert [(row["year_month"], row["name"], row["plays"]) for row in ones] == [
+            ("2026-11", "Gamma", 1),
+            # Alpha, whose ID sorts last of the four.
+            ("2026-10", "Alpha", 1),
+        ], tab
+        # A row's cover says which item it is: a playlist's own, and for the other three
+        # kinds the cover of the one album it is on. Of the two named Gamma, November's
+        # number one is the one whose ID sorts first.
+        kind, prefix = ("playlist", "list-") if tab == "playlists" else ("album", "album-")
+        assert [row["cover"] for row in ones] == [
+            _cover(kind, f"{prefix}{track}", f"https://covers.example/{prefix}{track}.jpg")
+            for track in ("m-id-1", "z-id")
+        ], tab
+
+
 def test_the_months_run_from_the_first_plays_month_to_the_last_plays(zone):
     con = _ones_site(zone)
     # The warehouse holds the days of December 2025 and of May 2026, and no play on them.
@@ -1064,6 +1308,21 @@ def test_the_songs_number_ones_are_the_marts_and_the_other_kinds_are_counted_fro
     ]
     reading = {name for name, sql in page_queries(CHARTS).items() if "monthly_top" in sql}
     assert reading == {"number_ones"}
+
+    # A month the mart has no row for, though plays count in it, which can't happen while
+    # the mart is right. The Songs tab then says the month has no number one, and nothing
+    # of a playlist: that sentence is the Playlists tab's alone.
+    con = crafted_warehouse(ONES_PLAYS, ONES_LAST_DAY, time_zone=zone, **ONES_SITE)
+    con.execute("delete from marts.mart_monthly_top where year_month = '2026-03'")
+    load_sources(con)
+    assert [(month, name, plays) for month, _, name, _, plays in _ones(con, "songs")][:2] == [
+        ("2026-04", "Alpha", 1),
+        ("2026-03", NO_PLAY, None),
+    ]
+    assert [name for _, _, name, _, _ in _ones(con, "playlists")] == [
+        "No counted play this month came from a playlist",
+        "Mix A",
+    ]
 
 
 def test_on_the_fake_warehouse_the_songs_number_ones_are_those_counted_from_the_plays(
@@ -1194,6 +1453,14 @@ def test_a_period_before_the_first_sync_has_a_sentence_and_no_playlist_figure(zo
     }
     for name in ("ranking", "top", "top_over_time"):
         assert _q(con, name, inputs) == [], name
+    # The number ones never follow the period: with that period picked they are the rows
+    # they always are, from the month of the first sync day on.
+    ones = _q(con, "number_ones", inputs)
+    assert [(row["year_month"], row["name"], row["plays"]) for row in ones] == [
+        ("2026-11", "Road Trip", 3),
+        ("2026-10", "Road Trip", 1),
+    ]
+    assert ones == _q(con, "number_ones", {"tab": "playlists"})
 
     # A period that starts before it and ends on it says since when it counts.
     partly, _ = state("2026-10-01", "2026-10-20")
@@ -1218,6 +1485,14 @@ def test_a_period_before_the_first_sync_has_a_sentence_and_no_playlist_figure(zo
     }
     assert _q(unsynced, "first_sync", {}) == [{"first_day": None, "first_day_label": None}]
     assert _q(unsynced, "ranking", inputs) == []
+    # The number ones stay on the page there too. No month has one, and the sentence above
+    # them says why: it names no day, and does not say the warehouse has no plays.
+    assert _q(unsynced, "number_ones", inputs) == []
+    assert _note(unsynced, inputs, "months") == (
+        "The most played playlist of each New Zealand month, whichever period is picked. "
+        "No play here says where it was started from, so no month has a number one yet."
+    )
+    assert len(_q(unsynced, "number_ones", {**inputs, "tab": "songs"})) == 1
 
 
 def test_the_first_sync_day_is_the_first_play_with_a_context_and_not_the_first_from_a_playlist(
@@ -1244,13 +1519,22 @@ NO_COVER = (
 )
 
 
+# The square a row with no cover shows is behind every cover too. An image with no size of
+# its own that does not load is drawn as nothing by Chrome, so a cover whose address is dead
+# leaves that square and looks like a row with no cover. Given a width and a height, the
+# same image is drawn as a box with a broken-image icon in it.
+SQUARE = "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"
+LINK_STYLE = f"display: grid; place-items: center; {SQUARE}"
+IMAGE_STYLE = "max-width: 40px; max-height: 40px"
+
+
 def _cover(kind, link_id, image):
     """The cover's markup: the image, whole, in a link to its album or playlist."""
     return (
         f'<a href="https://open.spotify.com/{kind}/{link_id}" target="_blank" '
-        'rel="noopener noreferrer" title="Open on Spotify">'
+        f'rel="noopener noreferrer" title="Open on Spotify" style="{LINK_STYLE}">'
         f'<img src="{image}" alt="" loading="lazy" referrerpolicy="no-referrer" '
-        'style="display: block; width: 40px; height: 40px; object-fit: contain" /></a>'
+        f'style="{IMAGE_STYLE}" /></a>'
     )
 
 
@@ -1282,9 +1566,21 @@ def test_a_cover_is_the_warehouses_image_whole_and_linked_to_its_album_or_playli
         # A playlist Spotify made has no image the sync could read.
         "Spotify-made playlist": NO_COVER,
     }
-    # The image is never cropped and nothing is drawn over it: it is fitted whole into its
-    # square, and the link holds the image and nothing else.
-    assert "object-fit: contain" in _album_cover("debut")
+    # The image is never cropped and nothing is drawn over it: the square's 40 pixels are
+    # the most it can be either way, so it is scaled down whole, and the link holds the
+    # image and nothing else.
+    tags = _Tags()
+    tags.feed(_album_cover("debut"))
+    (_, link), (_, image) = tags.tags
+    assert image["style"] == "max-width: 40px; max-height: 40px"
+    # A cover that does not load falls back to the square of a row with no cover: the
+    # link is that square, and the image has no width or height of its own, which is when
+    # a browser draws a dead image as nothing and not as a broken-image box.
+    assert link["style"] == "display: grid; place-items: center; " + SQUARE
+    assert NO_COVER == f'<span title="No cover" style="display: block; {SQUARE}"></span>'
+    for attribute in ("width", "height"):
+        assert attribute not in image
+        assert not re.search(rf"(?<![-\w]){attribute}:", image["style"]), attribute
     # The number ones show the same covers.
     assert [row["cover"] for row in _q(con, "number_ones", {"tab": "songs"})] == [
         NO_COVER,
@@ -1338,6 +1634,86 @@ def test_an_artists_cover_is_the_cover_of_their_most_played_album(zone):
     ]
 
 
+def test_an_artists_cover_is_an_album_of_their_own_before_one_they_are_only_on(zone):
+    # "various" is a compilation by someone else, Vee, who has no song on it. Cy's song on
+    # it has 3 plays and the one on Cy's own album 2. Dee and Eve have a song on it and one
+    # on an album of their own that has no image: Dee's has an empty address, Eve's none.
+    # Fay's two own albums tie on a play each, and the compilation has 2 plays of hers.
+    plays = (
+        [Play("2026-01-05", "cy-on-various")] * 3
+        + [Play("2026-01-06", "cy-on-own")] * 2
+        + [Play("2026-01-07", "dee-on-various")]
+        + [Play("2026-01-08", "dee-on-bare")] * 4
+        + [Play("2026-01-09", "eve-on-various")]
+        + [Play("2026-01-10", "eve-on-none")] * 4
+        + [Play("2026-01-11", "fay-on-various")] * 2
+        + [Play("2026-01-12", "fay-on-zulu"), Play("2026-01-13", "fay-on-alfa")]
+    )
+    on = {
+        "cy-on-various": "various",
+        "cy-on-own": "cy-own",
+        "dee-on-various": "various",
+        "dee-on-bare": "dee-bare",
+        "eve-on-various": "various",
+        "eve-on-none": "eve-none",
+        "fay-on-various": "various",
+        "fay-on-zulu": "fay-zulu",
+        "fay-on-alfa": "fay-alfa",
+    }
+    con = _site(
+        plays,
+        "2026-01-31",
+        zone,
+        artists={track: [track.split("-")[0]] for track in on},
+        albums=on,
+        album_names={"fay-zulu": "Alpha LP", "fay-alfa": "Zebra LP"},
+        album_artists={
+            "various": ["vee"],
+            "cy-own": ["cy"],
+            "dee-bare": ["dee"],
+            "eve-none": ["eve"],
+            "fay-zulu": ["fay"],
+            "fay-alfa": ["fay"],
+        },
+        covers={"dee-bare": "", "eve-none": None},
+    )
+    # The albums' own artists are as crafted: the compilation is Vee's alone.
+    assert con.execute(
+        "select album_id, artist_id from backtrack.albums order by all"
+    ).fetchall() == [
+        ("cy-own", "cy"),
+        ("dee-bare", "dee"),
+        ("eve-none", "eve"),
+        ("fay-alfa", "fay"),
+        ("fay-zulu", "fay"),
+        ("various", "vee"),
+    ]
+
+    rows = _q(con, "top", picked("all", tab="artists"))
+    assert {row["name"]: row["cover"] for row in rows} == {
+        # Cy's own album, though the compilation has more plays of Cy's.
+        "Cy": _album_cover("cy-own"),
+        # No album of their own has an image, whether its address is empty or not there:
+        # the most played album their songs are on that has one.
+        "Dee": _album_cover("various"),
+        "Eve": _album_cover("various"),
+        # Two own albums tie: the album name that sorts first, though its ID sorts second,
+        # and not the compilation, which has more plays of hers than either.
+        "Fay": _album_cover("fay-zulu"),
+    }
+    # Vee is the primary artist of no song, so Vee has no row, and the compilation's plays
+    # are its songs' artists' plays.
+    assert [(row["name"], row["plays"]) for row in rows] == [
+        ("Cy", 5),
+        ("Dee", 5),
+        ("Eve", 5),
+        ("Fay", 4),
+    ]
+    assert [row["cover"] for row in _q(con, "number_ones", {"tab": "artists"})] == [
+        _album_cover("cy-own")
+    ]
+
+
 class _Tags(HTMLParser):
     """Every tag of a piece of markup with its attributes, as a browser would read them."""
 
@@ -1385,6 +1761,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "target": "_blank",
                     "rel": "noopener noreferrer",
                     "title": "Open on Spotify",
+                    "style": LINK_STYLE,
                 },
             ),
             (
@@ -1394,7 +1771,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "alt": "",
                     "loading": "lazy",
                     "referrerpolicy": "no-referrer",
-                    "style": "display: block; width: 40px; height: 40px; object-fit: contain",
+                    "style": IMAGE_STYLE,
                 },
             ),
         ]
@@ -1467,10 +1844,13 @@ TOP_TABLE = (
 # Overview's bar chart does, and then shows only the labels that fit. A line's first and
 # last points sit on the chart's edges, where a label centred on them is cut in half, so
 # those two labels are lined up inwards. The tooltip is the chart library's own, which
-# writes a name as text: Evidence's puts a line's name into markup as it is.
+# writes a name as text: Evidence's puts a line's name into markup as it is. A count of
+# plays is a whole number, so the scale steps in whole plays: left alone, a chart of two
+# or three plays a day steps in halves and rounds their labels, and reads 0, 1, 1, 2, 2, 3.
 CHART_OPTIONS = (
     "{{tooltip: {formatter: null}, "
-    "xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}}}"
+    "xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, "
+    "yAxis: {minInterval: 1}}}"
 )
 CHART = (
     "<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true "
@@ -1480,9 +1860,11 @@ CHART = (
     "    <Line markers=true />\n"
     "</Chart>\n"
 )
+# The table has no rows on the Playlists tab of a warehouse the sync has not reached, which
+# has plays all the same: its empty state says nothing of plays.
 ONES_TABLE = (
     "<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass "
-    'emptyMessage="No plays yet.">'
+    'emptyMessage="No month has a number one yet.">'
     """
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
@@ -1522,11 +1904,24 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     for picker in ("<ButtonGroup", "<Dropdown", "<TextInput"):
         assert picker not in cards, picker
     assert text.count("<ButtonGroup ") == 3
-    # In place of all three cards, the Playlists tab has one sentence when the period
-    # ends before the first sync day. Otherwise the three cards, in order.
-    assert cards.rstrip().endswith("{/if}")
-    assert [cards.count(card) for card in (TOP_TABLE, CHART, ONES_TABLE)] == [1, 1, 1]
-    assert cards.index(TOP_TABLE) < cards.index(CHART) < cards.index(ONES_TABLE)
+    # In place of the top 15 and of the top 4 over time, the Playlists tab has one sentence
+    # when the period ends before the first sync day. Otherwise those two cards, in order.
+    of_the_period, closed, always = cards.partition(
+        "\n{/if}\n\n## The number one of every month\n"
+    )
+    assert closed
+    assert [of_the_period.count(card) for card in (TOP_TABLE, CHART)] == [1, 1]
+    assert of_the_period.index(TOP_TABLE) < of_the_period.index(CHART)
+    # The `{/if}` comes straight after the chart.
+    assert of_the_period.endswith(CHART)
+    # The number ones never follow the period, so no `{#if}` holds them: they are on the
+    # page whatever is picked, the period before the first sync day included.
+    assert always.count(ONES_TABLE) == 1
+    assert always.rstrip().endswith("</DataTable>")
+    assert "{#if" not in always
+    assert "{/if}" not in always
+    assert ONES_TABLE not in of_the_period
+    assert "The number one of every month" not in of_the_period
     assert (cards.count("<DataTable "), cards.count("<Chart "), cards.count("<Line ")) == (2, 1, 1)
     assert text.count("<DataTable ") == 2
     # A period that starts before the first sync day says since when the tab counts.
@@ -1536,10 +1931,14 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
         "<Value data={playlist_state} column=note />\n"
         "\n"
         "{/if}\n"
-    ) in cards
-    # Each sentence the notes query writes is shown.
-    for column in ("rule", "moves", "share", "months"):
-        assert cards.count(f"<Value data={{notes}} column={column} />") == 1, column
+    ) in of_the_period
+    # Each sentence the notes query writes is shown: the three about the period with its
+    # cards, and the one about the number ones with them.
+    for column in ("rule", "moves", "share"):
+        assert of_the_period.count(f"<Value data={{notes}} column={column} />") == 1, column
+        assert f"column={column} " not in always, column
+    assert always.count("<Value data={notes} column=months />") == 1
+    assert "column=months " not in of_the_period
 
 
 def test_the_nav_lists_the_overview_then_charts_then_data_health():
@@ -1644,7 +2043,7 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     assert "Share is each row's part of all the period's counted plays." in charts
     assert "The most played song of each New Zealand month, whichever period is picked." in charts
     # The number ones are not the period's: the table is drawn, with no empty state.
-    assert "No plays yet." not in charts
+    assert "No month has a number one yet." not in charts
 
     # The nav lists the pages in order. Evidence names the first after its place and not
     # after its title: the Overview is "Home" there.
@@ -1661,7 +2060,19 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
 
 
 @needs_node
-def test_the_strict_build_takes_names_that_look_like_markup(tmp_path):
+def test_the_strict_build_passes_on_a_warehouse_whose_names_look_like_markup(tmp_path):
+    """The build takes such names: it passes, and no query fails on them.
+
+    This test does not show that a name is drawn as text and never as markup, and it can't.
+    A table's rows and the chart are drawn in the browser, so the built files hold no name
+    at all, whichever way the page would draw one. That a name is text is held by two
+    other things. One is the pin in
+    `test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup`: only the two cover
+    columns are drawn as markup, no part of a name is in a cover, and the chart's tooltip is
+    the chart library's own, which writes text. The other is a look with a real browser at
+    a site built from names like these, on all four tabs, in the number ones, the legend
+    and the tooltip.
+    """
     result, build = strict_build(
         tmp_path,
         [Play(LAST_DAY, "song-a", playlist="mix-a")],
@@ -1677,8 +2088,8 @@ def test_the_strict_build_takes_names_that_look_like_markup(tmp_path):
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     assert QUERY_FAILED not in result.stdout + result.stderr
-    # The rows are drawn in the browser, where the check with a real browser reads them.
-    # What the built files hold of a name is never markup: not one of its tags is in them.
+    # The built files hold none of a name's tags. That is so because they hold no row, and
+    # it would still be so if the Name column were drawn as markup.
     for page in ("", "charts"):
         html = (build / page / "index.html").read_text(encoding="utf-8")
         assert "<b>Bold</b>" not in html, page

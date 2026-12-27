@@ -69,7 +69,7 @@ A play started from a playlist carries only the playlist's URI. The sync looks u
 - `GET /v1/playlists/{id}`, with a `fields` filter that asks for the details and leaves out the track list: `name`, `description`, `owner`, `images`, `public`, `collaborative` and `snapshot_id`.
 - Scopes: none for a public playlist. `playlist-read-private` and `playlist-read-collaborative` for my private and shared ones. Both only read.
 - `snapshot_id` changes whenever the playlist does, so it shows whether two answers describe the same version.
-- The playlist's image is a link, like an album cover. The same rules apply: store the URL, don't download it.
+- The playlist's image is a link, like an album cover. The same rules apply: store the URL, don't download it. Unlike an album cover's, the address is temporary: Spotify's API reference says it expires in less than a day. The warehouse holds the address the last sync saved for the playlist, so the dashboard shows a playlist's cover only while that address still works.
 
 ### What a live response showed
 

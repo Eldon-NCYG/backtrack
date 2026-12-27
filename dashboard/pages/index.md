@@ -853,7 +853,7 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 ## Plays over time
 
-<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" emptySet=pass emptyMessage="No days in this period." />
+<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
 
 ## Listening clock
 
