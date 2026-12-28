@@ -3,6 +3,8 @@ title: Charts
 sidebar_position: 1
 ---
 
+<meta name="referrer" content="no-referrer" />
+
 ```sql freshness
 select
     last_day,

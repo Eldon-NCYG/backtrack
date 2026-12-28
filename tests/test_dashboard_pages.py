@@ -1869,6 +1869,9 @@ COVER_TAGS = [
     "background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') "
     'center / contain no-repeat">',
 ]
+# The covers' request for a picture is the one thing a page asks another server for, and
+# one tag on the Charts page keeps the site's address out of it.
+COVER_REFERRER_POLICY = ['<meta name="referrer" content="no-referrer" />']
 
 
 def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
@@ -1887,12 +1890,13 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         assert "{#each" not in outside, page
         assert "class=" not in outside, page
         # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
-        # two, and one that holds the playlists' list. The Charts page has the covers'
-        # three tags, in the one query that writes them, and the pickers' two wrappers.
+        # two, and one that holds the playlists' list. The Charts page has the covers' two
+        # tags, in the one query that writes them, the one tag that goes with them, and the
+        # pickers' two wrappers.
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
         assert plain_tags == {
             OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
-            CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],
+            CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
         }.get(page, []), page
     # The covers' tags are all in the Charts page's `items` query, and only there.
     for name, sql in page_queries(CHARTS).items():

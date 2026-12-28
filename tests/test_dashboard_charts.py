@@ -1866,7 +1866,36 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     assert covers["Song B"] == covers["Song C"] == NO_COVER
 
 
-HOSTILE = "<b>Bold</b> & \"quoted\" 'single' <img src=x onerror=alert(1)>"
+def test_the_charts_page_tells_the_browser_to_send_no_referrer():
+    # A browser that asks another server for a picture says, by default, which site asked:
+    # the site's address, which with `make dashboard PHONE=1` is the laptop's own on the home
+    # network. A cover drawn as a background can't carry a policy of its own, as an image
+    # element could, so the page sets one for everything it asks for, with one tag.
+    #
+    # The tag is written straight on the page and so lands in the page's body. A page can't
+    # put it in the head: Evidence writes each page's one `<svelte:head>` itself, and the
+    # build stops at a second ("A component can only have one <svelte:head> tag"). Chrome
+    # follows the tag where it is: a look at a built site shows no Referer on a cover's
+    # request.
+    text = _page_text(CHARTS)
+    policy = '<meta name="referrer" content="no-referrer" />\n'
+    assert text.count(policy) == 1
+    assert text.count("<meta") == 1
+    assert "svelte:head" not in text
+    # It stands before the first query, on a line of its own, and in no block that could
+    # leave it out: it is read before any cover is asked for.
+    before = text.split("```sql", 1)[0]
+    assert before.endswith("---\n\n" + policy + "\n")
+    assert "{#if" not in before
+    # No other page asks another server for anything, so no other page has the tag.
+    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name != CHARTS]
+    assert others
+    for page in others:
+        assert "<meta" not in _page_text(page), page
+        assert "svelte:head" not in _page_text(page), page
+
+
+HOSTILE ="<b>Bold</b> & \"quoted\" 'single' <img src=x onerror=alert(1)>"
 
 
 def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):

@@ -11527,6 +11527,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "element, so a cover whose address does not load leaves the plain square, in any "
             "browser: nothing is there for a browser to mark as a broken image.",
             "The link holds no text, so it carries words for what it is.",
+            "The cover is the one piece of markup the page writes by hand, with the one tag "
+            "that keeps the site's address out of a cover's request.",
             "Only the image's URL and the ID in the link go into it. The ID has the characters "
             "that mean something in markup written out first. The URL sits in a style, so the "
             "characters that could end it there, or that a style reads as something else, are "
@@ -11582,11 +11584,22 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "A browser that opens the Charts page asks Spotify's image server for each cover: the "
         "one thing a page fetches from anywhere else."
     ) in fetched
-    assert (
-        "the request names the site's own address, its host and port, as a browser does by "
-        "default, and never the page that asked."
-    ) in fetched
+    for piece in (
+        "and nothing about this site is sent with the request: the Charts page holds "
+        '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
+        "out the address of the site and of the page that asked, in everything the page "
+        "asks another server for.",
+        "The tag is in the page's body and not in its head, where such a tag usually goes: "
+        "Evidence writes each page's head itself and a page can't add to it.",
+        "Chrome follows the tag there: a cover's request was seen to go out with no "
+        "`Referer`, with the site opened on the laptop and by its address on the home "
+        "network.",
+        "Safari was not looked at.",
+    ):
+        assert piece in fetched, piece
+    assert "its host and port" not in plan
     assert "<img" not in page and "referrerpolicy" not in page
+    assert '<meta name="referrer" content="no-referrer" />' in page
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
 
@@ -11605,7 +11618,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         assert piece in expires, piece
     # A dead cover is the plain square by how the cover is drawn, so it is no limit now.
     assert "A cover that does not load" not in limits
-    assert "WebKit" not in plan and "Safari" not in plan
+    assert "WebKit" not in plan and "Safari" not in limits
     labels = _bullet(
         limits, "A chart's axis shows every label after the appearance is switched."
     )
