@@ -2382,7 +2382,10 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
 def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(tmp_path):
     # The same quiet warehouse, with the top songs table's empty state taken away.
     def without_the_empty_state(page):
-        table = '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false'
+        table = (
+            '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false '
+            "sortable=false"
+        )
         assert f"{table} emptySet=pass" in page
         return page.replace(f"{table} emptySet=pass", table)
 
@@ -2409,7 +2412,11 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
 
     def with_a_column_that_is_not_there(page):
         # The top songs query, which only a DataTable reads.
-        last_column = "    song,\n    artist,\n    cast(plays as integer) as plays\n"
+        last_column = (
+            "    '/artist/?id=' || url_encode(artist_id) as artist_link,\n"
+            "    cast(plays as integer) as plays\nfrom counted\norder by rank\nlimit 10\n```\n\n"
+            "```sql top_artists\n"
+        )
         assert page.count(last_column) == 1
         return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
 

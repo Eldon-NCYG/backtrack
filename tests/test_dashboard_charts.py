@@ -2309,7 +2309,11 @@ def test_the_strict_build_passes_on_a_warehouse_whose_names_look_like_markup(tmp
         # Behind the Playlists tab: the build draws the Songs tab and never reads it.
         ("item_plays", "when 'playlists' then playlist_id", "when 'playlists' then playlist_idd"),
         # Behind the Albums tab.
-        ("items", "coalesce(albums.artist_name, '')", "coalesce(albums.artist_named, '')"),
+        (
+            "items",
+            "coalesce(nullif(albums.artist_name, ''), '(no name)')",
+            "coalesce(nullif(albums.artist_named, ''), '(no name)')",
+        ),
     ],
 )
 def test_a_bad_column_behind_a_tab_the_build_does_not_draw_still_fails_its_query(
