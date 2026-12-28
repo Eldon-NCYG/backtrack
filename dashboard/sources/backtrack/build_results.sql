@@ -28,10 +28,11 @@
 -- so it is made text here, the same way: the zone is named, and the text is what a New
 -- Zealand clock showed.
 --
--- is_older_than_load says the file was written before the warehouse was last loaded: the
--- results are of an earlier build, not of one on the rows the site shows. It is true
--- too when either time is missing, since then nothing says the results belong here. The
--- two instants are compared as they are, with no time zone in it.
+-- Nothing here says whether the build followed the warehouse's last load. The marts only
+-- change when a build runs, so no query on them could tell. The look `make
+-- dashboard-build` takes before it builds reads the raw tables' load times instead, and
+-- writes no site when a load came after this file was written
+-- (dashboard/build_results_check.py).
 with results_file as (
     select
         cast(metadata.generated_at as timestamptz) as finished_at,
@@ -43,11 +44,6 @@ with results_file as (
             'results': 'struct(unique_id varchar, status varchar)[]'
         }
     )
-),
-
-last_load as (
-    select max(loaded_at) as loaded_at
-    from marts.fct_sync_runs
 ),
 
 named as (
@@ -70,7 +66,5 @@ select
         else 'failed'
     end as outcome,
     strftime(named.finished_at at time zone 'Pacific/Auckland', '%-d %B %Y, %H:%M')
-        as finished_at_nz,
-    coalesce(named.finished_at < last_load.loaded_at, true) as is_older_than_load
+        as finished_at_nz
 from named
-cross join last_load

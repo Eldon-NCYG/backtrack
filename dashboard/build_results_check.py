@@ -4,8 +4,9 @@ The Data health page shows the last dbt build's results, and every page warns wh
 build failed. Both come from the file dbt writes when a run ends,
 transform/target/run_results.json, read by one source query
 (dashboard/sources/backtrack/build_results.sql, ADR 0037). A site built on a file that
-isn't a whole build's results could say a build passed when nothing knows that. So
-`make dashboard-build` asks this first, and builds nothing when the answer is no.
+isn't a whole build's results, or on results of rows the warehouse no longer holds, could
+say a build passed when nothing knows that. So `make dashboard-build` asks this first,
+and builds nothing when the answer is no.
 
 The file must be:
 
@@ -24,20 +25,35 @@ The file must be:
   snapshot and unit test it lists must have a result. One that is disabled is left out:
   dbt marks it so, and a build never runs it.
 
-It prints nothing when the file will do, and exits 0. Otherwise it prints one fixed line
-on stderr that says to run `make build`, and exits 1. It never prints anything from
-either file: a result's message can quote a value from a row.
+And the build must have finished after the warehouse was last loaded. `make load`
+rebuilds the raw tables and stamps every row with the time, `loaded_at`. The marts, and
+dbt's results, are of the rows before that load until `make build` runs again. The marts
+can't say so: they only change when a build runs. So the newest `loaded_at` in the raw
+tables is read from the warehouse itself, opened read-only, and held against the time the
+results file was written. A load at that instant or after it stops the site build. So
+does a warehouse with no load time to read.
 
-It takes no argument and has no setting. The two files are found from this script's own
-place, so they are the same files whatever folder the script is run from:
+What this can't see: one results file serves the fake warehouse and the real one. A build
+of the other warehouse that finished after this one's last load is taken for this one's.
 
-    .venv/bin/python dashboard/build_results_check.py
+It prints nothing when the answer is yes, and exits 0. Otherwise it prints one fixed line
+on stderr that says what to run, and exits 1. It never prints anything from either file
+or from the warehouse: a result's message can quote a value from a row.
+
+It takes one argument, the warehouse's path, which `make dashboard-build` hands it from
+the same rule that picks the warehouse for `make load` and `make build`. The two files
+are found from this script's own place, so they are the same files whatever folder the
+script is run from:
+
+    .venv/bin/python dashboard/build_results_check.py data/fake/listening.duckdb
 """
 
 import json
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import duckdb
 
 # The paths as the docs and the messages write them, from the repo's root.
 NAMED = "transform/target/run_results.json"
@@ -63,6 +79,7 @@ NARROWED_BY = (
 RUN_BY_A_BUILD = ("model", "test", "seed", "snapshot", "unit_test")
 
 WHAT_TO_DO = "Run `make build`, then build the dashboard again. No site was written."
+LOAD_FIRST = "Run `make all`, then build the dashboard again. No site was written."
 MISSING = f"Build stopped: there is no {NAMED}, so nothing says how the last dbt build went."
 NOT_WHOLE = (
     f"Build stopped: {NAMED} is not dbt's results file, or not a whole one: it is empty, "
@@ -80,6 +97,24 @@ STOPPED = (
     f"Build stopped: {NAMED} has no result for one or more of the project's models and "
     "tests: the last dbt build was stopped before it finished."
 )
+LOADED_SINCE = (
+    "Build stopped: the warehouse was loaded after the last dbt build finished, so the "
+    f"models and the results in {NAMED} are of the rows before that load."
+)
+NO_LOAD = (
+    "Build stopped: nothing says when the warehouse was last loaded, so nothing says the "
+    f"results in {NAMED} are of its rows: it can't be opened, or its raw tables hold no "
+    "load time."
+)
+
+# The raw tables that carry a load time, by name, and one's newest, as microseconds since
+# 1970 in UTC: a whole number, so no time zone and no rounding is in the comparison.
+STAMPED_TABLES = (
+    "select table_name from information_schema.columns "
+    "where table_schema = 'raw' and column_name = 'loaded_at' order by table_name"
+)
+NEWEST_LOAD = "select epoch_us(max(loaded_at)) from raw.{table}"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _is_a_time(text: object) -> bool:
@@ -139,7 +174,7 @@ def _unfinished(found: dict, manifest_path: Path) -> str:
 
 
 def problem(path: Path = RESULTS_FILE, manifest: Path = MANIFEST_FILE) -> str:
-    """Why these files can't say how the last build went. Empty when they can."""
+    """Why these two files can't say how the last build went. Empty when they can."""
     if not path.is_file():
         return MISSING
     try:
@@ -167,10 +202,50 @@ def problem(path: Path = RESULTS_FILE, manifest: Path = MANIFEST_FILE) -> str:
     return _unfinished(found, manifest)
 
 
+def _last_load(warehouse: Path | None) -> int | None:
+    """The newest load time in the warehouse's raw tables, in microseconds. None with none."""
+    if warehouse is None or not warehouse.is_file():
+        return None
+    try:
+        con = duckdb.connect(str(warehouse), read_only=True)
+    except duckdb.Error:
+        return None
+    try:
+        tables = [name for (name,) in con.execute(STAMPED_TABLES).fetchall()]
+        loads = [
+            con.execute(NEWEST_LOAD.format(table='"' + name.replace('"', '""') + '"')).fetchone()[0]
+            for name in tables
+        ]
+    except duckdb.Error:
+        return None
+    finally:
+        con.close()
+    return max((load for load in loads if load is not None), default=None)
+
+
+def stale(path: Path, warehouse: Path | None) -> str:
+    """Why this file's results aren't of the rows the warehouse holds. Empty when they are.
+
+    `path` is a results file `problem` has nothing to say about, so its time can be read.
+    """
+    written = json.loads(path.read_text(encoding="utf-8"))["metadata"]["generated_at"]
+    finished = (datetime.fromisoformat(written) - EPOCH) // timedelta(microseconds=1)
+    loaded = _last_load(warehouse)
+    if loaded is None:
+        return NO_LOAD
+    return LOADED_SINCE if loaded >= finished else ""
+
+
+def look(path: Path, manifest: Path, warehouse: Path | None) -> str:
+    """Why the site can't say how the last build went. Empty when it can."""
+    return problem(path, manifest) or stale(path, warehouse)
+
+
 def main() -> int:
-    found = problem()
+    warehouse = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+    found = look(RESULTS_FILE, MANIFEST_FILE, warehouse)
     if found:
-        print(f"{found} {WHAT_TO_DO}", file=sys.stderr)
+        print(f"{found} {LOAD_FIRST if found == NO_LOAD else WHAT_TO_DO}", file=sys.stderr)
         return 1
     return 0
 

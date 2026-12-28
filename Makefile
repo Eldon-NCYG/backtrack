@@ -147,7 +147,10 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    must never say a build passed when nothing knows that. A build stopped with Ctrl-C
 #    is caught too: it leaves a result for what had finished and none for the rest, and
 #    the script wants one for every model and test in transform/target/manifest.json,
-#    the list dbt wrote in the same run
+#    the list dbt wrote in the same run. So is a `make load` that no `make build`
+#    followed: the script is handed the warehouse, reads when its raw tables were last
+#    loaded, and stops when that is not before the time the results file was written.
+#    The marts and the results are then of the rows before that load
 # 3. the Node packages, if they aren't installed yet
 # 4. the last build's site and the rows Evidence saved for it are removed, so a site only
 #    ever holds the rows of the warehouse it was built from
@@ -178,7 +181,7 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
 	warehouse="$$($(PY) -m ingestion.warehouse_path)" && \
 		relative="$$($(PY) -c '$(RELATIVE_PATH)' "$$warehouse" dashboard/sources/backtrack)" && \
-		{ $(PY) dashboard/build_results_check.py || { rm -rf dashboard/build; exit 1; }; } && \
+		{ $(PY) dashboard/build_results_check.py "$$warehouse" || { rm -rf dashboard/build; exit 1; }; } && \
 		$(MAKE) -s --no-print-directory dashboard/node_modules/.package-lock.json && \
 		cd dashboard && \
 		rm -rf build .evidence/template/static/data && \

@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
+import duckdb
 import pytest
 
 from ingestion import warehouse_path
@@ -73,6 +74,20 @@ WHOLE_MANIFEST = (
     '"invocation_id": "the-run"}, "nodes": {' + A_MODEL + "}}"
 )
 assert json.loads(WHOLE_MANIFEST)["nodes"].keys() == {"model.backtrack.fct_plays"}
+# When the stand-in warehouse was loaded: a quarter of an hour before that build finished.
+LOADED = "2027-01-09 19:30:00+00"
+
+
+def _warehouse(path: Path, loaded_at: str | None = LOADED) -> Path:
+    """A warehouse with what the look reads: one raw table, and the time it was loaded."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(path))
+    con.execute("create schema raw")
+    con.execute("create table raw.responses_api (source_file varchar, loaded_at timestamptz)")
+    if loaded_at is not None:
+        con.execute("insert into raw.responses_api values ('a file', ?)", [loaded_at])
+    con.close()
+    return path
 
 
 def _project(
@@ -91,11 +106,13 @@ def _project(
     network: bool = True,
     results: str | None = WHOLE_RESULTS,
     manifest: str | None = WHOLE_MANIFEST,
+    loaded_at: str | None = LOADED,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
 
     `printer` is the shell that stands in for `-m ingestion.warehouse_path`. With none
-    given it prints a warehouse that exists, inside the folder. `build_out` and `build_err`
+    given it prints a warehouse that exists, inside the folder: a real DuckDB file with one
+    raw table, loaded at `loaded_at` (with None the table has no row). `build_out` and `build_err`
     are what the stand-in for the build step prints, on standard output and on standard
     error. With `build_half_written` it writes its site even when it then exits non-zero.
     With `build_waits` it stops for a minute before it writes its site, as a build that
@@ -105,7 +122,7 @@ def _project(
     whole build's results when none is given. With None there is no such file. `manifest`
     is the same for transform/target/manifest.json. The look at them is the real script,
     copied in beside the stand-ins and run by the real Python, so it reads this folder's
-    files: it finds them from its own place.
+    files: it finds them from its own place. It is handed the warehouse the printer names.
     """
     (folder / "Makefile").write_text(MAKEFILE)
     (folder / "dashboard").mkdir()
@@ -125,9 +142,7 @@ def _project(
         hidden_lock.parent.mkdir()
         hidden_lock.write_text("{}\n")
     if not printer:
-        warehouse = folder / "data" / "fake" / "listening.duckdb"
-        warehouse.parent.mkdir(parents=True)
-        warehouse.write_text("")
+        warehouse = _warehouse(folder / "data" / "fake" / "listening.duckdb", loaded_at)
         printer = f'echo "{warehouse}"'
 
     address = f"echo {LAN}" if network else "echo 'OSError: unreachable' >&2; exit 1"
@@ -139,8 +154,11 @@ def _project(
         '  "-m ingestion.warehouse_path") echo "printer FAKE=${FAKE:-unset}" >> log; '
         f"{printer} ;;\n"
         '  "-m http.server") shift 2; echo "serve $*" >> log ;;\n'
-        # The look at dbt's results file is the real script, run by the real Python.
-        f'  "dashboard/{RESULTS_CHECK.name} ") exec "{sys.executable}" "$1" ;;\n'
+        # The look at dbt's results file is the real script, run by the real Python, with
+        # whatever make handed it: the warehouse's path.
+        # What it was handed is kept, one argument on a line.
+        f'  "dashboard/{RESULTS_CHECK.name} "*) printf "%s\\n" "$@" > look_arguments;'
+        f' exec "{sys.executable}" "$@" ;;\n'
         # The path's arithmetic is the real one, run by the real Python.
         f'  "-c "*relpath*) exec "{sys.executable}" "$@" ;;\n'
         # The code make hands over is kept, so a test can run it with a made-up socket.
@@ -264,9 +282,7 @@ def test_the_path_evidence_gets_is_relative_to_the_sources_folder_and_names_the_
     project = tmp_path / "the project"
     project.mkdir()
     base = project if place == "inside" else tmp_path / "another disk"
-    warehouse = base / "some where" / "listening.duckdb"
-    warehouse.parent.mkdir(parents=True)
-    warehouse.write_text("")
+    warehouse = _warehouse(base / "some where" / "listening.duckdb")
     log = _project(project, f'echo "{warehouse}"')
 
     result = _make(project, "dashboard-build")
@@ -276,6 +292,12 @@ def test_the_path_evidence_gets_is_relative_to_the_sources_folder_and_names_the_
     assert not Path(handed_over).is_absolute()
     source = project / "dashboard" / "sources" / "backtrack"
     assert (source / handed_over).resolve() == warehouse.resolve()
+    # The look before the build is handed the same file, as the printer wrote it: one
+    # argument, spaces and all.
+    assert (project / "look_arguments").read_text().splitlines() == [
+        "dashboard/build_results_check.py",
+        str(warehouse),
+    ]
 
 
 def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(tmp_path):
@@ -390,9 +412,83 @@ def test_the_results_of_a_build_that_failed_are_still_a_whole_file_and_the_site_
     assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
 
 
+RUN_BUILD = "Run `make build`, then build the dashboard again. No site was written."
+RUN_ALL = "Run `make all`, then build the dashboard again. No site was written."
+LOADED_SINCE = (
+    "Build stopped: the warehouse was loaded after the last dbt build finished, so the "
+    "models and the results in transform/target/run_results.json are of the rows before "
+    f"that load. {RUN_BUILD}"
+)
+NO_LOAD = (
+    "Build stopped: nothing says when the warehouse was last loaded, so nothing says the "
+    "results in transform/target/run_results.json are of its rows: it can't be opened, or "
+    f"its raw tables hold no load time. {RUN_ALL}"
+)
+
+
+@pytest.mark.parametrize(
+    ("loaded_at", "said"),
+    [
+        # The results file was written at 19:45:00 UTC. A load at that instant, or after
+        # it, is one no build has read: `make load` ran and `make build` did not.
+        ("2027-01-09 19:45:00+00", LOADED_SINCE),
+        ("2027-01-09 19:45:00.000001+00", LOADED_SINCE),
+        ("2027-01-10 08:00:00+00", LOADED_SINCE),
+        # A warehouse whose raw table holds no row says nothing about its load.
+        (None, NO_LOAD),
+    ],
+)
+def test_when_no_build_followed_the_last_load_the_build_stops_and_leaves_no_site(
+    tmp_path, loaded_at, said
+):
+    log = _project(tmp_path, installed=False, loaded_at=loaded_at)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("the site of an earlier build")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert said in result.stderr
+    # Nothing ran after the look: no install and no Evidence. The earlier site is gone.
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert not old_site.exists()
+    assert not (tmp_path / "dashboard" / "node_modules").exists()
+
+
+def test_a_build_that_finished_a_moment_after_the_load_is_of_its_rows_and_the_site_is_built(
+    tmp_path,
+):
+    log = _project(tmp_path, loaded_at="2027-01-09 19:44:59.999999+00")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[1] for line in _lines(log)[1:]] == ["sources", "build:strict"]
+    assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
+
+
+def test_a_warehouse_the_look_cannot_open_stops_the_build(tmp_path):
+    # The printer names a file that is no DuckDB warehouse.
+    warehouse = tmp_path / "data" / "listening.duckdb"
+    warehouse.parent.mkdir()
+    warehouse.write_text("not a warehouse")
+    log = _project(tmp_path, f'echo "{warehouse}"', installed=False)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert NO_LOAD in result.stderr
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert warehouse.read_text() == "not a warehouse"
+
+
 def test_the_look_at_the_results_file_comes_before_the_install_and_the_old_sites_removal():
     recipe = "\n".join(_recipe("dashboard-build"))
-    look = "{ $(PY) dashboard/build_results_check.py || { rm -rf dashboard/build; exit 1; }; }"
+    look = (
+        '{ $(PY) dashboard/build_results_check.py "$$warehouse" '
+        "|| { rm -rf dashboard/build; exit 1; }; }"
+    )
     assert recipe.count("build_results_check.py") == 1
     assert look in recipe
     assert recipe.index("ingestion.warehouse_path") < recipe.index(look)

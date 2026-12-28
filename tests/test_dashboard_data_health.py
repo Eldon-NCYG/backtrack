@@ -698,7 +698,7 @@ def test_a_skipped_play_counts_for_the_answers_and_an_unanswered_playlist_does_n
 
 # The last dbt build's results.
 
-RESULT_COLUMNS = ["kind", "name", "status", "outcome", "finished_at_nz", "is_older_than_load"]
+RESULT_COLUMNS = ["kind", "name", "status", "outcome", "finished_at_nz"]
 
 
 def test_each_result_has_its_kind_its_name_and_one_of_four_outcomes(zone, tmp_path):
@@ -719,7 +719,6 @@ def test_each_result_has_its_kind_its_name_and_one_of_four_outcomes(zone, tmp_pa
     ]
     # 19:45 UTC on the 9th is 08:45 on the 10th in New Zealand, whatever the session's zone.
     assert {row["finished_at_nz"] for row in found} == {"10 January 2027, 08:45"}
-    assert {row["is_older_than_load"] for row in found} == {False}
 
 
 def test_no_message_sql_or_path_from_the_results_file_reaches_the_site(zone, tmp_path):
@@ -772,43 +771,111 @@ def test_the_builds_time_is_new_zealand_text_under_any_session_zone(
     assert one(con, "build")["finished"] == f"finished {text}"
 
 
-@pytest.mark.parametrize(
-    ("finished_at", "older"),
-    [
-        # The load is at 19:30:00 UTC. A build that finished before it is of other rows.
-        ("2027-01-09T19:29:59.999999", True),
-        ("2027-01-09T19:30:00", False),
-        ("2027-01-09T19:45:00", False),
-        ("2026-12-31T00:00:00", True),
-    ],
+BUILD_COLUMNS = ["word", "finished", "sentence"]
+AFTER_THE_LOAD = (
+    "That build finished after the warehouse was last loaded: `make dashboard-build` makes "
+    "sure of that before it builds, and writes no site when a load came later."
 )
-def test_a_build_that_finished_before_the_last_load_is_older_than_it(
-    zone, tmp_path, finished_at, older
-):
-    con = busy(zone, tmp_path, finished_at=finished_at, outcomes={"model.backtrack.a": "success"})
 
-    assert {row["is_older_than_load"] for row in source_rows(con, "build_results")} == {older}
-    row = one(con, "build")
-    if older:
-        assert row["word"] == "⚠ Not of this load"
-        assert row["sentence"].startswith("⚠ The last dbt build on record finished on ")
-        assert row["load_note"] == (
-            "⚠ That build is older than the last load, so its results are not of the rows "
-            "this site shows. Run make build, then build the site again."
-        )
-    else:
+
+def test_the_page_does_not_judge_the_load_which_the_look_before_the_build_does(zone, tmp_path):
+    # Whether a build followed the last load is made sure of before the site is built,
+    # from the raw tables (dashboard/build_results_check.py). The marts only change when
+    # a build runs, so no source query could tell. This one reads the file alone, and
+    # gives the same rows whenever the marts say the load was.
+    sql = source_queries()["build_results"]
+    code = "\n".join(line.split("--")[0] for line in sql.splitlines())
+    for unread in ("marts.", "loaded_at", " join "):
+        assert unread not in code, unread
+    passed = {"model.backtrack.a": "success"}
+    for name, finished_at in (("before", "2026-12-31T00:00:00"), ("after", FINISHED)):
+        folder = tmp_path / name
+        folder.mkdir()
+        con = busy(zone, folder, finished_at=finished_at, outcomes=passed)
+        assert [list(row) for row in source_rows(con, "build_results")] == [RESULT_COLUMNS]
+        row = one(con, "build")
+        assert list(row) == BUILD_COLUMNS
         assert row["word"] == "✓ Passed"
-        assert row["load_note"] == (
-            "That build ran after the last load, so its results are of the rows this site shows."
-        )
-
-
-def test_with_no_load_on_record_the_build_is_never_said_to_be_of_these_rows(zone, tmp_path):
+    # With no run in the marts it is the same.
     results = write_results(tmp_path / "run_results.json")
     con = site(zone, [Play(LAST_DAY)], LAST_DAY, results=results, runs=[])
+    assert one(con, "build")["word"] == "✓ Passed"
 
-    assert {row["is_older_than_load"] for row in source_rows(con, "build_results")} == {True}
-    assert one(con, "build")["word"] == "⚠ Not of this load"
+    # The page has no sentence, word or warning about a build older than the load, and
+    # says in plain words what was made sure of. No query is behind that line.
+    text = page_text()
+    for gone in ("Not of this load", "older than the last load", "load_note", "is_older"):
+        assert gone not in text, gone
+    for unknowable in ("of the rows this site shows", "Is it of this load"):
+        assert unknowable not in text, unknowable
+    assert f"\n\nLast build: <Value data={{build}} column=sentence />\n\n{AFTER_THE_LOAD}\n" in text
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "said"),
+    [
+        (
+            {"model.backtrack.a": "success", "test.backtrack.b.1": "pass"},
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed.",
+        ),
+        # A build that warned, or skipped something, did not fail, and the sentence says
+        # what it did: it never says that every model and test passed.
+        (
+            {"model.backtrack.a": "success", "test.backtrack.b.1": "warn"},
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed, and 1 warned.",
+        ),
+        (
+            {
+                "model.backtrack.a": "success",
+                "test.backtrack.b.1": "warn",
+                "test.backtrack.c.2": "warn",
+            },
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed, and 2 warned.",
+        ),
+        (
+            {"model.backtrack.a": "success", "test.backtrack.b.1": "skipped"},
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed, and 1 was skipped.",
+        ),
+        (
+            {"model.backtrack.a": "skipped", "test.backtrack.b.1": "skipped"},
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed, and 2 were skipped.",
+        ),
+        (
+            {
+                "model.backtrack.a": "success",
+                "test.backtrack.b.1": "warn",
+                "model.backtrack.c": "skipped",
+                "test.backtrack.d.2": "skipped",
+            },
+            "✓ The last dbt build, finished on 10 January 2027, 08:45, passed: no model or "
+            "test failed, 1 warned and 2 were skipped.",
+        ),
+        # A build that failed says how many failed, whatever else warned or was skipped.
+        (
+            {
+                "model.backtrack.a": "error",
+                "test.backtrack.b.1": "skipped",
+                "test.backtrack.c.2": "warn",
+                "test.backtrack.d.3": "pass",
+            },
+            "✗ The last dbt build, finished on 10 January 2027, 08:45, failed: 1 of its 4 "
+            "models and tests failed.",
+        ),
+    ],
+)
+def test_the_builds_sentence_says_what_warned_and_what_was_skipped(zone, tmp_path, outcomes, said):
+    con = busy(zone, tmp_path, outcomes=outcomes)
+
+    row = one(con, "build")
+
+    assert row["sentence"] == said
+    assert row["word"] == ("✗ Failed" if said.startswith("✗") else "✓ Passed")
+    assert "every one" not in page_text()
 
 
 def test_a_failed_build_says_so_names_what_failed_and_counts_each_outcome(zone, tmp_path):
@@ -820,9 +887,6 @@ def test_a_failed_build_says_so_names_what_failed_and_counts_each_outcome(zone, 
         "sentence": (
             "✗ The last dbt build, finished on 10 January 2027, 08:45, failed: 3 of its 7 "
             "models and tests failed."
-        ),
-        "load_note": (
-            "That build ran after the last load, so its results are of the rows this site shows."
         ),
     }
     assert rows(con, "result_counts") == [
@@ -839,15 +903,6 @@ def test_a_failed_build_says_so_names_what_failed_and_counts_each_outcome(zone, 
         ("accepted_values_x", "Test", "⚠ Warned"),
         ("mart_monthly_top", "Model", "– Skipped"),
     ]
-
-
-def test_a_failed_build_that_is_also_older_than_the_load_says_both(zone, tmp_path):
-    con = busy(zone, tmp_path, finished_at="2027-01-01T00:00:00")
-
-    row = one(con, "build")
-
-    assert row["word"] == "✗ Failed"
-    assert row["load_note"].startswith("⚠ That build is older than the last load")
 
 
 @pytest.mark.parametrize(
@@ -915,9 +970,9 @@ def test_on_the_fake_warehouse_the_counts_are_dbts_own_result_line(built, tmp_pa
     ]
     assert rows(con, "not_passed") == []
     row = one(con, "build")
+    assert list(row) == BUILD_COLUMNS
     assert row["word"] == "✓ Passed"
-    # dbt ran after the load, so the build is of these rows.
-    assert row["load_note"].startswith("That build ran after the last load")
+    assert row["sentence"].endswith(", passed: no model or test failed.")
     # The page's other queries run on dbt's own marts too, and the fake week has no gap.
     assert rows(con, "gap_totals") == [(0, "✓ none found")]
     assert one(con, "sync")["expected_runs"] == "No day to judge"
@@ -1019,7 +1074,6 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "'✗ Failed'",
         "'⚠ Warned'",
         "'– Skipped'",
-        "'⚠ Not of this load'",
     ):
         assert status in text, status
     # The chart: one bar a day in day order, each with its number, a whole-number axis,
@@ -1185,9 +1239,9 @@ def test_no_number_is_glued_into_a_sentence_without_a_thousands_separator():
     assert "::" not in code
     assert "format(" not in code
     writes = re.findall(r"printf\(([^,]+),", code)
-    assert len(writes) == 19
+    assert len(writes) == 21
     assert set(writes) == {"'%"}
-    assert code.count("printf('%,d', cast(") == 19
+    assert code.count("printf('%,d', cast(") == 21
     for written in re.findall(r"printf\('%,d', (.+)", code):
         assert written.startswith("cast(") and " as integer)" in written, written
 
@@ -1349,8 +1403,8 @@ SWAPS = {
         "        when answeredd = 0 then 'Nothing to judge'",
     ),
     "build": (
-        "bool_or(is_older_than_load) as is_older,",
-        "bool_or(is_older_than_loadd) as is_older,",
+        "count(*) filter (where outcome = 'warned') as warned,",
+        "count(*) filter (where outcomee = 'warned') as warned,",
     ),
 }
 
@@ -1418,8 +1472,8 @@ def test_every_source_query_gives_the_same_rows_under_any_session_zone(tmp_path)
     assert found["UTC"]["sync_status"] and found["UTC"]["build_results"]
 
 
-# The look before a build: dashboard/build_results_check.py. It reads dbt's results file
-# and the manifest dbt wrote in the same run.
+# The look before a build: dashboard/build_results_check.py. It reads dbt's results file,
+# the manifest dbt wrote in the same run, and when the warehouse's raw tables were loaded.
 
 
 def load_script():
@@ -1751,10 +1805,10 @@ def _dbt_build(folder, warehouse, stop_after=None):
     return process.wait()
 
 
-def _look(folder):
+def _look(folder, *arguments):
     """The look itself, run as `make dashboard-build` runs it, on the copy's own files."""
     return subprocess.run(
-        [sys.executable, str(folder / "dashboard" / SCRIPT.name)],
+        [sys.executable, str(folder / "dashboard" / SCRIPT.name), *arguments],
         cwd=folder,
         env={"PATH": "/usr/bin:/bin"},
         capture_output=True,
@@ -1762,7 +1816,7 @@ def _look(folder):
     )
 
 
-def test_a_real_build_stopped_with_ctrl_c_is_refused_and_the_next_whole_build_is_not(tmp_path):
+def test_a_real_load_no_build_followed_and_a_real_build_stopped_with_ctrl_c_are_refused(tmp_path):
     # The real thing, in a copy of the project: fake data, the real loader, dbt itself.
     project_copy(tmp_path)
     (tmp_path / "dashboard").mkdir()
@@ -1776,8 +1830,25 @@ def test_a_real_build_stopped_with_ctrl_c_is_refused_and_the_next_whole_build_is
     assert made.returncode == 0, made.stdout + made.stderr
     whole = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
     assert len(whole["results"]) > 200
-    looked = _look(tmp_path)
+    looked = _look(tmp_path, str(warehouse))
     assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
+    # Told no warehouse, it can't say the results are of its rows.
+    looked = _look(tmp_path)
+    assert (looked.returncode, looked.stdout) == (1, "")
+    assert looked.stderr == f"{check.NO_LOAD} {check.LOAD_FIRST}\n"
+
+    # `make load` again, and no build after it: the marts and the results are of the rows
+    # before that load. Then `make build`, and they are of these rows again.
+    made = run_make(tmp_path, "load")
+    assert made.returncode == 0, made.stdout + made.stderr
+    looked = _look(tmp_path, str(warehouse))
+    assert (looked.returncode, looked.stdout) == (1, "")
+    assert looked.stderr == f"{check.LOADED_SINCE} {check.WHAT_TO_DO}\n"
+    made = run_make(tmp_path, "build")
+    assert made.returncode == 0, made.stdout + made.stderr
+    looked = _look(tmp_path, str(warehouse))
+    assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
+    before = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
 
     # The same build, stopped with Ctrl-C after 60 models and tests. dbt still writes its
     # results file: fewer results, every one a pass, under the same settings.
@@ -1786,34 +1857,224 @@ def test_a_real_build_stopped_with_ctrl_c_is_refused_and_the_next_whole_build_is
     assert 0 < len(stopped["results"]) < len(whole["results"])
     assert {result["status"] for result in stopped["results"]} <= {"success", "pass"}
     assert stopped["args"]["which"] == "build" and not stopped["args"]["select"]
-    assert stopped["metadata"]["invocation_id"] != whole["metadata"]["invocation_id"]
-    looked = _look(tmp_path)
+    assert stopped["metadata"]["invocation_id"] != before["metadata"]["invocation_id"]
+    # It finished after the load, so only the missing results say it will not do.
+    assert check.stale(target / "run_results.json", warehouse) == ""
+    looked = _look(tmp_path, str(warehouse))
     assert looked.returncode == 1
     assert looked.stdout == ""
     assert looked.stderr == f"{check.STOPPED} {check.WHAT_TO_DO}\n"
 
     # A whole build again, and the look has nothing to say again.
     assert _dbt_build(tmp_path, warehouse) == 0
-    looked = _look(tmp_path)
+    looked = _look(tmp_path, str(warehouse))
     assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
 
 
+# A load that no build followed. `make load` rebuilds the raw tables and stamps each row
+# with the time. The marts, and dbt's results, are of the rows before it until `make build`
+# runs. So the look reads the newest load time in the raw tables, and wants the build to
+# have finished after it.
+
+
+def raw_warehouse(path, loads=None):
+    """A warehouse with only what the look reads: when each raw table's rows were loaded.
+
+    `loads` gives each raw table's load times, in UTC, one for each row. With none given
+    there is one table, loaded at LOADED: a quarter of an hour before FINISHED.
+    """
+    loads = {"responses_api": [LOADED]} if loads is None else loads
+    con = duckdb.connect(str(path))
+    con.execute("create schema raw")
+    for name, times in loads.items():
+        con.execute(f"create table raw.{name} (source_file varchar, loaded_at timestamptz)")
+        for time in times:
+            con.execute(
+                f"insert into raw.{name} values ('a file', cast(? as timestamptz))",
+                [None if time is None else f"{time}+00"],
+            )
+    con.close()
+    return path
+
+
+def _problem(name):
+    return getattr(check, name) if name else ""
+
+
+@pytest.mark.parametrize(
+    ("loaded_at", "problem"),
+    [
+        # The build finished at 19:45:00 UTC. A load before that is the one it read.
+        (LOADED, ""),
+        ("2027-01-09T19:44:59.999999", ""),
+        # A load at that instant or after it is one no build has read.
+        ("2027-01-09T19:45:00", "LOADED_SINCE"),
+        ("2027-01-09T19:45:00.000001", "LOADED_SINCE"),
+        ("2027-01-10T08:00:00", "LOADED_SINCE"),
+    ],
+)
+def test_a_load_at_or_after_the_builds_end_wants_a_new_build(
+    zone, tmp_path, monkeypatch, loaded_at, problem
+):
+    # Two instants are compared, so the machine's zone changes nothing.
+    monkeypatch.setenv("TZ", zone)
+    results, manifest = a_build(tmp_path)
+    warehouse = raw_warehouse(tmp_path / "listening.duckdb", {"responses_api": [loaded_at]})
+
+    assert check.stale(results, warehouse) == _problem(problem)
+    assert check.look(results, manifest, warehouse) == _problem(problem)
+
+
+@pytest.mark.parametrize(
+    ("loads", "problem"),
+    [
+        # The newest load time counts: in any raw table, on any row.
+        ({"responses_api": [LOADED], "plays_export": ["2027-01-09T19:50:00"]}, "LOADED_SINCE"),
+        ({"tracks": ["2027-01-09T19:50:00"], "responses_api": [LOADED]}, "LOADED_SINCE"),
+        ({"responses_api": [LOADED, "2027-01-09T19:50:00", LOADED]}, "LOADED_SINCE"),
+        # A table with no row, or a row with no time, says nothing.
+        ({"responses_api": [LOADED], "plays_export": [], "tracks": [None]}, ""),
+        ({"plays_export": [], "responses_api": [None, LOADED]}, ""),
+        # With no load time at all, nothing says the results are of these rows.
+        ({}, "NO_LOAD"),
+        ({"responses_api": []}, "NO_LOAD"),
+        ({"responses_api": [None], "plays_export": []}, "NO_LOAD"),
+    ],
+)
+def test_the_newest_load_time_in_any_raw_table_is_the_one_that_counts(tmp_path, loads, problem):
+    results, manifest = a_build(tmp_path)
+    warehouse = raw_warehouse(tmp_path / "listening.duckdb", loads)
+
+    assert check.stale(results, warehouse) == _problem(problem)
+    assert check.look(results, manifest, warehouse) == _problem(problem)
+
+
+def test_only_the_raw_tables_load_times_are_read(tmp_path):
+    results, _ = a_build(tmp_path)
+    warehouse = raw_warehouse(tmp_path / "listening.duckdb")
+    con = duckdb.connect(str(warehouse))
+    # A raw table with no load time, and a mart with a later one: neither is a load.
+    con.execute("create table raw.notes (note varchar)")
+    con.execute("insert into raw.notes values ('loaded_at 2099-01-01')")
+    con.execute("create schema marts")
+    con.execute("create table marts.fct_sync_runs (loaded_at timestamptz)")
+    con.execute("insert into marts.fct_sync_runs values ('2099-01-01 00:00:00+00')")
+    con.close()
+
+    assert check.stale(results, warehouse) == ""
+
+    # A raw table whose load time is not a time can't be read as one.
+    con = duckdb.connect(str(warehouse))
+    con.execute("create table raw.texts (loaded_at varchar)")
+    con.execute("insert into raw.texts values ('yesterday')")
+    con.close()
+    assert check.stale(results, warehouse) == check.NO_LOAD
+
+
+def test_a_warehouse_that_cannot_be_read_says_nothing_about_its_load(tmp_path):
+    results, _ = a_build(tmp_path)
+    assert check.stale(results, None) == check.NO_LOAD
+    assert check.stale(results, tmp_path / "no_such_file.duckdb") == check.NO_LOAD
+    # The look never makes the file it was told to read.
+    assert not (tmp_path / "no_such_file.duckdb").exists()
+    assert check.stale(results, tmp_path) == check.NO_LOAD
+    text = tmp_path / "not_a_warehouse.duckdb"
+    text.write_text("not a DuckDB file", encoding="utf-8")
+    assert check.stale(results, text) == check.NO_LOAD
+    empty = tmp_path / "empty.duckdb"
+    duckdb.connect(str(empty)).close()
+    assert check.stale(results, empty) == check.NO_LOAD
+
+
+def test_the_look_reads_the_warehouse_and_writes_nothing_to_it(tmp_path):
+    results, manifest = a_build(tmp_path)
+    warehouse = raw_warehouse(tmp_path / "listening.duckdb")
+    before = warehouse.read_bytes()
+
+    assert check.look(results, manifest, warehouse) == ""
+
+    assert warehouse.read_bytes() == before
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "listening.duckdb",
+        "manifest.json",
+        "run_results.json",
+    ]
+    code = SCRIPT.read_text(encoding="utf-8")
+    assert code.count("duckdb.connect(") == 1
+    assert "duckdb.connect(str(warehouse), read_only=True)" in code
+
+
+def test_the_files_are_looked_at_before_the_load(tmp_path):
+    # A file that is no whole build's is said first: its time means nothing.
+    results, manifest = a_build(tmp_path, command="test")
+    late = raw_warehouse(tmp_path / "listening.duckdb", {"responses_api": ["2028-01-01T00:00:00"]})
+    assert check.look(results, manifest, late) == check.NOT_A_BUILD
+    assert check.look(tmp_path / "no_such_file.json", manifest, late) == check.MISSING
+    results, manifest = a_build(tmp_path)
+    manifest.unlink()
+    assert check.look(results, manifest, late) == check.NO_MANIFEST
+
+
+def test_dbts_own_build_followed_its_load_and_a_later_load_wants_a_new_build(built, tmp_path):
+    target = built["target"]
+    files = (target / "run_results.json", target / "manifest.json")
+    assert check.look(*files, built["warehouse"]) == ""
+
+    # The same warehouse with its responses loaded again, a moment ago.
+    copy = tmp_path / "listening.duckdb"
+    shutil.copy(built["warehouse"], copy)
+    con = duckdb.connect(str(copy))
+    con.execute("update raw.responses_api set loaded_at = now()")
+    con.close()
+    assert check.look(*files, copy) == check.LOADED_SINCE
+
+    # Every raw table `make load` builds carries the time it was loaded.
+    con = duckdb.connect(str(built["warehouse"]), read_only=True)
+    stamped = con.execute(
+        "select table_name from information_schema.columns "
+        "where table_schema = 'raw' and column_name = 'loaded_at' order by table_name"
+    ).fetchall()
+    con.close()
+    assert [name for (name,) in stamped] == [
+        "playlists_api",
+        "plays_api",
+        "plays_export",
+        "responses_api",
+        "tracks",
+    ]
+
+
 def test_each_message_says_to_run_make_build_and_quotes_nothing_from_the_file():
-    messages = (check.MISSING, check.NOT_WHOLE, check.NOT_A_BUILD, check.NO_MANIFEST, check.STOPPED)
-    assert len(set(messages)) == 5
+    messages = (
+        check.MISSING,
+        check.NOT_WHOLE,
+        check.NOT_A_BUILD,
+        check.NO_MANIFEST,
+        check.STOPPED,
+        check.LOADED_SINCE,
+        check.NO_LOAD,
+    )
+    assert len(set(messages)) == 7
     for message in messages:
         assert message.startswith("Build stopped: ")
         assert "transform/target/run_results.json" in message
     assert "transform/target/manifest.json" in check.NO_MANIFEST
     assert "stopped before it finished" in check.STOPPED
+    assert "the warehouse was loaded after the last dbt build finished" in check.LOADED_SINCE
+    assert "nothing says when the warehouse was last loaded" in check.NO_LOAD
     assert check.WHAT_TO_DO == (
         "Run `make build`, then build the dashboard again. No site was written."
     )
-    # The script prints one of its fixed lines and reads no value out of either file to
-    # print: it has one `print`, of a constant and what to do.
+    # A warehouse with no load time needs a load before a build.
+    assert check.LOAD_FIRST == (
+        "Run `make all`, then build the dashboard again. No site was written."
+    )
+    # The script prints one of its fixed lines and reads no value out of either file, or
+    # out of the warehouse, to print: it has one `print`, of a constant and what to do.
     code = SCRIPT.read_text(encoding="utf-8")
     assert code.count("print(") == 1
-    assert 'print(f"{found} {WHAT_TO_DO}", file=sys.stderr)' in code
+    printed = 'print(f"{found} {LOAD_FIRST if found == NO_LOAD else WHAT_TO_DO}", file=sys.stderr)'
+    assert printed in code
 
 
 # Real builds, with Evidence itself.
@@ -1885,7 +2146,7 @@ def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
         "Playlists with no name: 1 of the 3 playlists played from has no name.",
         "1 of the 2 playlists with an answer have one older than their own last play",
         "failed: 3 of its 7 models and tests failed.",
-        "Is it of this load: That build ran after the last load",
+        "That build finished after the warehouse was last loaded: make dashboard-build makes",
     ):
         assert said in text, said
     # Nothing of dbt's messages, SQL or paths is in any file of the site.

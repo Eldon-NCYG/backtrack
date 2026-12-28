@@ -338,16 +338,18 @@ def _source_query_problems(sql: str, name: str = "") -> list[str]:
     """What stops a source query from being a read of `marts` only. Empty when it is one.
 
     `name` is the query's file name. The one named RESULTS_QUERY may hold the one read of
-    dbt's results file: that read, once, is not held against it. Under any other name, and
-    with no name, nothing but a table of `marts` passes, as before.
+    dbt's results file: that read, once, is not held against it, and it may be all the
+    query reads. Under any other name, and with no name, nothing but a table of `marts`
+    passes, as before, and a query must read one.
     """
     tables, refused = _reads(sql)
-    if name == RESULTS_QUERY and _results_reads(_parsed(sql)[0]) == 1:
+    the_results_read = name == RESULTS_QUERY and _results_reads(_parsed(sql)[0]) == 1
+    if the_results_read:
         refused.remove(A_FUNCTION_REFUSED)
     problems = _one_select(sql)
     problems += [f"reads {other}" for other in refused]
     problems += [f"{table} is not marts.<table>" for table in tables if not _is_in(table, "marts")]
-    if not tables:
+    if not tables and not the_results_read:
         problems.append("reads no table")
     return problems
 
@@ -451,11 +453,13 @@ def test_the_results_query_is_the_one_source_query_that_reads_a_file_and_it_read
     # It holds the one read, once, and passes under its own name only.
     assert _results_reads(_parsed(sql)[0]) == 1
     assert _source_query_problems(sql, RESULTS_QUERY) == []
-    assert _source_query_problems(sql) == [f"reads {A_FUNCTION_REFUSED}"]
-    assert _source_query_problems(sql, "freshness.sql") == [f"reads {A_FUNCTION_REFUSED}"]
-    # Its tables are still tables of `marts`, and it reads one: the load's time.
+    refused = [f"reads {A_FUNCTION_REFUSED}", "reads no table"]
+    assert _source_query_problems(sql) == refused
+    assert _source_query_problems(sql, "freshness.sql") == refused
+    # The file is all it reads: no table, of `marts` or of anything else. Whether the
+    # build followed the last load is not its to say (dashboard/build_results_check.py).
     tables, _ = _reads(sql)
-    assert [str(table) for table in tables] == ["marts.fct_sync_runs"]
+    assert tables == []
     # No other source query holds a read of any file, the allowed one included.
     for name, other in queries.items():
         if name != RESULTS_QUERY:
@@ -465,8 +469,18 @@ def test_the_results_query_is_the_one_source_query_that_reads_a_file_and_it_read
     # runs: transform/target/run_results.json at the repo's root, in any checkout.
     assert (DASHBOARD / RESULTS_FILE).resolve() == ROOT / "transform/target/run_results.json"
     # The crafted query the cases below start from passes too, so each case fails for the
-    # one thing it changes.
+    # one thing it changes. It reads a table of `marts` beside the file, which is allowed.
     assert _source_query_problems(A_RESULTS_QUERY, RESULTS_QUERY) == []
+    # The read alone passes under that name, and under no other: a query that reads no
+    # table is refused everywhere else, and under that name too when the read is not there.
+    alone = f"select * from {RESULTS_READ}"
+    assert _source_query_problems(alone, RESULTS_QUERY) == []
+    assert _source_query_problems(alone) == [f"reads {A_FUNCTION_REFUSED}", "reads no table"]
+    assert _source_query_problems(alone, "freshness.sql") == _source_query_problems(alone)
+    assert _source_query_problems("select 1 as nothing", RESULTS_QUERY) == ["reads no table"]
+    assert "reads no table" in _source_query_problems(
+        alone.replace("run_results.json", "manifest.json"), RESULTS_QUERY
+    )
 
 
 @pytest.mark.parametrize(

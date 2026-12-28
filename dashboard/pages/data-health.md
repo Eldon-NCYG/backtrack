@@ -254,15 +254,30 @@ with counted as (
     select
         count(*) as results,
         count(*) filter (where outcome = 'failed') as failed,
-        bool_or(is_older_than_load) as is_older,
+        count(*) filter (where outcome = 'warned') as warned,
+        count(*) filter (where outcome = 'skipped') as skipped,
         max(finished_at_nz) as finished_at_nz
     from backtrack.build_results
+),
+
+worded as (
+    select
+        results,
+        failed,
+        warned,
+        skipped,
+        finished_at_nz,
+        printf('%,d', cast(warned as integer)) || ' warned' as warned_words,
+        case
+            when skipped = 1 then '1 was skipped'
+            else printf('%,d', cast(skipped as integer)) || ' were skipped'
+        end as skipped_words
+    from counted
 )
 
 select
     case
         when failed > 0 then '✗ Failed'
-        when is_older then '⚠ Not of this load'
         else '✓ Passed'
     end as word,
     'finished ' || finished_at_nz as finished,
@@ -272,20 +287,20 @@ select
                 || printf('%,d', cast(failed as integer)) || ' of its '
                 || printf('%,d', cast(results as integer))
                 || ' models and tests failed.'
-        when is_older
-            then '⚠ The last dbt build on record finished on ' || finished_at_nz
-                || ' and every one of its models and tests passed.'
+        when warned > 0 and skipped > 0
+            then '✓ The last dbt build, finished on ' || finished_at_nz
+                || ', passed: no model or test failed, ' || warned_words || ' and '
+                || skipped_words || '.'
+        when warned > 0
+            then '✓ The last dbt build, finished on ' || finished_at_nz
+                || ', passed: no model or test failed, and ' || warned_words || '.'
+        when skipped > 0
+            then '✓ The last dbt build, finished on ' || finished_at_nz
+                || ', passed: no model or test failed, and ' || skipped_words || '.'
         else '✓ The last dbt build, finished on ' || finished_at_nz
             || ', passed: no model or test failed.'
-    end as sentence,
-    case
-        when is_older
-            then '⚠ That build is older than the last load, so its results are not of the'
-                || ' rows this site shows. Run make build, then build the site again.'
-        else 'That build ran after the last load, so its results are of the rows this'
-            || ' site shows.'
-    end as load_note
-from counted
+    end as sentence
+from worded
 ```
 
 ```sql result_counts
@@ -475,7 +490,7 @@ Each run of the sync asks Spotify for the details of every playlist its plays we
 
 Last build: <Value data={build} column=sentence />
 
-Is it of this load: <Value data={build} column=load_note />
+That build finished after the warehouse was last loaded: `make dashboard-build` makes sure of that before it builds, and writes no site when a load came later.
 
 <DataTable data={result_counts} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="The build gave no results.">
     <Column id=result title="Result" />

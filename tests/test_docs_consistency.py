@@ -11948,6 +11948,11 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "result.",
         "A file from a build that failed is a whole file: the site is built and says the build "
         "failed.",
+        "A load that no build followed stops it too.",
+        "So the look, which is Python and not a source query, opens the warehouse read-only, "
+        "reads the newest load time in the raw tables, and stops when that is not before the "
+        "time the results file was written.",
+        "The page judges none of this.",
         "(`last_fetched_at_nz`, one new column on `stg_playlists` and `dim_playlist`, with "
         "their rows and keys unchanged)",
         "It is the single exception, and a test fails if any other source query names a time "
@@ -11983,6 +11988,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "Compare a playlist's answer with its last play in a source query.",
         "Load the results into a raw table after `make build`.",
         "A dbt `on-run-end` hook that writes the results to a table.",
+        "The page says when the results are older than the last load.",
+        "Count the results, or trust dbt's exit status.",
         "Convert the results file's time on the page.",
         "A results file for each warehouse.",
     ):
@@ -11991,7 +11998,9 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     for piece in (
         "The build is 24 models and 182 tests: `PASS=206`. It was 18 models and 130 tests.",
         "on a fake build the sync reads as late.",
-        "Fake and real builds share one results file.",
+        "Fake and real builds share one results file, and nothing tells the two apart.",
+        "This limit is stated, not caught.",
+        "After `make load`, `make dashboard-build` stops until `make build` has run.",
         "No source query reads a play's own instant, and that rule stands: the playlist "
         "check's comparison is in dbt, and its source query reads one mart.",
         "If dbt renames a status, the query counts the new word as a failure, never as a pass.",
@@ -12070,10 +12079,13 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "The last dbt build.": (
             "A warning alone is not a failure",
             "No message, SQL or path from dbt reaches the site.",
-            '"⚠ Not of this load" means the results are older than the last load',
+            "A build that warned or skipped says how many, and never that every model and test "
+            "passed.",
         ),
         "One results file for fake and real builds.": (
             "So after a fake build, run `make build` again before building the real site.",
+            "Nothing catches this: a build of the other warehouse that finished after this one's "
+            "last load is taken for this one's",
             f"([ADR 0037](../docs/adr/{ADR_0037}))",
         ),
         "Every count is a whole number, with thousands separators.": (
@@ -12087,6 +12099,10 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "the models and tests it never reached.",
             "every model and test that lists must have a result, or the build stops the same way.",
             "A build that failed leaves a whole file, so the site is built and says so.",
+            "A `make load` that no `make build` followed stops the build too: the look opens the "
+            "warehouse read-only, reads the newest load time in its raw tables, and the results "
+            "file must have been written after it.",
+            "The page judges none of this.",
         ),
     }.items():
         bullet = _bullet(plan, lead)
