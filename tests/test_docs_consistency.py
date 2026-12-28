@@ -11523,10 +11523,14 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "as a compilation, gets the most played of those.",
             "A tie goes to the album name that sorts first.",
             "A row with no cover shows a plain grey square, not a broken image.",
-            "That square is behind every cover too, and the image has no size of its own, "
-            "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "
-            "image when its address does not load, so a dead cover shows the grey square "
-            "there too.",
+            "A cover is drawn as the background of that same square and not as an image "
+            "element, so a cover whose address does not load leaves the plain square, in any "
+            "browser: nothing is there for a browser to mark as a broken image.",
+            "The link holds no text, so it carries words for what it is.",
+            "Only the image's URL and the ID in the link go into it. The ID has the characters "
+            "that mean something in markup written out first. The URL sits in a style, so the "
+            "characters that could end it there, or that a style reads as something else, are "
+            "written as percent codes",
             "a name is never put in markup.",
             "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
@@ -11549,9 +11553,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        'style="max-width: 40px; max-height: 40px" />',
         "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
-        "place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\">'",
+        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url('''",
+        "''') center / contain no-repeat\"></a>'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
     ):
@@ -11578,6 +11582,11 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "A browser that opens the Charts page asks Spotify's image server for each cover: the "
         "one thing a page fetches from anywhere else."
     ) in fetched
+    assert (
+        "the request names the site's own address, its host and port, as a browser does by "
+        "default, and never the page that asked."
+    ) in fetched
+    assert "<img" not in page and "referrerpolicy" not in page
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
 
@@ -11594,8 +11603,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
-    dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
-    assert "Safari was not looked at." in dead
+    # A dead cover is the plain square by how the cover is drawn, so it is no limit now.
+    assert "A cover that does not load" not in limits
+    assert "WebKit" not in plan and "Safari" not in plan
     labels = _bullet(
         limits, "A chart's axis shows every label after the appearance is switched."
     )

@@ -14,6 +14,7 @@ import random
 import re
 import shutil
 import time
+import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -1584,22 +1585,25 @@ NO_COVER = (
 )
 
 
-# The square a row with no cover shows is behind every cover too. An image with no size of
-# its own that does not load is drawn as nothing by Chrome, so a cover whose address is dead
-# leaves that square and looks like a row with no cover. Given a width and a height, the
-# same image is drawn as a box with a broken-image icon in it.
+# A cover is the background of the square a row with no cover shows, and there is no image
+# element. A background whose address does not load is not drawn, in any browser, so a dead
+# cover leaves the plain square: nothing is there for a browser to mark as broken. An image
+# element that fails is drawn by Chrome as a box with a broken-image icon when it has a
+# size, and by WebKit as a question-mark icon whatever its size.
 SQUARE = "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"
-LINK_STYLE = f"display: grid; place-items: center; {SQUARE}"
-IMAGE_STYLE = "max-width: 40px; max-height: 40px"
+
+
+def _cover_style(address):
+    """The square with the cover as its background: whole, in the middle, drawn once."""
+    return f"display: block; {SQUARE} url('{address}') center / contain no-repeat"
 
 
 def _cover(kind, link_id, image):
-    """The cover's markup: the image, whole, in a link to its album or playlist."""
+    """The cover's markup: a link to its album or playlist, with the image as its background."""
     return (
         f'<a href="https://open.spotify.com/{kind}/{link_id}" target="_blank" '
-        f'rel="noopener noreferrer" title="Open on Spotify" style="{LINK_STYLE}">'
-        f'<img src="{image}" alt="" loading="lazy" referrerpolicy="no-referrer" '
-        f'style="{IMAGE_STYLE}" /></a>'
+        f'rel="noopener noreferrer" title="Open on Spotify" '
+        f'aria-label="Cover: open on Spotify" style="{_cover_style(image)}"></a>'
     )
 
 
@@ -1631,24 +1635,33 @@ def test_a_cover_is_the_warehouses_image_whole_and_linked_to_its_album_or_playli
         # A playlist Spotify made has no image the sync could read.
         "Spotify-made playlist": NO_COVER,
     }
-    # The image is never cropped and nothing is drawn over it: the square's 40 pixels are
-    # the most it can be either way, so it is scaled down whole, and the link holds the
-    # image and nothing else.
-    # Read from the rows the page's query gave, not from this file's own markup.
+    # Read from the rows the page's query gave, not from this file's own markup. A cover is
+    # one link and nothing in it: no image element, so nothing a browser could draw as a
+    # broken image when the address does not load.
     tags = _Tags()
     tags.feed(covers("songs")["Anthem"])
-    (_, link), (_, image) = tags.tags
-    assert image["style"] == "max-width: 40px; max-height: 40px"
-    # A cover that does not load falls back to the square of a row with no cover: the
-    # link is that square, and the image has no width or height of its own, which is when
-    # a browser draws a dead image as nothing and not as a broken-image box.
-    assert link["style"] == "display: grid; place-items: center; " + SQUARE
-    assert covers("songs")["Drone"] == (
-        f'<span title="No cover" style="display: block; {SQUARE}"></span>'
+    ((tag, link),) = tags.tags
+    assert tag == "a"
+    assert covers("songs")["Anthem"].endswith('"></a>')
+    assert link["href"] == "https://open.spotify.com/album/debut"
+    # The link has words for what it is, since it holds no text.
+    assert (link["title"], link["aria-label"]) == ("Open on Spotify", "Cover: open on Spotify")
+    # The link is the square of a row with no cover, with the image as its background: whole
+    # (`contain` scales it to fit and never crops), in the middle, drawn once, with nothing
+    # over it. An address that does not load leaves the square as it is.
+    assert link["style"] == (
+        "display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) "
+        "url('https://covers.example/debut.jpg') center / contain no-repeat"
     )
-    for attribute in ("width", "height"):
-        assert attribute not in image
-        assert not re.search(rf"(?<![-\w]){attribute}:", image["style"]), attribute
+    assert covers("songs")["Drone"] == (
+        '<span title="No cover" style="display: block; width: 40px; height: 40px; '
+        'background: rgba(128, 128, 128, 0.25)"></span>'
+    )
+    for tab in TABS:
+        for name in ("top", "number_ones"):
+            for row in _q(con, name, picked("all", tab=tab)):
+                assert "<img" not in row["cover"], (tab, name)
+                assert row["cover"].count("<") == 2, (tab, name)
     # The number ones show the same covers.
     assert [row["cover"] for row in _q(con, "number_ones", {"tab": "songs"})] == [
         NO_COVER,
@@ -1795,7 +1808,9 @@ class _Tags(HTMLParser):
 
 def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     hostile_id = """al"bum<1>&'x'"""
-    hostile_url = """https://covers.example/a.jpg?x=1&y="2"<3>'4'"""
+    # An address with a space, round and angle brackets, both quotes, a backslash, and a
+    # new line followed by what would be a style of its own.
+    hostile_url = """https://covers.example/a (1).jpg?x=1&y="2"<3>'4'""" + "\\5\n;top:0\t\r\f"
     plays = [
         Play(LAST_DAY, "song-a", playlist=hostile_id),
         Play(LAST_DAY, "song-b"),
@@ -1811,13 +1826,21 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
 
     covers = {row["name"]: row["cover"] for row in _q(con, "top", picked("all", tab="songs"))}
     written_id = "al&quot;bum&lt;1&gt;&amp;&#39;x&#39;"
-    written_url = "https://covers.example/a.jpg?x=1&amp;y=&quot;2&quot;&lt;3&gt;&#39;4&#39;"
+    # The address sits in a style, inside `url('…')`, so it is read twice: as an attribute
+    # and then as a style. `&` is written as its entity. Every character that could end the
+    # address there, or that a style reads as something else, is written as its percent
+    # code, which an address may hold in place of the character.
+    written_url = (
+        "https://covers.example/a%20%281%29.jpg?x=1&amp;y=%222%22%3C3%3E%274%27"
+        "%5C5%0A;top:0%09%0D%0C"
+    )
     assert covers["Song A"] == _cover("album", written_id, written_url)
     (playlist,) = _q(con, "top", picked("all", tab="playlists"))
     assert playlist["cover"] == _cover("playlist", written_id, written_url)
 
-    # Read as a browser reads it, the markup is still one link holding one image, with the
-    # warehouse's own address and ID in the two attributes they were put in.
+    # Read as a browser reads it, the markup is still one link, with the warehouse's own ID
+    # in its address and one style that is the square with one address in it.
+    in_the_style = written_url.replace("&amp;", "&")
     for kind, cover in (("album", covers["Song A"]), ("playlist", playlist["cover"])):
         tags = _Tags()
         tags.feed(cover)
@@ -1829,20 +1852,15 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "target": "_blank",
                     "rel": "noopener noreferrer",
                     "title": "Open on Spotify",
-                    "style": LINK_STYLE,
+                    "aria-label": "Cover: open on Spotify",
+                    "style": _cover_style(in_the_style),
                 },
-            ),
-            (
-                "img",
-                {
-                    "src": hostile_url,
-                    "alt": "",
-                    "loading": "lazy",
-                    "referrerpolicy": "no-referrer",
-                    "style": IMAGE_STYLE,
-                },
-            ),
+            )
         ]
+    # Nothing in the address as the style reads it can end the quoted address, start an
+    # escape or break the line, and it is still the warehouse's address.
+    assert not re.search(r"""['"\\()<>\s]""", in_the_style)
+    assert urllib.parse.unquote(in_the_style) == hostile_url
     # No address, or an empty one, is no image: the plain square, and never an image
     # with nothing to show.
     assert covers["Song B"] == covers["Song C"] == NO_COVER
