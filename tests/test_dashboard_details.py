@@ -76,6 +76,11 @@ def _one(con, page, name, item_id=""):
 #
 # The first sync day is 2 March: the first play that says where it was started from, which
 # is a play that does not count.
+#
+# Three items end on a play that does not count, a skip: Old on 20 March (its one counted
+# play is in January, before the first sync day), the first Zed (b1) on 25 March from the
+# playlist `mine`, which never had a counted play of it, and so Dee, the first Bob and
+# `mine` too. A skip is not a play: no figure on any page moves for one.
 LAST_DAY = "2026-03-31"
 PLAYS = [
     Play("2026-01-05", "a1", counted=False),
@@ -95,6 +100,8 @@ PLAYS = [
     Play("2026-03-04", "a1", context="album"),
     Play("2026-03-04", "a1", counted=False, playlist="mine"),
     Play("2026-03-04", "e1", counted=False, playlist="unplayed"),
+    Play("2026-03-20", "old1", counted=False, context="album"),
+    Play("2026-03-25", "b1", counted=False, playlist="mine"),
     Play("2026-03-31", "c1", context="album"),
     Play("2026-03-31", "n1"),
 ]
@@ -1000,6 +1007,65 @@ def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zo
 # Where an artist's and a song's plays start.
 
 GROUPS = ["Albums", "Artist pages", "Spotify-made playlists", "Not recorded"]
+
+
+# The two skips that end an item's history: the plays of PLAYS that don't count and come
+# after the item's last counted play.
+ENDING_SKIPS = [
+    Play("2026-03-20", "old1", counted=False, context="album"),
+    Play("2026-03-25", "b1", counted=False, playlist="mine"),
+]
+
+
+def test_a_skip_after_an_items_last_counted_play_moves_no_figure(zone):
+    assert all(skip in PLAYS for skip in ENDING_SKIPS)
+    con = _site(zone)
+
+    # The last day played is the last counted play's, not the skip's.
+    dee = _one(con, ARTIST, "figures", "dee")
+    assert (dee["first_day_label"], dee["last_day_label"]) == ("10 Jan 2026", "10 Jan 2026")
+    old = _one(con, SONG, "figures", "old1")
+    assert (old["first_day_label"], old["last_day_label"]) == ("10 Jan 2026", "10 Jan 2026")
+    bob = _one(con, ARTIST, "figures", "bob")
+    assert (bob["plays"], bob["songs"], bob["last_day_label"]) == (1, 1, "3 Mar 2026")
+    zed = _one(con, SONG, "figures", "b1")
+    assert (zed["plays"], zed["last_day_label"]) == (1, "3 Mar 2026")
+
+    # Old's and Dee's one counted play is before the first sync day. The skip after it does
+    # not make them "played since": the page shows the sentence, never a table of zeros.
+    for page, item in ((ARTIST, "dee"), (SONG, "old1")):
+        assert _one(con, page, "place_state", item)["state"] == "before", page
+        assert [plays for _, _, plays, _ in _places(con, page, item)] == [0, 0, 0, 0], page
+    # Zed's skip from `mine` is no play from `mine`: Zed's one play was started from an album.
+    assert _places(con, SONG, "b1") == [
+        ("Albums", "", 1, 1),
+        ("Artist pages", "", 0, 0),
+        ("Spotify-made playlists", "", 0, 0),
+        ("Not recorded", "", 0, 0),
+    ]
+
+    # `mine` has one different song, Alpha: Zed never had a counted play from it.
+    mine = _one(con, PLAYLIST, "figures", "mine")
+    assert (mine["plays"], mine["songs"]) == (2, 1)
+    assert [(row["name"], row["plays"]) for row in _q(con, PLAYLIST, "songs", "mine")] == [
+        ("Alpha", 2)
+    ]
+
+    # And every row a page draws, for every item, is what it is with no such skip at all.
+    without = _site(zone, plays=[play for play in PLAYS if play not in ENDING_SKIPS])
+    items = {
+        ARTIST: ["", "ada", "bob", "cy", "dee"],
+        SONG: ["", "a1", "a2", "a3", "b1", "c1", "n1", "old1"],
+        PLAYLIST: ["", "mine", "made"],
+    }
+    for page in DETAILS:
+        for name in [*STAMPED[page], PICKER[page], "matches"]:
+            for item in items[page]:
+                assert _q(con, page, name, item) == _q(without, page, name, item), (
+                    page,
+                    name,
+                    item,
+                )
 
 
 def _places(con, page, item):
