@@ -10869,8 +10869,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page, the Habits page and the start of the Data "
-        "health page.",
+        "with the Overview page, the Charts page, the Habits page, the start of the Data "
+        "health page, and a detail page each for an artist, a song and a playlist.",
+        "A detail page shows one artist, song or playlist for all time: the one its address "
+        "asks for, or the most played one.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -10901,13 +10903,22 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert so_far.strip().startswith("Four pages, and the two pickers.")
+    assert so_far.strip().startswith(
+        "Four pages in the nav and three detail pages, and the two pickers."
+    )
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
     assert _table_row(so_far, "Habits")[1] == "`pages/habits.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "\nThe detail pages are not built yet." in so_far
+    assert _table_row(so_far, "Artist")[1] == "`pages/artist.md`"
+    assert _table_row(so_far, "Song")[1] == "`pages/song.md`"
+    assert _table_row(so_far, "Playlist")[1] == "`pages/playlist.md`"
+    assert "The detail pages are not built yet." not in plan
+    assert (
+        "The three detail pages are not in the nav: each is opened by its address, and has "
+        "the list of its kind to pick from."
+    ) in so_far
     assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
@@ -10973,9 +10984,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with four pages so far: the Overview, "
-        "the Charts page, the Habits page, and a Data health page that checks that the rows "
-        "the site was built with match the marts.",
+        "The Evidence project in `dashboard/` exists, with seven pages so far: the Overview, "
+        "the Charts page, the Habits page, a Data health page that checks that the rows the "
+        "site was built with match the marts, and a detail page each for an artist, a song "
+        "and a playlist, which shows the one its address asks for.",
         "Another hands them each session with its length in whole minutes, so no page reads "
         "an instant.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
@@ -11004,13 +11016,16 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
         "top 15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
-        "where plays start, how long sessions last and skips) and the start of the Data health "
-        "page (a check that the rows the site was built with match the marts).",
+        "where plays start, how long sessions last and skips), the start of the Data health "
+        "page (a check that the rows the site was built with match the marts) and the three "
+        "detail pages (one page each for an artist, a song and a playlist, for all time, "
+        "showing the one its address asks for).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        " The detail pages and the rest of Data health come next",
+        " The links to the detail pages from the Overview and Charts, and the rest of Data "
+        "health, come next",
     ):
         assert piece in built_so_far, piece
     assert "Charts, Habits" not in built_so_far
@@ -11384,7 +11399,15 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The plan names the files that are there, and each page file is in its table.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
-    assert pages == ["charts.md", "data-health.md", "habits.md", "index.md"]
+    assert pages == [
+        "artist.md",
+        "charts.md",
+        "data-health.md",
+        "habits.md",
+        "index.md",
+        "playlist.md",
+        "song.md",
+    ]
     for page in pages:
         assert f"`pages/{page}`" in so_far, page
     for source in (

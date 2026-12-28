@@ -1032,3 +1032,335 @@ def test_an_artists_cover_is_the_one_on_their_charts_row(zone):
     assert "https://open.spotify.com/album/night" in items["ada"]
     assert "https://open.spotify.com/album/comp" in items["bob"]
     assert items["cy"].startswith('<span title="No cover"')
+
+
+# Real builds, with Evidence itself, on crafted warehouses. They need Node and the
+# installed packages (`make dashboard-build` installs them), so they run on the laptop and
+# are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
+# from the default fake data.
+#
+# A built page holds the most played item's rows, out of sight behind the wrapper until the
+# browser has read the address. What a table's cells and a chart show is drawn in the
+# browser, so the built file holds a heading, the sentences and the totals.
+
+SLUGS = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}
+
+
+def _built(build, page):
+    """What a built page says, with a quote written as itself, and its HTML as built.
+
+    The text runs from the freshness line to the end of the page's own part: the rows the
+    file carries for the browser come after it, and are no part of what the page says.
+    """
+    text = built_text(build, SLUGS[page]).replace("&#39;", "'").replace("&quot;", '"')
+    text = text[text.index("Data as of") :].split('{"status"')[0]
+    html = (build / SLUGS[page] / "index.html").read_text(encoding="utf-8")
+    return text, html
+
+
+def _passed(result):
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    # No query of any page failed: the build printed no line that says one did.
+    assert QUERY_FAILED not in result.stdout + result.stderr
+
+
+MARKUP = "<b>x</b>"
+QUOTES = "It's \"the\" one"
+HOSTILE_PLAYS = [
+    *[Play("2026-03-01", "t1", playlist="quo") for _ in range(5)],
+    Play("2026-03-02", "t2", playlist="quo"),
+    Play("2026-03-02", "t3", context="album"),
+    Play("2026-03-02", "long-1"),
+    Play("2026-03-02", "long-2", playlist="made"),
+]
+HOSTILE = {
+    "artists": {track: ["tag"] for track in ("t1", "t2", "t3", "long-1", "long-2")},
+    "artist_names": {"tag": MARKUP},
+    "track_names": {
+        "t1": "A & B",
+        "t2": MARKUP,
+        "t3": QUOTES,
+        "long-1": "L" * 90,
+        "long-2": "long " * 30,
+    },
+    "albums": {track: "al" for track in ("t1", "t2", "t3", "long-1", "long-2")},
+    "album_names": {"al": "<i>al</i>"},
+    "album_artists": {"al": ["tag"]},
+    "covers": {"al": "https://img.example/al?a=1&b=2", "quo": None},
+    "playlists": {"quo": QUOTES, "made": None},
+    "playlist_owners": {"quo": "O'Neil & \"Co\""},
+}
+
+
+def _internal_links(html):
+    """Every link of a built page to another page of the site: (its path, its ID or None)."""
+    links = set()
+    for href in re.findall(r'<a [^>]*?href="(/[^"]*)"', html):
+        path, _, query = href.replace("&amp;", "&").partition("?")
+        if path.startswith("/_app/") or "." in path.rsplit("/", 1)[-1] or "#" in path:
+            continue
+        links.add((path.strip("/"), query.removeprefix("id=") if query else None))
+    return links
+
+
+@needs_node
+def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(tmp_path):
+    result, build = strict_build(tmp_path, HOSTILE_PLAYS, "2026-03-02", **HOSTILE)
+    _passed(result)
+
+    # Each name is on its page as the text it is: the heading, the sentences and the
+    # cards. The built files hold its `<` and its `&` written out, so it is never a tag.
+    artist, artist_html = _built(build, ARTIST)
+    assert "Data as of 2 March 2026 &lt;b>x&lt;/b> First played on 1 Mar 2026" in artist
+    song, song_html = _built(build, SONG)
+    assert "Data as of 2 March 2026 A &amp; B On the album &lt;i>al&lt;/i> ." in song
+    assert "Artist &lt;b>x&lt;/b> Plays, all time 5 " in song
+    playlist, playlist_html = _built(build, PLAYLIST)
+    assert (
+        'Data as of 2 March 2026 It\'s "the" one By O\'Neil &amp; "Co". Counted since the '
+        "first play that says where it was started from, on 1 Mar 2026."
+    ) in playlist
+    for page in DETAILS:
+        text, html = _built(build, page)
+        for tag in ("<b>x</b>", "<i>al</i>"):
+            assert tag not in html, f"{page}: {tag}"
+        # The figures are in the file and out of sight: the wrapper is closed until the
+        # browser has read the address.
+        assert html.count('<div style="display: none">') == 1, page
+        assert "Not found" not in text and "Back to Charts" not in text, page
+    # The cover in each header is the markup the page's one block writes, as it is: the
+    # image's address with its `&` written out, and a plain square for no image.
+    assert '<img src="https://img.example/al?a=1&amp;b=2" alt="" ' in artist_html
+    assert '<img src="https://img.example/al?a=1&amp;b=2" alt="" ' in song_html
+    assert '<span title="No cover" style="display: block; ' in playlist_html
+
+    # The nav lists the four pages in order, and no detail page.
+    home = (build / "index.html").read_text(encoding="utf-8")
+    nav = re.findall(r'<a [^>]*href="(/[a-z-]*)"[^>]*>\s*([^<]*?)\s*</a>', home)
+    assert list(dict.fromkeys(nav)) == [
+        ("/", "Home"),
+        ("/charts", "Charts"),
+        ("/habits", "Habits"),
+        ("/data-health", "Data health"),
+    ]
+
+    # No dead link: every link from any built page to another page of the site names a
+    # page that was built, and an ID in it is one that page's picker lists.
+    con = load_sources(crafted_warehouse(HOSTILE_PLAYS, "2026-03-02", **HOSTILE))
+    listed = {
+        SLUGS[page]: {row[ID_COLUMN[page]] for row in _q(con, page, PICKER[page])}
+        for page in DETAILS
+    }
+    assert listed == {
+        "artist": {"tag"},
+        "song": {"t1", "t2", "t3", "long-1", "long-2"},
+        "playlist": {"quo", "made"},
+    }
+    pages = sorted(path.parent for path in build.rglob("index.html"))
+    assert len(pages) == 7
+    walked = set()
+    for folder in pages:
+        html = (folder / "index.html").read_text(encoding="utf-8")
+        for path, item in _internal_links(html):
+            assert (build / path / "index.html").is_file(), (folder.name, path)
+            if item is not None:
+                assert item in listed[path], (folder.name, path, item)
+            walked.add((path, item))
+    # Each picker's rows are links, and so are the songs of an artist and of a playlist,
+    # and the artist of a song: every ID listed is linked to from somewhere.
+    for kind, ids in listed.items():
+        assert {item for path, item in walked if path == kind and item} == ids, kind
+    assert ("charts", None) in walked
+
+
+@needs_node
+def test_the_strict_build_passes_with_no_counted_play(tmp_path):
+    plays = [Play("2026-03-01", "a1", counted=False, playlist="mine")]
+    result, build = strict_build(tmp_path, plays, "2026-03-02", **CATALOGUE)
+    _passed(result)
+
+    sentences = {
+        ARTIST: "No artist has a counted play yet.",
+        SONG: "No song has a counted play yet.",
+        PLAYLIST: (
+            "No playlist has a counted play yet. Only the sync records which playlist a play "
+            "came from."
+        ),
+    }
+    for page in DETAILS:
+        text, html = _built(build, page)
+        # The sentence, the way back, and the picker's own empty state. No figure.
+        assert f"Data as of 2 March 2026 {sentences[page]} Back to Charts" in text, page
+        assert '<a href="/charts/"' in html, page
+        assert text.count(sentences[page].split(". ")[0].rstrip(".") + ".") == 2, page
+        for title in ("Plays per month", "Rank, all time", "Most played", "Where the plays"):
+            assert title not in text, f"{page}: {title}"
+
+
+@needs_node
+def test_the_strict_build_passes_with_no_play_from_a_playlist(tmp_path):
+    # No play says where it was started from, and the most played song's album has no image.
+    plays = [Play("2026-03-01", "a1"), Play("2026-03-02", "a1"), Play("2026-03-02", "a2")]
+    result, build = strict_build(
+        tmp_path, plays, "2026-03-02", **{**CATALOGUE, "covers": {"night": None}}
+    )
+    _passed(result)
+
+    playlist, _ = _built(build, PLAYLIST)
+    assert (
+        "Data as of 2 March 2026 No playlist has a counted play yet. Only the sync records "
+        "which playlist a play came from. Back to Charts"
+    ) in playlist
+    for page in (ARTIST, SONG):
+        text, html = _built(build, page)
+        # The starting places: the sentence in place of the table, and never a zero.
+        assert (
+            "Where the plays start Only the sync records what a play was started from, and "
+            "no play here says yet."
+        ) in text, page
+        assert "No plays to count." not in text and "Not recorded" not in text, page
+        # An album with no image: the plain square in the header.
+        assert '<span title="No cover" style="display: block; ' in html, page
+        assert "<img " not in html.split('id="every-')[0].split("Data as of")[1], page
+    artist, _ = _built(build, ARTIST)
+    assert "Data as of 2 March 2026 Ada First played on 1 Mar 2026 and last played" in artist
+    assert (
+        "Plays, all time 3 100.0% of all plays Rank, all time #1 The only artist with a play"
+    ) in artist
+
+
+@needs_node
+def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with_no_name(
+    tmp_path,
+):
+    plays = [
+        Play("2026-03-01", "a1", playlist="made"),
+        Play("2026-03-02", "a1", playlist="made"),
+        Play("2026-03-02", "a2"),
+    ]
+    catalogue = {
+        "artists": {"a1": [], "a2": []},
+        "albums": {"a1": None, "a2": None},
+        "track_names": {"a1": None},
+        "playlists": {"made": None},
+    }
+    result, build = strict_build(tmp_path, plays, "2026-03-02", **catalogue)
+    _passed(result)
+
+    # No song has an artist: nothing has an artist's page.
+    artist, _ = _built(build, ARTIST)
+    assert "Data as of 2 March 2026 No artist has a counted play yet. Back to Charts" in artist
+    # The most played song has no name, no artist and no album: a plain word for each, a
+    # plain square for its cover, and a card with no link for its artist.
+    song, song_html = _built(build, SONG)
+    assert "Data as of 2 March 2026 (no name) On the album (no album yet) . First played" in song
+    assert "Artist (no artist yet) Plays, all time 2 66.7% of all plays" in song
+    header = song_html.split("Data as of")[1].split('id="every-')[0]
+    assert '<span title="No cover" style="display: block; ' in header
+    assert "/artist/" not in header
+    # The playlist the warehouse has no name for.
+    playlist, playlist_html = _built(build, PLAYLIST)
+    assert "Data as of 2 March 2026 Spotify-made playlist Counted since the first play" in playlist
+    assert "Plays, since the first sync 2 66.7% of plays since then" in playlist
+    assert '<span title="No cover" style="display: block; ' in playlist_html
+
+
+# A column that is not there. Most queries of a detail page end up in something a
+# `<Value>` shows, and a failed query a Value reads stops Evidence's strict build by itself
+# (tests/test_dashboard_pages.py). The ones below do not: a table reads them, or a test of
+# a state does. Evidence exits 0 with one of those failed, and prints the line that
+# `make dashboard-build` looks for, which then fails and removes the site
+# (tests/test_dashboard_make.py).
+BEHIND_A_TABLE = {
+    ARTIST: {
+        "songs": ("    cast(ranked.plays as integer)", "    cast(ranked.playss as integer)"),
+        "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
+        "places": ("    listed.kind,", "    listed.kindd,"),
+    },
+    SONG: {
+        "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
+        "places": ("    listed.kind,", "    listed.kindd,"),
+    },
+    PLAYLIST: {
+        "songs": ("    ranked.artist,\n    cast(", "    ranked.artistt,\n    cast("),
+    },
+}
+# What a Value shows, on each page: the item's name or the sentence, and the header.
+BEHIND_A_VALUE = ["chosen", "figures"]
+
+
+def _reads_of(page, name):
+    """Every query of a page that a query reads, itself included, through the others."""
+    queries = page_queries(page)
+    found = {name}
+    todo = [name]
+    while todo:
+        for other in re.findall(r"\$\{(\w+)\}", queries[todo.pop()]):
+            if other not in found:
+                found.add(other)
+                todo.append(other)
+    return found
+
+
+def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
+    for page in DETAILS:
+        text = _page_text(page)
+        # `chosen` is read by a Value whatever it holds: the name when there is an item,
+        # the sentence when there is none. `figures` is read by one whenever there is.
+        assert "## <Value data={chosen} column=" in text, page
+        assert "<Value data={chosen} column=note />" in text, page
+        assert "<BigValue data={figures} value=plays " in text, page
+        behind_a_value = set().union(*(_reads_of(page, name) for name in BEHIND_A_VALUE))
+        # Every query is one of those, or one the build below plants a mistake in, apart
+        # from the day the data ends, which a Value reads on every page.
+        assert set(page_queries(page)) == behind_a_value | set(BEHIND_A_TABLE[page]) | {
+            "freshness"
+        }, page
+        assert not behind_a_value & set(BEHIND_A_TABLE[page]), page
+        assert "Data as of <Value data={freshness} column=last_day_long />" in text
+
+
+@needs_node
+def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_path):
+    def plant(text, page):
+        for good, bad in BEHIND_A_TABLE[page].values():
+            assert text.count(good) == 1, (page, good)
+            text = text.replace(good, bad)
+        return text
+
+    def plant_in_all_three(artist_page):
+        pages = tmp_path / "dashboard" / "pages"
+        for page in (SONG, PLAYLIST):
+            file = pages / page
+            file.write_text(plant(file.read_text(encoding="utf-8"), page), encoding="utf-8")
+        return plant(artist_page, ARTIST)
+
+    result, _ = strict_build(
+        tmp_path, PLAYS, LAST_DAY, change_page=plant_in_all_three, page=ARTIST, **CATALOGUE
+    )
+
+    # Evidence prints the line `make dashboard-build` looks for, naming the query, once for
+    # each page's each planted query at least.
+    printed = (result.stdout + result.stderr).splitlines()
+    named = [line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line]
+    assert set(named) == {"songs", "place_state", "places"}, printed[-40:]
+    for name in ("songs", "place_state", "places"):
+        planted_on = sum(name in BEHIND_A_TABLE[page] for page in DETAILS)
+        assert named.count(name) >= planted_on == 2, (name, named)
+
+
+@needs_node
+def test_a_bad_column_far_from_a_value_still_stops_the_strict_build(tmp_path):
+    # The covers' query is read by `figures`, which a Value shows: a mistake in it stops
+    # the strict build with no help from the Makefile.
+    def plant(page):
+        good = "        nullif(image_url, '') as image_url\n    from backtrack.albums"
+        assert page.count(good) == 1
+        return page.replace(good, good.replace("nullif(image_url", "nullif(image_urll"))
+
+    result, build = strict_build(
+        tmp_path, PLAYS, LAST_DAY, change_page=plant, page=ARTIST, **CATALOGUE
+    )
+
+    assert result.returncode != 0
+    assert not (build / "artist" / "index.html").exists()
