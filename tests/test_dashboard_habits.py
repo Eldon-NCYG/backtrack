@@ -292,6 +292,8 @@ SESSION_PLAYS = [
     # 40 minutes and 4 plays.
     at("2026-03-03", "20:00:00", session="b"),
     at("2026-03-03", "20:15:00", session="b"),
+    # A short play in the middle of it: not skipped, and too short to count.
+    at("2026-03-03", "20:20:00", session="b", counted=False, skipped=False),
     at("2026-03-03", "20:30:00", session="b"),
     at("2026-03-03", "20:40:00", session="b"),
     # Every play of it skipped: it has no counted play, so it is no session on the page.
@@ -487,6 +489,138 @@ def _sessions_of(day, counted):
     ]
 
 
+# Every period that has one before it. The warehouse ends on 20 March 2026 and starts in
+# 2024, so each of these holds its whole period before. Twelve days have something on them,
+# and each period before has it on its first day and on its last:
+#
+#   the last 7 days   14 to 20 Mar 2026        before: 7 to 13 Mar 2026
+#   the last 30 days  19 Feb to 20 Mar 2026    before: 20 Jan to 18 Feb 2026
+#   March 2026                                 before: February 2026
+#   the last 12 months, from 21 Mar 2025       before: 21 Mar 2024 to 20 Mar 2025
+PERIODS_START = "2024-01-01"
+COMPARED = {
+    "the 7 days before": picked("7d"),
+    "the 30 days before": picked("30d"),
+    "February 2026": picked("month", month="2026-03"),
+    "the 12 months before": picked("12m"),
+}
+# One session a day: its length in minutes and its counted plays.
+PERIOD_SESSIONS = {
+    "2024-03-21": (10, 2),
+    "2025-03-20": (30, 2),
+    "2025-03-21": (100, 4),
+    "2026-01-20": (20, 2),
+    "2026-02-01": (45, 3),
+    "2026-02-18": (60, 2),
+    "2026-02-19": (80, 5),
+    "2026-02-28": (120, 2),
+    "2026-03-07": (50, 2),
+    "2026-03-13": (150, 4),
+    "2026-03-14": (25, 3),
+    "2026-03-20": (75, 5),
+}
+# A day's plays that say whether they were skipped: how many were, and how many were not.
+PERIOD_SKIPS = {
+    "2024-03-21": (1, 3),
+    "2025-03-20": (1, 1),
+    "2025-03-21": (2, 2),
+    "2026-01-20": (1, 4),
+    "2026-02-01": (2, 3),
+    "2026-02-18": (1, 1),
+    "2026-02-19": (3, 1),
+    "2026-02-28": (1, 5),
+    "2026-03-07": (2, 2),
+    "2026-03-13": (1, 5),
+    "2026-03-14": (4, 1),
+    "2026-03-20": (2, 3),
+}
+
+
+def _session_of(day, minutes, counted):
+    """One session that starts at 01:00 on a day, this long, with this many counted plays."""
+    hours, rest = divmod(minutes, 60)
+    times = [f"01:00:{second:02d}" for second in range(counted - 1)]
+    times.append(f"{1 + hours:02d}:{rest:02d}:00")
+    return [at(day, time, session=day) for time in times]
+
+
+def test_the_session_totals_are_compared_for_every_period_that_has_one_before_it(zone):
+    plays = [
+        play
+        for day, (minutes, counted) in PERIOD_SESSIONS.items()
+        for play in _session_of(day, minutes, counted)
+    ]
+    con = _session_site(zone, plays, first_day=PERIODS_START)
+    names = ("sessions", "typical", "longest", "plays_per_session")
+
+    def totals(before):
+        found = _one(con, "session_totals", COMPARED[before])
+        return [(found[name], found[f"{name}_change"]) for name in names]
+
+    # 25 and 75 minutes with 8 plays, after 50 and 150 with 6. The middle of two lengths
+    # is halfway between them: 50 after 100.
+    before = "the 7 days before"
+    assert totals(before) == [
+        (2, f"Same as {before}"),
+        ("50 min", f"▼ 50% vs {before}"),
+        ("1h 15m", f"▼ 50% vs {before}"),
+        ("4.0", f"▲ 33% vs {before}"),
+    ]
+    # Six sessions, of 25, 50, 75, 80, 120 and 150 minutes with 21 plays: the middle is
+    # 77.5, rounded down. Before: 20, 45 and 60 minutes with 7 plays, which is 2.3 each.
+    before = "the 30 days before"
+    assert totals(before) == [
+        (6, f"▲ 100% vs {before}"),
+        ("1h 17m", f"▲ 71% vs {before}"),
+        ("2h 30m", f"▲ 150% vs {before}"),
+        ("3.5", f"▲ 52% vs {before}"),
+    ]
+    # March: 25, 50, 75 and 150 minutes with 14 plays, so 62.5 rounded down. February:
+    # 45, 60, 80 and 120 minutes with 12 plays, so 70.
+    before = "February 2026"
+    assert totals(before) == [
+        (4, f"Same as {before}"),
+        ("1h 02m", f"▼ 11% vs {before}"),
+        ("2h 30m", f"▲ 25% vs {before}"),
+        ("3.5", f"▲ 17% vs {before}"),
+    ]
+    # Ten sessions with 32 plays, the middle two of 60 and 75 minutes. Before: 10 and 30
+    # minutes with 4 plays.
+    before = "the 12 months before"
+    assert totals(before) == [
+        (10, f"▲ 400% vs {before}"),
+        ("1h 07m", f"▲ 235% vs {before}"),
+        ("2h 30m", f"▲ 400% vs {before}"),
+        ("3.2", f"▲ 60% vs {before}"),
+    ]
+
+
+def test_skips_are_compared_for_every_period_that_has_one_before_it(zone):
+    # Every play says whether it was skipped, so the count is compared as well as the share.
+    plays = []
+    for day, (skipped, kept) in PERIOD_SKIPS.items():
+        plays += [Play(day, counted=False, skipped=True)] * skipped
+        plays += [Play(day, skipped=False)] * kept
+    con = _session_site(zone, plays, first_day=PERIODS_START)
+
+    def skips(before):
+        found = _one(con, "skips", COMPARED[before])
+        return [found[name] for name in ("skipped", "share", "skipped_change", "share_change")]
+
+    # 6 of 10, after 3 of 10.
+    before = "the 7 days before"
+    assert skips(before) == [6, "60.0%", f"▲ 100% vs {before}", f"Up from 30.0% in {before}"]
+    # 13 of 30, after 4 of 12.
+    before = "the 30 days before"
+    assert skips(before) == [13, "43.3%", f"▲ 225% vs {before}", f"Up from 33.3% in {before}"]
+    # March has 9 of 20, and February 7 of 17.
+    before = "February 2026"
+    assert skips(before) == [9, "45.0%", f"▲ 29% vs {before}", f"Up from 41.2% in {before}"]
+    # 19 of 46, after 2 of 6.
+    before = "the 12 months before"
+    assert skips(before) == [19, "41.3%", f"▲ 850% vs {before}", f"Up from 33.3% in {before}"]
+
+
 def test_plays_per_session_takes_a_half_up_to_the_next_tenth(zone):
     # 9 counted plays in 4 sessions is 2.25, which shows as 2.3, not 2.2. The day before
     # has 7 in 3, which is 2.33 and shows as 2.3 too: the same, compared as it is shown.
@@ -604,6 +738,8 @@ YEAR_PLAYS = [
     # The day before the week of 2 to 8 March 2026, its first day and its last.
     *[Play("2026-03-01")] * 2,
     Play("2026-03-02"),
+    # A short play, not skipped and not counted: 2 March still has one play.
+    Play("2026-03-02", counted=False, skipped=False),
     Play("2026-03-03", counted=False, skipped=True),
     *[Play("2026-03-08")] * 3,
     # The two days New Zealand's clocks change in 2026.
@@ -859,6 +995,8 @@ STARTS_PLAYS = [
     *[Play("2026-03-06")] * 2,
     # Skipped: started from a playlist, and no play.
     Play("2026-03-06", playlist="mine", counted=False, skipped=True),
+    # Short: started from an album, not skipped, and too short to be a play.
+    Play("2026-03-05", context="album", counted=False, skipped=False),
     # After the period.
     Play("2026-03-09", context="album"),
 ]
@@ -1025,6 +1163,8 @@ def test_the_first_sync_day_is_the_first_play_with_a_context_counted_or_not(zone
     plays = [
         Play("2026-03-02"),
         Play("2026-03-03", context="album", counted=False, skipped=True),
+        # A counted play of that same day, with no context.
+        Play("2026-03-03"),
         Play("2026-03-04", context="artist"),
         Play("2026-03-05", playlist="mine"),
     ]
@@ -1032,10 +1172,14 @@ def test_the_first_sync_day_is_the_first_play_with_a_context_counted_or_not(zone
     assert "on 3 Mar 2026" in _one(con, "start_state", picked("all"))["note"]
     (overview,) = run_page_query(con, OVERVIEW, "playlist_state", picked("all"))
     assert "on 3 Mar 2026" in overview["note"]
-    # The skipped play sets the day and is in no group.
+    # The skipped play sets the day and is in no group. The table starts on the day the
+    # note names: the play with no context on 3 March is in it, under "Not recorded", and
+    # the one on the 2nd is not. A table that started on the first counted play with a
+    # context, the 4th, would leave both out.
     assert [(name, plays) for name, plays, _ in _starts(con, picked("all")) if plays] == [
         ("Playlists", 1),
         ("Artist pages", 1),
+        ("Not recorded", 1),
     ]
 
 
@@ -1153,6 +1297,48 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     # One that says, and it was not: none skipped is a figure here, of a play that says.
     none = _one(con, "skips", _custom("2026-03-11", "2026-03-11"))
     assert (none["recorded"], none["skipped"], none["share"]) == (1, 0, "0.0%")
+
+
+def test_the_last_day_a_play_says_is_named_when_that_play_was_itself_skipped(zone):
+    # The last play that says whether it was skipped is one that was, on 5 March. The day
+    # is the last with an answer, yes or no, and not the last with a "no".
+    plays = [
+        Play("2026-03-03", skipped=False),
+        Play("2026-03-05", counted=False, skipped=True),
+        Play("2026-03-07"),
+    ]
+    skips = _one(_session_site(zone, plays), "skips", picked("all"))
+    assert skips["note"] == "The last play that says is on 5 Mar 2026."
+    assert (skips["recorded"], skips["skipped"], skips["share"]) == (2, 1, "50.0%")
+
+
+def test_a_share_and_a_percentage_go_to_the_nearest_and_are_not_cut_short(zone):
+    # Two in three is 66.67: 66.7% to one decimal and 67% as a whole number. Cut short
+    # they would read 66.6% and 66%.
+    day = "the day before"
+    one_day = _custom("2026-03-03", "2026-03-03")
+
+    def skips(before, now):
+        plays = []
+        for on, (skipped, kept) in (("2026-03-02", before), ("2026-03-03", now)):
+            plays += [Play(on, counted=False, skipped=True)] * skipped
+            plays += [Play(on, skipped=False)] * kept
+        found = _one(_session_site(zone, plays), "skips", one_day)
+        return [found[name] for name in ("share", "skipped_change", "share_change")]
+
+    # The share now: 2 of 3, after 1 of 3.
+    assert skips((1, 2), (2, 1)) == ["66.7%", f"▲ 100% vs {day}", f"Up from 33.3% in {day}"]
+    # The share before: 1 of 3, after 2 of 3.
+    assert skips((2, 1), (1, 2)) == ["33.3%", f"▼ 50% vs {day}", f"Down from 66.7% in {day}"]
+    # The percentage: 5 skipped after 3 is two thirds more.
+    assert skips((3, 3), (5, 1))[1] == f"▲ 67% vs {day}"
+    # The busiest day's share: 2 of the 3 plays of 2 and 3 March.
+    con = _session_site(zone, [Play("2026-03-02")] * 2 + [Play("2026-03-03")])
+    busiest = _one(con, "busiest", _custom("2026-03-02", "2026-03-03"))
+    assert (busiest["plays"], busiest["day_plays"]) == (3, 2)
+    assert busiest["day_share"] == "66.7% of plays"
+    # A session total's percentage: sessions of 50 minutes after sessions of 30.
+    assert _changes(zone, [30], [50])[1:3] == [f"▲ 67% vs {day}"] * 2
 
 
 def test_a_period_with_no_play_that_says_has_neither_a_zero_nor_a_share(zone):
