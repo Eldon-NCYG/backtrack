@@ -2164,13 +2164,19 @@ def test_every_name_the_charts_page_lists_links_to_its_page_by_id(zone):
         ("Bob", cy, "", None),
         ("Dee", _to("artist", "dee"), "", None),
     ]
-    # Albums: an album has no page, so its name is no link. Its artist beside it is one.
+    # Albums: an album has no page, so its name is no link. Its artist beside it is one
+    # when that artist has a page: Ada, Cy and Dee each have a counted play of a song of
+    # their own. `comp` is a compilation: its artist is "Various", who is the primary
+    # artist of no song, so has no page, and the name beside the album is no link.
     albums = top("albums")
-    assert [row[1:] for row in albums][:2] == [
+    assert [row[1:] for row in albums] == [
         (None, "Ada", ada),
-        (None, "Various", _to("artist", "various")),
+        (None, "Various", None),
+        (None, "Bob", cy),
+        (None, "Dee", _to("artist", "dee")),
     ]
-    assert len(albums) == 4 and {row[1] for row in albums} == {None}
+    assert "various" not in {row["artist_id"] for row in _q(con, ARTIST, "artists")}
+    assert _one(con, ARTIST, "chosen", "various")["state"] == "missing"
     # Playlists: the owner beside the name is no artist, song or playlist, and no link.
     assert top("playlists") == [
         ("Mine", _to("playlist", "mine"), "Me", None),
@@ -2191,6 +2197,11 @@ def test_every_name_the_charts_page_lists_links_to_its_page_by_id(zone):
     assert ones("artists") == [("Ada", ada, "", None)] * 3
     assert [row[1:] for row in ones("albums")][:2] == [(None, "Ada", ada)] * 2
     assert {row[1] for row in ones("albums")} == {None}
+    # A month whose most played album is the compilation: "Various" beside it is no link.
+    comp = _site(zone, plays=[Play("2026-03-03", "b1"), Play("2026-03-04", "a3")])
+    assert _listed(
+        comp, CHARTS, "number_ones", "name_link", "detail", "detail_link", tab="albums"
+    ) == [(None, "Various", None)]
     assert ones("playlists") == [("Mine", _to("playlist", "mine"), "Me", None)]
 
 
@@ -2618,10 +2629,15 @@ LINKED_PLAYS = [
     *[Play("2026-03-01", "bare")] * 8,
     Play("2026-03-02", "t2", playlist="made"),
 ]
+# `t2` is on a compilation: the album's artist is "Various", who is the primary artist of
+# no song and so has no page. `bare` is on an album whose artist's own songs were never
+# played: no page either. Nothing may link to them.
 LINKED = {
     "artists": {ODD_IDS["song"]: [ODD_IDS["artist"]], "bare": [], "t2": ["tag"]},
     "artist_names": {ODD_IDS["artist"]: MARKUP, "tag": "A & B"},
     "track_names": {ODD_IDS["song"]: QUOTES, "bare": "", "t2": MARKUP},
+    "albums": {"t2": "comp", "bare": "unplayed-artists"},
+    "album_artists": {"comp": ["various"], "unplayed-artists": ["quiet"]},
     "playlists": {ODD_IDS["playlist"]: "A & B", "made": None},
 }
 

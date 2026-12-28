@@ -12286,7 +12286,10 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
         ),
         "Names are links, tab by tab.": (
             "In the top 15 and among the number ones, a song's, an artist's and a playlist's "
-            "name opens its detail page, and so does the artist beside a song or an album.",
+            "name opens its detail page, and so does the artist beside a song.",
+            "The artist beside an album is a link only when that artist has a page: a "
+            "compilation's \"Various Artists\" is the primary artist of no song, so has none, "
+            "and the name has no address.",
             "An album has no page and a playlist's owner is no artist, so on those tabs the "
             "column is plain text.",
             "The table is drawn afresh when a tab is picked, which keeps its columns in order "
@@ -12301,8 +12304,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
         ),
         "A cell with no page is still in the link's colour.": (
             "In a column of links, a row with nothing to open keeps its words and has no "
-            'address: "(no artist yet)" beside a song, and the sentence for a month with no '
-            "number one.",
+            'address: "(no artist yet)" beside a song, an album\'s artist who has no page, and '
+            "the sentence for a month with no number one.",
             "Clicking it does nothing.",
             "Evidence's link column has no plain cell, and writing the link by hand would put "
             "a name into markup.",

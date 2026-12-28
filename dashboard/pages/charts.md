@@ -320,11 +320,24 @@ with artist_albums as (
         albums.artist_id
 ),
 
+-- The artists who have a page of their own: each one who is the primary artist of a song
+-- with a counted play, which is the artist page's own rule. An album's artist need not be
+-- one: the "Various Artists" of a compilation is the primary artist of no song.
+artists_with_a_page as (
+    select distinct plays.artist_id
+    from backtrack.plays as plays
+    where
+        plays.is_counted
+        and plays.artist_id is not null
+),
+
 -- A song, an artist and a playlist each have a page of their own, and an album has none.
 -- name_link is the address of the row's own page and detail_link that of the artist beside
 -- a song or an album: each is made from the ID, written so that an address can hold it,
 -- and never from a name. Where there is no page or no ID there is no address: an album's
--- name, a playlist's owner, and a song or an album with no artist yet.
+-- name, a playlist's owner, a song or an album with no artist yet, and an album whose
+-- artist has no page. Every row a tab shows has a counted play, so a song, its own artist
+-- and a playlist always have their page.
 --
 -- The name here is the one the rows are put in order by. What a row shows is "(no name)"
 -- where that name is missing or empty, so a link always has a word to click.
@@ -367,10 +380,12 @@ described as (
             else coalesce(nullif(albums.artist_name, ''), '(no name)')
         end as detail,
         null as name_link,
-        '/artist/?id=' || url_encode(albums.artist_id) as detail_link,
+        '/artist/?id=' || url_encode(artists_with_a_page.artist_id) as detail_link,
         'album' as link_kind,
         albums.album_id as link_id
     from backtrack.albums as albums
+    left join artists_with_a_page
+        on albums.artist_id = artists_with_a_page.artist_id
     where
         '${inputs.tab}' = 'albums'
         and albums.album_id is not null
