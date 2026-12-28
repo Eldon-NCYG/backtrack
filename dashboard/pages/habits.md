@@ -934,12 +934,14 @@ select
             || '% in '
             || period.compared_with
     end as share_change,
+    -- A count inside a sentence gets no format from a component, so its commas are put in
+    -- here: '{:,}' gives one at each thousand.
     case
         when shared.recorded = 1 then
             'out of the 1 play in this period that says whether it was skipped.'
         when shared.recorded > 1 then
             'out of the '
-            || cast(shared.recorded as integer)
+            || format('{:,}', cast(shared.recorded as integer))
             || ' plays in this period that say whether they were skipped.'
     end as out_of,
     case
@@ -987,14 +989,14 @@ A session is a run of plays with no more than 30 minutes between one and the nex
 
 {#if inputs.period === 'all'}
 
-<BigValue data={session_totals} value=sessions title="Sessions" />
+<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 />
 <BigValue data={session_totals} value=typical title="Typical session" />
 <BigValue data={session_totals} value=longest title="Longest session" />
 <BigValue data={session_totals} value=plays_per_session title="Plays per session" />
 
 {:else}
 
-<BigValue data={session_totals} value=sessions title="Sessions" comparison=sessions_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" />
@@ -1003,7 +1005,7 @@ A session is a run of plays with no more than 30 minutes between one and the nex
 
 The typical session is the median: half the period's sessions are shorter and half are longer.
 
-{:else}
+{:else if session_totals.dataLoaded}
 
 No session started in this period.
 
@@ -1016,7 +1018,7 @@ No session started in this period.
 <BigValue data={busiest} value=hour title="Busiest hour" />
 <BigValue data={busiest} value=day title="Busiest day" comparison=day_share comparisonDelta=false comparisonTitle="" />
 
-{:else}
+{:else if busiest.dataLoaded}
 
 No plays in this period.
 
@@ -1028,7 +1030,7 @@ No plays in this period.
 
 <Value data={year_note} column=note />
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
 
 ## Where plays start
 
@@ -1036,7 +1038,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 <DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count in this period.">
     <Column id=started_from title="Started from" />
-    <Column id=plays title="Plays" contentType=bar />
+    <Column id=plays title="Plays" contentType=bar fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
 </DataTable>
 
@@ -1048,7 +1050,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 ## How long sessions last
 
-<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
+<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
 
 ## Skips
 
@@ -1056,19 +1058,19 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 {#if inputs.period === 'all'}
 
-<BigValue data={skips} value=skipped title="Skipped plays" />
+<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 />
 <BigValue data={skips} value=share title="Share skipped" />
 
 {:else}
 
-<BigValue data={skips} value=skipped title="Skipped plays" comparison=skipped_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" />
 
 {/if}
 
 The share is <Value data={skips} column=out_of />
 
-{:else}
+{:else if skips.dataLoaded}
 
 No play in this period says whether it was skipped.
 

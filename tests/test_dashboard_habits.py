@@ -17,6 +17,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from dashboard_pages import (
+    DASHBOARD,
     PAGES,
     QUERY_FAILED,
     ROOT,
@@ -1636,13 +1637,15 @@ def test_every_query_counts_the_periods_first_and_last_day_and_none_outside(zone
 
 # What the page draws, and with what.
 
+# Each figure's column, its title, and its format when it is a count. The other figures
+# are text the query has already put in the form it shows.
 SESSION_VALUES = [
-    ("sessions", "Sessions"),
-    ("typical", "Typical session"),
-    ("longest", "Longest session"),
-    ("plays_per_session", "Plays per session"),
+    ("sessions", "Sessions", " fmt=num0"),
+    ("typical", "Typical session", ""),
+    ("longest", "Longest session", ""),
+    ("plays_per_session", "Plays per session", ""),
 ]
-SKIP_VALUES = [("skipped", "Skipped plays"), ("share", "Share skipped")]
+SKIP_VALUES = [("skipped", "Skipped plays", " fmt=num0"), ("share", "Share skipped", "")]
 WORDS = 'comparisonDelta=false comparisonTitle=""'
 CLOCK = (
     "<Heatmap data={listening_clock} x=hour y=weekday value=plays "
@@ -1653,15 +1656,15 @@ YEAR = (
     "<Value data={year_note} column=note />\n"
     "\n"
     "<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order "
-    "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 "
-    'leftPadding=24 title="Plays on each day" emptySet=pass '
+    "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 "
+    'cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass '
     'emptyMessage="No days in this period." />\n'
 )
 STARTS = (
     "<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No plays to count in this period.">\n'
     '    <Column id=started_from title="Started from" />\n'
-    '    <Column id=plays title="Plays" contentType=bar />\n'
+    '    <Column id=plays title="Plays" contentType=bar fmt=num0 />\n'
     '    <Column id=share title="Share" fmt=pct1 />\n'
     "</DataTable>\n"
     "\n"
@@ -1676,7 +1679,7 @@ STARTS = (
 # the chart's own `echartsOptions` hands it the one option that keeps its steps whole.
 LENGTHS_CHART = (
     "<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true "
-    'title="Sessions by length" yAxisTitle="Sessions" '
+    'title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 '
     "echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass "
     'emptyMessage="No session started in this period." />\n'
 )
@@ -1720,7 +1723,8 @@ def test_the_session_totals_are_four_big_values_or_one_sentence():
     # With no session in the period there is no typical or longest one to show: one
     # sentence stands in place of all four.
     (shown, sentence) = re.findall(
-        r"^\{#if session_totals\[0\]\?\.sessions > 0\}\n(.*)^\{:else\}\n(.*?)^\{/if\}\n",
+        r"^\{#if session_totals\[0\]\?\.sessions > 0\}\n(.*)"
+        r"^\{:else if session_totals\.dataLoaded\}\n(.*?)^\{/if\}\n",
         section,
         re.MULTILINE | re.DOTALL,
     )[0]
@@ -1733,19 +1737,19 @@ def test_the_session_totals_are_four_big_values_or_one_sentence():
         re.MULTILINE | re.DOTALL,
     )
     assert _big_values(all_time) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}" />'
-        for name, title in SESSION_VALUES
+        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} />'
+        for name, title, fmt in SESSION_VALUES
     ]
     assert _big_values(compared) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}" '
+        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} '
         f"comparison={name}_change {WORDS} />"
-        for name, title in SESSION_VALUES
+        for name, title, fmt in SESSION_VALUES
     ]
     assert section.count("<BigValue ") == 8
     # Each column they read is one the query gives.
     totals = _one(_site([], LAST_DAY, "UTC"), "session_totals", picked("all"))
     assert list(totals) == [
-        column for name, _ in SESSION_VALUES for column in (name, f"{name}_change")
+        column for name, _, _ in SESSION_VALUES for column in (name, f"{name}_change")
     ]
     # The page says what a session and its length are, where the README says it too.
     assert (
@@ -1759,7 +1763,8 @@ def test_the_session_totals_are_four_big_values_or_one_sentence():
 def test_the_busiest_hour_and_day_stand_above_the_overviews_clock():
     section = _sections()["When I listen"]
     ((shown, sentence),) = re.findall(
-        r"^\{#if busiest\[0\]\?\.plays > 0\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
+        r"^\{#if busiest\[0\]\?\.plays > 0\}\n(.*?)^\{:else if busiest\.dataLoaded\}\n(.*?)"
+        r"^\{/if\}\n",
         section,
         re.MULTILINE | re.DOTALL,
     )
@@ -1805,7 +1810,8 @@ def test_the_year_the_starts_and_the_lengths_are_each_one_stock_component():
 def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_come_from():
     section = _sections()["Skips"]
     ((shown, sentence),) = re.findall(
-        r"^\{#if skips\[0\]\?\.recorded > 0\}\n(.*)^\{:else\}\n(.*?)^\{/if\}\n",
+        r"^\{#if skips\[0\]\?\.recorded > 0\}\n(.*)^\{:else if skips\.dataLoaded\}\n(.*?)"
+        r"^\{/if\}\n",
         section,
         re.MULTILINE | re.DOTALL,
     )
@@ -1818,11 +1824,13 @@ def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_
         re.MULTILINE | re.DOTALL,
     )
     assert _big_values(all_time) == [
-        f'<BigValue data={{skips}} value={name} title="{title}" />' for name, title in SKIP_VALUES
+        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} />'
+        for name, title, fmt in SKIP_VALUES
     ]
     assert _big_values(compared) == [
-        f'<BigValue data={{skips}} value={name} title="{title}" comparison={name}_change {WORDS} />'
-        for name, title in SKIP_VALUES
+        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} '
+        f"comparison={name}_change {WORDS} />"
+        for name, title, fmt in SKIP_VALUES
     ]
     # What the share is out of, under the two figures. The line starts with words, so it
     # is a paragraph of its own and not run on after the figures.
@@ -1833,6 +1841,96 @@ def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_
         "<Value data={skips} column=note />\n"
     )
     assert _page_text(HABITS).count("<BigValue ") == 8 + 2 + 4
+
+
+# Every number the page draws, by the query and column it is read from, with its format.
+# Left with none, Evidence picks one from the values: a count from 5,000 up gets the
+# decimals of its thousands ("13,138.0"), and a table's column can turn to "6.00k". A count
+# is a whole number with a comma at each thousand, whatever its size. The other figures on
+# the page (a length, plays per session, a skips share, a comparison) are text the query
+# has already put in the form it shows.
+NUMBER_FORMATS = {
+    ("session_totals", "sessions"): "num0",
+    ("skips", "skipped"): "num0",
+    ("starts", "plays"): "num0",
+    ("starts", "share"): "pct1",
+    ("session_lengths", "sessions"): "num0",
+    ("year_days", "plays"): "num0",
+}
+# Which attribute names the column a component draws, and which one its format.
+DRAWN_BY = {
+    "BigValue": ("value", "fmt"),
+    "Value": ("column", "fmt"),
+    "Column": ("id", "fmt"),
+    "BarChart": ("y", "yFmt"),
+    "Heatmap": ("value", "valueFmt"),
+}
+
+
+def test_every_number_the_page_draws_carries_a_format_and_a_count_a_whole_number_one():
+    con = _starts_site("UTC")
+    text = _page_text(HABITS)
+    markup = text[text.rindex("\n```\n") :]
+    found = {}
+    table = None
+    for line in markup.splitlines():
+        match = re.match(r"\s*<([A-Z][A-Za-z]+) ", line)
+        if not match:
+            continue
+        component = match.group(1)
+        given = dict(re.findall(r'(\w+)=(\{\w+\}|"[^"]*"|[^\s/>]+)', line))
+        if component == "DataTable":
+            table = given["data"].strip("{}")
+        if component not in DRAWN_BY or line.strip() == CLOCK.strip():
+            continue
+        column_from, format_from = DRAWN_BY[component]
+        query = given["data"].strip("{}") if "data" in given else table
+        column = given[column_from]
+        # Whether the column is a number is asked of the query itself, on a site where
+        # every query has a row: a column of text needs no format.
+        values = [row[column] for row in _q(con, query, picked("all"))]
+        values = [value for value in values if value is not None]
+        assert values, (query, column)
+        if all(isinstance(value, str) for value in values):
+            assert format_from not in given, line
+            continue
+        assert all(isinstance(value, int | float) for value in values), (query, column)
+        found.setdefault((query, column), set()).add(given.get(format_from))
+    assert found == {drawn: {fmt} for drawn, fmt in NUMBER_FORMATS.items()}
+    # The one line left out above is the clock: it is the Overview's line, word for word
+    # (the test of the busiest hour and day holds the two equal), so it has the format
+    # the Overview's has and gains one when the Overview's does.
+    assert CLOCK in markup
+    # `num0` is the format's name in the pinned Evidence: a comma at each thousand and no
+    # decimal.
+    formats = (
+        DASHBOARD
+        / "node_modules"
+        / "@evidence-dev"
+        / "component-utilities"
+        / "src"
+        / "builtInFormats.js"
+    )
+    if formats.is_file():
+        assert re.search(
+            r"formatTag: 'num0',\s+formatCode: '#,##0',", formats.read_text(encoding="utf-8")
+        )
+
+
+def test_a_count_in_a_sentence_has_a_comma_at_each_thousand(zone):
+    # 1,234 plays say whether they were skipped, and 1,000 of them were.
+    plays = [Play("2026-03-03", counted=False, skipped=True)] * 1000
+    plays += [Play("2026-03-03", skipped=False)] * 234
+    skips = _one(_session_site(zone, plays), "skips", picked("all"))
+    assert (skips["recorded"], skips["skipped"]) == (1234, 1000)
+    assert skips["out_of"] == (
+        "out of the 1,234 plays in this period that say whether they were skipped."
+    )
+    # Under a thousand there is none.
+    few = _one(_session_site(zone, plays[:999]), "skips", picked("all"))
+    assert few["out_of"] == (
+        "out of the 999 plays in this period that say whether they were skipped."
+    )
 
 
 def test_no_query_is_read_only_inside_a_block_that_can_be_off():
