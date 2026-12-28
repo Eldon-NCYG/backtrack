@@ -11907,6 +11907,8 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "A page's address carries the ID, as in `/artist/?id=` and the artist's ID, and "
             "never a name.",
             "With no ID the page opens on the most played one.",
+            "A text box shortens it to the names that hold what is typed, whatever their "
+            "case and accents, and a name in the list opens that one on the same page.",
         ),
         "Nothing is drawn until it is for the address.": (
             "a blank moment under the freshness line, never another one's figures",
@@ -11949,6 +11951,10 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "An artist has no photo, so an artist's page shows the cover on that artist's "
             "Charts row.",
         ),
+        "Stock components only": (
+            "A name in a table is a link column, not the stock table's row link",
+            "so the list has a text box and its own query.",
+        ),
     }.items():
         bullet = _bullet(details, lead)
         for piece in pieces:
@@ -11969,6 +11975,8 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
     assert "The 7 most played. A tie goes to the name that sorts first." in pages["artist"]
     assert "The 7 most played from this playlist." in pages["playlist"]
     for kind, page in pages.items():
+        assert "contentType=link linkLabel=" in page and "link=link" not in page, kind
+        assert "<TextInput name=find " in page and "search=" not in page, kind
         assert "\nsidebar_link: false\n" in page, kind
         assert "sidebar_position" not in page, kind
         assert "[Back to Charts](/charts/)" in page, kind

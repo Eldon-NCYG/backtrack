@@ -32,8 +32,7 @@ select
 -- the name that sorts first, then to the ID, as on the Charts page, so a rank here is the
 -- rank there for all time.
 --
--- The list has a search box, and Evidence's search fails on a column that holds an empty
--- text. So a name that is empty shows as one that is missing does.
+-- A name that is empty shows as one that is missing does.
 with counted as (
     select
         track_id,
@@ -81,6 +80,32 @@ cross join total
 left join described
     on counted.track_id = described.track_id
 order by place
+```
+
+```sql matches
+-- The list under the figures: every song, or only the ones the text box asks for.
+--
+-- The text box's words arrive here and nowhere else on the page. Evidence doubles every
+-- single quote in them, so they stay a text. A song is listed when its name or its
+-- artist's holds what was typed, whatever its case and its accents. With nothing typed
+-- every one is listed. `contains` looks for the typed text as it is: a `%` or a `_` in
+-- it is no wildcard.
+with typed as (
+    select strip_accents(lower(trim('${inputs.find}'))) as words
+)
+
+select
+    everything.place,
+    everything.name,
+    everything.artist,
+    everything.plays,
+    everything.link
+from ${songs} as everything
+cross join typed
+where
+    contains(strip_accents(lower(everything.name)), typed.words)
+    or contains(strip_accents(lower(everything.artist)), typed.words)
+order by everything.place
 ```
 
 ```sql covers
@@ -598,11 +623,13 @@ Spotify gives no starting place for Liked Songs, radio, search or the queue, so 
 
 ## Every song
 
-Every song with a counted play, most played first. Search for a name, and pick a row to open that song here.
+Every song with a counted play, most played first. Type part of a song's or an artist's name to shorten the list, and pick a name to open that song here.
 
-<DataTable data={songs} rows=10 search=true downloadable=false sortable=false link=link emptySet=pass emptyMessage="No song has a counted play yet.">
+<TextInput name=find title="Find a song" placeholder="Part of a name" defaultValue="" />
+
+<DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No song to list.">
     <Column id=place title="#" align=left />
-    <Column id=name title="Song" wrap=true />
+    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>

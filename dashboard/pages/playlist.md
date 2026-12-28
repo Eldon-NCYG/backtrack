@@ -53,9 +53,8 @@ left join backtrack.days as days
 -- so the plays, the share and the rank here are that page's Playlists figures for all
 -- time.
 --
--- The list has a search box, and Evidence's search fails on a column that holds an empty
--- text. So a name that is empty shows as one that is missing does, and a
--- playlist with no owner has none, not an empty one.
+-- A name that is empty shows as one that is missing does, and a playlist with no owner
+-- has none, not an empty one.
 with counted as (
     select
         playlist_id,
@@ -106,6 +105,32 @@ cross join total
 left join names
     on counted.playlist_id = names.playlist_id
 order by place
+```
+
+```sql matches
+-- The list under the figures: every playlist, or only the ones the text box asks for.
+--
+-- The text box's words arrive here and nowhere else on the page. Evidence doubles every
+-- single quote in them, so they stay a text. A playlist is listed when its name or its
+-- owner's holds what was typed, whatever its case and its accents. With nothing typed
+-- every one is listed. `contains` looks for the typed text as it is: a `%` or a `_` in
+-- it is no wildcard.
+with typed as (
+    select strip_accents(lower(trim('${inputs.find}'))) as words
+)
+
+select
+    everything.place,
+    everything.name,
+    everything.owner,
+    everything.plays,
+    everything.link
+from ${playlists} as everything
+cross join typed
+where
+    contains(strip_accents(lower(everything.name)), typed.words)
+    or contains(strip_accents(lower(coalesce(everything.owner, ''))), typed.words)
+order by everything.place
 ```
 
 ```sql covers
@@ -461,10 +486,10 @@ Data as of <Value data={freshness} column=last_day_long />
 
 The 7 most played from this playlist. A tie goes to the name that sorts first.
 
-<DataTable data={songs} rows=7 downloadable=false sortable=false link=link emptySet=pass emptyMessage="No songs to show.">
+<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
     <Column id=place title="#" align=left />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Song" wrap=true />
+    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>
@@ -481,11 +506,13 @@ The 7 most played from this playlist. A tie goes to the name that sorts first.
 
 ## Every playlist
 
-Every playlist a counted play was started from, most played first. Search for a name, and pick a row to open that playlist here.
+Every playlist a counted play was started from, most played first. Type part of a playlist's or an owner's name to shorten the list, and pick a name to open that playlist here.
 
-<DataTable data={playlists} rows=10 search=true downloadable=false sortable=false link=link emptySet=pass emptyMessage="No playlist has a counted play yet.">
+<TextInput name=find title="Find a playlist" placeholder="Part of a name" defaultValue="" />
+
+<DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No playlist to list.">
     <Column id=place title="#" align=left />
-    <Column id=name title="Playlist" wrap=true />
+    <Column id=link title="Playlist" contentType=link linkLabel=name wrap=true />
     <Column id=owner title="By" wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>

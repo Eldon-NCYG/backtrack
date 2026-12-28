@@ -413,18 +413,19 @@ def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> s
     return re.sub(r"\$\{inputs\.([\w.]+)\}", a_value, sql)
 
 
-def asked(item_id: str = "") -> dict[str, object]:
+def asked(item_id: str = "", find: str = "") -> dict[str, object]:
     """A detail page's address once the page has read it, asking for this ID or for none.
 
     The page doubles every single quote in the ID before it puts it in a query, and the
-    same is done here.
+    same is done here. `find` is what the text box over the page's list holds: Evidence
+    doubles its single quotes too.
     """
-    return {"address": "id=" + item_id.replace("'", "''")}
+    return {"address": "id=" + item_id.replace("'", "''"), "find": find.replace("'", "''")}
 
 
 def not_read() -> dict[str, object]:
     """A detail page's address before the page has read it, as while the site is built."""
-    return {"address": ""}
+    return {"address": "", "find": ""}
 
 
 def run_page_query(

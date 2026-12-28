@@ -10,6 +10,7 @@ None of this needs Node. The real builds at the end do, and are skipped without 
 
 import json
 import re
+from html import escape
 
 import pytest
 from dashboard_pages import (
@@ -161,10 +162,11 @@ def test_each_page_reads_its_address_in_one_place():
         for word in ("$page", "_mounted", "searchParams", "browser &&", "window", "location"):
             assert word not in without, f"{page}: {word}"
         assert "<script" not in text, page
-        # Any other `${...}` on the page is another query's name.
+        # Any other `${...}` on the page is another query's name, or what the text box
+        # over the list holds.
         assert set(re.findall(r"\$\{[^}]*\}", without)) <= {
             f"${{{name}}}" for name in queries
-        }, page
+        } | {"${inputs.find}"}, page
         # Only `chosen` reads `asked`, and whatever shows the item reads `chosen`: how the
         # ID arrives can change in that one query and nowhere else.
         readers = {name for name, sql in queries.items() if "${asked}" in sql}
@@ -183,7 +185,7 @@ def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(
         assert _one(con, page, "chosen", "x' or ''='")["state"] == "missing"
     # The page's own expression doubles the quote, in the address's text and nowhere else.
     assert """.replaceAll("'", "''")""" in ADDRESS
-    assert asked("it's") == {"address": "id=it''s"}
+    assert asked("it's")["address"] == "id=it''s"
 
 
 # The wrapper that keeps a page's figures out of sight until they are for its address. The
@@ -221,14 +223,14 @@ def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
         drawn = r"(?:data=\{|\{#if |\{@html )(\w+)"
         # Inside, every query that is drawn is `chosen` or one the wrapper waits for.
         assert set(re.findall(drawn, inside)) == set(STAMPED[page]), page
-        # Outside it only the day the data ends and the picker are drawn: neither depends
+        # Outside it only the day the data ends and the list are drawn: neither depends
         # on the address, so the rows saved at build time are theirs for any address.
         assert set(re.findall(drawn, before.split("```")[-1] + after)) == {
             "freshness",
-            PICKER[page],
+            "matches",
         }, page
-        for name in ("freshness", PICKER[page]):
-            sql = compiled(page_queries(page), name, {})
+        for name in ("freshness", PICKER[page], "matches"):
+            sql = compiled(page_queries(page), name, {"find": ""})
             assert "stamp" not in sql, f"{page}: {name}"
 
     # Every row of every query drawn inside carries the stamp it was run with: empty while
@@ -250,6 +252,16 @@ def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
         assert {**built, "stamp": "id="} == _one(con, page, "chosen")
 
 
+FIND_BOX = {
+    ARTIST: '<TextInput name=find title="Find an artist" placeholder="Part of a name" '
+    'defaultValue="" />',
+    SONG: '<TextInput name=find title="Find a song" placeholder="Part of a name" '
+    'defaultValue="" />',
+    PLAYLIST: '<TextInput name=find title="Find a playlist" placeholder="Part of a name" '
+    'defaultValue="" />',
+}
+
+
 def test_the_pages_are_not_in_the_nav_and_have_no_picker_of_a_period():
     titles = {ARTIST: "Artist", SONG: "Song", PLAYLIST: "Playlist"}
     for page in DETAILS:
@@ -258,9 +270,81 @@ def test_the_pages_are_not_in_the_nav_and_have_no_picker_of_a_period():
             "title": titles[page],
             "sidebar_link": "false",
         }
-        # Everything on the page is all time: no period, no grain, no input of any kind.
-        for word in ("ButtonGroup", "Dropdown", "TextInput", "inputs.", "${period}"):
+        # Everything on the page is all time: no period and no grain to pick. The one
+        # input is the text box over the list, and only the list's query reads it.
+        for word in ("ButtonGroup", "Dropdown", "${period}"):
             assert word not in body, f"{page}: {word}"
+        assert re.findall(r"<TextInput [^>]*>", body) == [FIND_BOX[page]], page
+        assert re.findall(r"inputs\.[\w.]*", body) == ["inputs.find"], page
+        queries = page_queries(page)
+        assert [name for name, sql in queries.items() if "inputs." in sql] == ["matches"]
+        assert queries["matches"].count("'${inputs.find}'") == 1, page
+
+
+def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
+    # The stock table can make each row a link (`link=`), and then writes a hidden link at
+    # the end of the row, outside the box the table scrolls in: on a phone, a table wider
+    # than the screen then makes the whole page scroll sideways. So a name is a link
+    # column instead, which stays inside that box. The stock search box (`search=`) would
+    # compare what is typed with the link's address too, so the list has a text box.
+    lists = {
+        ARTIST: (
+            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+            'emptySet=pass emptyMessage="No artist to list.">\n'
+            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
+            'wrap=true />\n'
+            '    <Column id=plays title="Plays" />\n'
+            '</DataTable>'
+        ),
+        SONG: (
+            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+            'emptySet=pass emptyMessage="No song to list.">\n'
+            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
+            '    <Column id=artist title="By" wrap=true />\n'
+            '    <Column id=plays title="Plays" />\n'
+            '</DataTable>'
+        ),
+        PLAYLIST: (
+            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+            'emptySet=pass emptyMessage="No playlist to list.">\n'
+            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=link title="Playlist" contentType=link linkLabel=name '
+            'wrap=true />\n'
+            '    <Column id=owner title="By" wrap=true />\n'
+            '    <Column id=plays title="Plays" />\n'
+            '</DataTable>'
+        ),
+    }
+    for page in DETAILS:
+        text = _page_text(page)
+        for word in ("link=link", "search=", "openInNewTab"):
+            assert word not in text, f"{page}: {word}"
+        # The text box is right over the list it shortens.
+        assert f"{FIND_BOX[page]}\n\n{lists[page]}\n" in text, page
+        # Every table: no row link, and any link column shows a name.
+        tables = re.findall(r"<DataTable ([^>]*)>\n(.*?)</DataTable>", text, re.DOTALL)
+        assert tables, page
+        for props, columns in tables:
+            assert " link=" not in f" {props}", page
+            assert "sortable=false" in props and "downloadable=false" in props, page
+            for column in re.findall(r"<Column ([^>]*) />", columns):
+                if "contentType=link" in column:
+                    assert re.fullmatch(
+                        r'id=link title="\w+" contentType=link linkLabel=(artist_name|name) '
+                        r"wrap=true",
+                        column,
+                    ), f"{page}: {column}"
+    # The songs of an artist and of a playlist are links to the song's page.
+    for page in (ARTIST, PLAYLIST):
+        assert (
+            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
+            'emptyMessage="No songs to show.">\n'
+            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=cover title="Cover" contentType=html />\n'
+            '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
+        ) in _page_text(page), page
 
 
 def test_every_query_of_the_three_pages_is_one_this_file_runs():
@@ -272,6 +356,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "covers",
         "figures",
         "freshness",
+        "matches",
         "months",
         "place_state",
         "places",
@@ -283,6 +368,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "covers",
         "figures",
         "freshness",
+        "matches",
         "months",
         "place_state",
         "places",
@@ -295,6 +381,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "figures",
         "first_sync",
         "freshness",
+        "matches",
         "months",
         "playlists",
         "songs",
@@ -356,6 +443,11 @@ def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
         rows = _q(con, page, PICKER[page])
         assert run_page_query(con, page, PICKER[page], not_read()) == rows
         assert _q(con, page, PICKER[page], "nope") == rows
+        # With nothing typed the list under the page is all of it, in the same order.
+        shown = _q(con, page, "matches")
+        assert shown == [{column: row[column] for column in shown[0]} for row in rows], page
+        assert run_page_query(con, page, "matches", not_read()) == shown
+        assert _q(con, page, "matches", "nope") == shown
         # Everything in the list has a page, and nothing else does.
         for row in rows:
             assert _one(con, page, "chosen", row[ID_COLUMN[page]])["state"] == "found"
@@ -365,10 +457,76 @@ def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
     assert _one(con, PLAYLIST, "chosen", "unplayed")["state"] == "missing"
 
 
-def test_no_column_a_picker_searches_holds_an_empty_text(zone):
-    # The search box compares what is typed with every column the list shows, using
-    # DuckDB's `jaccard`, which fails on an empty text: one empty name would break the
-    # search for every row. Spotify does hand out a track with an empty name.
+def _found(con, page, find):
+    column = {ARTIST: "artist_name", SONG: "name", PLAYLIST: "name"}[page]
+    return [row[column] for row in run_page_query(con, page, "matches", asked(find=find))]
+
+
+def test_the_text_box_shortens_the_list_to_the_names_that_hold_what_was_typed(zone):
+    con = _site(zone)
+    everyone = ["Ada", "Bob", "Bob", "Dee"]
+    assert _found(con, ARTIST, "") == everyone
+    # Part of a name, in any case, with spaces around it.
+    assert _found(con, ARTIST, "ad") == ["Ada"]
+    assert _found(con, ARTIST, "  DA ") == ["Ada"]
+    assert _found(con, ARTIST, "b") == ["Bob", "Bob"]
+    assert _found(con, ARTIST, "e") == ["Dee"]
+    assert _found(con, ARTIST, "nobody") == []
+    # A `%` or a `_` is looked for as it is, and a quote cannot end the text.
+    assert _found(con, ARTIST, "%") == []
+    assert _found(con, ARTIST, "_") == []
+    assert _found(con, ARTIST, "a_a") == []
+    assert _found(con, ARTIST, "'") == []
+    assert _found(con, ARTIST, "' or true or '") == []
+    assert _found(con, ARTIST, "\\") == []
+    # A song is found by its own name or its artist's, a playlist by its name or its
+    # owner's, and one with no owner by its name.
+    assert _found(con, SONG, "alp") == ["Alpha"]
+    assert _found(con, SONG, "ada") == ["Alpha", "Beta", "Gamma"]
+    assert _found(con, SONG, "(no") == ["(no name)"]
+    assert _found(con, PLAYLIST, "min") == ["Mine"]
+    assert _found(con, PLAYLIST, "me") == ["Mine"]
+    assert _found(con, PLAYLIST, "m") == ["Mine", "Spotify-made playlist"]
+    assert _found(con, PLAYLIST, "spotify-made") == ["Spotify-made playlist"]
+    # The place and the plays are the whole list's: a shorter list renumbers nothing.
+    (dee,) = run_page_query(con, ARTIST, "matches", asked(find="dee"))
+    assert dee == {
+        "place": 4,
+        "artist_name": "Dee",
+        "plays": 1,
+        "link": "/artist/?id=dee",
+    }
+    # What is typed changes the list and nothing else on the page.
+    for page in DETAILS:
+        for name in page_queries(page):
+            if name != "matches":
+                assert run_page_query(con, page, name, asked(find="zz")) == _q(con, page, name)
+
+    # Accents and names with a quote, a `%` or markup in them.
+    marked = _site(
+        zone,
+        plays=[Play("2026-03-01", f"s{n}") for n in range(1, 6)],
+        artists={f"s{n}": [f"r{n}"] for n in range(1, 6)},
+        artist_names={
+            "r1": "Åsa Ärtist",
+            "r2": "It's \"us\"",
+            "r3": "100% Pure",
+            "r4": "<b>x</b>",
+            "r5": "under_score",
+        },
+    )
+    assert _found(marked, ARTIST, "asa art") == ["Åsa Ärtist"]
+    assert _found(marked, ARTIST, "ÅSA") == ["Åsa Ärtist"]
+    assert _found(marked, ARTIST, "t's") == ["It's \"us\""]
+    assert _found(marked, ARTIST, '"us"') == ["It's \"us\""]
+    assert _found(marked, ARTIST, "0%") == ["100% Pure"]
+    assert _found(marked, ARTIST, "%") == ["100% Pure"]
+    assert _found(marked, ARTIST, "_") == ["under_score"]
+    assert _found(marked, ARTIST, "<b>") == ["<b>x</b>"]
+
+
+def test_a_name_that_is_empty_shows_as_a_missing_one_does(zone):
+    # Spotify does hand out a track with an empty name.
     con = _site(
         zone,
         plays=[Play("2026-03-01", "a1", playlist="mine"), Play("2026-03-02", "a2", playlist="p2")],
@@ -378,27 +536,6 @@ def test_no_column_a_picker_searches_holds_an_empty_text(zone):
         playlists={"mine": "", "p2": None},
         playlist_owners={"mine": "", "p2": None},
     )
-    shown = {
-        ARTIST: ["place", "artist_name", "plays"],
-        SONG: ["place", "name", "artist", "plays"],
-        PLAYLIST: ["place", "name", "owner", "plays"],
-    }
-    for page in DETAILS:
-        (table,) = re.findall(
-            rf"<DataTable data=\{{{PICKER[page]}\}} rows=10 search=true [^>]*>\n(.*?)</DataTable>",
-            _page_text(page),
-            re.DOTALL,
-        )
-        assert re.findall(r"<Column id=(\w+) ", table) == shown[page], page
-        rows = _q(con, page, PICKER[page])
-        assert len(rows) == 2, page
-        for row in rows:
-            for column in shown[page]:
-                assert row[column] != "", f"{page}: {column}"
-        # The comparison Evidence's search makes runs on every text column, with no error.
-        listed = compiled(page_queries(page), PICKER[page], asked())
-        for column in shown[page][1:-1]:
-            con.execute(f"select jaccard('be', lower({column})) from ({listed})").fetchall()
     # An empty name shows as a missing one does, on the page too.
     assert [row["artist_name"] for row in _q(con, ARTIST, "artists")] == ["(no name)", "Bob"]
     assert _one(con, ARTIST, "chosen", "ada")["artist_name"] == "(no name)"
@@ -1238,17 +1375,35 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
     assert len(pages) == 7
     walked = set()
     for folder in pages:
-        html = (folder / "index.html").read_text(encoding="utf-8")
-        for path, item in _internal_links(html):
+        built = (folder / "index.html").read_text(encoding="utf-8")
+        for path, item in _internal_links(built):
             assert (build / path / "index.html").is_file(), (folder.name, path)
             if item is not None:
                 assert item in listed[path], (folder.name, path, item)
             walked.add((path, item))
-    # Each picker's rows are links, and so are the songs of an artist and of a playlist,
+    # A built page holds the links outside its tables: the artist of the song it was built
+    # with, and the nav's.
+    assert ("artist", "tag") in walked
+    assert ("charts", None) in walked
+    # A table's rows are drawn in the browser, so their links are read from the queries:
+    # each names a page that was built and an ID that page lists.
+    linked = set()
+    for page in DETAILS:
+        for name in page_queries(page):
+            for item in listed[SLUGS[page]]:
+                for row in _q(con, page, name, item):
+                    for column in ("link", "artist_link"):
+                        if row.get(column) is not None:
+                            ((path, item_linked),) = _internal_links(
+                                f'<a href="{escape(row[column])}">'
+                            )
+                            assert (build / path / "index.html").is_file(), (page, name)
+                            assert item_linked in listed[path], (page, name, row[column])
+                            linked.add((path, item_linked))
+    # Each list's names are links, and so are the songs of an artist and of a playlist,
     # and the artist of a song: every ID listed is linked to from somewhere.
     for kind, ids in listed.items():
-        assert {item for path, item in walked if path == kind and item} == ids, kind
-    assert ("charts", None) in walked
+        assert {item for path, item in linked if path == kind} == ids, kind
 
 
 @needs_node
@@ -1349,18 +1504,22 @@ def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with
 # a state does. Evidence exits 0 with one of those failed, and prints the line that
 # `make dashboard-build` looks for, which then fails and removes the site
 # (tests/test_dashboard_make.py).
+MATCHES = ("    everything.plays,\n", "    everything.playss,\n")
 BEHIND_A_TABLE = {
     ARTIST: {
         "songs": ("    cast(ranked.plays as integer)", "    cast(ranked.playss as integer)"),
         "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
         "places": ("    listed.kind,", "    listed.kindd,"),
+        "matches": MATCHES,
     },
     SONG: {
         "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
         "places": ("    listed.kind,", "    listed.kindd,"),
+        "matches": MATCHES,
     },
     PLAYLIST: {
         "songs": ("    ranked.artist,\n    cast(", "    ranked.artistt,\n    cast("),
+        "matches": MATCHES,
     },
 }
 # What a Value shows, on each page: the item's name or the sentence, and the header.
@@ -1421,10 +1580,10 @@ def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_
     # each page's each planted query at least.
     printed = (result.stdout + result.stderr).splitlines()
     named = [line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line]
-    assert set(named) == {"songs", "place_state", "places"}, printed[-40:]
-    for name in ("songs", "place_state", "places"):
+    assert set(named) == {"songs", "place_state", "places", "matches"}, printed[-40:]
+    for name, pages in {"songs": 2, "place_state": 2, "places": 2, "matches": 3}.items():
         planted_on = sum(name in BEHIND_A_TABLE[page] for page in DETAILS)
-        assert named.count(name) >= planted_on == 2, (name, named)
+        assert named.count(name) >= planted_on == pages, (name, named)
 
 
 @needs_node

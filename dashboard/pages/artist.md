@@ -31,8 +31,7 @@ select
 -- play is dropped or repeated. A tie goes to the name that sorts first, then to the ID,
 -- as on the Charts page, so a rank here is the rank there for all time.
 --
--- The list has a search box, and Evidence's search fails on a column that holds an empty
--- text. So a name that is empty shows as one that is missing does.
+-- A name that is empty shows as one that is missing does.
 with counted as (
     select
         artist_id,
@@ -77,6 +76,29 @@ cross join total
 left join names
     on counted.artist_id = names.artist_id
 order by place
+```
+
+```sql matches
+-- The list under the figures: every artist, or only the ones the text box asks for.
+--
+-- The text box's words arrive here and nowhere else on the page. Evidence doubles every
+-- single quote in them, so they stay a text. An artist is listed when the name holds
+-- what was typed, whatever its case and its accents. With nothing typed every one is
+-- listed. `contains` looks for the typed text as it is: a `%` or a `_` in it is no
+-- wildcard.
+with typed as (
+    select strip_accents(lower(trim('${inputs.find}'))) as words
+)
+
+select
+    everything.place,
+    everything.artist_name,
+    everything.plays,
+    everything.link
+from ${artists} as everything
+cross join typed
+where contains(strip_accents(lower(everything.artist_name)), typed.words)
+order by everything.place
 ```
 
 ```sql covers
@@ -679,10 +701,10 @@ First played on <Value data={figures} column=first_day_label /> and last played 
 
 The 7 most played. A tie goes to the name that sorts first.
 
-<DataTable data={songs} rows=7 downloadable=false sortable=false link=link emptySet=pass emptyMessage="No songs to show.">
+<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
     <Column id=place title="#" align=left />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Song" wrap=true />
+    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=album title="Album" wrap=true />
     <Column id=first_day_label title="First played" />
     <Column id=plays title="Plays" />
@@ -725,10 +747,12 @@ Spotify gives no starting place for Liked Songs, radio, search or the queue, so 
 
 ## Every artist
 
-Every artist with a counted play, most played first. Search for a name, and pick a row to open that artist here.
+Every artist with a counted play, most played first. Type part of a name to shorten the list, and pick a name to open that artist here.
 
-<DataTable data={artists} rows=10 search=true downloadable=false sortable=false link=link emptySet=pass emptyMessage="No artist has a counted play yet.">
+<TextInput name=find title="Find an artist" placeholder="Part of a name" defaultValue="" />
+
+<DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No artist to list.">
     <Column id=place title="#" align=left />
-    <Column id=artist_name title="Artist" wrap=true />
+    <Column id=link title="Artist" contentType=link linkLabel=artist_name wrap=true />
     <Column id=plays title="Plays" />
 </DataTable>
