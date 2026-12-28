@@ -12042,7 +12042,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             '"✓ On schedule" means the last run was no more than 8 hours before that load, and '
             '"✗ Late" that it was more',
             "Exactly 8 hours is not late.",
-            "a fake build always reads as late.",
+            "A site built from the fake data always reads as late, and that is not a fault: the "
+            "status is as of the load",
         ),
         "Runs per day.": (
             "A run that failed saved nothing, so it is not counted.",
@@ -12090,6 +12091,22 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     ) in plan
     assert "| `build_results_check.py` | " in plan
     assert (ROOT / "dashboard" / "build_results_check.py").is_file()
+
+    # CLAUDE.md's rule on where a time is converted names the one exception, and its two
+    # changes for this ADR are that clause and the list of tables with `user_id`.
+    (timestamps,) = [
+        line for line in _read("CLAUDE.md").splitlines() if line.startswith("- **Timestamps:**")
+    ]
+    assert timestamps == (
+        "- **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only. The "
+        "one exception is the dashboard's `build_results.sql`, which converts the time in dbt's "
+        f"results file, a time no model can reach ([ADR 0037](docs/adr/{ADR_0037}))."
+    )
+    # The README says why a site built from fake data reads as late.
+    assert (
+        "On a site built from the fake data it says the sync is late: the status is as of the "
+        "load, and the fake responses' fetch times are weeks before any load."
+    ) in _read("README.md")
 
     # No doc that describes the plan still gives the build's count from before the sync's
     # models as today's, or says the Data health page is only a start.

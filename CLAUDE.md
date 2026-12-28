@@ -81,7 +81,7 @@ Read these before making changes:
 
 ## Conventions
 
-- **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only.
+- **Timestamps:** store in UTC. Convert to `Pacific/Auckland` in dbt staging only. The one exception is the dashboard's `build_results.sql`, which converts the time in dbt's results file, a time no model can reach ([ADR 0037](docs/adr/0037-data-health-from-dbt-models-and-dbts-results-file.md)).
 - **`user_id` on the tables about my listening**, even though there is one user today: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions`, `mart_monthly_top` and `mart_track_first_play`, and on the tables about my sync: `stg_sync_runs`, `stg_response_plays`, `fct_sync_runs`, `fct_possible_gaps`, `mart_sync_days` and `mart_playlist_answers`. Default is `1`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none ([ADR 0025](docs/adr/0025-listening-tables-carry-user-id.md)).
 - **Provider-neutral names:** `stg_plays` with a `source` column, not `stg_spotify_plays`. Provider IDs (Spotify URI, ISRC) are columns, not table names.
 - **Loader contract:** every loader in `ingestion/` lands its extract in the raw zone as delivered (minus anything the privacy rules say to drop), writes one raw table per kind of file it reads, is safe to re-run, and prints row count and date range. The one exception is the sync: it prints nothing about plays, in the function's logs or anywhere else. `make load` prints the count and date range for it.
