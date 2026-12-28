@@ -12226,7 +12226,8 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "An ID that nothing in the list has shows a sentence saying so and a link back to "
             "Charts, and no figure.",
             "A NUL in the ID is read as a space, because the browser's DuckDB cannot take "
-            "one inside a query: such an address is not found too.",
+            "one inside a query: `?id=t%00b` asks for the ID `t b`.",
+            "No ID of Spotify's holds a space, so such an address is not found too.",
         ),
         "All time, with no pickers.": (
             "A detail page has no period picker and no grain picker, and compares nothing.",
