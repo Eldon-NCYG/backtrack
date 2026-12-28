@@ -1732,6 +1732,7 @@ def test_the_playlists_most_played_songs_are_its_top_7(zone):
 def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone):
     blocks = {page_queries(page)["covers"] for page in DETAILS}
     assert len(blocks) == 1
+    (block,) = blocks
     for page in DETAILS:
         text = _page_text(page)
         # The one address a page holds is the cover's link to Spotify, once, in that block.
@@ -1740,13 +1741,32 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         for name, sql in page_queries(page).items():
             if name != "covers":
                 assert not re.findall(r"<[a-z][^>]*>", sql), f"{page}: {name}"
+        # No image element: the cover is the linked square's background, as on Charts.
+        assert "<img" not in text and "referrerpolicy" not in text, page
+
+    # The markup is the Charts page's, word for word: how the ID and the image's address
+    # are written out, the two tags, and the comment that says why it is a background.
+    items = page_queries(CHARTS)["items"]
+    written_out = items.split("        described.link_kind,\n", 1)[1].split(
+        "\n    from described\n", 1
+    )[0]
+    assert written_out.count("replace(") == 18
+    as_here = written_out.replace("described.link_id,", "item_id,").replace(
+        "images.image_url,", "image_url,"
+    )
+    assert as_here != written_out and as_here in block
+    why = items.split("\n)\n\n-- The image is the background", 1)[1].split("\nselect\n", 1)[0]
+    assert "\n)\n\n-- The image is the background" + why + "\nselect\n" in block
+    tags = items.split("    detail,\n    case\n", 1)[1].split("from pictured", 1)[0]
+    assert tags.count("<span ") == 1 and tags.count("<a ") == 1
+    assert "    item_id,\n    case\n" + tags + "from escaped" in block
 
     con = _site(
         zone,
         albums={**CATALOGUE["albums"], "a1": "al\"b<u>m&'s"},
         covers={
             **CATALOGUE["covers"],
-            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4'",
+            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\",
             "made": "https://img.example/made",
         },
     )
@@ -1760,20 +1780,38 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
     # No image, and no album at all: the same plain square, and no link.
     assert covers[("album", "cy-album")] == grey
     assert covers[("none", None)] == grey
-    assert covers[("playlist", "mine")].startswith(
+    assert covers[("playlist", "mine")] == (
         '<a href="https://open.spotify.com/playlist/mine" target="_blank" '
+        'rel="noopener noreferrer" title="Open on Spotify" '
+        'aria-label="Cover: open on Spotify" '
+        'style="display: block; width: 40px; height: 40px; '
+        "background: rgba(128, 128, 128, 0.25) url('https://img.example/mine') "
+        'center / contain no-repeat"></a>'
     )
-    assert '<img src="https://img.example/mine" alt="" ' in covers[("playlist", "mine")]
-    # Only the ID and the image's address go into the markup, each with what could end an
-    # attribute written out.
+    # Only the ID and the image's address go into the markup. The ID has what could end
+    # its attribute written out as entities, and the address what could end it inside
+    # url('…') written as percent codes.
     hostile = covers[("album", "al\"b<u>m&'s")]
     assert (
         '<a href="https://open.spotify.com/album/al&quot;b&lt;u&gt;m&amp;&#39;s" target="_blank" '
     ) in hostile
     assert (
-        '<img src="https://img.example/x?a=1&amp;b=&quot;2&quot;&lt;3&gt;&#39;4&#39;" alt="" '
+        "url('https://img.example/x?a=1&amp;b=%222%22%3C3%3E%274%27%20%285%29%5C') "
+        'center / contain no-repeat"></a>'
     ) in hostile
-    assert len(re.findall(r"<[a-z]", hostile)) == 2
+    assert len(re.findall(r"<[a-z]", hostile)) == 1
+    # A song's and a playlist's cover is the one on its Charts row, for every one of them.
+    for page, tab in ((SONG, "songs"), (PLAYLIST, "playlists")):
+        rows = run_page_query(con, CHARTS, "items", picked("all", tab=tab))
+        compared = 0
+        for row in rows:
+            if _one(con, page, "chosen", row["item_id"])["state"] == "found":
+                assert _one(con, page, "figures", row["item_id"])["cover"] == row["cover"], (
+                    page,
+                    row["item_id"],
+                )
+                compared += 1
+        assert compared >= 2, page
     # Every album and every playlist is in the list once, and the row for no album.
     assert len(covers) == len(_q(con, SONG, "covers"))
     # A song's cover is its album's, a playlist's is its own, and each list shows a song's.
@@ -2145,8 +2183,11 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
         assert "Not found" not in text and "Back to Charts" not in text, page
     # The cover in each header is the markup the page's one block writes, as it is: the
     # image's address with its `&` written out, and a plain square for no image.
-    assert '<img src="https://img.example/al?a=1&amp;b=2" alt="" ' in artist_html
-    assert '<img src="https://img.example/al?a=1&amp;b=2" alt="" ' in song_html
+    background = "url('https://img.example/al?a=1&amp;b=2') center / contain no-repeat\"></a>"
+    assert background in artist_html
+    assert background in song_html
+    for html in (artist_html, song_html, playlist_html):
+        assert "<img" not in html.split('id="every-')[0].split("Data as of")[1]
     assert '<span title="No cover" style="display: block; ' in playlist_html
 
     # The nav lists the four pages in order, and no detail page.

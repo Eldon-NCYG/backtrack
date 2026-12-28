@@ -11652,11 +11652,11 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     how = _section(plan, "## How it is built and opened")
     fetched = _bullet(how, "Nothing is sent or fetched to build or serve it.")
     assert (
-        "A browser that opens the Charts page asks Spotify's image server for each cover: the "
-        "one thing a page fetches from anywhere else."
+        "A browser that opens the Charts page or a detail page asks Spotify's image server "
+        "for each cover: the one thing a page fetches from anywhere else."
     ) in fetched
     for piece in (
-        "and nothing about this site is sent with the request: the Charts page holds "
+        "and nothing about this site is sent with the request: each of those four pages holds "
         '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
         "out the address of the site and of the page that asked, in everything the page "
         "asks another server for.",
@@ -11716,8 +11716,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     rules = _section(plan, "## Rules for every page")
     images = _bullet(rules, "Images are URLs")
     assert (
-        "The Charts page's covers are uncropped, with nothing over them, and open the album "
-        "or playlist on Spotify. The Spotify logo beside them is not built yet."
+        "The covers, on the Charts page and the detail pages, are uncropped, with nothing "
+        "over them, and open the album or playlist on Spotify. The Spotify logo beside them "
+        "is not built yet."
     ) in images
     assert (
         "  - Each series keeps its colour when a filter changes. The Charts page's top 4 does "
@@ -12214,6 +12215,9 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         "Covers follow the Charts page's rule.": (
             "An artist has no photo, so an artist's page shows the cover on that artist's "
             "Charts row.",
+            "The markup is the Charts page's, word for word: the cover is the background of a "
+            "linked grey square, with no image element, and each detail page holds the same "
+            "`no-referrer` tag.",
         ),
         "Stock components only": (
             "A name in a table is a link column, not the stock table's row link",

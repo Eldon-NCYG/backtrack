@@ -42,7 +42,7 @@ from dashboard_pages import (
     thousands_of_plays,
     thousands_picked,
 )
-from test_dashboard import Table, _reads
+from test_dashboard import PAGES_WITH_COVERS, Table, _reads
 
 CHARTS = "charts.md"
 OVERVIEW = "index.md"
@@ -1914,7 +1914,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     assert covers["Song B"] == covers["Song C"] == NO_COVER
 
 
-def test_the_charts_page_tells_the_browser_to_send_no_referrer():
+def test_each_page_with_covers_tells_the_browser_to_send_no_referrer():
     # A browser that asks another server for a picture says, by default, which site asked:
     # the site's address, which with `make dashboard PHONE=1` is the laptop's own on the home
     # network. A cover drawn as a background can't carry a policy of its own, as an image
@@ -1925,18 +1925,24 @@ def test_the_charts_page_tells_the_browser_to_send_no_referrer():
     # build stops at a second ("A component can only have one <svelte:head> tag"). Chrome
     # follows the tag where it is: a look at a built site shows no Referer on a cover's
     # request.
-    text = _page_text(CHARTS)
+    #
+    # The three detail pages show covers too, so each holds the same tag in the same place.
+    with_covers = [CHARTS, "artist.md", "playlist.md", "song.md"]
     policy = '<meta name="referrer" content="no-referrer" />\n'
-    assert text.count(policy) == 1
-    assert text.count("<meta") == 1
-    assert "svelte:head" not in text
-    # It stands before the first query, on a line of its own, and in no block that could
-    # leave it out: it is read before any cover is asked for.
-    before = text.split("```sql", 1)[0]
-    assert before.endswith("---\n\n" + policy + "\n")
-    assert "{#if" not in before
+    for page in with_covers:
+        text = _page_text(page)
+        assert text.count(policy) == 1, page
+        assert text.count("<meta") == 1, page
+        assert "svelte:head" not in text, page
+        # It stands before the first query, on a line of its own, and in no block that
+        # could leave it out: it is read before any cover is asked for.
+        before = text.split("```sql", 1)[0]
+        assert before.endswith("---\n\n" + policy + "\n"), page
+        assert "{#if" not in before, page
+        # And the page is one of those the no-address rule lets a cover's link through on.
+        assert f"dashboard/pages/{page}" in PAGES_WITH_COVERS, page
     # No other page asks another server for anything, so no other page has the tag.
-    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name != CHARTS]
+    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name not in with_covers]
     assert others
     for page in others:
         assert "<meta" not in _page_text(page), page

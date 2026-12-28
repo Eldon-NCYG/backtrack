@@ -3,6 +3,8 @@ title: Song
 sidebar_link: false
 ---
 
+<meta name="referrer" content="no-referrer" />
+
 ```sql freshness
 select
     last_day,
@@ -115,15 +117,18 @@ order by everything.place
 
 ```sql covers
 -- The cover of every album and every playlist, and one row of the kind 'none' for a song
--- with no album yet. This is the one piece of markup the page writes: an image that opens
--- its album or playlist on Spotify. Only the image's address and the ID in the link go
--- into it, never a name, and each has the five characters that mean something in markup
--- written out as entities first, so neither can end the attribute it is put in.
+-- with no album yet. This is the one piece of markup the page writes, and it is the Charts
+-- page's, word for word: a square that shows the image and opens its album or playlist on
+-- Spotify. Only the image's address and the ID in the link go into it, never a name.
 --
--- The image is drawn whole in the middle of a 40 pixel square, with nothing over it, and
--- an item with no image gets a plain grey square and no link. The same grey square is
--- behind every image, and the image has no width or height of its own, so a cover whose
--- address does not load looks like no cover.
+-- The ID has the five characters that mean something in markup written out as entities,
+-- so it cannot end the attribute it is put in. The address sits in a style, inside
+-- url('…'), so it is read twice: as an attribute and then as a style. Its & is written as
+-- an entity. Every character that could end the address there, or that a style reads as
+-- something else (both quotes, the angle and round brackets, the backslash, a space, a
+-- tab and the three line breaks), is written as its percent code, which an address may
+-- hold in place of the character. The backslash and the breaks are named by number, as
+-- chr() takes them.
 with images as (
     select
         'album' as link_kind,
@@ -153,13 +158,27 @@ escaped as (
             item_id,
             '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
         ) as link_id,
-        replace(replace(replace(replace(replace(
-            image_url,
-            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
+        replace(replace(replace(replace(replace(replace(replace(replace(replace(
+            replace(replace(replace(replace(
+                image_url,
+                '&', '&amp;'), '"', '%22'), '''', '%27'), '<', '%3C'),
+            '>', '%3E'), chr(92), '%5C'), '(', '%28'), ')', '%29'), ' ', '%20'),
+            chr(9), '%09'), chr(10), '%0A'), chr(12), '%0C'), chr(13), '%0D'
         ) as image_url
     from images
 )
 
+-- The image is the background of a 40 pixel square, with nothing over it: "contain" scales
+-- it to fit the square whole, so it is never cropped, and it is drawn once, in the middle.
+-- An item with no image gets the plain grey square and no link.
+--
+-- The cover is a background and not an image element so that an address that does not
+-- load leaves that same grey square, in any browser. A background that fails is not
+-- drawn. An image element that fails is: Chrome draws a box with a broken-image icon when
+-- it has a size, and WebKit a question-mark icon whatever its size. A playlist's address
+-- stops working within a day, so this is how most playlist covers end up.
+--
+-- The link holds no text, so its title and its label say what it is.
 select
     link_kind,
     item_id,
@@ -167,9 +186,7 @@ select
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
         else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
-            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
-            || '</a>'
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" aria-label="Cover: open on Spotify" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') center / contain no-repeat"></a>'
     end as cover
 from escaped
 ```

@@ -1971,12 +1971,14 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         # two, and one that holds the playlists' list. The Charts page has the covers' two
         # tags, in the one query that writes them, the one tag that goes with them, and the
         # pickers' two wrappers. The Habits page has the pickers' two wrappers and nothing
-        # else. A detail page has the covers' tags, in the one query that writes them, and
-        # the one wrapper that keeps its figures out of sight until they are for its
-        # address (tests/test_dashboard_details.py holds what that wrapper waits for).
+        # else. A detail page has the same tag that goes with the covers, the covers' two
+        # tags, in the one query that writes them, and the one wrapper that keeps its
+        # figures out of sight until they are for its address
+        # (tests/test_dashboard_details.py holds what that wrapper waits for).
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
         if page in DETAILS:
-            assert plain_tags[:3] == COVER_TAGS and len(plain_tags) == 4, page
+            assert plain_tags[:3] == [*COVER_REFERRER_POLICY, *COVER_TAGS], page
+            assert len(plain_tags) == 4, page
             assert plain_tags[3].startswith(
                 '<div style="display: {chosen.error || (chosen[0]?.stamp && '
             ), page
@@ -1990,9 +1992,14 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
             CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
             HABITS: [*PICKER_WRAPPERS],
         }.get(page, []), page
-    # The covers' tags are all in the Charts page's `items` query, and only there.
+    # The covers' tags are all in the Charts page's `items` query, and only there. A detail
+    # page's are all in its `covers` query.
     for name, sql in page_queries(CHARTS).items():
         assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
+    for page in DETAILS:
+        for name, sql in page_queries(page).items():
+            written = re.findall(r"<[a-z][^>]*>", sql)
+            assert written == (COVER_TAGS if name == "covers" else []), f"{page}: {name}"
 
 
 # A count is shown as a whole number with separators, at any size. Left alone, Evidence
