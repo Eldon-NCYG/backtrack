@@ -2327,6 +2327,34 @@ def test_the_overview_and_the_charts_page_show_the_word_for_a_missing_or_an_empt
         assert row == (NO_NAME,) * len(columns), (page, name, tab)
 
 
+def test_an_empty_name_has_one_place_on_the_overview_the_charts_page_and_its_own_page(zone):
+    # Two songs tie on one play, by two artists, from two playlists. One of each has the
+    # empty text for a name and the other is "(aaa". As the warehouse has them the empty
+    # name sorts first. As they are shown, "(aaa" would sort before "(no name)". Every page
+    # puts them in order by the name as the warehouse has it, so each has one place.
+    con = load_sources(
+        crafted_warehouse(
+            [Play("2026-03-01", "s-b", playlist="p-b"), Play("2026-03-01", "s-a", playlist="p-a")],
+            "2026-03-02",
+            time_zone=zone,
+            artists={"s-a": ["r-a"], "s-b": ["r-b"]},
+            artist_names={"r-a": "(aaa", "r-b": ""},
+            track_names={"s-a": "(aaa", "s-b": ""},
+            playlists={"p-a": "(aaa", "p-b": ""},
+        )
+    )
+    for kind, prefix, list_name, label, tab, page in (
+        ("song", "s", "top_songs", "song", "songs", SONG),
+        ("artist", "r", "top_artists", "artist", "artists", ARTIST),
+        ("playlist", "p", "top_playlists", "playlist", "playlists", PLAYLIST),
+    ):
+        order = [(NO_NAME, _to(kind, f"{prefix}-b")), ("(aaa", _to(kind, f"{prefix}-a"))]
+        assert _listed(con, OVERVIEW, list_name, label, f"{label}_link") == order, kind
+        assert _listed(con, CHARTS, "top", "name", "name_link", tab=tab) == order, kind
+        own = [row["link"] for row in _q(con, page, PICKER[page])]
+        assert own == [link for _, link in order], kind
+
+
 def test_no_link_of_the_overview_or_the_charts_page_is_without_text(zone):
     # Whatever the names are, a cell with an address has text to click, on every list.
     for con in (_site(zone), _with_holes(zone)):
