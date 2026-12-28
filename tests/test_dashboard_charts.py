@@ -14,6 +14,7 @@ import random
 import re
 import shutil
 import time
+import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -22,8 +23,11 @@ import pytest
 from dashboard_pages import (
     PAGES,
     QUERY_FAILED,
+    THOUSANDS_FIRST_DAY,
+    THOUSANDS_LAST_DAY,
     ZONES,
     Play,
+    bare_figures,
     build_site,
     built_text,
     compiled,
@@ -35,6 +39,8 @@ from dashboard_pages import (
     run_page_query,
     source_queries,
     strict_build,
+    thousands_of_plays,
+    thousands_picked,
 )
 from test_dashboard import Table, _reads
 
@@ -871,6 +877,49 @@ def test_every_marker_is_an_arrow_or_a_word_and_never_a_colour_alone(zone):
     assert '    <Column id=moved title="Moved" />\n' in _page_text(CHARTS)
 
 
+def test_a_move_of_a_thousand_places_has_its_thousands_separated():
+    # The marker is text the query writes, so no format on the column reaches its number:
+    # the query writes the separators. tests/dashboard_pages.py says what these plays are:
+    # 1,103 songs in a period of 1,201 days, one up 1,100 places and one down 1,102. Each
+    # song is the one song of its artist and of its album, so those two tabs rank alike.
+    # One zone: the crafted warehouse takes seconds to make.
+    con = _site(
+        thousands_of_plays(), THOUSANDS_LAST_DAY, "Pacific/Auckland", first_day=THOUSANDS_FIRST_DAY
+    )
+    for tab in ("songs", "artists", "albums"):
+        inputs = thousands_picked(tab=tab)
+        ranking = _q(con, "ranking", inputs)
+        assert [(row["rank"], row["plays"], row["moved"]) for row in ranking[:3]] == [
+            (1, 1500, "NEW"),
+            (2, 3, "▲ 1,100"),
+            (3, 1, "▼ 1"),
+        ], tab
+        assert (ranking[-1]["rank"], ranking[-1]["moved"]) == (1103, "▼ 1,102"), tab
+        assert _table(con, inputs)[1][:2] == (2, "▲ 1,100"), tab
+        assert "its rank in the 1,201 days before: " in _note(con, inputs, "moves"), tab
+    # And no other text of the page's queries holds a bare run of four digits, on any tab.
+    for tab in TABS:
+        assert bare_figures(con, CHARTS, thousands_picked(tab=tab, grain="month")) == [], tab
+
+
+def test_the_counts_and_the_ranks_of_both_tables_and_the_charts_scale_are_whole_numbers():
+    # `num0` is Evidence's own format for a whole number with separators. Left alone,
+    # Evidence picks one from the column's values: a column whose middle value reaches
+    # 5,000 is cut to thousands ("9.07k"), and so is the chart's scale. The rule test in
+    # tests/test_dashboard_pages.py holds that every number the page shows names a format.
+    text = _page_text(CHARTS)
+    for line in (
+        '    <Column id=rank title="#" align=left fmt=num0 />\n',
+        '    <Column id=plays title="Plays" fmt=num0 />\n',
+        "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line ",
+    ):
+        assert line in text, line
+    assert text.count('<Column id=plays title="Plays" fmt=num0 />') == 2
+    assert text.count("=num0") == 4
+    # The line names of the chart hold a rank from 1 to 4, which needs none.
+    assert "where rank <= 4" in page_queries(CHARTS)["top_over_time"]
+
+
 # Share.
 
 
@@ -928,50 +977,115 @@ def test_the_trend_cuts_the_period_into_12_parts_as_equal_as_whole_days_allow(zo
     assert trends["Anthem"] == [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
     assert trends["Drone"] == [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 1]
 
-    # Whatever the period and the tab, a row's parts add up to its plays. On the Playlists
-    # tab a part before the first sync day has no figure, and no play either.
+    # Whatever the period and the tab, a row's parts add up to its plays, and every part
+    # has a figure.
     for tab in TABS:
         for period in ("7d", "30d", "all"):
             for *_, plays, trend in _table(con, picked(period, tab=tab)):
-                assert sum(part for part in trend if part is not None) == plays, (tab, period)
-                assert tab == "playlists" or None not in trend, (tab, period)
+                assert None not in trend, (tab, period)
+                assert sum(trend) == plays, (tab, period)
 
 
-def test_on_the_playlists_tab_a_part_of_the_trend_before_the_first_sync_has_no_figure(zone):
+def test_a_playlists_trend_covers_the_period_from_the_first_sync_day_on(zone):
     con = _chart_site(zone)
-    # 1 October to 8 November is 39 days: parts of 4 days and 3 days. The first five end on
-    # the 17th or before, before the first sync day (the 20th): no figure, as on the chart,
-    # and not a 0, which would say the playlist was not played. The sixth is the 18th to the
-    # 20th and holds the first sync day: a figure, which is 0.
-    inputs = picked("custom", custom_from="2026-10-01", custom_to="2026-11-08", tab="playlists")
-    nothing = [None] * 5
-    assert _table(con, inputs) == [
-        (1, "", "Road Trip", "Fake Listener", 4, [*nothing, 0, 0, 0, 1, 1, 2, 0]),
-        (2, "", "Spotify-made playlist", "", 2, [*nothing, 0, 0, 0, 0, 0, 2, 0]),
+    # The first sync day is 20 October, and no playlist figure counts a day before it. So a
+    # period that starts before it has its 12 parts cut from the 20th on: 20 October to
+    # 8 November is 20 days, parts of 2 days and 1 day in turn. No part lies before the
+    # first sync, and each has a figure.
+    since = [
+        (1, "", "Road Trip", "Fake Listener", 4, [0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 0]),
+        (2, "", "Spotify-made playlist", "", 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0]),
     ]
-    # A part with no figure still has its place in the trend's order.
+    inputs = picked("custom", custom_from="2026-10-01", custom_to="2026-11-08", tab="playlists")
+    assert _table(con, inputs) == since
     for row in _q(con, "top", inputs):
         assert [point["part"] for point in row["trend"]] == [
             datetime.date(2000, 1, day) for day in range(1, 13)
         ]
-    # Every other tab has a figure for every part of the same period.
+    # All time starts on 1 October here: the same parts.
+    assert _table(con, picked("all", tab="playlists")) == since
+    # A period that starts on the first sync day is cut as it always was.
+    from_the_sync = picked(
+        "custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="playlists"
+    )
+    assert _table(con, from_the_sync) == since
+    # The other tabs cut the whole period, 1 October to 8 November: 39 days, parts of 4 days
+    # and 3 days. Anthem's five plays are in the last four parts.
+    songs = {name: trend for _, _, name, _, _, trend in _table(con, {**inputs, "tab": "songs"})}
+    assert songs["Anthem"] == [0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 1]
     for tab in ("songs", "artists", "albums"):
-        rows = _table(con, {**inputs, "tab": tab})
-        assert rows, tab
-        for *_, trend in rows:
-            assert len(trend) == 12, tab
-            assert None not in trend, tab
-    # A period that starts on the first sync day has a figure in every part, and one that
-    # starts the day before has none in its first part: a period of 12 days has a part a day.
-    since = picked("custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="playlists")
-    assert [trend for *_, trend in _table(con, since)] == [
-        [0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+        assert {len(trend) for *_, trend in _table(con, {**inputs, "tab": tab})} == {12}, tab
+
+    # Fewer than 12 days since the first sync day are one part a day, as a short period is on
+    # every tab: 19 to 30 October holds 11 of them.
+    short = picked("custom", custom_from="2026-10-19", custom_to="2026-10-30", tab="playlists")
+    assert [trend for *_, trend in _table(con, short)] == [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+    # A period that ends on the first sync day holds one day of figures: one part.
+    con = _chart_site(
+        zone, plays=[Play("2026-10-20", "ballad", playlist="road-trip"), *CHART_PLAYS]
+    )
+    one_day = picked("custom", custom_from="2026-10-05", custom_to="2026-10-20", tab="playlists")
+    assert [(name, plays, trend) for _, _, name, _, plays, trend in _table(con, one_day)] == [
+        ("Road Trip", 1, [1])
     ]
-    day_before = picked("custom", custom_from="2026-10-19", custom_to="2026-10-30", tab="playlists")
-    assert [trend for *_, trend in _table(con, day_before)] == [
-        [None, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+
+
+def test_a_sync_of_two_weeks_after_two_years_of_plays_still_has_a_playlists_trend(zone):
+    # Two years of plays that say nothing of where they were started from, one a month, and
+    # then a sync whose first day is 25 October 2026.
+    months = [(2024, 11), (2024, 12)] + [
+        (year, month)
+        for year in (2025, 2026)
+        for month in range(1, 13)
+        if (year, month) < (2026, 10)
     ]
+    plays = [Play(f"{year}-{month:02d}-15", "song-a") for year, month in months] + [
+        Play("2026-10-25", "song-a", playlist="mix-a"),
+        Play("2026-10-30", "song-b", playlist="mix-b"),
+        Play("2026-10-30", "song-b", playlist="mix-b"),
+        Play("2026-11-01", "song-a", playlist="mix-a"),
+        Play("2026-11-08", "song-a", playlist="mix-a"),
+    ]
+    assert len(months) == 23
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        first_day="2024-11-01",
+        playlists={"mix-a": "Mix A", "mix-b": "Mix B"},
+    )
+
+    def trends(period, tab="playlists", **more):
+        return [
+            (name, plays, trend)
+            for _, _, name, _, plays, trend in _table(con, picked(period, tab=tab, **more))
+        ]
+
+    # 25 October to 8 November is 15 days: 12 parts of 1 day and 2 days. Whichever period
+    # holds all 15, of two years, of 12 months or of 30 days, a playlist's trend is those 12
+    # figures, and they add up to its plays in the period. Cut over the whole of the two
+    # years, all of them would be in the last part, and a line of one figure is not drawn.
+    for period in ("all", "12m", "30d"):
+        assert trends(period) == [
+            ("Mix A", 3, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]),
+            ("Mix B", 2, [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]),
+        ], period
+    # The last 7 days are all since the first sync day: a part a day, as on every tab.
+    assert trends("7d") == [("Mix A", 1, [0, 0, 0, 0, 0, 0, 1])]
+    assert trends("7d", tab="songs") == [("Song A", 1, [0, 0, 0, 0, 0, 0, 1])]
+
+    # The songs are cut over the whole period. All time is 738 days, parts of 61 or 62 days:
+    # the first holds the plays of November and December 2024.
+    (song_a, song_b) = trends("all", tab="songs")
+    assert song_a[:2] == ("Song A", 26)
+    assert len(song_a[2]) == 12 and sum(song_a[2]) == 26 and song_a[2][0] == 2
+    assert song_b == ("Song B", 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+
+    # A period that ends before the first sync day has the tab's sentence and no row.
+    before = picked("custom", custom_from="2025-01-01", custom_to="2025-12-31", tab="playlists")
+    (state,) = _q(con, "playlist_state", before)
+    assert state["state"] == "before"
+    assert _q(con, "top", before) == []
 
 
 def test_a_period_shorter_than_12_days_has_one_part_per_day(zone):
@@ -1519,22 +1633,25 @@ NO_COVER = (
 )
 
 
-# The square a row with no cover shows is behind every cover too. An image with no size of
-# its own that does not load is drawn as nothing by Chrome, so a cover whose address is dead
-# leaves that square and looks like a row with no cover. Given a width and a height, the
-# same image is drawn as a box with a broken-image icon in it.
+# A cover is the background of the square a row with no cover shows, and there is no image
+# element. A background whose address does not load is not drawn, in any browser, so a dead
+# cover leaves the plain square: nothing is there for a browser to mark as broken. An image
+# element that fails is drawn by Chrome as a box with a broken-image icon when it has a
+# size, and by WebKit as a question-mark icon whatever its size.
 SQUARE = "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"
-LINK_STYLE = f"display: grid; place-items: center; {SQUARE}"
-IMAGE_STYLE = "max-width: 40px; max-height: 40px"
+
+
+def _cover_style(address):
+    """The square with the cover as its background: whole, in the middle, drawn once."""
+    return f"display: block; {SQUARE} url('{address}') center / contain no-repeat"
 
 
 def _cover(kind, link_id, image):
-    """The cover's markup: the image, whole, in a link to its album or playlist."""
+    """The cover's markup: a link to its album or playlist, with the image as its background."""
     return (
         f'<a href="https://open.spotify.com/{kind}/{link_id}" target="_blank" '
-        f'rel="noopener noreferrer" title="Open on Spotify" style="{LINK_STYLE}">'
-        f'<img src="{image}" alt="" loading="lazy" referrerpolicy="no-referrer" '
-        f'style="{IMAGE_STYLE}" /></a>'
+        f'rel="noopener noreferrer" title="Open on Spotify" '
+        f'aria-label="Cover: open on Spotify" style="{_cover_style(image)}"></a>'
     )
 
 
@@ -1566,21 +1683,33 @@ def test_a_cover_is_the_warehouses_image_whole_and_linked_to_its_album_or_playli
         # A playlist Spotify made has no image the sync could read.
         "Spotify-made playlist": NO_COVER,
     }
-    # The image is never cropped and nothing is drawn over it: the square's 40 pixels are
-    # the most it can be either way, so it is scaled down whole, and the link holds the
-    # image and nothing else.
+    # Read from the rows the page's query gave, not from this file's own markup. A cover is
+    # one link and nothing in it: no image element, so nothing a browser could draw as a
+    # broken image when the address does not load.
     tags = _Tags()
-    tags.feed(_album_cover("debut"))
-    (_, link), (_, image) = tags.tags
-    assert image["style"] == "max-width: 40px; max-height: 40px"
-    # A cover that does not load falls back to the square of a row with no cover: the
-    # link is that square, and the image has no width or height of its own, which is when
-    # a browser draws a dead image as nothing and not as a broken-image box.
-    assert link["style"] == "display: grid; place-items: center; " + SQUARE
-    assert NO_COVER == f'<span title="No cover" style="display: block; {SQUARE}"></span>'
-    for attribute in ("width", "height"):
-        assert attribute not in image
-        assert not re.search(rf"(?<![-\w]){attribute}:", image["style"]), attribute
+    tags.feed(covers("songs")["Anthem"])
+    ((tag, link),) = tags.tags
+    assert tag == "a"
+    assert covers("songs")["Anthem"].endswith('"></a>')
+    assert link["href"] == "https://open.spotify.com/album/debut"
+    # The link has words for what it is, since it holds no text.
+    assert (link["title"], link["aria-label"]) == ("Open on Spotify", "Cover: open on Spotify")
+    # The link is the square of a row with no cover, with the image as its background: whole
+    # (`contain` scales it to fit and never crops), in the middle, drawn once, with nothing
+    # over it. An address that does not load leaves the square as it is.
+    assert link["style"] == (
+        "display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) "
+        "url('https://covers.example/debut.jpg') center / contain no-repeat"
+    )
+    assert covers("songs")["Drone"] == (
+        '<span title="No cover" style="display: block; width: 40px; height: 40px; '
+        'background: rgba(128, 128, 128, 0.25)"></span>'
+    )
+    for tab in TABS:
+        for name in ("top", "number_ones"):
+            for row in _q(con, name, picked("all", tab=tab)):
+                assert "<img" not in row["cover"], (tab, name)
+                assert row["cover"].count("<") == 2, (tab, name)
     # The number ones show the same covers.
     assert [row["cover"] for row in _q(con, "number_ones", {"tab": "songs"})] == [
         NO_COVER,
@@ -1727,7 +1856,9 @@ class _Tags(HTMLParser):
 
 def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     hostile_id = """al"bum<1>&'x'"""
-    hostile_url = """https://covers.example/a.jpg?x=1&y="2"<3>'4'"""
+    # An address with a space, round and angle brackets, both quotes, a backslash, and a
+    # new line followed by what would be a style of its own.
+    hostile_url = """https://covers.example/a (1).jpg?x=1&y="2"<3>'4'""" + "\\5\n;top:0\t\r\f"
     plays = [
         Play(LAST_DAY, "song-a", playlist=hostile_id),
         Play(LAST_DAY, "song-b"),
@@ -1743,13 +1874,21 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
 
     covers = {row["name"]: row["cover"] for row in _q(con, "top", picked("all", tab="songs"))}
     written_id = "al&quot;bum&lt;1&gt;&amp;&#39;x&#39;"
-    written_url = "https://covers.example/a.jpg?x=1&amp;y=&quot;2&quot;&lt;3&gt;&#39;4&#39;"
+    # The address sits in a style, inside `url('…')`, so it is read twice: as an attribute
+    # and then as a style. `&` is written as its entity. Every character that could end the
+    # address there, or that a style reads as something else, is written as its percent
+    # code, which an address may hold in place of the character.
+    written_url = (
+        "https://covers.example/a%20%281%29.jpg?x=1&amp;y=%222%22%3C3%3E%274%27"
+        "%5C5%0A;top:0%09%0D%0C"
+    )
     assert covers["Song A"] == _cover("album", written_id, written_url)
     (playlist,) = _q(con, "top", picked("all", tab="playlists"))
     assert playlist["cover"] == _cover("playlist", written_id, written_url)
 
-    # Read as a browser reads it, the markup is still one link holding one image, with the
-    # warehouse's own address and ID in the two attributes they were put in.
+    # Read as a browser reads it, the markup is still one link, with the warehouse's own ID
+    # in its address and one style that is the square with one address in it.
+    in_the_style = written_url.replace("&amp;", "&")
     for kind, cover in (("album", covers["Song A"]), ("playlist", playlist["cover"])):
         tags = _Tags()
         tags.feed(cover)
@@ -1761,26 +1900,50 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
                     "target": "_blank",
                     "rel": "noopener noreferrer",
                     "title": "Open on Spotify",
-                    "style": LINK_STYLE,
+                    "aria-label": "Cover: open on Spotify",
+                    "style": _cover_style(in_the_style),
                 },
-            ),
-            (
-                "img",
-                {
-                    "src": hostile_url,
-                    "alt": "",
-                    "loading": "lazy",
-                    "referrerpolicy": "no-referrer",
-                    "style": IMAGE_STYLE,
-                },
-            ),
+            )
         ]
+    # Nothing in the address as the style reads it can end the quoted address, start an
+    # escape or break the line, and it is still the warehouse's address.
+    assert not re.search(r"""['"\\()<>\s]""", in_the_style)
+    assert urllib.parse.unquote(in_the_style) == hostile_url
     # No address, or an empty one, is no image: the plain square, and never an image
     # with nothing to show.
     assert covers["Song B"] == covers["Song C"] == NO_COVER
 
 
-HOSTILE = "<b>Bold</b> & \"quoted\" 'single' <img src=x onerror=alert(1)>"
+def test_the_charts_page_tells_the_browser_to_send_no_referrer():
+    # A browser that asks another server for a picture says, by default, which site asked:
+    # the site's address, which with `make dashboard PHONE=1` is the laptop's own on the home
+    # network. A cover drawn as a background can't carry a policy of its own, as an image
+    # element could, so the page sets one for everything it asks for, with one tag.
+    #
+    # The tag is written straight on the page and so lands in the page's body. A page can't
+    # put it in the head: Evidence writes each page's one `<svelte:head>` itself, and the
+    # build stops at a second ("A component can only have one <svelte:head> tag"). Chrome
+    # follows the tag where it is: a look at a built site shows no Referer on a cover's
+    # request.
+    text = _page_text(CHARTS)
+    policy = '<meta name="referrer" content="no-referrer" />\n'
+    assert text.count(policy) == 1
+    assert text.count("<meta") == 1
+    assert "svelte:head" not in text
+    # It stands before the first query, on a line of its own, and in no block that could
+    # leave it out: it is read before any cover is asked for.
+    before = text.split("```sql", 1)[0]
+    assert before.endswith("---\n\n" + policy + "\n")
+    assert "{#if" not in before
+    # No other page asks another server for anything, so no other page has the tag.
+    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name != CHARTS]
+    assert others
+    for page in others:
+        assert "<meta" not in _page_text(page), page
+        assert "svelte:head" not in _page_text(page), page
+
+
+HOSTILE ="<b>Bold</b> & \"quoted\" 'single' <img src=x onerror=alert(1)>"
 
 
 def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
@@ -1827,12 +1990,12 @@ TOP_TABLE = (
     "<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No {inputs.tab} to rank in this period.">'
     """
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
@@ -1853,7 +2016,7 @@ CHART_OPTIONS = (
     "yAxis: {minInterval: 1}}}"
 )
 CHART = (
-    "<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true "
+    "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true "
     'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per '
     f'{{inputs.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
     'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">\n'
@@ -1870,7 +2033,7 @@ ONES_TABLE = (
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 """
 )
