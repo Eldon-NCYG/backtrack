@@ -4,10 +4,13 @@ The script counts the detail pages one built page each would need (each song and
 with a counted play, and each artist who is the primary artist of such a song), compares
 the count with its threshold, and prints `yes` or `no` and nothing else.
 
-It is run here the way it is run for real: as a plain file, by its path, in a folder that
-holds the warehouse where the loader's rule looks for it, with nothing in the environment
-but the path to this repo's code. The count is checked in this process too, with the
-threshold moved to just under and to exactly the count worked out by hand.
+It is run for real with `make detail-shape`, because only `make` reads `.env`: run by hand
+it would answer for the fake warehouse without a word. The tests of the target run the
+real Makefile in a folder that holds a copy of the code, a `.env` and two warehouses.
+Most other tests run the file by its path, in a folder that holds the warehouse where
+the loader's rule looks for it, with the path to this repo's code in the environment. The
+count is checked in this process too, with the threshold moved to just under and to
+exactly the count worked out by hand.
 
 Every play, track and name in this file is invented.
 """
@@ -434,3 +437,117 @@ def test_an_unexpected_failure_is_the_same_line_and_no_traceback(fake_zone, monk
     monkeypatch.setattr(shape, "warehouse_path", broken)
 
     assert answered(capsys) == (1, "", shape.NO_ANSWER + "\n")
+
+
+# `make detail-shape`: the way to run it, since only `make` reads `.env`.
+
+MAKEFILE = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+
+def a_repo(folder: Path) -> Path:
+    """A folder with the real Makefile, the script and the loader's code, as the repo has them."""
+    (folder / "Makefile").write_text(MAKEFILE, encoding="utf-8")
+    (folder / "dashboard").mkdir()
+    shutil.copy(SCRIPT, folder / "dashboard" / SCRIPT.name)
+    shutil.copytree(
+        ROOT / "ingestion", folder / "ingestion", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    return folder
+
+
+def make(folder: Path, *arguments: str) -> subprocess.CompletedProcess:
+    """`make detail-shape` in a folder, with this Python and nothing else in the environment."""
+    return subprocess.run(
+        ["make", "-s", "--no-print-directory", "detail-shape", f"PY={sys.executable}", *arguments],
+        cwd=folder,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_make_detail_shape_answers_for_the_warehouse_the_env_file_names(tmp_path):
+    # The real warehouse needs more pages than the threshold and the fake one beside it
+    # far fewer: the word says which file answered.
+    a_repo(tmp_path)
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/real.duckdb\n")
+    warehouse_with(tmp_path / "data" / "real.duckdb", shape.THRESHOLD + 10, 5, 5)
+    warehouse_with(tmp_path / FAKE_WAREHOUSE, 5, 2, 1)
+    before = fingerprint(tmp_path / "data")
+
+    result = make(tmp_path)
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "yes\n", "")
+    # `FAKE=1` answers for the fake one, as for `make load` and `make compare`.
+    result = make(tmp_path, "FAKE=1")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "no\n", "")
+    assert fingerprint(tmp_path / "data") == before
+
+    # The same file run by hand reads no `.env`: it answers for the fake warehouse, which is
+    # why the target is the way to run it.
+    by_hand = run_file(tmp_path)
+    assert (by_hand.returncode, by_hand.stdout, by_hand.stderr) == (0, "no\n", "")
+
+
+def test_make_detail_shape_with_no_env_file_answers_for_the_fake_warehouse(tmp_path):
+    a_repo(tmp_path)
+    warehouse_with(tmp_path / FAKE_WAREHOUSE, shape.THRESHOLD + 10, 5, 5)
+
+    result = make(tmp_path)
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "yes\n", "")
+
+
+def test_make_detail_shape_with_no_warehouse_stops_on_the_one_line(tmp_path):
+    a_repo(tmp_path)
+    (tmp_path / ".env").write_text("RAW_ROOT=data/raw\nWAREHOUSE=data/real.duckdb\n")
+
+    result = make(tmp_path)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    # make adds its own line about the failed recipe after the script's.
+    assert result.stderr.startswith(shape.NO_ANSWER + "\n")
+    assert "Traceback" not in result.stderr
+    assert not (tmp_path / "data").exists()
+
+
+def test_the_target_is_phony_has_help_text_and_runs_the_script_as_a_module():
+    lines = MAKEFILE.splitlines()
+    (phony,) = [line for line in lines if line.startswith(".PHONY:")]
+    assert "detail-shape" in phony.split()
+    (target,) = [line for line in lines if line.startswith("detail-shape:")]
+    assert target == (
+        "detail-shape: ## print `yes` or `no`: does the warehouse need more detail pages "
+        "than build in five minutes? (reads the warehouse, writes nothing)"
+    )
+    recipe = lines[lines.index(target) + 1]
+    assert recipe == "\t$(PY) -m dashboard.detail_pages_shape"
+    assert not lines[lines.index(target) + 2].startswith("\t")
+
+
+def test_the_script_says_to_run_it_with_make():
+    text = " ".join(SCRIPT.read_text(encoding="utf-8").split())
+    assert "Run it with `make detail-shape`, and in no other way." in text
+    assert "Only `make` reads `.env`: run by hand, this file would answer for the fake " in text
+    # No other command to run it is written down: not by its path, not with PYTHONPATH.
+    assert "PYTHONPATH" not in text
+    assert ".venv/bin/python" not in text
+    assert "`make detail-shape`" in shape.NO_ANSWER
+
+
+def test_run_by_its_path_with_no_way_to_the_loaders_code_it_stops_on_the_one_line(tmp_path):
+    # With no PYTHONPATH the loader's rule cannot be imported. Still one fixed line, and
+    # no traceback with a path in it.
+    warehouse_with(tmp_path / FAKE_WAREHOUSE, 5, 2, 1)
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", shape.NO_ANSWER + "\n")
+

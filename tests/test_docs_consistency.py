@@ -11897,9 +11897,11 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         ),
         "One page for each kind, with a list to pick from.": (
             "The other shape was one built page for every artist, song and playlist.",
-            "`dashboard/detail_pages_shape.py` opens the warehouse read-only, counts the pages "
-            "that shape would need, and prints `yes` when they are more than 600 and `no` "
-            "otherwise.",
+            "`make detail-shape` runs `dashboard/detail_pages_shape.py`, which opens the "
+            "warehouse read-only, counts the pages that shape would need, and prints `yes` "
+            "when they are more than 600 and `no` otherwise.",
+            "Only `make` reads `.env`, so the script run by hand would answer for the fake "
+            "warehouse: the target is the way to run it.",
             "600 pages took 285 seconds and 1,000 took 400.",
             "The script printed `yes` on my warehouse, so the site has one page for each kind",
         ),
@@ -11990,3 +11992,37 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
     # Nothing here points at the mockup, at private notes or at a real figure.
     for word in ("notion", "mockup link", "~/.claude", "scratch"):
         assert word not in details.lower(), word
+
+
+def test_make_detail_shape_is_in_the_readmes_commands_and_is_the_way_to_run_the_script():
+    makefile = _read("Makefile")
+    (target,) = [line for line in makefile.splitlines() if line.startswith("detail-shape:")]
+    assert "\ndetail-shape: ## " in makefile
+    assert "\t$(PY) -m dashboard.detail_pages_shape\n" in makefile
+    assert "(reads the warehouse, writes nothing)" in target
+
+    # The README's block: after `make compare`, which reads the same warehouse.
+    commands = (
+        _section(_read("README.md"), "## Run it").split("```bash\n", 1)[1].split("```")[0]
+    ).splitlines()
+    line = (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse "
+        "`make build` built, writes nothing)"
+    )
+    assert line in commands
+    assert commands[commands.index(line) - 1].startswith("make compare ")
+
+    # The dashboard's own plan: in its block of commands, and named as the way to run the
+    # script. No document tells anyone to run the file by its path.
+    plan = _read("dashboard/README.md")
+    how = _section(plan, "## How it is built and opened")
+    assert (
+        "make detail-shape               # print `yes` or `no`: more detail pages than build "
+        "in five minutes?"
+    ) in how.split("```bash\n", 1)[1].split("```")[0].splitlines()
+    for path in ("README.md", "CLAUDE.md", "dashboard/README.md", "docs/architecture.md"):
+        text = _read(path)
+        assert "python dashboard/detail_pages_shape.py" not in text, path
+        assert "PYTHONPATH=. " not in text, path
+
