@@ -502,14 +502,14 @@ Data as of <Value data={freshness} column=last_day_long />
 
 ## Plays per month
 
-<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, since the first sync" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
+<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, since the first sync" yAxisTitle="Plays" yFmt=num0 echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
 
 ## Most played songs
 
 The 7 most played from this playlist. A tie goes to the name that sorts first.
 
 <DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
-    <Column id=place title="#" align=left fmt=id />
+    <Column id=place title="#" align=left fmt=num0 />
     <Column id=cover title="Cover" contentType=html />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
@@ -533,7 +533,7 @@ Every playlist a counted play was started from, most played first. Type part of 
 <TextInput name=find title="Find a playlist" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No playlist to list.">
-    <Column id=place title="#" align=left fmt=id />
+    <Column id=place title="#" align=left fmt=num0 />
     <Column id=link title="Playlist" contentType=link linkLabel=name wrap=true />
     <Column id=owner title="By" wrap=true />
     <Column id=plays title="Plays" fmt=num0 />

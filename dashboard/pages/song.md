@@ -606,7 +606,7 @@ On the album <Value data={figures} column=album />. First played on <Value data=
 
 ## Plays per month
 
-<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
+<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
 
 ## Where the plays start
 
@@ -650,7 +650,7 @@ Every song with a counted play, most played first. Type part of a song's or an a
 <TextInput name=find title="Find a song" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No song to list.">
-    <Column id=place title="#" align=left fmt=id />
+    <Column id=place title="#" align=left fmt=num0 />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
     <Column id=plays title="Plays" fmt=num0 />

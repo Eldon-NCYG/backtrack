@@ -25,6 +25,7 @@ from dashboard_pages import (
     ZONES,
     Play,
     asked,
+    bare_figures,
     build_site,
     built_text,
     compiled,
@@ -338,7 +339,7 @@ LISTS = {
     ARTIST: (
         '<DataTable data={matches} rows=10 downloadable=false sortable=false '
         'emptySet=pass emptyMessage="No artist to list.">\n'
-        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=place title="#" align=left fmt=num0 />\n'
         '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
         'wrap=true />\n'
         '    <Column id=plays title="Plays" fmt=num0 />\n'
@@ -347,7 +348,7 @@ LISTS = {
     SONG: (
         '<DataTable data={matches} rows=10 downloadable=false sortable=false '
         'emptySet=pass emptyMessage="No song to list.">\n'
-        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=place title="#" align=left fmt=num0 />\n'
         '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
         '    <Column id=artist title="By" wrap=true />\n'
         '    <Column id=plays title="Plays" fmt=num0 />\n'
@@ -356,7 +357,7 @@ LISTS = {
     PLAYLIST: (
         '<DataTable data={matches} rows=10 downloadable=false sortable=false '
         'emptySet=pass emptyMessage="No playlist to list.">\n'
-        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=place title="#" align=left fmt=num0 />\n'
         '    <Column id=link title="Playlist" contentType=link linkLabel=name '
         'wrap=true />\n'
         '    <Column id=owner title="By" wrap=true />\n'
@@ -442,8 +443,9 @@ DRAWN = {
         "",
         (
             '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: '
-            '{minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />'
+            'title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 '
+            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
+            'show." />'
         ),
         "",
         "## Most played songs",
@@ -454,7 +456,7 @@ DRAWN = {
             '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
             'emptyMessage="No songs to show.">'
         ),
-        '    <Column id=place title="#" align=left fmt=id />',
+        '    <Column id=place title="#" align=left fmt=num0 />',
         '    <Column id=cover title="Cover" contentType=html />',
         '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
         '    <Column id=album title="Album" wrap=true />',
@@ -497,8 +499,9 @@ DRAWN = {
         "",
         (
             '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: '
-            '{minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />'
+            'title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 '
+            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
+            'show." />'
         ),
         "",
         *PLACES_DRAWN,
@@ -535,7 +538,7 @@ DRAWN = {
         "",
         (
             '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, since the first sync" yAxisTitle="Plays" '
+            'title="Plays per month, since the first sync" yAxisTitle="Plays" yFmt=num0 '
             'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
             'show." />'
         ),
@@ -548,7 +551,7 @@ DRAWN = {
             '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
             'emptyMessage="No songs to show.">'
         ),
-        '    <Column id=place title="#" align=left fmt=id />',
+        '    <Column id=place title="#" align=left fmt=num0 />',
         '    <Column id=cover title="Cover" contentType=html />',
         '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
         '    <Column id=artist title="By" wrap=true />',
@@ -675,45 +678,10 @@ def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
         assert (
             '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
             'emptyMessage="No songs to show.">\n'
-            '    <Column id=place title="#" align=left fmt=id />\n'
+            '    <Column id=place title="#" align=left fmt=num0 />\n'
             '    <Column id=cover title="Cover" contentType=html />\n'
             '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
         ) in _page_text(page), page
-
-
-def test_every_whole_number_drawn_is_drawn_in_full():
-    # With no format of its own, Evidence shortens a column of numbers to thousands once
-    # its middle value reaches 5,000: place 5,996 in a list shortened to that one row shows
-    # as "6.00k", and so would the plays of an artist with that many. So each place is
-    # drawn as its digits and each count with its thousands separated.
-    formats = {"place": "id", "plays": "num0", "songs": "num0"}
-    for page in DETAILS:
-        text = _page_text(page)
-        columns = re.findall(r"<Column id=(\w+) ([^>]*)/>", text)
-        values = re.findall(r"<BigValue data=\{figures\} value=(\w+) ([^>]*)/>", text)
-        assert {name for name, _ in columns} >= {"place", "plays"}, page
-        assert {name for name, _ in values} >= {"plays"}, page
-        for name, props in columns + values:
-            if name in formats:
-                assert f" fmt={formats[name]} " in f" {props}", f"{page}: {name}"
-            elif name == "share":
-                assert " fmt=pct1 " in f" {props}", page
-            else:
-                assert "fmt=" not in props, f"{page}: {name}"
-        # Every other thing a table or a card draws is a text as its query wrote it.
-        drawn = {name for name, _ in columns + values}
-        assert drawn - set(formats) - {"share"} <= {
-            "album",
-            "artist",
-            "cover",
-            "first_day_label",
-            "kind",
-            "link",
-            "owner",
-            "rank",
-            "started_from",
-            "top_month",
-        }, page
 
 
 def test_every_query_of_the_three_pages_is_one_this_file_runs():
@@ -1963,21 +1931,27 @@ def test_an_id_is_percent_encoded_where_it_goes_into_a_link(zone):
 def test_a_count_inside_a_sentence_has_its_thousands_separator(zone):
     # 1,200 songs, each by an artist of its own and from a playlist of its own. The first
     # was played 1,234 times in one month, the others once each.
-    plays = [Play("2026-03-01", "s0000", playlist="p0000")] * 1234
-    plays += [Play("2026-03-02", f"s{n:04}", playlist=f"p{n:04}") for n in range(1, 1200)]
+    # An ID here holds no run of four digits, so a name made from one is no figure.
+    def number(n):
+        return f"{n // 100:02}-{n % 100:02}"
+
+    plays = [Play("2026-03-01", "s00-00", playlist="p00-00")] * 1234
+    plays += [
+        Play("2026-03-02", f"s{number(n)}", playlist=f"p{number(n)}") for n in range(1, 1200)
+    ]
     con = load_sources(
         crafted_warehouse(
             plays,
             "2026-03-02",
             time_zone=zone,
-            artists={f"s{n:04}": [f"r{n:04}"] for n in range(1200)},
+            artists={f"s{number(n)}": [f"r{number(n)}"] for n in range(1200)},
             covers={},
         )
     )
     for page, first, kinds in (
-        (ARTIST, "r0000", "artists"),
-        (SONG, "s0000", "songs"),
-        (PLAYLIST, "p0000", "playlists"),
+        (ARTIST, "r00-00", "artists"),
+        (SONG, "s00-00", "songs"),
+        (PLAYLIST, "p00-00", "playlists"),
     ):
         top = _one(con, page, "figures", first)
         assert (top["plays"], top["rank"], top["rank_note"], top["top_month_note"]) == (
@@ -1994,13 +1968,10 @@ def test_a_count_inside_a_sentence_has_its_thousands_separator(zone):
             f"Among 1,200 {kinds}",
             "1 play",
         ), page
-    # No count is glued into a sentence as it comes: each goes through the one call.
-    for page in DETAILS:
-        text = _page_text(page)
-        for count in ("chosen.place", "chosen.artists", "chosen.songs", "chosen.playlists"):
-            assert f"|| {count}" not in text, f"{page}: {count}"
-        assert "top_month.plays ||" not in text, page
-        assert text.count("format('{:,}', ") == 3, page
+        # And no other text of the page's queries holds a bare run of four digits, for the
+        # first of the list and for the last.
+        assert bare_figures(con, page, asked(first)) == [], page
+        assert bare_figures(con, page, asked(last[ID_COLUMN[page]])) == [], page
 
 
 def test_the_starting_places_are_one_text_on_the_artists_and_the_songs_page():

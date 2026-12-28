@@ -717,14 +717,14 @@ First played on <Value data={figures} column=first_day_label /> and last played 
 
 ## Plays per month
 
-<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
+<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
 
 ## Most played songs
 
 The 7 most played. A tie goes to the name that sorts first.
 
 <DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
-    <Column id=place title="#" align=left fmt=id />
+    <Column id=place title="#" align=left fmt=num0 />
     <Column id=cover title="Cover" contentType=html />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=album title="Album" wrap=true />
@@ -774,7 +774,7 @@ Every artist with a counted play, most played first. Type part of a name to shor
 <TextInput name=find title="Find an artist" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No artist to list.">
-    <Column id=place title="#" align=left fmt=id />
+    <Column id=place title="#" align=left fmt=num0 />
     <Column id=link title="Artist" contentType=link linkLabel=artist_name wrap=true />
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>

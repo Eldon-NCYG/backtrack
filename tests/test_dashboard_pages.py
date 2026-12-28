@@ -23,6 +23,7 @@ from dashboard_pages import (
     ZONES,
     Play,
     _is_a_number,
+    asked,
     bare_figures,
     built_text,
     compiled,
@@ -2008,7 +2009,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
 # value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
-COUNT_PAGES = (OVERVIEW, CHARTS, HABITS)
+COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, *DETAILS)
 FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
@@ -2096,9 +2097,11 @@ def _numbers_shown(markup, numbers):
 def test_every_number_a_page_shows_names_its_format():
     con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
     shown = {}
+    # A detail page has no picker: its queries read the address, here one that names no ID.
+    inputs = {**picked("all"), **asked()}
     for page in COUNT_PAGES:
         markup = QUERY_BLOCK.sub("", _page_text(page))
-        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, picked("all")))
+        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, inputs))
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
     # totals twice over (with and without a comparison), a card's rank and plays, the rank
@@ -2142,6 +2145,37 @@ def test_every_number_a_page_shows_names_its_format():
         "<BigValue skips.skipped>",
         "<BigValue skips.skipped>",
     ]
+    # A detail page: its plays and its different songs, the chart of its months, the place
+    # and the plays of each table and of the list under it, and the share of the starting
+    # places. Its rank, its share of all plays and its most played month are text its
+    # queries have already put in the form they show.
+    places = ["<Column places.plays>", "<Column places.share>"]
+    assert shown["artist.md"] == [
+        "<BigValue figures.plays>",
+        "<BigValue figures.songs>",
+        "<BarChart months>",
+        "<Column songs.place>",
+        "<Column songs.plays>",
+        *places,
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
+    assert shown["song.md"] == [
+        "<BigValue figures.plays>",
+        "<BarChart months>",
+        *places,
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
+    assert shown["playlist.md"] == [
+        "<BigValue figures.plays>",
+        "<BigValue figures.songs>",
+        "<BarChart months>",
+        "<Column songs.place>",
+        "<Column songs.plays>",
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -2152,6 +2186,11 @@ def test_every_number_a_page_shows_names_its_format():
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
     assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
+    assert sorted(formats["artist.md"]) == [*["num0"] * 8, "pct1"]
+    assert sorted(formats["song.md"]) == [*["num0"] * 5, "pct1"]
+    assert set(formats["playlist.md"]) == {"num0"} and len(formats["playlist.md"]) == 7
+    for page in ("artist.md", "song.md"):
+        assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(page)
 
 
 @pytest.mark.parametrize(
