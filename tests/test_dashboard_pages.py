@@ -6,7 +6,7 @@ tests/dashboard_pages.py explains. Every test that involves a day or an hour run
 three session time zones: a day reaches a page as text and an hour as a whole number, so
 the zone must change nothing.
 
-None of this needs Node. The five real builds at the end do, and are skipped without it.
+None of this needs Node. The eight real builds at the end do, and are skipped without it.
 """
 
 import re
@@ -20,6 +20,8 @@ from dashboard_pages import (
     QUERY_FAILED,
     THOUSANDS_FIRST_DAY,
     THOUSANDS_LAST_DAY,
+    WARNING,
+    WARNING_BLOCK,
     ZONES,
     Play,
     _is_a_number,
@@ -1613,6 +1615,7 @@ def test_on_the_fake_warehouse_the_pages_figures_are_the_marts_own(built, tmp_pa
 def test_every_query_of_both_pages_is_one_this_file_runs():
     # A query added to a page with no test here would count unchecked.
     assert sorted(page_queries(OVERVIEW)) == [
+        "build_warning",
         "freshness",
         "listening_clock",
         "months",
@@ -1783,6 +1786,129 @@ def test_every_page_shows_the_freshness_line():
         assert (tables, refused) == ([Table("", "backtrack", "freshness")], []), page
 
 
+# The warning on every page: the last dbt build had a failure, so what the page shows may
+# be wrong. Its query and its block are written once here and in tests/dashboard_pages.py,
+# and every page's copy is held to them.
+WARNING_QUERY = """with counted as (
+    select
+        count(*) as results,
+        count(*) filter (where outcome = 'failed') as failed
+    from backtrack.build_results
+)
+
+select
+    failed,
+    printf('%,d', cast(failed as integer)) || ' of its '
+        || printf('%,d', cast(results as integer)) || ' models and tests failed.'
+        as what_failed
+from counted"""
+FRESHNESS_LINE = "Data as of <Value data={freshness} column=last_day_long />"
+WARNING_SAYS = (
+    "⚠ The last dbt build failed: {} What this page shows may be wrong or out of date. Data "
+    "health names what failed."
+)
+ROUTES = {
+    OVERVIEW: "",
+    CHARTS: "charts",
+    HABITS: "habits",
+    DATA_HEALTH: "data-health",
+    "artist.md": "artist",
+    "song.md": "song",
+    "playlist.md": "playlist",
+}
+
+
+def test_every_page_holds_the_same_warning_above_its_freshness_line():
+    assert _all_pages() == sorted(ROUTES) and len(ROUTES) == 7
+    for page in _all_pages():
+        text = _page_text(page)
+        # The same query, word for word, and the same block.
+        assert page_queries(page)[WARNING].strip() == WARNING_QUERY, page
+        assert text.count(WARNING_BLOCK) == 1, page
+        # The block is the first thing the page draws: straight after the page's last
+        # query and straight before the freshness line. So it is above every figure and
+        # inside no other block: not the pickers, which start at the freshness line, and
+        # not a detail page's wrapper or its `{#if}`, which only an item that is found
+        # opens. It shows with an item and without one.
+        drawn = text.rpartition("\n```\n")[2]
+        assert drawn.startswith(f"\n{WARNING_BLOCK}\n{FRESHNESS_LINE}\n"), page
+        # Nothing else on the page reads the query: its name is in its own block's first
+        # line, in the `{#if}` and in the `<Value>`.
+        assert text.count(WARNING) == 3, page
+        # It reads the build's results and nothing else, and no picker and no address.
+        assert _reads(WARNING_QUERY) == ([Table("", "backtrack", "build_results")], []), page
+        assert "${" not in WARNING_QUERY
+    # The block is drawn when the query counts a failure, and only then. It is Evidence's
+    # own alert, with one line in it: an icon and words, what failed, and a link to the
+    # Data health page.
+    opened, _, alert, _, line, _, closed, _, ended = WARNING_BLOCK.splitlines()
+    assert (opened, ended) == ("{#if build_warning[0]?.failed > 0}", "{/if}")
+    assert (alert, closed) == ("<Alert status=warning>", "</Alert>")
+    assert line.startswith("⚠ The last dbt build failed: <Value data={build_warning} column=")
+    assert line.endswith(" [Data health](/data-health/) names what failed.")
+    assert (PAGES / DATA_HEALTH).is_file() and ROUTES[DATA_HEALTH] == "data-health"
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "failed", "said"),
+    [
+        # A build that passed: a model and a test.
+        (
+            {"model.backtrack.fct_plays": "success", "test.backtrack.unique_plays.abc": "pass"},
+            0,
+            "0 of its 2 models and tests failed.",
+        ),
+        # A warning alone is not a failure.
+        (
+            {"model.backtrack.fct_plays": "success", "test.backtrack.unique_plays.abc": "warn"},
+            0,
+            "0 of its 2 models and tests failed.",
+        ),
+        # A test that failed.
+        (
+            {
+                "model.backtrack.fct_plays": "success",
+                "test.backtrack.unique_plays.abc": "pass",
+                "test.backtrack.not_null_plays.abc": "fail",
+            },
+            1,
+            "1 of its 3 models and tests failed.",
+        ),
+        # A model that ended in an error, and the test after it that was skipped: the
+        # skipped one did not fail, and is one of the build's models and tests.
+        (
+            {"model.backtrack.fct_plays": "error", "test.backtrack.unique_plays.abc": "skipped"},
+            1,
+            "1 of its 2 models and tests failed.",
+        ),
+        # A status this dbt does not have is never taken for a pass.
+        (
+            {"model.backtrack.fct_plays": "success", "test.backtrack.unique_plays.abc": "new"},
+            1,
+            "1 of its 2 models and tests failed.",
+        ),
+        # Thousands have their separators: the sentence is text, so no format reaches it.
+        (
+            {
+                **{f"test.backtrack.passed_{number}.abc": "pass" for number in range(1300)},
+                **{f"test.backtrack.failed_{number}.abc": "fail" for number in range(1200)},
+            },
+            1200,
+            "1,200 of its 2,500 models and tests failed.",
+        ),
+    ],
+    ids=["passed", "warned", "a test failed", "a model failed", "unknown status", "thousands"],
+)
+def test_every_pages_warning_counts_the_failures_of_the_last_build(
+    tmp_path, outcomes, failed, said
+):
+    results = write_results(tmp_path / "run_results.json", outcomes)
+    con = load_sources(crafted_warehouse([Play(LAST_DAY)], LAST_DAY), results)
+    for page in _all_pages():
+        # The block is drawn when `failed` is more than 0, and its sentence is `what_failed`.
+        assert run_page_query(con, page, WARNING) == [{"failed": failed, "what_failed": said}], page
+
+
 # What would let a browser's time zone or today's date into a figure. A page compares days
 # as text and counts with whole numbers, and the warehouse does every date sum.
 WORKED_OUT_IN_THE_BROWSER = (
@@ -1895,7 +2021,9 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
 # need no empty state. Every other component that takes rows has one. Five are the Habits
-# page's, the next three the detail pages', and the last seven the Data health page's.
+# page's, the next three the detail pages', and the next seven the Data health page's.
+# The last is every page's: the warning's query counts the build's results, and a count
+# is one row whatever there is to count.
 ALWAYS_A_ROW = (
     "freshness",
     "period",
@@ -1918,6 +2046,7 @@ ALWAYS_A_ROW = (
     "nameless",
     "answers",
     "build",
+    WARNING,
 )
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
@@ -1963,13 +2092,17 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
         assert any(name in page_queries(page) for page in DETAILS), name
         for page in (OVERVIEW, CHARTS, HABITS, DATA_HEALTH):
             assert name not in page_queries(page), f"{page}: {name}"
-    # The last seven are the Data health page's alone: tests/test_dashboard_data_health.py
+    # The next seven are the Data health page's alone: tests/test_dashboard_data_health.py
     # shows each gives one row whatever the warehouse and the results file hold.
-    assert len(ALWAYS_A_ROW) == 21
-    for name in ALWAYS_A_ROW[14:]:
+    assert len(ALWAYS_A_ROW) == 22
+    for name in ALWAYS_A_ROW[14:21]:
         assert name in page_queries(DATA_HEALTH), name
         for other in (OVERVIEW, CHARTS, HABITS, *DETAILS):
             assert name not in page_queries(other), f"{other}: {name}"
+    # The last is the warning's, on every page, and it gives its one row here too.
+    assert ALWAYS_A_ROW[21] == WARNING
+    for page in _all_pages():
+        assert len(run_page_query(con, page, WARNING)) == 1, page
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -2459,6 +2592,125 @@ def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(
 
     assert result.returncode != 0
     assert not (build / "index.html").exists()
+
+
+# One play, started from a playlist, so every page has something to show: the Overview,
+# and a detail page for the artist, the song and the playlist.
+WARNED_PLAYS = [Play(LAST_DAY, "song-a", playlist="mine")]
+
+
+def _alerts(build, route):
+    """Each alert a built page holds, as (its text, the addresses it links to)."""
+    html = (build / route / "index.html").read_text(encoding="utf-8")
+    found = re.findall(r'<div class="alert [^"]*" role="alert">(.*?)</div></div>', html, re.DOTALL)
+    return [
+        (
+            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", alert)).strip(),
+            re.findall(r'<a href="([^"]*)"', alert),
+        )
+        for alert in found
+    ]
+
+
+@needs_node
+def test_a_real_build_after_a_dbt_build_with_a_failure_warns_on_every_page(tmp_path):
+    def one_failed(path):
+        write_results(
+            path,
+            {
+                "model.backtrack.fct_plays": "success",
+                "test.backtrack.unique_plays.abc": "pass",
+                "test.backtrack.not_null_plays.abc": "fail",
+            },
+        )
+
+    result, build = strict_build(
+        tmp_path, WARNED_PLAYS, LAST_DAY, playlists={"mine": "Mine"}, results=one_failed
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert QUERY_FAILED not in result.stdout + result.stderr
+    said = WARNING_SAYS.format("1 of its 3 models and tests failed.")
+    for page, route in ROUTES.items():
+        # One alert, with the icon, the words and what failed, and its link to Data health.
+        assert _alerts(build, route) == [(said, ["/data-health/"])], page
+        # It is above the day the data ends, and so above every figure.
+        text = built_text(build, route)
+        assert text.count(said) == 1, page
+        assert text.index(said) < text.index("Data as of "), page
+    # Each detail page was built with an item to show: the alert is there above it.
+    assert "Data as of 8 November 2026 Song A On the album " in built_text(build, "song")
+    assert "Data as of 8 November 2026 Song A Artist First played " in built_text(build, "artist")
+    assert "Data as of 8 November 2026 Mine Counted since " in built_text(build, "playlist")
+
+
+@needs_node
+def test_a_real_build_after_a_dbt_build_with_no_failure_warns_on_no_page(tmp_path):
+    def one_warned(path):
+        write_results(
+            path,
+            {
+                "model.backtrack.fct_plays": "success",
+                "test.backtrack.unique_plays.abc": "pass",
+                "test.backtrack.not_null_plays.abc": "warn",
+            },
+        )
+
+    result, build = strict_build(
+        tmp_path, WARNED_PLAYS, LAST_DAY, playlists={"mine": "Mine"}, results=one_warned
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert QUERY_FAILED not in result.stdout + result.stderr
+    for page, route in ROUTES.items():
+        assert _alerts(build, route) == [], page
+        text = built_text(build, route)
+        assert "The last dbt build failed" not in text, page
+        assert "Data as of 8 November 2026" in text, page
+    # The Data health page says of the same build that it passed and that one warned.
+    assert "passed: no model or test failed, and 1 warned." in built_text(build, "data-health")
+
+
+@needs_node
+def test_a_mistake_in_the_warnings_query_is_named_by_the_build_for_every_page(tmp_path):
+    # The build that passed draws no warning, so nothing but the `{#if}` reads the query.
+    # A mistake in it must still be caught: Evidence prints the line `make dashboard-build`
+    # looks for, and the Makefile then writes no site (tests/test_dashboard_make.py). The
+    # line names the query and not its page, so each page's copy gets a mistake of its own:
+    # a column named after the page.
+    good = "        count(*) filter (where outcome = 'failed') as failed\n"
+
+    def planted(text):
+        (title,) = re.findall(r"^title: (.+)$", text, re.MULTILINE)
+        column = "outcome_" + title.lower().replace(" ", "_")
+        assert text.count(good) == 1
+        return text.replace(good, good.replace("outcome", column))
+
+    result, _ = strict_build(
+        tmp_path,
+        WARNED_PLAYS,
+        LAST_DAY,
+        playlists={"mine": "Mine"},
+        change_page=planted,
+        page=sorted(ROUTES),
+    )
+
+    printed = result.stdout + result.stderr
+    failed = {
+        column
+        for line in printed.splitlines()
+        if line.startswith(f"{WARNING} | {QUERY_FAILED}")
+        for column in re.findall(r'Referenced column "(outcome_\w+)" not found', line)
+    }
+    assert failed == {
+        "outcome_overview",
+        "outcome_charts",
+        "outcome_habits",
+        "outcome_data_health",
+        "outcome_artist",
+        "outcome_song",
+        "outcome_playlist",
+    }, printed[-3000:]
 
 
 @needs_node

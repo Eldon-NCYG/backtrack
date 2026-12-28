@@ -11087,7 +11087,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
         " Each artist, song and playlist named on the Overview and the Charts page links to "
-        "its detail page. Every page of step 1 is built",
+        "its detail page. Every page warns at its top when the last dbt build had a failure. "
+        "Every page of step 1 is built",
     ):
         assert piece in built_so_far, piece
     assert "Habits, the detail pages" not in built_so_far
@@ -12166,6 +12167,88 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "year, where plays start, how long sessions last, and skips. Skips come from the "
         "export, so they stop on the day it was requested."
     )
+
+
+def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed():
+    # The README, the architecture, the data model and the phase 4 spec: every page of
+    # step 1 is built, and each warns when the last dbt build had a failure.
+    (built,) = [
+        line for line in _read("README.md").splitlines() if line.startswith("The dashboard's pages")
+    ]
+    assert (
+        " Every page warns at its top when the last dbt build had a failure, and links to Data "
+        "health, which names what failed. It needs Node 24 and npm."
+    ) in built
+    (serve,) = [
+        line for line in _read("docs/architecture.md").splitlines() if line.startswith("6. ")
+    ]
+    assert "exists, with all seven pages of step 1: " in serve
+    assert (
+        f"([ADR 0037](adr/{ADR_0037})). Every page reads those results too, and warns at its "
+        "top when the last build had a failure. One source query hands the pages a row per play"
+    ) in serve
+    (so_far,) = [
+        line
+        for line in _read("docs/phases/phase-4-dashboard.md").splitlines()
+        if line.startswith("**Built so far in step 1:**")
+    ]
+    assert (
+        " Every page warns at its top when the last dbt build had a failure. Every page of "
+        "step 1 is built ([the dashboard plan](../../dashboard/README.md))."
+    ) in so_far
+    model = _section(_read("docs/data-model.md"), "## Phase 4 models")
+    assert (
+        "All seven pages of the dashboard are built on these models: the Overview, Charts, "
+        "Habits and Data health, and a detail page each for an artist, a song and a playlist. "
+        "Data health shows whether the sync kept up, the possible gaps, the playlists with no "
+        "name and whether playlist answers have kept up, each from a model below. How the last "
+        "dbt build went comes from dbt's results file, which no model holds."
+    ) in model
+    # Seven pages are there, and no doc still says a page is to come.
+    pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
+    assert pages == [
+        "artist.md",
+        "charts.md",
+        "data-health.md",
+        "habits.md",
+        "index.md",
+        "playlist.md",
+        "song.md",
+    ]
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "The dashboard's first pages are built",
+            "pages so far",
+            "The detail pages come next",
+            "The rest of Data health comes next",
+            "The detail pages are not built yet.",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+    # The plan's rule for every page, and the ADR's consequence.
+    rules = _section(_read("dashboard/README.md"), "## Rules for every page")
+    assert _bullet(rules, "A warning when the last dbt build failed.") == (
+        "- **A warning when the last dbt build failed.** Every page, the detail pages included, "
+        "shows a warning above the day its data ends when the last dbt build had a failure: an "
+        "icon and words, how many of its models and tests failed, and a link to the Data health "
+        "page, which names them. A test that only warned is not a failure, and after a build "
+        "with none no page shows the warning. Each page holds its own copy of the query and of "
+        "the block, word for word, outside every other block of the page, so a detail page shows "
+        "it with an item and without one. It is Evidence's own alert. The warning is about the "
+        "build the site was built after: `make dashboard-build` reads dbt's results then."
+    )
+    assert (
+        "- Every page reads the results, not only Data health: each shows a warning when the "
+        "last build had a failure, and links to Data health."
+    ) in _section(_read(f"docs/adr/{ADR_0037}"), "## Consequences").splitlines()
+    # What the docs say is what each page holds: the query, the alert and the link.
+    for name in pages:
+        page = _read(f"dashboard/pages/{name}")
+        assert "\n```sql build_warning\n" in page, name
+        assert "\n{#if build_warning[0]?.failed > 0}\n\n<Alert status=warning>\n" in page, name
+        assert "[Data health](/data-health/) names what failed.\n\n</Alert>\n" in page, name
+        assert page.index("</Alert>") < page.index("\nData as of <Value data={freshness} "), name
 
 
 def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the_docs_follow_it():

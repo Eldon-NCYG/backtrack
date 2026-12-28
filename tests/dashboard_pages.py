@@ -814,6 +814,30 @@ def bare_figures(
     return sorted(found)
 
 
+# The warning every page shows when the last dbt build had a failure: one query and one
+# block, the same on every page. The query counts the failures in the build's results. The
+# block is above the freshness line, where each page's own text starts, so it is inside no
+# other block of the page. tests/test_dashboard_pages.py holds the seven copies equal, runs
+# the query on every page, and builds the site with and without a failure.
+WARNING = "build_warning"
+WARNING_BLOCK = "\n".join(
+    [
+        "{#if build_warning[0]?.failed > 0}",
+        "",
+        "<Alert status=warning>",
+        "",
+        "⚠ The last dbt build failed: <Value data={build_warning} column=what_failed /> What "
+        "this page shows may be wrong or out of date. [Data health](/data-health/) names what "
+        "failed.",
+        "",
+        "</Alert>",
+        "",
+        "{/if}",
+        "",
+    ]
+)
+
+
 # The real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
@@ -837,8 +861,9 @@ def strict_build(
 
     The dashboard's own files are copied to `folder`, with the installed packages linked
     in, and the warehouse is a crafted one in a file beside them. `change_page` is handed
-    the text of `page` and gives the text to build in its place. `results` is handed the
-    path dbt's results file belongs at and writes one there (see `build_site`).
+    the text of `page` and gives the text to build in its place; `page` may be several
+    pages' names, and each is changed. `results` is handed the path dbt's results file
+    belongs at and writes one there (see `build_site`).
     """
     warehouse = folder / "listening.duckdb"
     crafted_warehouse(plays, last_day, path=warehouse, **more).close()
@@ -861,8 +886,9 @@ def build_site(folder, warehouse, *, change_page=None, page="index.md", results=
         shutil.copy(DASHBOARD / name, site / name)
     (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
     if change_page:
-        file = site / "pages" / page
-        file.write_text(change_page(file.read_text(encoding="utf-8")), encoding="utf-8")
+        for name in [page] if isinstance(page, str) else page:
+            file = site / "pages" / name
+            file.write_text(change_page(file.read_text(encoding="utf-8")), encoding="utf-8")
     home = folder / "home"
     home.mkdir()
     env = {

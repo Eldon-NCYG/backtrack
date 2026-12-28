@@ -118,7 +118,7 @@ Tracks that only the export has carry a URI and names only. The track lookups in
 
 ## Phase 4 models
 
-Phase 4 builds the dashboard on the models above ([phase 4 spec](phases/phase-4-dashboard.md)). It adds one column to two of them, `hour_nz` on `stg_plays` and `fct_plays`, and one mart. For the Data health page it adds a raw table, two staging views and four marts, and one more column, `last_fetched_at_nz`, on `stg_playlists` and `dim_playlist` ([ADR 0037](adr/0037-data-health-from-dbt-models-and-dbts-results-file.md)).
+Phase 4 builds the dashboard on the models above ([phase 4 spec](phases/phase-4-dashboard.md)). It adds one column to two of them, `hour_nz` on `stg_plays` and `fct_plays`, and one mart. For the Data health page it adds a raw table, two staging views and four marts, and one more column, `last_fetched_at_nz`, on `stg_playlists` and `dim_playlist` ([ADR 0037](adr/0037-data-health-from-dbt-models-and-dbts-results-file.md)). All seven pages of the dashboard are built on these models: the Overview, Charts, Habits and Data health, and a detail page each for an artist, a song and a playlist. Data health shows whether the sync kept up, the possible gaps, the playlists with no name and whether playlist answers have kept up, each from a model below. How the last dbt build went comes from dbt's results file, which no model holds.
 
 | Model | Grain | Built in |
 |---|---|---|

@@ -37,6 +37,8 @@ from dashboard_pages import (
     QUERY_FAILED,
     RESULTS_PATH,
     ROOT,
+    WARNING,
+    WARNING_BLOCK,
     ZONES,
     Gap,
     Play,
@@ -905,6 +907,11 @@ def test_a_failed_build_says_so_names_what_failed_and_counts_each_outcome(zone, 
         ("accepted_values_x", "Test", "⚠ Warned"),
         ("mart_monthly_top", "Model", "– Skipped"),
     ]
+    # The warning every page holds counts the same failures, and says the same of them.
+    assert one(con, "build_warning") == {
+        "failed": 3,
+        "what_failed": "3 of its 7 models and tests failed.",
+    }
 
 
 @pytest.mark.parametrize(
@@ -948,6 +955,11 @@ def test_a_build_failed_when_a_model_or_a_test_is_error_or_fail(
         "– Skipped",
     ]
     assert rows(con, "not_passed") == named
+    # The warning every page holds is drawn when its query counts a failure: exactly when
+    # this page's tile says the build failed, and with the count this page's table gives.
+    warning = one(con, "build_warning")
+    assert warning["failed"] == counts[1]
+    assert (warning["failed"] > 0) == (word == "✗ Failed")
 
 
 def test_on_the_fake_warehouse_the_counts_are_dbts_own_result_line(built, tmp_path, zone):
@@ -995,6 +1007,7 @@ def test_every_query_of_the_page_is_one_this_file_runs():
     assert sorted(page_queries(PAGE)) == [
         "answers",
         "build",
+        "build_warning",
         "checks",
         "expected_line",
         "freshness",
@@ -1107,17 +1120,26 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
 def test_every_query_is_read_by_a_component_outside_any_if():
     # A query read only inside an {#if} that is off is not run by the strict build, and a
     # mistake in it would pass. `expected_line` is read by the {#if} itself.
-    text = page_text().split("\nData as of ", 1)[1]
-    read = set(re.findall(r"data=\{(\w+)\}", text)) | set(re.findall(r"\{#if (\w+)\[0\]", text))
+    # What the page draws starts with the warning every page holds, whose {#if} reads its
+    # query (tests/test_dashboard_pages.py), and then the freshness line.
+    drawn_text = page_text().rpartition("\n```\n")[2]
+    assert drawn_text.startswith(f"\n{WARNING_BLOCK}\nData as of ")
+    read = set(re.findall(r"data=\{(\w+)\}", drawn_text))
+    read |= set(re.findall(r"\{#if (\w+)\[0\]", drawn_text))
     assert read == set(page_queries(PAGE))
-    # One {#if} on the page, around the line at the expected runs, and no {:else}.
-    assert text.count("{#if ") == 1 and "{:else" not in text
-    # A <Value> reads each of these, so a mistake in one stops the strict build by itself.
+    # Two {#if}s on the page, the warning's and the one around the line at the expected
+    # runs, and no {:else}.
+    text = drawn_text.split("\nData as of ", 1)[1]
+    assert drawn_text.count("{#if ") == 2 and text.count("{#if ") == 1
+    assert "{:else" not in drawn_text
+    # A <Value> outside any {#if} reads each of these, so a mistake in one stops the
+    # strict build by itself. The warning's query is planted on every page at once, in
+    # tests/test_dashboard_pages.py.
     assert set(re.findall(r"<Value data=\{(\w+)\}", text)) == VALUES
-    assert VALUES | set(PLANTED) == set(page_queries(PAGE)) - {"checks"}
+    assert VALUES | set(PLANTED) == set(page_queries(PAGE)) - {"checks", WARNING}
     # Each line that shows a value starts with words: a line that starts with a component
     # runs on after whatever is above it.
-    for line in ("Data as of " + text).splitlines():
+    for line in drawn_text.splitlines():
         assert not line.startswith("<Value"), line
 
 
@@ -1140,6 +1162,8 @@ TILES = [
     f"{WORDS} />",
 ]
 VALUE_LINES = [
+    # The warning every page holds, above the freshness line.
+    WARNING_BLOCK.splitlines()[4],
     "Data as of <Value data={freshness} column=last_day_long />",
     "Sync status: <Value data={sync} column=sentence />",
     "What the bars are: <Value data={runs_note} column=bars />",
@@ -1243,9 +1267,12 @@ def test_every_tile_line_table_and_the_chart_is_drawn_as_written():
 
     assert drawn(text) == AS_WRITTEN
     # Nothing else on the page shows a query: these are all of its components but the
-    # line at the expected runs, which the chart's own test holds.
+    # line at the expected runs, which the chart's own test holds, and the alert around
+    # the warning every page holds.
+    assert VALUE_LINES[0].startswith("⚠ The last dbt build failed: <Value data={build_warning} ")
     components = re.findall(r"<([A-Z]\w+)[ >]", text)
     assert sorted(set(components)) == [
+        "Alert",
         "BarChart",
         "BigValue",
         "Column",
@@ -1255,6 +1282,7 @@ def test_every_tile_line_table_and_the_chart_is_drawn_as_written():
     ]
     assert components.count("Column") == sum(len(columns) for _, columns in TABLES.values())
     assert components.count("ReferenceLine") == 1
+    assert components.count("Alert") == 1
 
 
 def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
@@ -1277,10 +1305,12 @@ def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
     # each verdict.
     assert {"day_label", "runs", "verdict"} <= set(gives["run_days"])
     assert gives["expected_line"] == ["runs", "label"]
-    # Each tile and each line shows one thing: no two read the same column of a query.
+    # Each tile and each line shows one thing: no two read the same column of a query. Six
+    # tiles and nine lines, the first of them the warning every page holds.
     read = [tuple(re.findall(r"data=\{(\w+)\} (?:value|column)=(\w+)", line)[0]) for line in TILES]
     read += [tuple(re.findall(r"data=\{(\w+)\} column=(\w+)", line)[0]) for line in VALUE_LINES]
-    assert len(read) == len(set(read)) == 14
+    assert len(read) == len(set(read)) == 15
+    assert read[len(TILES)] == (WARNING, "what_failed")
 
 
 # Faults a review planted, one at a time, that every test passed, with more of the same
@@ -1390,9 +1420,9 @@ def test_no_number_is_glued_into_a_sentence_without_a_thousands_separator():
     assert "::" not in code
     assert "format(" not in code
     writes = re.findall(r"printf\(([^,]+),", code)
-    assert len(writes) == 21
+    assert len(writes) == 23
     assert set(writes) == {"'%"}
-    assert code.count("printf('%,d', cast(") == 21
+    assert code.count("printf('%,d', cast(") == 23
     for written in re.findall(r"printf\('%,d', (.+)", code):
         assert written.startswith("cast(") and " as integer)" in written, written
 
@@ -1478,7 +1508,17 @@ def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
 # A tile, a <Value> or the {#if} reads each of these with no empty state, so each must
 # give one row whatever the warehouse and the results file hold. The rule test in
 # tests/test_dashboard_pages.py lists them as queries that always give a row.
-ONE_ROW = ("sync", "expected_line", "runs_note", "gap_totals", "nameless", "answers", "build")
+ONE_ROW = (
+    "sync",
+    "expected_line",
+    "runs_note",
+    "gap_totals",
+    "nameless",
+    "answers",
+    "build",
+    # The warning every page holds.
+    WARNING,
+)
 
 
 def test_the_queries_read_with_no_empty_state_give_one_row_whatever_is_there(zone, tmp_path):

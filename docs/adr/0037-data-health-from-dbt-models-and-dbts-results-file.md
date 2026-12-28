@@ -85,3 +85,4 @@ A load that no build followed stops it too. `make load` stamps every raw row wit
 - After `make load`, `make dashboard-build` stops until `make build` has run. `make all` runs both, and so does `make dashboard REFRESH=1`.
 - `dbt compile`, `dbt test` and a build of part of the project write the same file, and every dbt command writes the manifest again under its own run. After any of them `make dashboard-build` stops until `make build` has run.
 - If dbt renames a status, the query counts the new word as a failure, never as a pass.
+- Every page reads the results, not only Data health: each shows a warning when the last build had a failure, and links to Data health.

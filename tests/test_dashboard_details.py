@@ -23,6 +23,7 @@ from dashboard_pages import (
     QUERY_BLOCK,
     QUERY_FAILED,
     ROOT,
+    WARNING_BLOCK,
     ZONES,
     Play,
     asked,
@@ -260,6 +261,8 @@ def test_a_failed_query_opens_the_wrapper_and_no_other_word_of_script_is_on_the_
         rest = _drawn(page).replace(wrapper, "")
         braces = set(re.findall(r"\{[#@:/]?[^{}\n]*\[0\][^{}\n]*\}", rest))
         assert braces <= {
+            # The warning every page holds, above the freshness line.
+            "{#if build_warning[0]?.failed > 0}",
             "{#if chosen[0]?.state === 'found'}",
             "{@html figures[0]?.cover ?? ''}",
             "{figures[0]?.artist_link}",
@@ -277,13 +280,19 @@ def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
         drawn = r"(?:data=\{|\{#if |\{@html )(\w+)"
         # Inside, every query that is drawn is `chosen` or one the wrapper waits for.
         assert set(re.findall(drawn, inside)) == set(STAMPED[page]), page
-        # Outside it only the day the data ends and the list are drawn: neither depends
-        # on the address, so the rows saved at build time are theirs for any address.
+        # Outside it only the warning, the day the data ends and the list are drawn: none
+        # depends on the address, so the rows saved at build time are theirs for any
+        # address. The warning is above the wrapper, so it shows with an item and without.
         assert set(re.findall(drawn, before.split("```")[-1] + after)) == {
+            "build_warning",
             "freshness",
             "matches",
         }, page
-        for name in ("freshness", PICKER[page], "matches"):
+        assert before.split("```")[-1] == (
+            f"\n\n{WARNING_BLOCK}\nData as of <Value data={{freshness}} column=last_day_long />"
+            "\n\n"
+        ), page
+        for name in ("build_warning", "freshness", PICKER[page], "matches"):
             sql = compiled(page_queries(page), name, {"find": ""})
             assert "stamp" not in sql, f"{page}: {name}"
 
@@ -598,6 +607,9 @@ def test_what_each_page_draws_is_pinned_word_for_word():
         heading, sentence = EVERY[page]
         assert _drawn(page).split("\n") == [
             "",
+            # The warning every page holds (tests/test_dashboard_pages.py).
+            *WARNING_BLOCK.splitlines(),
+            "",
             "Data as of <Value data={freshness} column=last_day_long />",
             "",
             WRAPPERS[page],
@@ -690,6 +702,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
     assert sorted(page_queries(ARTIST)) == [
         "artists",
         "asked",
+        "build_warning",
         "chosen",
         "covers",
         "figures",
@@ -702,6 +715,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
     ]
     assert sorted(page_queries(SONG)) == [
         "asked",
+        "build_warning",
         "chosen",
         "covers",
         "figures",
@@ -714,6 +728,7 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
     ]
     assert sorted(page_queries(PLAYLIST)) == [
         "asked",
+        "build_warning",
         "chosen",
         "covers",
         "figures",
@@ -2863,9 +2878,12 @@ def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
         assert "<BigValue data={figures} value=plays " in text, page
         behind_a_value = set().union(*(_reads_of(page, name) for name in BEHIND_A_VALUE))
         # Every query is one of those, or one the build below plants a mistake in, apart
-        # from the day the data ends, which a Value reads on every page.
+        # from the day the data ends, which a Value reads on every page, and the warning's
+        # query, which the page's first `{#if}` reads: the build that plants a mistake in
+        # it on every page is in tests/test_dashboard_pages.py.
         assert set(page_queries(page)) == behind_a_value | set(BEHIND_A_TABLE[page]) | {
-            "freshness"
+            "build_warning",
+            "freshness",
         }, page
         assert not behind_a_value & set(BEHIND_A_TABLE[page]), page
         assert "Data as of <Value data={freshness} column=last_day_long />" in text
