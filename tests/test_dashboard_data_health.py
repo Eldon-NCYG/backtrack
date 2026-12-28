@@ -2089,38 +2089,33 @@ def test_a_real_load_no_build_followed_and_a_real_build_stopped_with_ctrl_c_are_
     assert looked.stderr == f"{check.NO_LOAD} {check.LOAD_FIRST}\n"
 
     # `make load` again, and no build after it: the marts and the results are of the rows
-    # before that load. Then `make build`, and they are of these rows again.
+    # before that load.
     made = run_make(tmp_path, "load")
     assert made.returncode == 0, made.stdout + made.stderr
     looked = _look(tmp_path, str(warehouse))
     assert (looked.returncode, looked.stdout) == (1, "")
     assert looked.stderr == f"{check.LOADED_SINCE} {check.WHAT_TO_DO}\n"
-    made = run_make(tmp_path, "build")
-    assert made.returncode == 0, made.stdout + made.stderr
-    looked = _look(tmp_path, str(warehouse))
-    assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
-    before = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
 
-    # The same build, stopped with Ctrl-C after 60 models and tests. dbt still writes its
-    # results file: fewer results, every one a pass, under the same settings.
+    # The build that should follow, stopped with Ctrl-C after 60 models and tests. dbt
+    # still writes its results file: fewer results, every one a pass, under the same
+    # settings.
     assert _dbt_build(tmp_path, warehouse, stop_after=60) != 0
     stopped = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
     assert 0 < len(stopped["results"]) < len(whole["results"])
     assert {result["status"] for result in stopped["results"]} <= {"success", "pass"}
     assert stopped["args"]["which"] == "build" and not stopped["args"]["select"]
-    assert stopped["metadata"]["invocation_id"] != before["metadata"]["invocation_id"]
-    # It finished after the load, so only the missing results say it will not do.
+    assert stopped["metadata"]["invocation_id"] != whole["metadata"]["invocation_id"]
+    # It was written after the load, so only the missing results say it will not do.
     assert check.stale(target / "run_results.json", warehouse) == ""
     looked = _look(tmp_path, str(warehouse))
-    assert looked.returncode == 1
-    assert looked.stdout == ""
+    assert (looked.returncode, looked.stdout) == (1, "")
     assert looked.stderr == f"{check.STOPPED} {check.WHAT_TO_DO}\n"
 
-    # A whole build again, and the look has nothing to say again.
-    assert _dbt_build(tmp_path, warehouse) == 0
+    # `make build`, to its end: the look has nothing to say again.
+    made = run_make(tmp_path, "build")
+    assert made.returncode == 0, made.stdout + made.stderr
     looked = _look(tmp_path, str(warehouse))
     assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
-
 
 # A load that no build followed. `make load` rebuilds the raw tables and stamps each row
 # with the time. The marts, and dbt's results, are of the rows before it until `make build`
