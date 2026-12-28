@@ -2367,6 +2367,56 @@ def test_an_empty_name_has_one_place_on_the_overview_the_charts_page_and_its_own
         assert own == [link for _, link in order], kind
 
 
+def test_a_missing_name_in_a_tie_has_one_place_on_the_overview_the_charts_page_and_its_own_page(
+    zone,
+):
+    # Two songs tie on one play, by two artists, from two playlists. One song and one
+    # artist have no name at all and the other of each is called "A". A missing name is
+    # ordered as the word it shows as, "(no name)", which sorts before "A": on the
+    # Overview, on the Charts page and in the list on its own page alike. Left as the
+    # warehouse has it, a missing name would sort last, and the Overview's second would
+    # link to a page that says "#1".
+    #
+    # A playlist's name is never missing on a page: every playlist played from has its row,
+    # and one with no name is one Spotify made, which the source query gives its own words.
+    # Those words are what it is ordered by on all three, before "T" here.
+    warehouse = crafted_warehouse(
+        [Play("2026-03-01", "s-a", playlist="p-a"), Play("2026-03-01", "s-n", playlist="p-n")],
+        "2026-03-02",
+        time_zone=zone,
+        artists={"s-a": ["r-a"], "s-n": ["r-n"]},
+        artist_names={"r-a": "A"},
+        track_names={"s-a": "A", "s-n": None},
+        playlists={"p-a": "T", "p-n": None},
+    )
+    # The crafted warehouse names every artist: take one name away.
+    warehouse.execute("update marts.dim_artist set artist_name = null where artist_id = 'r-n'")
+    con = load_sources(warehouse)
+    for kind, list_name, label, tab, page, order in (
+        ("song", "top_songs", "song", "songs", SONG, [(NO_NAME, "s-n"), ("A", "s-a")]),
+        ("artist", "top_artists", "artist", "artists", ARTIST, [(NO_NAME, "r-n"), ("A", "r-a")]),
+        (
+            "playlist",
+            "top_playlists",
+            "playlist",
+            "playlists",
+            PLAYLIST,
+            [("Spotify-made playlist", "p-n"), ("T", "p-a")],
+        ),
+    ):
+        order = [(name, _to(kind, item)) for name, item in order]
+        assert _listed(con, OVERVIEW, list_name, label, f"{label}_link") == order, kind
+        assert _listed(con, CHARTS, "top", "name", "name_link", tab=tab) == order, kind
+        own = _q(con, page, PICKER[page])
+        assert [(row["place"], row["link"]) for row in own] == [
+            (place, link) for place, (_, link) in enumerate(order, start=1)
+        ], kind
+        # The place a page gives its own item is the one the two lists give it.
+        for place, (_, link) in enumerate(order, start=1):
+            item = unquote(link.split("?id=")[1])
+            assert _one(con, page, "figures", item)["rank"] == f"#{place}", (kind, item)
+
+
 # A history with every kind of hole a link could fall into. `comp` is a compilation, whose
 # artist "Various" is the primary artist of no song. `quiet-album` is by Quiet, whose own
 # song was only ever skipped. `guest-album` is by Guest, who is on a played song but never
