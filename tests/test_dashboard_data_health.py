@@ -452,6 +452,34 @@ def test_one_short_day_is_said_in_the_singular_and_none_gets_a_tick(zone):
     assert row["expected_note"] == "expected runs, over 1 day with a verdict"
 
 
+def test_the_short_days_are_listed_newest_first_by_the_day_and_not_by_its_text(zone):
+    # Short days either side of a month's end. As text, "9 January" sorts after
+    # "31 December" and "3 January" between "30 December" and "29 December".
+    full = ("2026-12-30", "2027-01-02")
+    days = [f"2026-12-{day}" for day in range(28, 32)]
+    days += [f"2027-01-{day:02d}" for day in range(1, 10)]
+    runs = [run for day in days for run in day_runs(day, 36 if day in full else 20)]
+    con = site(zone, [], LAST_DAY, runs=[*runs, *day_runs(LAST_DAY, 1)], first_day="2026-12-28")
+
+    assert [row["day"] for row in run_page_query(con, PAGE, "short_days")] == [
+        "▲ 9 January 2027",
+        "▲ 8 January 2027",
+        "▲ 7 January 2027",
+        "▲ 6 January 2027",
+        "▲ 5 January 2027",
+        "▲ 4 January 2027",
+        "▲ 3 January 2027",
+        "▲ 1 January 2027",
+        "▲ 31 December 2026",
+        "▲ 29 December 2026",
+        "▲ 28 December 2026",
+    ]
+    # The chart's bars are in day order too, oldest first.
+    labels = [row["day_label"] for row in run_page_query(con, PAGE, "run_days")]
+    assert labels[:5] == ["▲ 28 Dec", "▲ 29 Dec", "30 Dec", "▲ 31 Dec", "▲ 1 Jan"]
+    assert labels[-2:] == ["▲ 9 Jan", "10 Jan"]
+
+
 # Possible gaps.
 
 

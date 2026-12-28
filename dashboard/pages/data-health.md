@@ -139,11 +139,13 @@ select
     cast(runs as integer) as runs,
     cast(expected_runs as integer) as expected,
     cast(expected_runs - runs as integer) as missing
-from backtrack.sync_days
+from backtrack.sync_days as days
 where
-    day is not null
+    days.day is not null
     and is_short
-order by day desc
+-- Newest first, by the day itself: a bare `day` here would be the text above, and
+-- '9 January' sorts after '31 December'.
+order by days.day desc
 ```
 
 ```sql gap_totals
