@@ -11652,18 +11652,45 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     assert "the tests could not run" not in plan
     assert "A page built later carries its own copy" not in plan
 
-    # The one thing a page asks another server for, said where the build's rules are.
+    # What is fetched from another server, said where the build's rules are. Building and
+    # serving fetch nothing. A browser that opens a page fetches two things: DuckDB's
+    # Parquet reader, on every page, in a request that names the site, and the covers, in
+    # requests that do not.
     how = _section(plan, "## How it is built and opened")
-    fetched = _bullet(how, "Nothing is sent or fetched to build or serve it.")
-    assert (
-        "A browser that opens the Charts page or a detail page asks Spotify's image server "
-        "for each cover: the one thing a page fetches from anywhere else."
-    ) in fetched
+    built = _bullet(how, "Nothing is sent or fetched to build or serve it.")
     for piece in (
-        "and nothing about this site is sent with the request: each of those four pages holds "
-        '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
-        "out the address of the site and of the page that asked, in everything the page "
-        "asks another server for.",
+        "Every Evidence command runs with usage statistics off and can't download a package.",
+        "The site is served by Python's own web server.",
+        "A browser that opens a page is another matter: it fetches from two other servers, "
+        "as the next bullet says.",
+    ):
+        assert piece in built, piece
+    for gone in ("the one thing a page fetches", "in everything the page asks another server"):
+        assert gone not in plan, gone
+    fetched = _bullet(how, "A browser that opens a page fetches from two other servers.")
+    for piece in (
+        "The first is DuckDB's extension server, on every page.",
+        "A page's queries run in the browser, in DuckDB, and that DuckDB does not come with "
+        "its Parquet reader, which it needs for the files the site holds its rows in: the "
+        "first time a page runs a query it downloads the reader from "
+        "`extensions.duckdb.org`.",
+        "That request tells that server the address the site was opened by, in its `Origin` "
+        "and its `Referer`: `http://127.0.0.1:8000` on the laptop, and with `PHONE=1` the "
+        "laptop's address on the home network.",
+        "It says nothing about the listening data, and not which page was opened.",
+        "The pages need the reader, so the dashboard does not work with no internet: with "
+        "that server out of reach, the Overview, the Charts page, the Habits page and a "
+        "song's page each showed Evidence's error in place of their figures.",
+        "The second is Spotify's image server: a browser that opens the Charts page or a "
+        "detail page asks it for each cover.",
+        "and nothing about this site is sent with a cover's request: each of those four "
+        'pages holds `<meta name="referrer" content="no-referrer">`, which tells the '
+        "browser to leave out the address of the site and of the page that asked.",
+        "The tag covers what the page itself asks for, which is the covers.",
+        "It does not reach the reader's request, which DuckDB makes from a worker of its "
+        "own: on a page with the tag that request named the site all the same.",
+        "The reader's request was read in Chrome on the laptop, from the Overview, the "
+        "Charts page, the Habits page, a song's page and Data health.",
         "The tag is in the page's body and not in its head, where such a tag usually goes: "
         "Evidence writes each page's head itself and a page can't add to it.",
         "Chrome follows the tag there: a cover's request was seen to go out with no "
@@ -11683,6 +11710,17 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # What the page can't do, said in a list of its own under what is built, and the
     # playlist image's limit said where the API's rules are too.
     limits = so_far.split("\nKnown limits:\n", 1)[1]
+    online = _bullet(
+        limits, "The dashboard needs the internet, and DuckDB's server learns where the site is."
+    )
+    for piece in (
+        "The browser downloads DuckDB's Parquet reader from `extensions.duckdb.org` when a "
+        "page first runs a query, and that request carries the address the site was opened "
+        "by.",
+        "With no internet a page shows an error in place of its figures.",
+        "Nothing about the listening data is sent.",
+    ):
+        assert piece in online, piece
     expires = _bullet(
         limits, "A playlist's cover shows only while the address the last sync saved still works."
     )
