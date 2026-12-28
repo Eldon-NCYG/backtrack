@@ -1,0 +1,1034 @@
+"""What the dashboard's detail pages count: an artist's page, a song's and a playlist's.
+
+As in tests/test_dashboard_pages.py, each test makes a small warehouse of plays whose
+answer is worked out by hand, runs the source queries on it, then runs the page's own
+queries with the page's address filled in: the ID it asks for, or none. Every test that
+involves a day runs under three session time zones.
+
+None of this needs Node. The real builds at the end do, and are skipped without it.
+"""
+
+import json
+import re
+
+import pytest
+from dashboard_pages import (
+    ADDRESS,
+    PAGES,
+    QUERY_FAILED,
+    ROOT,
+    ZONES,
+    Play,
+    asked,
+    built_text,
+    compiled,
+    crafted_warehouse,
+    load_sources,
+    needs_node,
+    not_read,
+    page_queries,
+    picked,
+    run_page_query,
+    strict_build,
+)
+from test_dashboard import COVER_LINK, Table, _reads
+
+ARTIST = "artist.md"
+SONG = "song.md"
+PLAYLIST = "playlist.md"
+DETAILS = [ARTIST, SONG, PLAYLIST]
+CHARTS = "charts.md"
+# What each page is about, and the picker's query: the list of everything that has a page.
+KIND = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}
+PICKER = {ARTIST: "artists", SONG: "songs", PLAYLIST: "playlists"}
+ID_COLUMN = {ARTIST: "artist_id", SONG: "track_id", PLAYLIST: "playlist_id"}
+
+
+@pytest.fixture(params=ZONES)
+def zone(request):
+    return request.param
+
+
+def _page_text(page):
+    return (PAGES / page).read_text(encoding="utf-8")
+
+
+def _q(con, page, name, item_id=""):
+    return run_page_query(con, page, name, asked(item_id))
+
+
+def _one(con, page, name, item_id=""):
+    (row,) = _q(con, page, name, item_id)
+    return row
+
+
+# One small history, worked out by hand below.
+#
+# The songs: Alpha, Beta and Gamma are Ada's, and Gamma features Bob. Zed (b1) is Bob's and
+# features Ada. The other Zed (c1) is by `cy`, whose name is "Bob" too, and features Fay.
+# Old is Dee's. `n1` has no name, no artist and no album. `e1` is Eve's and never counts.
+#
+# The first sync day is 2 March: the first play that says where it was started from, which
+# is a play that does not count.
+LAST_DAY = "2026-03-31"
+PLAYS = [
+    Play("2026-01-05", "a1", counted=False),
+    Play("2026-01-10", "old1"),
+    Play("2026-01-31", "a1"),
+    Play("2026-02-01", "a1"),
+    Play("2026-02-01", "a2"),
+    Play("2026-02-28", "a2"),
+    Play("2026-03-01", "a3"),
+    Play("2026-03-02", "e1", counted=False, context="album"),
+    Play("2026-03-03", "a1", playlist="mine"),
+    Play("2026-03-03", "a2", playlist="made"),
+    Play("2026-03-03", "b1", context="album"),
+    Play("2026-03-04", "a1", playlist="mine"),
+    Play("2026-03-04", "a1", context="artist"),
+    Play("2026-03-04", "a3"),
+    Play("2026-03-04", "a1", context="album"),
+    Play("2026-03-04", "a1", counted=False, playlist="mine"),
+    Play("2026-03-04", "e1", counted=False, playlist="unplayed"),
+    Play("2026-03-31", "c1", context="album"),
+    Play("2026-03-31", "n1"),
+]
+CATALOGUE = {
+    "artists": {
+        "a1": ["ada"],
+        "a2": ["ada"],
+        "a3": ["ada", "bob"],
+        "b1": ["bob", "ada"],
+        "c1": ["cy", "fay"],
+        "n1": [],
+        "old1": ["dee"],
+        "e1": ["eve"],
+    },
+    "artist_names": {"cy": "Bob"},
+    "track_names": {
+        "a1": "Alpha",
+        "a2": "Beta",
+        "a3": "Gamma",
+        "b1": "Zed",
+        "c1": "Zed",
+        "n1": None,
+        "old1": "Old",
+    },
+    "albums": {
+        "a1": "night",
+        "a2": "night",
+        "a3": "comp",
+        "b1": "comp",
+        "c1": "cy-album",
+        "n1": None,
+        "old1": "old-album",
+        "e1": "e-album",
+    },
+    "album_artists": {"night": ["ada"], "comp": ["various"]},
+    "covers": {
+        "night": "https://img.example/night",
+        "comp": "https://img.example/comp",
+        "cy-album": None,
+        "mine": "https://img.example/mine",
+    },
+    "playlists": {"made": None},
+    "playlist_owners": {"mine": "Me"},
+}
+# The counted plays: Alpha 6, Beta 3, Gamma 2, and one each of the two Zeds, Old and `n1`.
+COUNTED = 15
+# Of those, the ones from 2 March on: 3 on the 3rd, 4 on the 4th and 2 on the 31st.
+COUNTED_SINCE_THE_SYNC = 9
+
+
+def _site(zone, plays=PLAYS, last_day=LAST_DAY, **more):
+    """The source queries' rows for a crafted warehouse, ready for a page query."""
+    return load_sources(
+        crafted_warehouse(plays, last_day, time_zone=zone, **{**CATALOGUE, **more})
+    )
+
+
+# The address: read in one place, and nothing drawn until every part is for it.
+
+
+def test_each_page_reads_its_address_in_one_place():
+    for page in DETAILS:
+        text = _page_text(page)
+        queries = page_queries(page)
+        # The one piece of JavaScript, once, in the `asked` query: the page's whole text
+        # holds nothing else of the browser's.
+        assert text.count(ADDRESS) == 1, page
+        assert queries["asked"].count(ADDRESS) == 1, page
+        without = text.replace(ADDRESS, "")
+        for word in ("$page", "_mounted", "searchParams", "browser &&", "window", "location"):
+            assert word not in without, f"{page}: {word}"
+        assert "<script" not in text, page
+        # Any other `${...}` on the page is another query's name.
+        assert set(re.findall(r"\$\{[^}]*\}", without)) <= {
+            f"${{{name}}}" for name in queries
+        }, page
+        # Only `chosen` reads `asked`, and whatever shows the item reads `chosen`: how the
+        # ID arrives can change in that one query and nowhere else.
+        readers = {name for name, sql in queries.items() if "${asked}" in sql}
+        assert readers == {"chosen"}, page
+
+
+def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(zone):
+    con = _site(zone)
+    for page in DETAILS:
+        assert run_page_query(con, page, "asked", not_read()) == [{"stamp": ""}]
+        assert _q(con, page, "asked") == [{"stamp": "id="}]
+        assert _q(con, page, "asked", "ada") == [{"stamp": "id=ada"}]
+        # A quote in the address is doubled before it reaches the query, as the page does
+        # it: it stays inside the text, and the ID is one nothing has.
+        assert _q(con, page, "asked", "it's") == [{"stamp": "id=it's"}]
+        assert _one(con, page, "chosen", "x' or ''='")["state"] == "missing"
+    # The page's own expression doubles the quote, in the address's text and nowhere else.
+    assert """.replaceAll("'", "''")""" in ADDRESS
+    assert asked("it's") == {"address": "id=it''s"}
+
+
+# The wrapper that keeps a page's figures out of sight until they are for its address. The
+# built page holds the most played item's rows, and a link can ask for another: nothing
+# is drawn until `chosen` has read the address and every query drawn inside has the same
+# stamp.
+def _wrapper(*queries):
+    same = " && ".join(f"{query}[0]?.stamp === chosen[0].stamp" for query in queries)
+    return (
+        "<div style=\"display: {chosen[0]?.stamp && (chosen[0].state !== 'found' || "
+        f"({same})) ? 'contents' : 'none'}}\">"
+    )
+
+
+WRAPPERS = {
+    ARTIST: _wrapper("figures", "months", "songs", "place_state", "places"),
+    SONG: _wrapper("figures", "months", "place_state", "places"),
+    PLAYLIST: _wrapper("figures", "months", "songs"),
+}
+STAMPED = {
+    ARTIST: ["chosen", "figures", "months", "songs", "place_state", "places"],
+    SONG: ["chosen", "figures", "months", "place_state", "places"],
+    PLAYLIST: ["chosen", "figures", "months", "songs"],
+}
+MOST_PLAYED = {ARTIST: "ada", SONG: "a1", PLAYLIST: "mine"}
+ANOTHER = {ARTIST: "dee", SONG: "old1", PLAYLIST: "made"}
+
+
+def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
+    for page in DETAILS:
+        text = _page_text(page)
+        assert text.count(WRAPPERS[page]) == 1, page
+        before, rest = text.split(WRAPPERS[page] + "\n", 1)
+        inside, after = rest.split("\n</div>\n", 1)
+        drawn = r"(?:data=\{|\{#if |\{@html )(\w+)"
+        # Inside, every query that is drawn is `chosen` or one the wrapper waits for.
+        assert set(re.findall(drawn, inside)) == set(STAMPED[page]), page
+        # Outside it only the day the data ends and the picker are drawn: neither depends
+        # on the address, so the rows saved at build time are theirs for any address.
+        assert set(re.findall(drawn, before.split("```")[-1] + after)) == {
+            "freshness",
+            PICKER[page],
+        }, page
+        for name in ("freshness", PICKER[page]):
+            sql = compiled(page_queries(page), name, {})
+            assert "stamp" not in sql, f"{page}: {name}"
+
+    # Every row of every query drawn inside carries the stamp it was run with: empty while
+    # the site is built, and the address's own after. Each has a row to carry it whenever
+    # there is an item to show, so the wrapper never waits for a query with no rows.
+    con = _site(zone)
+    for page in DETAILS:
+        for name in STAMPED[page]:
+            built = run_page_query(con, page, name, not_read())
+            assert built and {row["stamp"] for row in built} == {""}, f"{page}: {name}"
+            for item in ("", MOST_PLAYED[page], ANOTHER[page]):
+                rows = _q(con, page, name, item)
+                assert rows and {row["stamp"] for row in rows} == {f"id={item}"}, (page, name)
+    # The rows the site is built with are the most played item's: what the address with
+    # no ID shows, so a page opened with none needs no other rows.
+    for page in DETAILS:
+        built = run_page_query(con, page, "chosen", not_read())[0]
+        assert built[ID_COLUMN[page]] == MOST_PLAYED[page]
+        assert {**built, "stamp": "id="} == _one(con, page, "chosen")
+
+
+def test_the_pages_are_not_in_the_nav_and_have_no_picker_of_a_period():
+    titles = {ARTIST: "Artist", SONG: "Song", PLAYLIST: "Playlist"}
+    for page in DETAILS:
+        _, front, body = _page_text(page).split("---\n", 2)
+        assert dict(line.split(": ", 1) for line in front.splitlines()) == {
+            "title": titles[page],
+            "sidebar_link": "false",
+        }
+        # Everything on the page is all time: no period, no grain, no input of any kind.
+        for word in ("ButtonGroup", "Dropdown", "TextInput", "inputs.", "${period}"):
+            assert word not in body, f"{page}: {word}"
+
+
+def test_every_query_of_the_three_pages_is_one_this_file_runs():
+    # A query added to a page with no test here would count unchecked.
+    assert sorted(page_queries(ARTIST)) == [
+        "artists",
+        "asked",
+        "chosen",
+        "covers",
+        "figures",
+        "freshness",
+        "months",
+        "place_state",
+        "places",
+        "songs",
+    ]
+    assert sorted(page_queries(SONG)) == [
+        "asked",
+        "chosen",
+        "covers",
+        "figures",
+        "freshness",
+        "months",
+        "place_state",
+        "places",
+        "songs",
+    ]
+    assert sorted(page_queries(PLAYLIST)) == [
+        "asked",
+        "chosen",
+        "covers",
+        "figures",
+        "first_sync",
+        "freshness",
+        "months",
+        "playlists",
+        "songs",
+    ]
+
+
+# What gets a page.
+
+
+def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
+    con = _site(zone)
+
+    def listed(page):
+        return [
+            (row[ID_COLUMN[page]], row[name_column], row["place"], row["plays"], row["link"])
+            for row in _q(con, page, PICKER[page])
+        ]
+
+    # Artists: the primary artist of a song with a counted play. Fay only features, Eve's
+    # one song never counts, and the song with no artist is no artist's. Two artists are
+    # called Bob: two rows, told apart by ID, and the tie goes to the ID.
+    name_column = "artist_name"
+    assert listed(ARTIST) == [
+        ("ada", "Ada", 1, 11, "/artist/?id=ada"),
+        ("bob", "Bob", 2, 1, "/artist/?id=bob"),
+        ("cy", "Bob", 3, 1, "/artist/?id=cy"),
+        ("dee", "Dee", 4, 1, "/artist/?id=dee"),
+    ]
+    # Songs: every song with a counted play, the one with no name and no artist included.
+    name_column = "name"
+    assert listed(SONG) == [
+        ("a1", "Alpha", 1, 6, "/song/?id=a1"),
+        ("a2", "Beta", 2, 3, "/song/?id=a2"),
+        ("a3", "Gamma", 3, 2, "/song/?id=a3"),
+        ("n1", "(no name)", 4, 1, "/song/?id=n1"),
+        ("old1", "Old", 5, 1, "/song/?id=old1"),
+        ("b1", "Zed", 6, 1, "/song/?id=b1"),
+        ("c1", "Zed", 7, 1, "/song/?id=c1"),
+    ]
+    assert [row["artist"] for row in _q(con, SONG, "songs")] == [
+        "Ada",
+        "Ada",
+        "Ada",
+        "(no artist yet)",
+        "Dee",
+        "Bob",
+        "Bob",
+    ]
+    # Playlists: each one a counted play was started from. `unplayed` has one play, which
+    # does not count.
+    assert listed(PLAYLIST) == [
+        ("mine", "Mine", 1, 2, "/playlist/?id=mine"),
+        ("made", "Spotify-made playlist", 2, 1, "/playlist/?id=made"),
+    ]
+    assert [row["owner"] for row in _q(con, PLAYLIST, "playlists")] == ["Me", ""]
+
+    # The list is the same whatever the address asks for, and before it is read.
+    for page in DETAILS:
+        rows = _q(con, page, PICKER[page])
+        assert run_page_query(con, page, PICKER[page], not_read()) == rows
+        assert _q(con, page, PICKER[page], "nope") == rows
+        # Everything in the list has a page, and nothing else does.
+        for row in rows:
+            assert _one(con, page, "chosen", row[ID_COLUMN[page]])["state"] == "found"
+    assert _one(con, ARTIST, "chosen", "fay")["state"] == "missing"
+    assert _one(con, ARTIST, "chosen", "eve")["state"] == "missing"
+    assert _one(con, SONG, "chosen", "e1")["state"] == "missing"
+    assert _one(con, PLAYLIST, "chosen", "unplayed")["state"] == "missing"
+
+
+def test_a_page_opens_on_the_most_played_and_an_unknown_id_is_not_found(zone):
+    con = _site(zone)
+    sentences = {
+        ARTIST: "Not found: no artist with a counted play has this ID.",
+        SONG: "Not found: no song with a counted play has this ID.",
+        PLAYLIST: "Not found: no playlist with a counted play has this ID.",
+    }
+    for page in DETAILS:
+        opened = _one(con, page, "chosen")
+        assert (opened["state"], opened["note"]) == ("found", "")
+        assert opened[ID_COLUMN[page]] == MOST_PLAYED[page]
+        other = _one(con, page, "chosen", ANOTHER[page])
+        assert (other["state"], other[ID_COLUMN[page]]) == ("found", ANOTHER[page])
+        # An ID nothing has: a sentence and no figure, and no row of any part of the page.
+        missing = _one(con, page, "chosen", "nope")
+        assert (missing["state"], missing["note"]) == ("missing", sentences[page])
+        assert missing[ID_COLUMN[page]] is None and missing["plays"] is None
+        figures = _one(con, page, "figures", "nope")
+        assert {figures[column] for column in ("plays", "rank", "top_month")} == {None}
+        for name in set(STAMPED[page]) - {"chosen", "figures", "place_state"}:
+            assert _q(con, page, name, "nope") == [], f"{page}: {name}"
+        # The page says so and gives a way back, and neither is an empty state of a table.
+        text = _page_text(page)
+        assert "<Value data={chosen} column=note />\n\n[Back to Charts](/charts/)\n" in text
+
+
+def test_a_warehouse_with_nothing_to_show_says_so(zone):
+    # No play counts, so nothing has a page: each page says so, with and without an ID.
+    con = _site(zone, plays=[Play("2026-03-01", "a1", counted=False, playlist="mine")])
+    sentences = {
+        ARTIST: "No artist has a counted play yet.",
+        SONG: "No song has a counted play yet.",
+        PLAYLIST: (
+            "No playlist has a counted play yet. Only the sync records which playlist a play "
+            "came from."
+        ),
+    }
+    for page in DETAILS:
+        assert _q(con, page, PICKER[page]) == []
+        for inputs in (not_read(), asked()):
+            chosen = run_page_query(con, page, "chosen", inputs)[0]
+            assert (chosen["state"], chosen["note"]) == ("none", sentences[page])
+        assert _one(con, page, "chosen", "a1")["state"] == "missing"
+        # Every query still gives what its component can take: one row, or none.
+        assert len(_q(con, page, "figures")) == 1
+        for name in set(STAMPED[page]) - {"chosen", "figures", "place_state"}:
+            assert _q(con, page, name) == [], f"{page}: {name}"
+    for page in (ARTIST, SONG):
+        assert len(_q(con, page, "place_state")) == 1
+
+
+# The artist's page.
+
+
+def test_the_artists_header_and_totals_are_the_hand_worked_ones(zone):
+    con = _site(zone)
+
+    # Ada is the primary artist of Alpha, Beta and Gamma: 6, 3 and 2 counted plays. Her
+    # plays that do not count are in no figure, and neither is the Zed she only features
+    # on. Alpha is first met on 5 January as a play that does not count, so her first day
+    # is its first counted play.
+    chosen = _one(con, ARTIST, "chosen", "ada")
+    assert (chosen["artist_name"], chosen["plays"], chosen["place"]) == ("Ada", 11, 1)
+    figures = _one(con, ARTIST, "figures", "ada")
+    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
+        "first_day_label": "31 Jan 2026",
+        "last_day_label": "4 Mar 2026",
+        "plays": 11,
+        # 11 of the 15 counted plays, to one decimal.
+        "share_note": "73.3% of all plays",
+        "rank": "#1",
+        "rank_note": "Among 4 artists",
+        "songs": 3,
+        # 1 in January, 3 in February and 7 in March.
+        "top_month": "March 2026",
+        "top_month_note": "7 plays",
+    }
+    # Bob's one counted play is his Zed: Gamma, which he features on, is Ada's.
+    bob = _one(con, ARTIST, "figures", "bob")
+    assert (bob["plays"], bob["songs"], bob["rank"]) == (1, 1, "#2")
+    assert (bob["first_day_label"], bob["last_day_label"]) == ("3 Mar 2026", "3 Mar 2026")
+    assert (bob["share_note"], bob["top_month_note"]) == ("6.7% of all plays", "1 play")
+    # A rank tie goes to the name that sorts first, then to the ID: the two Bobs, then Dee.
+    assert _one(con, ARTIST, "figures", "cy")["rank"] == "#3"
+    assert _one(con, ARTIST, "figures", "dee")["rank"] == "#4"
+    # Nothing is compared, and the last day is a date.
+    text = _page_text(ARTIST)
+    assert "comparisonDelta=true" not in text and "yesterday" not in text.lower()
+
+
+def test_an_items_rank_and_plays_are_the_charts_pages_for_all_time(zone):
+    con = _site(zone)
+    kinds = {ARTIST: "artists", SONG: "songs", PLAYLIST: "playlists"}
+    for page in DETAILS:
+        ranking = run_page_query(con, CHARTS, "ranking", picked("all", tab=kinds[page]))
+        charts = [(row["item_id"], row["rank"], row["plays"]) for row in ranking]
+        here = [
+            (row[ID_COLUMN[page]], row["place"], row["plays"])
+            for row in _q(con, page, PICKER[page])
+        ]
+        assert here == charts and len(here) > 1, page
+        # The share is the Charts page's too: a playlist's is out of the counted plays
+        # since the first sync day.
+        shares = {row["item_id"]: row["share"] for row in ranking}
+        for row in _q(con, page, PICKER[page]):
+            assert row["share"] == pytest.approx(shares[row[ID_COLUMN[page]]]), page
+    assert _one(con, PLAYLIST, "chosen", "mine")["share"] == pytest.approx(
+        2 / COUNTED_SINCE_THE_SYNC
+    )
+    assert _one(con, ARTIST, "chosen", "ada")["share"] == pytest.approx(11 / COUNTED)
+
+
+def test_the_most_played_month_goes_to_the_earlier_month_on_a_tie(zone):
+    plays = [
+        Play("2026-01-15", "a1"),
+        Play("2026-02-10", "a1", playlist="mine"),
+        Play("2026-02-11", "a1", playlist="mine"),
+        Play("2026-03-10", "a1", playlist="mine"),
+        Play("2026-03-11", "a1", playlist="mine"),
+    ]
+    con = _site(zone, plays=plays)
+    for page in DETAILS:
+        figures = _one(con, page, "figures")
+        assert (figures["top_month"], figures["top_month_note"]) == ("February 2026", "2 plays")
+    assert "The most played month goes to the earlier month on a tie." in " ".join(
+        page_queries(ARTIST)["figures"].replace("--", "").split()
+    )
+
+
+def test_plays_per_month_has_every_month_the_warehouse_holds_and_adds_up(zone):
+    con = _site(zone)
+
+    def months(page, item):
+        return [(row["year_month"], row["plays"]) for row in _q(con, page, "months", item)]
+
+    # A play on a month's first or last day is in that month: Ada's are on 31 January,
+    # 1 and 28 February, and 1 March among others.
+    assert months(ARTIST, "ada") == [("2026-01", 1), ("2026-02", 3), ("2026-03", 7)]
+    assert months(SONG, "a1") == [("2026-01", 1), ("2026-02", 1), ("2026-03", 4)]
+    # A month with no play of the item is a bar of zero.
+    assert months(ARTIST, "dee") == [("2026-01", 1), ("2026-02", 0), ("2026-03", 0)]
+    assert months(SONG, "c1") == [("2026-01", 0), ("2026-02", 0), ("2026-03", 1)]
+    # A playlist's months start with the first sync day's month.
+    assert months(PLAYLIST, "mine") == [("2026-03", 2)]
+    assert months(PLAYLIST, "made") == [("2026-03", 1)]
+    assert [row["month_label"] for row in _q(con, ARTIST, "months", "ada")] == [
+        "January 2026",
+        "February 2026",
+        "March 2026",
+    ]
+    # The bars add up to the plays total, for everything that has a page.
+    for page in DETAILS:
+        for row in _q(con, page, PICKER[page]):
+            item = row[ID_COLUMN[page]]
+            assert sum(plays for _, plays in months(page, item)) == row["plays"], (page, item)
+            assert _one(con, page, "figures", item)["plays"] == row["plays"]
+        # One bar with a tooltip for every month, in the order given.
+        assert (
+            "<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false "
+        ) in _page_text(page)
+
+    # A warehouse that holds more months than the item has plays in: every one is a bar.
+    longer = _site(zone, last_day="2026-06-30")
+    assert [month for month, _ in months_of(longer, ARTIST, "ada")] == [
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+    ]
+    assert [month for month, _ in months_of(longer, PLAYLIST, "mine")] == [
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+    ]
+
+
+def months_of(con, page, item):
+    return [(row["year_month"], row["plays"]) for row in _q(con, page, "months", item)]
+
+
+def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zone):
+    con = _site(zone)
+
+    def songs(artist):
+        return [
+            (row["place"], row["name"], row["album"], row["first_day_label"], row["plays"])
+            for row in _q(con, ARTIST, "songs", artist)
+        ]
+
+    # Alpha's first play does not count, so its first day is the mart's: 31 January.
+    assert songs("ada") == [
+        (1, "Alpha", "Night", "31 Jan 2026", 6),
+        (2, "Beta", "Night", "1 Feb 2026", 3),
+        (3, "Gamma", "Comp", "1 Mar 2026", 2),
+    ]
+    assert songs("bob") == [(1, "Zed", "Comp", "3 Mar 2026", 1)]
+    assert [row["link"] for row in _q(con, ARTIST, "songs", "ada")] == [
+        "/song/?id=a1",
+        "/song/?id=a2",
+        "/song/?id=a3",
+    ]
+    # Only the first-play mart says when a song was first played.
+    (first_plays,) = [
+        table
+        for table in _reads(re.sub(r"\$\{[^}]*\}", "a_value", page_queries(ARTIST)["songs"]))[0]
+        if table.name == "first_plays"
+    ]
+    assert first_plays == Table("", "backtrack", "first_plays")
+    con.execute("update backtrack.first_plays set first_day = '2026-01-10' where track_id = 'a1'")
+    assert songs("ada")[0] == (1, "Alpha", "Night", "10 Jan 2026", 6)
+
+    # Nine songs by one artist: the table holds 7, and a tie goes to the name that sorts
+    # first, then to the ID.
+    plays = [Play("2026-03-01", f"s{number}") for number in range(1, 10)]
+    plays += [Play("2026-03-02", "s9"), Play("2026-03-02", "s8"), Play("2026-03-02", "s9")]
+    many = _site(
+        zone,
+        plays=plays,
+        artists={f"s{number}": ["ada"] for number in range(1, 10)},
+        track_names={"s1": "Same", "s2": "Same", "s3": "A", **{"s8": "H", "s9": "I"}},
+        albums={},
+    )
+    found = [(row["place"], row["name"], row["plays"]) for row in _q(many, ARTIST, "songs")]
+    assert found == [
+        (1, "I", 3),
+        (2, "H", 2),
+        (3, "A", 1),
+        (4, "S4", 1),
+        (5, "S5", 1),
+        (6, "S6", 1),
+        (7, "S7", 1),
+    ]
+    assert _one(many, ARTIST, "figures")["songs"] == 9
+    for page in (ARTIST, PLAYLIST):
+        assert "<DataTable data={songs} rows=7 " in _page_text(page)
+        assert "where ranked.place between 1 and 7" in page_queries(page)["songs"]
+
+
+# Where an artist's and a song's plays start.
+
+GROUPS = ["Albums", "Artist pages", "Spotify-made playlists", "Not recorded"]
+
+
+def _places(con, page, item):
+    return [
+        (row["started_from"], row["kind"], row["plays"], row["share"])
+        for row in _q(con, page, "places", item)
+    ]
+
+
+def test_each_play_since_the_first_sync_is_in_one_group_and_the_last_four_are_always_listed(
+    zone,
+):
+    con = _site(zone)
+
+    # Ada's counted plays from 2 March on: Alpha from `mine` twice, from an artist's page
+    # and from an album, Beta from a playlist Spotify made, and Gamma, which does not say.
+    # Gamma's play on 1 March is before the first sync day and in no group, and Alpha's
+    # play from `mine` that does not count is in none either.
+    assert _places(con, ARTIST, "ada") == [
+        ("Mine", "Playlist", 2, pytest.approx(2 / 6)),
+        ("Albums", "", 1, pytest.approx(1 / 6)),
+        ("Artist pages", "", 1, pytest.approx(1 / 6)),
+        ("Spotify-made playlists", "", 1, pytest.approx(1 / 6)),
+        ("Not recorded", "", 1, pytest.approx(1 / 6)),
+    ]
+    assert _places(con, SONG, "a1") == [
+        ("Mine", "Playlist", 2, 0.5),
+        ("Albums", "", 1, 0.25),
+        ("Artist pages", "", 1, 0.25),
+        ("Spotify-made playlists", "", 0, 0),
+        ("Not recorded", "", 0, 0),
+    ]
+    # The last four are listed with nothing in them, and no playlist is listed with none.
+    assert _places(con, ARTIST, "bob") == [
+        ("Albums", "", 1, 1),
+        ("Artist pages", "", 0, 0),
+        ("Spotify-made playlists", "", 0, 0),
+        ("Not recorded", "", 0, 0),
+    ]
+    assert _places(con, SONG, "n1")[-1] == ("Not recorded", "", 1, 1)
+    # The counts add up to the item's counted plays since the first sync day, counted here
+    # straight from the play rows.
+    for page, column in ((ARTIST, "artist_id"), (SONG, "track_id")):
+        for row in _q(con, page, PICKER[page]):
+            item = row[ID_COLUMN[page]]
+            (counted,) = con.execute(
+                f"select count(*) from backtrack.plays where is_counted and {column} = ? "
+                "and date_nz >= '2026-03-02'",
+                [item],
+            ).fetchone()
+            found = _places(con, page, item)
+            assert sum(plays for _, _, plays, _ in found) == counted, (page, item)
+            assert [name for name, _, _, _ in found][-4:] == GROUPS
+            if counted:
+                assert sum(share for _, _, _, share in found) == pytest.approx(1)
+            else:
+                # Nothing to place: the rows are there to carry the stamp, the share is
+                # empty and never a zero, and the page shows a sentence in their place.
+                assert {share for _, _, _, share in found} == {None}
+                assert _one(con, page, "place_state", item)["state"] == "before"
+
+
+def test_named_playlists_are_groups_of_their_own_most_played_first(zone):
+    plays = [
+        Play("2026-03-01", "a1", playlist="zulu"),
+        Play("2026-03-01", "a1", playlist="alpha"),
+        Play("2026-03-02", "a1", playlist="twin-1"),
+        Play("2026-03-02", "a1", playlist="twin-1"),
+        Play("2026-03-02", "a1", playlist="twin-2"),
+        Play("2026-03-02", "a1", playlist="twin-2"),
+        Play("2026-03-03", "a1", playlist="made"),
+        Play("2026-03-03", "a1", playlist="made-too"),
+    ]
+    con = _site(
+        zone,
+        plays=plays,
+        playlists={"twin-1": "Twin", "twin-2": "Twin", "made": None, "made-too": None},
+    )
+    for page in (ARTIST, SONG):
+        # Two playlists with one name are two groups. A tie goes to the name that sorts
+        # first, then to the ID. Both playlists with no name are in the one group.
+        assert [row[:3] for row in _places(con, page, "")] == [
+            ("Twin", "Playlist", 2),
+            ("Twin", "Playlist", 2),
+            ("Alpha", "Playlist", 1),
+            ("Zulu", "Playlist", 1),
+            ("Albums", "", 0),
+            ("Artist pages", "", 0),
+            ("Spotify-made playlists", "", 2),
+            ("Not recorded", "", 0),
+        ]
+        # No share comes from a join that could repeat a play: the same playlists listed
+        # twice leave every count as it was.
+        before = _places(con, page, "")
+        con.execute("create table again as select * from backtrack.playlists")
+        con.execute("insert into backtrack.playlists select * from again")
+        assert _places(con, page, "") == before
+        con.execute("delete from backtrack.playlists")
+        con.execute("insert into backtrack.playlists select * from again")
+        con.execute("drop table again")
+
+
+def _accepted_context_types():
+    """The values `stg_plays` accepts as `context_type`, read from its dbt tests."""
+    text = (ROOT / "transform/models/staging/_staging.yml").read_text(encoding="utf-8")
+    column = text.split("      - name: context_type\n", 1)[1].split("      - name: ", 1)[0]
+    (values,) = re.findall(r"- accepted_values:\n\s+arguments:\n\s+values: (\[.*\])\n", column)
+    return json.loads(values)
+
+
+def test_every_context_type_staging_accepts_has_a_group_on_both_pages(zone):
+    accepted = _accepted_context_types()
+    assert sorted(accepted) == ["album", "artist", "playlist"]
+    for page in (ARTIST, SONG):
+        # One play of each type. A type the page has no group for would be counted under
+        # "Not recorded", as if Spotify had said nothing.
+        found = {}
+        for kind in accepted:
+            play = Play("2026-03-03", "a1", playlist="mine") if kind == "playlist" else None
+            con = _site(zone, plays=[play or Play("2026-03-03", "a1", context=kind)])
+            (group,) = [name for name, _, plays, _ in _places(con, page, "") if plays]
+            found[kind] = group
+        assert found == {"playlist": "Mine", "album": "Albums", "artist": "Artist pages"}, page
+        assert "Not recorded" not in found.values()
+        # And the check does catch a type with no group: a made-up one is "Not recorded".
+        con = _site(
+            zone, plays=[Play("2026-03-03", "a1", context="album"), Play("2026-03-03", "a1")]
+        )
+        con.execute(
+            "update backtrack.plays set context_type = 'made_up' where context_type is null"
+        )
+        assert _places(con, page, "")[-1] == ("Not recorded", "", 1, 0.5)
+        # The page says what "Not recorded" holds.
+        assert (
+            "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
+            'those plays are under "Not recorded".'
+        ) in _page_text(page)
+
+
+def test_the_starting_places_say_since_when_they_count_or_why_there_are_none(zone):
+    con = _site(zone)
+
+    def state(page, item):
+        row = _one(con, page, "place_state", item)
+        return row["state"], row["note"]
+
+    partly = (
+        "partly",
+        "Counted since the first play that says what it was started from, on 2 Mar 2026. "
+        "Older plays don't say.",
+    )
+    before = (
+        "before",
+        "Not played since the first play that says what it was started from, on 2 Mar 2026. "
+        "Only the sync records that, so no older play says.",
+    )
+    # Ada and Alpha were played before the first sync day and since: the page says since
+    # when it counts. Dee and Old were not played since: a sentence, never a zero. Bob and
+    # the two Zeds were first played after it: nothing to say.
+    assert state(ARTIST, "ada") == partly
+    assert state(SONG, "a1") == partly
+    assert state(SONG, "a3") == partly
+    assert state(ARTIST, "dee") == before
+    assert state(SONG, "old1") == before
+    assert state(ARTIST, "bob") == ("since", "")
+    assert state(SONG, "c1") == ("since", "")
+    # A play on the first sync day itself is since it.
+    on_the_day = _site(
+        zone, plays=[Play("2026-03-02", "a1", context="album"), Play("2026-03-02", "a2")]
+    )
+    assert _one(on_the_day, SONG, "place_state", "a2")["state"] == "since"
+    assert _places(on_the_day, SONG, "a2")[-1] == ("Not recorded", "", 1, 1)
+    # No play says where it was started from: nothing is placed, and the page says why.
+    never = _site(zone, plays=[Play("2026-03-01", "a1"), Play("2026-03-02", "a1")])
+    for page in (ARTIST, SONG):
+        row = _one(never, page, "place_state")
+        assert (row["state"], row["note"]) == (
+            "never",
+            "Only the sync records what a play was started from, and no play here says yet.",
+        )
+        assert {share for _, _, _, share in _places(never, page, "")} == {None}
+        # The page draws the sentence in place of the table for both, and under the table
+        # when the item was played before the first sync day too.
+        text = _page_text(page)
+        assert (
+            "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}\n\n"
+            "<Value data={place_state} column=note />\n\n{:else}\n\n<DataTable data={places} "
+        ) in text
+        assert (
+            "{#if place_state[0]?.state === 'partly'}\n\n"
+            "<Value data={place_state} column=note />\n\n{/if}\n"
+        ) in text
+
+
+# The song's page.
+
+
+def test_the_songs_header_and_totals_are_the_hand_worked_ones(zone):
+    con = _site(zone)
+
+    chosen = _one(con, SONG, "chosen", "a1")
+    assert (chosen["name"], chosen["plays"], chosen["place"]) == ("Alpha", 6, 1)
+    figures = _one(con, SONG, "figures", "a1")
+    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
+        "artist": "Ada",
+        "artist_link": "/artist/?id=ada",
+        "album": "Night",
+        # The first-play mart's day: the play on 5 January does not count.
+        "first_day_label": "31 Jan 2026",
+        "last_day_label": "4 Mar 2026",
+        "plays": 6,
+        "share_note": "40.0% of all plays",
+        "rank": "#1",
+        "rank_note": "Among 7 songs",
+        # 1 in January, 1 in February and 4 in March.
+        "top_month": "March 2026",
+        "top_month_note": "4 plays",
+    }
+    # Gamma features Bob: its artist is its primary artist, Ada.
+    gamma = _one(con, SONG, "figures", "a3")
+    assert (gamma["artist"], gamma["artist_link"], gamma["album"]) == (
+        "Ada",
+        "/artist/?id=ada",
+        "Comp",
+    )
+    # The two Zeds are two songs, each with its own artist's page.
+    assert _one(con, SONG, "figures", "b1")["artist_link"] == "/artist/?id=bob"
+    assert _one(con, SONG, "figures", "c1")["artist_link"] == "/artist/?id=cy"
+    assert (_one(con, SONG, "figures", "b1")["rank"], _one(con, SONG, "figures", "c1")["rank"]) == (
+        "#6",
+        "#7",
+    )
+    # A song with no name, no artist and no album: a plain word for each, and no link.
+    bare = _one(con, SONG, "figures", "n1")
+    assert _one(con, SONG, "chosen", "n1")["name"] == "(no name)"
+    assert (bare["artist"], bare["artist_link"], bare["album"]) == (
+        "(no artist yet)",
+        None,
+        "(no album yet)",
+    )
+    assert (bare["plays"], bare["share_note"]) == (1, "6.7% of all plays")
+    # The first day is the mart's own, whatever the play rows say.
+    con.execute("update backtrack.first_plays set first_day = '2026-01-10' where track_id = 'a1'")
+    assert _one(con, SONG, "figures", "a1")["first_day_label"] == "10 Jan 2026"
+    # The artist's card is the link to the artist's page.
+    assert (
+        "<BigValue data={figures} value=artist title=\"Artist\" "
+        "link={figures[0]?.artist_link} />"
+    ) in _page_text(SONG)
+
+
+# The playlist's page.
+
+
+def test_the_playlists_figures_count_since_the_first_sync_and_say_so(zone):
+    con = _site(zone)
+
+    # `mine`: Alpha twice. Its third play from there does not count.
+    chosen = _one(con, PLAYLIST, "chosen", "mine")
+    assert (chosen["name"], chosen["owner"], chosen["plays"], chosen["place"]) == (
+        "Mine",
+        "Me",
+        2,
+        1,
+    )
+    figures = _one(con, PLAYLIST, "figures", "mine")
+    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
+        "owner_note": "By Me. ",
+        "since_note": (
+            "Counted since the first play that says where it was started from, on 2 Mar 2026. "
+            "Older plays don't say which playlist they came from."
+        ),
+        "plays": 2,
+        # 2 of the 9 counted plays from 2 March on.
+        "share_note": "22.2% of plays since then",
+        "rank": "#1",
+        "rank_note": "Among 2 playlists",
+        "songs": 1,
+        "top_month": "March 2026",
+        "top_month_note": "2 plays",
+    }
+    # A playlist the warehouse has no name for is one Spotify made, with no owner.
+    made = _one(con, PLAYLIST, "chosen", "made")
+    assert (made["name"], made["owner"], made["plays"], made["place"]) == (
+        "Spotify-made playlist",
+        "",
+        1,
+        2,
+    )
+    made_figures = _one(con, PLAYLIST, "figures", "made")
+    assert (made_figures["owner_note"], made_figures["share_note"]) == (
+        "",
+        "11.1% of plays since then",
+    )
+    # The first sync day is the first play that says where it was started from, counted
+    # or not, and of anything.
+    assert _q(con, PLAYLIST, "first_sync") == [
+        {"first_day": "2026-03-02", "first_day_label": "2 Mar 2026", "first_month": "2026-03"}
+    ]
+
+
+def test_the_playlists_most_played_songs_are_its_top_7(zone):
+    plays = [Play("2026-03-01", f"s{number}", playlist="mine") for number in range(1, 10)]
+    plays += [
+        Play("2026-03-02", "s9", playlist="mine"),
+        Play("2026-03-02", "s8", playlist="mine"),
+        Play("2026-03-02", "s9", playlist="mine"),
+        # Played elsewhere, and from the playlist without counting: neither is its play.
+        Play("2026-03-03", "s1", playlist="other"),
+        Play("2026-03-03", "s1", context="album"),
+        Play("2026-03-03", "s1", counted=False, playlist="mine"),
+    ]
+    con = _site(
+        zone,
+        plays=plays,
+        artists={"s9": ["ada", "bob"], "s8": []},
+        track_names={"s1": "Same", "s2": "Same", "s3": "A", "s8": "H", "s9": "I"},
+        albums={},
+    )
+    found = [
+        (row["place"], row["name"], row["artist"], row["plays"], row["link"])
+        for row in _q(con, PLAYLIST, "songs", "mine")
+    ]
+    assert found == [
+        (1, "I", "Ada", 3, "/song/?id=s9"),
+        (2, "H", "(no artist yet)", 2, "/song/?id=s8"),
+        (3, "A", "S3 Artist", 1, "/song/?id=s3"),
+        (4, "S4", "S4 Artist", 1, "/song/?id=s4"),
+        (5, "S5", "S5 Artist", 1, "/song/?id=s5"),
+        (6, "S6", "S6 Artist", 1, "/song/?id=s6"),
+        (7, "S7", "S7 Artist", 1, "/song/?id=s7"),
+    ]
+    figures = _one(con, PLAYLIST, "figures", "mine")
+    assert (figures["plays"], figures["songs"]) == (12, 9)
+    assert _q(con, PLAYLIST, "songs", "other")[0]["plays"] == 1
+
+
+# Covers.
+
+
+def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone):
+    blocks = {page_queries(page)["covers"] for page in DETAILS}
+    assert len(blocks) == 1
+    for page in DETAILS:
+        text = _page_text(page)
+        # The one address a page holds is the cover's link to Spotify, once, in that block.
+        assert text.count(COVER_LINK) == 1 and COVER_LINK in page_queries(page)["covers"], page
+        assert text.count("http") == 1, page
+        for name, sql in page_queries(page).items():
+            if name != "covers":
+                assert not re.findall(r"<[a-z][^>]*>", sql), f"{page}: {name}"
+
+    con = _site(
+        zone,
+        albums={**CATALOGUE["albums"], "a1": "al\"b<u>m&'s"},
+        covers={
+            **CATALOGUE["covers"],
+            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4'",
+            "made": "https://img.example/made",
+        },
+    )
+    covers = {
+        (row["link_kind"], row["item_id"]): row["cover"] for row in _q(con, SONG, "covers")
+    }
+    grey = (
+        '<span title="No cover" style="display: block; width: 40px; height: 40px; '
+        'background: rgba(128, 128, 128, 0.25)"></span>'
+    )
+    # No image, and no album at all: the same plain square, and no link.
+    assert covers[("album", "cy-album")] == grey
+    assert covers[("none", None)] == grey
+    assert covers[("playlist", "mine")].startswith(
+        '<a href="https://open.spotify.com/playlist/mine" target="_blank" '
+    )
+    assert '<img src="https://img.example/mine" alt="" ' in covers[("playlist", "mine")]
+    # Only the ID and the image's address go into the markup, each with what could end an
+    # attribute written out.
+    hostile = covers[("album", "al\"b<u>m&'s")]
+    assert (
+        '<a href="https://open.spotify.com/album/al&quot;b&lt;u&gt;m&amp;&#39;s" target="_blank" '
+    ) in hostile
+    assert (
+        '<img src="https://img.example/x?a=1&amp;b=&quot;2&quot;&lt;3&gt;&#39;4&#39;" alt="" '
+    ) in hostile
+    assert len(re.findall(r"<[a-z]", hostile)) == 2
+    # Every album and every playlist is in the list once, and the row for no album.
+    assert len(covers) == len(_q(con, SONG, "covers"))
+    # A song's cover is its album's, a playlist's is its own, and each list shows a song's.
+    assert _one(con, SONG, "figures", "a1")["cover"] == hostile
+    assert _one(con, SONG, "figures", "c1")["cover"] == grey
+    assert _one(con, SONG, "figures", "n1")["cover"] == grey
+    assert _one(con, PLAYLIST, "figures", "mine")["cover"] == covers[("playlist", "mine")]
+    assert _one(con, PLAYLIST, "figures", "made")["cover"] == covers[("playlist", "made")]
+    assert [row["cover"] for row in _q(con, ARTIST, "songs", "ada")] == [
+        hostile,
+        covers[("album", "night")],
+        covers[("album", "comp")],
+    ]
+    assert [row["cover"] for row in _q(con, PLAYLIST, "songs", "mine")] == [hostile]
+    for page in DETAILS:
+        assert "{@html figures[0]?.cover ?? ''}" in _page_text(page)
+
+
+def test_an_artists_cover_is_the_one_on_their_charts_row(zone):
+    # Ada's own album `night` beats the compilation her Gamma is on. Bob's one song is on
+    # the compilation, which is not his: the most played album his songs are on. `cy` has
+    # an album with no image: a plain square on both pages.
+    plays = [*PLAYS, Play("2026-03-05", "a3"), Play("2026-03-05", "a3"), Play("2026-03-05", "a3")]
+    plays += [Play("2026-03-06", "a3")] * 6
+    con = _site(zone, plays=plays)
+    items = {
+        row["item_id"]: row["cover"]
+        for row in run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
+    }
+    assert len(items) >= 4
+    for artist, cover in items.items():
+        if _one(con, ARTIST, "chosen", artist)["state"] == "found":
+            assert _one(con, ARTIST, "figures", artist)["cover"] == cover, artist
+    # Gamma, on the compilation, now has 11 plays to the 9 of the two songs on `night`:
+    # Ada's own album still wins.
+    assert "https://open.spotify.com/album/night" in items["ada"]
+    assert "https://open.spotify.com/album/comp" in items["bob"]
+    assert items["cy"].startswith('<span title="No cover"')

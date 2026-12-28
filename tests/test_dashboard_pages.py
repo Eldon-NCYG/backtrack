@@ -34,6 +34,7 @@ from test_dashboard import Table, _reads
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
 CHARTS = "charts.md"
+DETAILS = ["artist.md", "playlist.md", "song.md"]
 HABITS = "habits.md"
 
 
@@ -1598,14 +1599,17 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    # The Charts page's queries are run by tests/test_dashboard_charts.py and the Habits
-    # page's by tests/test_dashboard_habits.py, each with the same test of its own. No
-    # other page is there to go unchecked.
+    # The Charts page's queries are run by tests/test_dashboard_charts.py, the Habits
+    # page's by tests/test_dashboard_habits.py and the three detail pages' by
+    # tests/test_dashboard_details.py, each with the same test of its own. No other page
+    # is there to go unchecked.
     assert sorted(path.name for path in PAGES.rglob("*.md")) == [
+        *DETAILS[:1],
         CHARTS,
         DATA_HEALTH,
         HABITS,
         OVERVIEW,
+        *DETAILS[1:],
     ]
 
 
@@ -1808,6 +1812,12 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
     # before it joins that list of items (tests/test_dashboard_charts.py), and the Habits
     # page looks a play's playlist up in a list that has each one once
     # (tests/test_dashboard_habits.py).
+    #
+    # The detail pages read both. Each reads the playlists' covers in its `covers` query.
+    # The artist's and the song's pages look a play's playlist up for their starting
+    # places, and the playlist's page looks each playlist's name up for its list, after
+    # the plays are counted. The first day of an artist, of a song and of each of an
+    # artist's songs is the first-play mart's (tests/test_dashboard_details.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
@@ -1815,15 +1825,31 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
                 if table.name in reading:
                     reading[table.name].add((page, name))
     assert reading == {
-        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items"), (HABITS, "starts")},
-        "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
+        "playlists": {
+            (OVERVIEW, "top_playlists"),
+            (CHARTS, "items"),
+            (HABITS, "starts"),
+            ("artist.md", "covers"),
+            ("artist.md", "places"),
+            ("song.md", "covers"),
+            ("song.md", "places"),
+            ("playlist.md", "covers"),
+            ("playlist.md", "playlists"),
+        },
+        "first_plays": {
+            (OVERVIEW, "new_favourites"),
+            (OVERVIEW, "totals"),
+            ("artist.md", "figures"),
+            ("artist.md", "songs"),
+            ("song.md", "figures"),
+        },
     }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
-# need no empty state. Every other component that takes rows has one. The last five are
-# the Habits page's.
+# need no empty state. Every other component that takes rows has one. Five are the Habits
+# page's, and the last three the detail pages'.
 ALWAYS_A_ROW = (
     "freshness",
     "period",
@@ -1836,6 +1862,9 @@ ALWAYS_A_ROW = (
     "year_note",
     "start_state",
     "skips",
+    "chosen",
+    "figures",
+    "place_state",
 )
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
@@ -1870,11 +1899,17 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
-    # The last five are the Habits page's alone: tests/test_dashboard_habits.py shows each
-    # always gives one row, whichever period is picked.
-    for name in ALWAYS_A_ROW[6:]:
+    # Five are the Habits page's alone: tests/test_dashboard_habits.py shows each always
+    # gives one row, whichever period is picked.
+    for name in ALWAYS_A_ROW[6:11]:
         assert name in page_queries(HABITS), name
         assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
+    # The last three are the detail pages' alone: tests/test_dashboard_details.py shows
+    # each gives one row whatever the address asks for, and with nothing to show.
+    for name in ALWAYS_A_ROW[11:]:
+        assert any(name in page_queries(page) for page in DETAILS), name
+        for page in (OVERVIEW, CHARTS, HABITS, DATA_HEALTH):
+            assert name not in page_queries(page), f"{page}: {name}"
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1921,8 +1956,19 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
         # two, and one that holds the playlists' list. The Charts page has the covers'
         # three tags, in the one query that writes them, and the pickers' two wrappers.
-        # The Habits page has the pickers' two wrappers and nothing else.
+        # The Habits page has the pickers' two wrappers and nothing else. A detail page
+        # has the covers' three tags, in the one query that writes them, and the one
+        # wrapper that keeps its figures out of sight until they are for its address
+        # (tests/test_dashboard_details.py holds what that wrapper waits for).
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
+        if page in DETAILS:
+            assert plain_tags[:3] == COVER_TAGS and len(plain_tags) == 4, page
+            assert plain_tags[3].startswith('<div style="display: {chosen[0]?.stamp && '), page
+            # The cover in the page's header is that query's markup, shown as it is: the
+            # one place a page hands the browser markup outside a table.
+            assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text
+            continue
+        assert "{@html" not in text, page
         assert plain_tags == {
             OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
             CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],

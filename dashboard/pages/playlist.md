@@ -1,0 +1,490 @@
+---
+title: Playlist
+sidebar_link: false
+---
+
+```sql freshness
+select
+    last_day,
+    last_day_long
+from backtrack.freshness
+```
+
+```sql asked
+-- Which playlist the address asks for: the one place this page reads its address, and the
+-- one piece of JavaScript in its queries. Every other query reads this one.
+--
+-- The stamp is empty until the page has read its address: while the site is built, and in
+-- the browser until the page is up. After that it is 'id=' and the ID in the address,
+-- which is nothing when the address names no playlist. Every query below hands the stamp
+-- it was run with on, so the page can tell rows it worked out for this address from rows
+-- saved when the site was built.
+select
+    '${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '').replaceAll("'", "''") : ''}' as stamp
+```
+
+```sql first_sync
+-- The first sync day: the day of the first play, of anything, that says where it was
+-- started from. Only the sync records which playlist a play came from, so no figure on
+-- this page counts a day before it. No such play gives a row of nulls.
+with first_sync as (
+    select min(date_nz) as first_day
+    from backtrack.plays
+    where context_type is not null
+)
+
+select
+    first_sync.first_day,
+    days.day_label as first_day_label,
+    days.year_month as first_month
+from first_sync
+left join backtrack.days as days
+    on first_sync.first_day = days.day
+```
+
+```sql playlists
+-- Every playlist a counted play was started from, most played first: the list to pick
+-- from, and each playlist's rank and its share of the counted plays since the first sync
+-- day, started from a playlist or not.
+--
+-- The plays are counted before the name is looked up, in a list that has each playlist
+-- once, so no play is dropped or repeated. A playlist with no name here is one Spotify
+-- made. A tie goes to the name that sorts first, then to the ID, as on the Charts page,
+-- so the plays, the share and the rank here are that page's Playlists figures for all
+-- time.
+with counted as (
+    select
+        playlist_id,
+        count(*) as plays
+    from backtrack.plays
+    where
+        is_counted
+        and playlist_id is not null
+    group by playlist_id
+),
+
+names as (
+    select
+        playlist_id,
+        min(playlist_name) as playlist_name,
+        min(owner_name) as owner_name
+    from backtrack.playlists
+    where playlist_id is not null
+    group by playlist_id
+),
+
+total as (
+    select count(*) as plays
+    from backtrack.plays as plays
+    cross join ${first_sync} as first_sync
+    where
+        plays.is_counted
+        and plays.date_nz >= first_sync.first_day
+)
+
+select
+    counted.playlist_id,
+    coalesce(names.playlist_name, '(no name)') as name,
+    coalesce(names.owner_name, '') as owner,
+    cast(
+        row_number() over (
+            order by
+                counted.plays desc,
+                coalesce(names.playlist_name, '(no name)'),
+                counted.playlist_id
+        ) as integer
+    ) as place,
+    cast(counted.plays as integer) as plays,
+    counted.plays / nullif(total.plays, 0) as share,
+    '/playlist/?id=' || counted.playlist_id as link
+from counted
+cross join total
+left join names
+    on counted.playlist_id = names.playlist_id
+order by place
+```
+
+```sql covers
+-- The cover of every album and every playlist, and one row of the kind 'none' for a song
+-- with no album yet. This is the one piece of markup the page writes: an image that opens
+-- its album or playlist on Spotify. Only the image's address and the ID in the link go
+-- into it, never a name, and each has the five characters that mean something in markup
+-- written out as entities first, so neither can end the attribute it is put in.
+--
+-- The image is drawn whole in the middle of a 40 pixel square, with nothing over it, and
+-- an item with no image gets a plain grey square and no link. The same grey square is
+-- behind every image, and the image has no width or height of its own, so a cover whose
+-- address does not load looks like no cover.
+with images as (
+    select
+        'album' as link_kind,
+        album_id as item_id,
+        nullif(image_url, '') as image_url
+    from backtrack.albums
+    where album_id is not null
+    union all
+    select
+        'playlist' as link_kind,
+        playlist_id as item_id,
+        nullif(image_url, '') as image_url
+    from backtrack.playlists
+    where playlist_id is not null
+    union all
+    select
+        'none' as link_kind,
+        null as item_id,
+        null as image_url
+),
+
+escaped as (
+    select
+        link_kind,
+        item_id,
+        replace(replace(replace(replace(replace(
+            item_id,
+            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
+        ) as link_id,
+        replace(replace(replace(replace(replace(
+            image_url,
+            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
+        ) as image_url
+    from images
+)
+
+select
+    link_kind,
+    item_id,
+    case
+        when image_url is null then
+            '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
+        else
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
+            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
+            || '</a>'
+    end as cover
+from escaped
+```
+
+```sql chosen
+-- The playlist the page shows, as one row whatever the address says: the one asked for,
+-- or the most played one when the address names none. An ID no playlist in the list has
+-- is 'missing', and a warehouse with no playlist to show is 'none': each has a sentence,
+-- and no figure.
+with address as (
+    select
+        stamp,
+        substr(stamp, 4) as asked_id
+    from ${asked}
+),
+
+playlists as (
+    select
+        playlist_id,
+        name,
+        owner,
+        place,
+        plays,
+        share
+    from ${playlists}
+),
+
+ranked as (
+    select count(*) as playlists
+    from playlists
+),
+
+picked as (
+    select
+        address.stamp,
+        address.asked_id,
+        coalesce(nullif(address.asked_id, ''), most_played.playlist_id) as playlist_id
+    from address
+    left join playlists as most_played
+        on most_played.place = 1
+)
+
+select
+    picked.stamp,
+    case
+        when playlists.playlist_id is not null then 'found'
+        when picked.asked_id = '' then 'none'
+        else 'missing'
+    end as state,
+    case
+        when playlists.playlist_id is not null then ''
+        when picked.asked_id = '' then
+            'No playlist has a counted play yet. Only the sync records which playlist a play '
+            || 'came from.'
+        else 'Not found: no playlist with a counted play has this ID.'
+    end as note,
+    playlists.playlist_id,
+    playlists.name,
+    playlists.owner,
+    playlists.place,
+    playlists.plays,
+    playlists.share,
+    ranked.playlists
+from picked
+cross join ranked
+left join playlists
+    on picked.playlist_id = playlists.playlist_id
+```
+
+```sql months
+-- The counted plays started from the playlist in every New Zealand month the warehouse
+-- holds from the first sync day's month on, zero included, so the bars add up to the
+-- plays total. A play's month is its day's, as dim_date has it.
+with chosen as (
+    select
+        stamp,
+        playlist_id
+    from ${chosen}
+    where state = 'found'
+),
+
+months as (
+    select distinct
+        days.year_month,
+        days.month_label
+    from backtrack.days as days
+    cross join ${first_sync} as first_sync
+    where days.year_month >= first_sync.first_month
+),
+
+counted as (
+    select
+        days.year_month,
+        count(*) as plays
+    from backtrack.plays as plays
+    inner join chosen
+        on plays.playlist_id = chosen.playlist_id
+    inner join backtrack.days as days
+        on plays.date_nz = days.day
+    where plays.is_counted
+    group by days.year_month
+)
+
+select
+    chosen.stamp,
+    months.year_month,
+    months.month_label,
+    cast(coalesce(counted.plays, 0) as integer) as plays
+from months
+cross join chosen
+left join counted
+    on months.year_month = counted.year_month
+order by months.year_month
+```
+
+```sql figures
+-- The header and the four totals, as one row whatever the address says: every figure is
+-- empty when there is no playlist to show.
+--
+-- Only a counted play is in any figure, and a play is the playlist's when it was started
+-- from it. The share is out of every counted play since the first sync day. The most
+-- played month goes to the earlier month on a tie. The cover is the playlist's own.
+with chosen as (
+    select
+        stamp,
+        playlist_id,
+        owner,
+        place,
+        plays,
+        share,
+        playlists
+    from ${chosen}
+),
+
+spans as (
+    select count(distinct plays.track_id) as songs
+    from backtrack.plays as plays
+    inner join chosen
+        on plays.playlist_id = chosen.playlist_id
+    where plays.is_counted
+),
+
+top_month as (
+    select
+        month_label,
+        plays
+    from ${months}
+    where plays > 0
+    order by
+        plays desc,
+        year_month
+    limit 1
+),
+
+-- The share of the counted plays since the first sync day, in tenths of a percent, as a
+-- whole number.
+shared as (
+    select cast(round(1000.0 * share) as integer) as tenths
+    from chosen
+)
+
+select
+    chosen.stamp,
+    coalesce(covers.cover, no_cover.cover) as cover,
+    case chosen.owner
+        when '' then ''
+        else 'By ' || chosen.owner || '. '
+    end as owner_note,
+    'Counted since the first play that says where it was started from, on '
+    || first_sync.first_day_label
+    || '. Older plays don''t say which playlist they came from.' as since_note,
+    chosen.plays,
+    cast(floor(shared.tenths / 10) as integer)
+    || '.'
+    || shared.tenths % 10
+    || '% of plays since then' as share_note,
+    '#' || chosen.place as rank,
+    case chosen.playlists
+        when 1 then 'The only playlist with a play'
+        else 'Among ' || chosen.playlists || ' playlists'
+    end as rank_note,
+    cast(spans.songs as integer) as songs,
+    top_month.month_label as top_month,
+    case top_month.plays
+        when 1 then '1 play'
+        else top_month.plays || ' plays'
+    end as top_month_note
+from chosen
+cross join spans
+cross join shared
+cross join ${first_sync} as first_sync
+left join top_month
+    on true
+left join ${covers} as covers
+    on
+        covers.link_kind = 'playlist'
+        and chosen.playlist_id = covers.item_id
+left join ${covers} as no_cover
+    on no_cover.link_kind = 'none'
+```
+
+```sql songs
+-- The 7 songs most played from the playlist: each song's counted plays started from it,
+-- with its primary artist. A tie goes to the name that sorts first, then to the ID.
+with chosen as (
+    select
+        stamp,
+        playlist_id
+    from ${chosen}
+    where state = 'found'
+),
+
+counted as (
+    select
+        plays.track_id,
+        count(*) as plays
+    from backtrack.plays as plays
+    inner join chosen
+        on plays.playlist_id = chosen.playlist_id
+    where plays.is_counted
+    group by plays.track_id
+),
+
+-- Each song's name, album and primary artist, once: all three are the song's own, the
+-- same on every play.
+described as (
+    select distinct
+        plays.track_id,
+        coalesce(plays.track_name, '(no name)') as name,
+        coalesce(plays.artist_name, '(no artist yet)') as artist,
+        plays.album_id
+    from backtrack.plays as plays
+    inner join chosen
+        on plays.playlist_id = chosen.playlist_id
+),
+
+ranked as (
+    select
+        counted.track_id,
+        described.name,
+        described.artist,
+        described.album_id,
+        counted.plays,
+        row_number() over (
+            order by
+                counted.plays desc,
+                described.name,
+                counted.track_id
+        ) as place
+    from counted
+    inner join described
+        on counted.track_id = described.track_id
+)
+
+select
+    chosen.stamp,
+    cast(ranked.place as integer) as place,
+    coalesce(covers.cover, no_cover.cover) as cover,
+    ranked.name,
+    ranked.artist,
+    cast(ranked.plays as integer) as plays,
+    '/song/?id=' || ranked.track_id as link
+from ranked
+cross join chosen
+left join ${covers} as covers
+    on
+        covers.link_kind = 'album'
+        and ranked.album_id = covers.item_id
+left join ${covers} as no_cover
+    on no_cover.link_kind = 'none'
+where ranked.place between 1 and 7
+order by ranked.place
+```
+
+Data as of <Value data={freshness} column=last_day_long />
+
+<div style="display: {chosen[0]?.stamp && (chosen[0].state !== 'found' || (figures[0]?.stamp === chosen[0].stamp && months[0]?.stamp === chosen[0].stamp && songs[0]?.stamp === chosen[0].stamp)) ? 'contents' : 'none'}">
+
+{#if chosen[0]?.state === 'found'}
+
+## <Value data={chosen} column=name />
+
+{@html figures[0]?.cover ?? ''}
+
+<Value data={figures} column=owner_note /> <Value data={figures} column=since_note /> Every figure counts plays in New Zealand days: a skipped or a short play is not one, and a play is the playlist's when it was started from it.
+
+<BigValue data={figures} value=plays title="Plays, since the first sync" comparison=share_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={figures} value=rank title="Rank, since the first sync" comparison=rank_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={figures} value=songs title="Different songs played" />
+<BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" />
+
+## Plays per month
+
+<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, since the first sync" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
+
+## Most played songs
+
+The 7 most played from this playlist. A tie goes to the name that sorts first.
+
+<DataTable data={songs} rows=7 downloadable=false sortable=false link=link emptySet=pass emptyMessage="No songs to show.">
+    <Column id=place title="#" align=left />
+    <Column id=cover title="Cover" contentType=html />
+    <Column id=name title="Song" wrap=true />
+    <Column id=artist title="By" wrap=true />
+    <Column id=plays title="Plays" />
+</DataTable>
+
+{:else}
+
+<Value data={chosen} column=note />
+
+[Back to Charts](/charts/)
+
+{/if}
+
+</div>
+
+## Every playlist
+
+Every playlist a counted play was started from, most played first. Search for a name, and pick a row to open that playlist here.
+
+<DataTable data={playlists} rows=10 search=true downloadable=false sortable=false link=link emptySet=pass emptyMessage="No playlist has a counted play yet.">
+    <Column id=place title="#" align=left />
+    <Column id=name title="Playlist" wrap=true />
+    <Column id=owner title="By" wrap=true />
+    <Column id=plays title="Plays" />
+</DataTable>

@@ -1951,9 +1951,18 @@ def test_the_nav_lists_the_overview_then_charts_then_data_health():
         return dict(line.split(": ", 1) for line in front.splitlines())
 
     # The Habits page came after this one, between it and Data health
-    # (tests/test_dashboard_habits.py).
+    # (tests/test_dashboard_habits.py). The three detail pages are not in the nav: each
+    # says so (tests/test_dashboard_details.py).
     pages = sorted(path.name for path in PAGES.glob("*.md"))
-    assert pages == [CHARTS, "data-health.md", "habits.md", OVERVIEW]
+    assert pages == [
+        "artist.md",
+        CHARTS,
+        "data-health.md",
+        "habits.md",
+        OVERVIEW,
+        "playlist.md",
+        "song.md",
+    ]
     assert front_matter(OVERVIEW) == {"title": "Overview"}
     assert front_matter(CHARTS) == {"title": "Charts", "sidebar_position": "1"}
     assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "3"}
