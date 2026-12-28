@@ -1087,8 +1087,10 @@ def test_the_marts_yml_says_what_it_holds():
     header = marts.partition("version: 2")[0]
     for name in (MODEL, FIRST_PLAY_TEST):
         assert name in header, name
-    assert "There are eleven" in header
-    assert "There are ten" not in header
+    # Eleven with this mart, and fifteen since the sync's own four were added (ADR 0037).
+    assert "There are fifteen" in header
+    for stale in ("There are ten", "There are eleven", "There are fourteen"):
+        assert stale not in header, stale
 
 
 # AC5: the builds pass with no warning, and leave the raw tables as they were.
