@@ -415,8 +415,8 @@ counted as (
 described as (
     select distinct
         plays.track_id,
-        coalesce(plays.track_name, '(no name)') as name,
-        coalesce(plays.artist_name, '(no artist yet)') as artist,
+        coalesce(nullif(plays.track_name, ''), '(no name)') as name,
+        coalesce(nullif(plays.artist_name, ''), '(no artist yet)') as artist,
         plays.album_id
     from backtrack.plays as plays
     inner join chosen

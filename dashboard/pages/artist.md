@@ -437,7 +437,7 @@ counted as (
 described as (
     select distinct
         plays.track_id,
-        coalesce(plays.track_name, '(no name)') as name,
+        coalesce(nullif(plays.track_name, ''), '(no name)') as name,
         plays.album_id
     from backtrack.plays as plays
     inner join chosen
@@ -466,7 +466,7 @@ select
     cast(ranked.place as integer) as place,
     coalesce(covers.cover, no_cover.cover) as cover,
     ranked.name,
-    coalesce(albums.album_name, '(no album yet)') as album,
+    coalesce(nullif(albums.album_name, ''), '(no album yet)') as album,
     first_days.day_label as first_day_label,
     cast(ranked.plays as integer) as plays,
     '/song/?id=' || ranked.track_id as link
@@ -641,7 +641,7 @@ listed as (
     select
         counted.position,
         counted.playlist_id,
-        named.playlist_name as started_from,
+        coalesce(nullif(named.playlist_name, ''), '(no name)') as started_from,
         'Playlist' as kind,
         counted.plays
     from counted

@@ -339,7 +339,7 @@ select
     coalesce(covers.cover, no_cover.cover) as cover,
     chosen.artist,
     '/artist/?id=' || chosen.artist_id as artist_link,
-    coalesce(albums.album_name, '(no album yet)') as album,
+    coalesce(nullif(albums.album_name, ''), '(no album yet)') as album,
     first_days.day_label as first_day_label,
     last_days.day_label as last_day_label,
     chosen.plays,
@@ -530,7 +530,7 @@ listed as (
     select
         counted.position,
         counted.playlist_id,
-        named.playlist_name as started_from,
+        coalesce(nullif(named.playlist_name, ''), '(no name)') as started_from,
         'Playlist' as kind,
         counted.plays
     from counted

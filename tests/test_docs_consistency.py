@@ -11894,6 +11894,10 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "Each song and each playlist with a counted play, and each artist who is the "
             "primary artist of a song with one.",
             "Two with the same name are two, told apart by ID.",
+            "Where a name is missing or empty the page shows a word, never a blank: "
+            '"(no name)" for a song, an artist or a playlist, "(no artist yet)" and '
+            '"(no album yet)", the first two being the Charts page\'s words.',
+            'A playlist Spotify made stays "Spotify-made playlist".',
         ),
         "One page for each kind, with a list to pick from.": (
             "The other shape was one built page for every artist, song and playlist.",

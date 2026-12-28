@@ -590,6 +590,143 @@ def test_a_name_that_is_empty_shows_as_a_missing_one_does(zone):
     assert _one(con, PLAYLIST, "figures", "mine")["owner_note"] == ""
 
 
+# The words a detail page shows where a name is missing or empty. They are the Charts
+# page's words for a song and an artist; an album has its own.
+NO_NAME = "(no name)"
+NO_ARTIST = "(no artist yet)"
+NO_ALBUM = "(no album yet)"
+
+
+def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
+    # Four songs by Ada, from two playlists. One has an empty name, one has no name, one
+    # is on an album with an empty name, one is on no album. The playlist `blank` has an
+    # empty name, and `made` is one Spotify made. A fifth song is by an artist with an
+    # empty name.
+    plays = [
+        Play("2026-03-01", "s-empty", playlist="blank"),
+        Play("2026-03-01", "s-empty", playlist="blank"),
+        Play("2026-03-01", "s-empty", playlist="blank"),
+        Play("2026-03-01", "s-empty", playlist="blank"),
+        Play("2026-03-02", "s-none", playlist="blank"),
+        Play("2026-03-02", "s-none", playlist="blank"),
+        Play("2026-03-02", "s-none", playlist="blank"),
+        Play("2026-03-03", "s-album", playlist="made"),
+        Play("2026-03-03", "s-album", playlist="made"),
+        Play("2026-03-04", "s-bare", playlist="blank"),
+        Play("2026-03-05", "s-other", playlist="blank"),
+        Play("2026-03-05", "s-other", playlist="blank"),
+        Play("2026-03-05", "s-other", playlist="blank"),
+        Play("2026-03-05", "s-other", playlist="blank"),
+        Play("2026-03-05", "s-other", playlist="blank"),
+    ]
+    con = load_sources(
+        crafted_warehouse(
+            plays,
+            "2026-03-05",
+            time_zone=zone,
+            artists={
+                "s-empty": ["ada"],
+                "s-none": ["ada"],
+                "s-album": ["ada"],
+                "s-bare": ["ada"],
+                "s-other": ["nobody"],
+            },
+            artist_names={"nobody": ""},
+            track_names={
+                "s-empty": "",
+                "s-none": None,
+                "s-album": "Named",
+                "s-bare": "Bare",
+                "s-other": "Other",
+            },
+            albums={
+                "s-empty": "al-1",
+                "s-none": "al-1",
+                "s-album": "al-empty",
+                "s-bare": None,
+                "s-other": "al-1",
+            },
+            album_names={"al-1": "One", "al-empty": ""},
+            covers={},
+            playlists={"blank": "", "made": None},
+            playlist_owners={"blank": "Me"},
+        )
+    )
+
+    def blanks(rows, columns):
+        return [(column, row) for row in rows for column in columns if not row[column]]
+
+    # The artist's songs: every name and every album is a word.
+    songs = _q(con, ARTIST, "songs", "ada")
+    shown = [(row["place"], row["name"], row["album"], row["plays"], row["link"]) for row in songs]
+    assert shown == [
+        (1, NO_NAME, "One", 4, "/song/?id=s-empty"),
+        (2, NO_NAME, "One", 3, "/song/?id=s-none"),
+        (3, "Named", NO_ALBUM, 2, "/song/?id=s-album"),
+        (4, "Bare", NO_ALBUM, 1, "/song/?id=s-bare"),
+    ]
+    assert not blanks(songs, ["name", "album", "cover", "first_day_label", "link"])
+    # A song on no album has the grey square, not an empty cell.
+    assert 'title="No cover"' in songs[3]["cover"]
+
+    # The playlist's songs: every name and every artist is a word.
+    songs = _q(con, PLAYLIST, "songs", "blank")
+    assert [(row["place"], row["name"], row["artist"], row["plays"]) for row in songs] == [
+        (1, "Other", NO_ARTIST, 5),
+        (2, NO_NAME, "Ada", 4),
+        (3, NO_NAME, "Ada", 3),
+        (4, "Bare", "Ada", 1),
+    ]
+    assert not blanks(songs, ["name", "artist", "cover", "link"])
+
+    # A song's header: its album and its artist are words, and its own name too.
+    assert _one(con, SONG, "figures", "s-album")["album"] == NO_ALBUM
+    assert _one(con, SONG, "figures", "s-bare")["album"] == NO_ALBUM
+    assert _one(con, SONG, "figures", "s-other")["artist"] == NO_ARTIST
+    assert _one(con, SONG, "chosen", "s-empty")["name"] == NO_NAME
+    assert _one(con, SONG, "chosen", "s-none")["name"] == NO_NAME
+    for song in ("s-empty", "s-none", "s-album", "s-bare", "s-other"):
+        assert not blanks(_q(con, SONG, "figures", song), ["album", "artist"]), song
+
+    # The starting places: a playlist with an empty name is its own group under the word,
+    # and one Spotify made stays in "Spotify-made playlists".
+    for page, item, from_blank, from_made in (
+        (ARTIST, "ada", 8, 2),
+        (SONG, "s-empty", 4, 0),
+        (SONG, "s-album", 0, 2),
+    ):
+        places = _q(con, page, "places", item)
+        assert not blanks(places, ["started_from"]), (page, item)
+        by_name = {(row["started_from"], row["kind"]): row["plays"] for row in places}
+        assert by_name.get((NO_NAME, "Playlist"), 0) == from_blank, (page, item)
+        assert by_name[("Spotify-made playlists", "")] == from_made, (page, item)
+        assert "Spotify-made playlist" not in {row["started_from"] for row in places}
+
+    # The lists and the headings: the same words, and a playlist Spotify made keeps its own.
+    assert [row["name"] for row in _q(con, PLAYLIST, "playlists")] == [
+        NO_NAME,
+        "Spotify-made playlist",
+    ]
+    assert [(row["name"], row["artist"]) for row in _q(con, SONG, "matches")][:3] == [
+        ("Other", NO_ARTIST),
+        (NO_NAME, "Ada"),
+        (NO_NAME, "Ada"),
+    ]
+    # The Charts page uses the same two words for a song with no name and no artist.
+    charts = (PAGES / CHARTS).read_text(encoding="utf-8")
+    assert f"coalesce(plays.track_name, '{NO_NAME}') as name" in charts
+    assert f"coalesce(plays.artist_name, '{NO_ARTIST}') as detail" in charts
+    # On these pages each word is written the same way wherever a name is shown: an empty
+    # text first becomes a missing one.
+    for page in DETAILS:
+        text = _page_text(page)
+        shown = re.findall(r"coalesce\((.+?), '\((no [a-z ]+)\)'\) as (\w+)", text)
+        assert shown, page
+        for value, word, column in shown:
+            assert value.startswith("nullif(") and value.endswith(", '')"), (page, column)
+            assert f"({word})" in (NO_NAME, NO_ARTIST, NO_ALBUM), (page, word)
+
+
 def test_a_page_opens_on_the_most_played_and_an_unknown_id_is_not_found(zone):
     con = _site(zone)
     sentences = {
