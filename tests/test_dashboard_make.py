@@ -19,6 +19,7 @@ What the two targets must hold (ADR 0030, ADR 0023):
 import contextlib
 import io
 import ipaddress
+import json
 import os
 import re
 import signal
@@ -51,6 +52,21 @@ QUERY_STOPPED_THE_BUILD = (
 )
 
 
+# The script `make dashboard-build` runs to look at dbt's results file before it builds,
+# and a file it accepts: the results of a whole `dbt build`.
+RESULTS_CHECK = ROOT / "dashboard" / "build_results_check.py"
+WHOLE_RESULTS = json.dumps(
+    {
+        "metadata": {
+            "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
+            "generated_at": "2027-01-09T19:45:00.000000Z",
+        },
+        "results": [{"unique_id": "model.backtrack.fct_plays", "status": "success"}],
+        "args": {"which": "build", "select": [], "exclude": []},
+    }
+)
+
+
 def _project(
     folder: Path,
     printer: str = "",
@@ -65,6 +81,7 @@ def _project(
     build_err: str = "",
     build_waits: bool = False,
     network: bool = True,
+    results: str | None = WHOLE_RESULTS,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
 
@@ -74,8 +91,19 @@ def _project(
     error. With `build_half_written` it writes its site even when it then exits non-zero.
     With `build_waits` it stops for a minute before it writes its site, as a build that
     is still running when it is interrupted.
+
+    `results` is what dbt's results file holds, transform/target/run_results.json, and a
+    whole build's results when none is given. With None there is no such file. The look at
+    it is the real script, copied in beside the stand-ins and run by the real Python, so
+    it reads this folder's file: it finds the file from its own place.
     """
     (folder / "Makefile").write_text(MAKEFILE)
+    (folder / "dashboard").mkdir()
+    (folder / "dashboard" / RESULTS_CHECK.name).write_text(RESULTS_CHECK.read_text())
+    if results is not None:
+        target = folder / "transform" / "target"
+        target.mkdir(parents=True)
+        (target / "run_results.json").write_text(results)
     source = folder / "dashboard" / "sources" / "backtrack"
     source.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
@@ -99,6 +127,8 @@ def _project(
         '  "-m ingestion.warehouse_path") echo "printer FAKE=${FAKE:-unset}" >> log; '
         f"{printer} ;;\n"
         '  "-m http.server") shift 2; echo "serve $*" >> log ;;\n'
+        # The look at dbt's results file is the real script, run by the real Python.
+        f'  "dashboard/{RESULTS_CHECK.name} ") exec "{sys.executable}" "$1" ;;\n'
         # The path's arithmetic is the real one, run by the real Python.
         f'  "-c "*relpath*) exec "{sys.executable}" "$@" ;;\n'
         # The code make hands over is kept, so a test can run it with a made-up socket.
@@ -250,6 +280,74 @@ def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(t
     assert _lines(log) == ["printer FAKE=unset"]
     assert not (tmp_path / "dashboard" / "build").exists()
     assert not (tmp_path / "dashboard" / "node_modules").exists()
+
+
+NOT_WHOLE = "is not dbt's results file, or not a whole one"
+
+
+@pytest.mark.parametrize(
+    ("results", "said"),
+    [
+        # Missing, empty, half written, some other file, and another dbt command's.
+        (None, "there is no transform/target/run_results.json"),
+        ("", NOT_WHOLE),
+        (WHOLE_RESULTS[: len(WHOLE_RESULTS) // 2], NOT_WHOLE),
+        ('{"some": "other file"}', NOT_WHOLE),
+        (WHOLE_RESULTS.replace('"results": [{', '"results": [], "was": [{'), NOT_WHOLE),
+        (WHOLE_RESULTS.replace('"build"', '"test"'), "holds the results of another dbt command"),
+        (
+            WHOLE_RESULTS.replace('"select": []', '"select": ["fct_plays"]'),
+            "holds the results of another dbt command, or of part of the project",
+        ),
+    ],
+)
+def test_without_a_whole_builds_results_the_build_stops_says_to_run_make_build_and_leaves_no_site(
+    tmp_path, results, said
+):
+    # The site can't say how the last dbt build went, so none is built (ADR 0037).
+    log = _project(tmp_path, installed=False, results=results)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("the site of an earlier build")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert f"Build stopped: transform/target/run_results.json {said}" in result.stderr or (
+        f"Build stopped: {said}" in result.stderr
+    )
+    assert "Run `make build`, then build the dashboard again. No site was written." in (
+        result.stderr
+    )
+    # Nothing ran after the look: no install and no Evidence. The earlier site is gone, so
+    # it can't be served as if it were this build's.
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert not old_site.exists()
+    assert not (tmp_path / "dashboard" / "node_modules").exists()
+    # The file is left as it was: the look reads it and writes nothing.
+    file = tmp_path / "transform" / "target" / "run_results.json"
+    assert (file.read_text() if file.exists() else None) == results
+
+
+def test_the_results_of_a_build_that_failed_are_still_a_whole_file_and_the_site_is_built(tmp_path):
+    # A failed build is something the site can say: the Data health page shows it.
+    log = _project(tmp_path, results=WHOLE_RESULTS.replace('"success"', '"error"'))
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[1] for line in _lines(log)[1:]] == ["sources", "build:strict"]
+    assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
+
+
+def test_the_look_at_the_results_file_comes_before_the_install_and_the_old_sites_removal():
+    recipe = "\n".join(_recipe("dashboard-build"))
+    look = "{ $(PY) dashboard/build_results_check.py || { rm -rf dashboard/build; exit 1; }; }"
+    assert recipe.count("build_results_check.py") == 1
+    assert look in recipe
+    assert recipe.index("ingestion.warehouse_path") < recipe.index(look)
+    assert recipe.index(look) < recipe.index("dashboard/node_modules/.package-lock.json")
+    assert recipe.index(look) < recipe.index("$(EVIDENCE) sources --strict")
 
 
 def test_when_a_source_query_fails_the_build_never_runs_and_no_site_is_left(tmp_path):

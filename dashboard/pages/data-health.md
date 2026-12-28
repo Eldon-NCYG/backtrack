@@ -10,6 +10,342 @@ select
 from backtrack.freshness
 ```
 
+```sql sync
+with judged as (
+    select
+        count(*) as days,
+        coalesce(sum(least(runs, expected_runs)), 0) as runs_there,
+        coalesce(sum(expected_runs), 0) as runs_expected
+    from backtrack.sync_days
+    where
+        day is not null
+        and is_short is not null
+),
+
+status as (
+    select
+        runs,
+        is_late,
+        last_run_nz,
+        last_load_nz,
+        cast(cast(hours_before_load as integer) as varchar) as hours
+    from backtrack.sync_status
+)
+
+select
+    case
+        when status.runs = 0 then '✗ No run'
+        when status.is_late then '✗ Late'
+        else '✓ On schedule'
+    end as word,
+    case
+        when status.runs = 0 then 'no run is saved'
+        else 'last run ' || status.last_run_nz
+    end as last_run,
+    case
+        when status.runs = 0
+            then 'The sync has saved no run, so there is nothing to judge.'
+        when status.is_late
+            then '✗ As of the last load, on ' || status.last_load_nz
+                || ', the sync was late. Its last run, on ' || status.last_run_nz
+                || ', was more than 8 hours before that load (' || status.hours
+                || ' whole hours). The longest pause the schedule leaves is 7 hours 30 minutes.'
+        else '✓ As of the last load, on ' || status.last_load_nz
+            || ', the sync was on schedule. Its last run, on ' || status.last_run_nz
+            || ', was no more than 8 hours before that load.'
+            || ' The longest pause the schedule leaves is 7 hours 30 minutes.'
+    end as sentence,
+    case
+        when judged.days = 0 then 'No day to judge'
+        else cast(cast(judged.runs_there as integer) as varchar)
+            || ' of ' || cast(cast(judged.runs_expected as integer) as varchar)
+    end as expected_runs,
+    case
+        when judged.days = 0 then 'no day in the last 30 has a verdict'
+        when judged.days = 1 then 'expected runs, over 1 day with a verdict'
+        else 'expected runs, over ' || cast(cast(judged.days as integer) as varchar)
+            || ' days with a verdict'
+    end as expected_note
+from status
+cross join judged
+```
+
+```sql run_days
+select
+    day,
+    case
+        when is_short then '▲ ' || day_label
+        else day_label
+    end as day_label,
+    cast(runs as integer) as runs,
+    case
+        when is_short then '▲ Short day'
+        when is_short is null then 'No verdict'
+        else 'Full day'
+    end as verdict
+from backtrack.sync_days
+where day is not null
+order by day
+```
+
+```sql expected_line
+select
+    cast(max(expected_runs) as integer) as runs,
+    cast(cast(max(expected_runs) as integer) as varchar) || ' expected' as label
+from backtrack.sync_days
+where day is not null
+```
+
+```sql runs_note
+with counted as (
+    select
+        count(*) filter (where day is not null) as days,
+        count(*) filter (where is_short is not null) as judged,
+        count(*) filter (where is_short) as short_days,
+        max(expected_runs) as expected
+    from backtrack.sync_days
+)
+
+select
+    case
+        when days = 0 then 'No run is saved, so there is no day to draw.'
+        else 'Each bar is one New Zealand day: the runs the sync saved that day, a run that'
+            || ' brought back no plays included. A run that failed saved nothing, so it is'
+            || ' not counted here: a day comes up short whether a run failed or never started.'
+    end as bars,
+    case
+        when expected is null
+            then 'None of these days is under the schedule the sync runs on now, so none'
+                || ' has a verdict: each shows its count and no more.'
+        else 'A whole day has ' || cast(cast(expected as integer) as varchar)
+            || ' runs, on the two days the clocks change too. A day with fewer is short:'
+            || ' it is marked ▲ and listed below with its number. More is no fault. A day'
+            || ' before the schedule began has no verdict, and neither has the last day,'
+            || ' which may not be over.'
+    end as verdicts,
+    case
+        when judged = 0 then 'No day has a verdict, so there is none to call short.'
+        when short_days = 0 then '✓ No short day in the days with a verdict.'
+        when short_days = 1 then '▲ 1 short day in the days with a verdict.'
+        else '▲ ' || cast(cast(short_days as integer) as varchar)
+            || ' short days in the days with a verdict.'
+    end as short
+from counted
+```
+
+```sql short_days
+select
+    '▲ ' || day_long as day,
+    cast(runs as integer) as runs,
+    cast(expected_runs as integer) as expected,
+    cast(expected_runs - runs as integer) as missing
+from backtrack.sync_days
+where
+    day is not null
+    and is_short
+order by day desc
+```
+
+```sql gap_totals
+with counted as (
+    select
+        count(*) filter (where newest_first is not null) as gaps,
+        count(*) filter (where newest_first is not null and not is_filled_by_export)
+            as open_gaps,
+        count(*) filter (where newest_first is not null and is_filled_by_export) as filled
+    from backtrack.gaps
+)
+
+select
+    cast(open_gaps as integer) as open_gaps,
+    case
+        when gaps = 0 then '✓ none found'
+        when open_gaps = 0 then '✓ all ' || cast(cast(gaps as integer) as varchar)
+            || ' filled by the export'
+        else '⚠ of ' || cast(cast(gaps as integer) as varchar) || ' found, '
+            || cast(cast(filled as integer) as varchar) || ' filled by the export'
+    end as note
+from counted
+```
+
+```sql gap_rows
+select
+    run_before_nz as run_before,
+    found_at_nz as found_at,
+    'This run brought back ' || cast(cast(plays as integer) as varchar)
+        || ' plays and none had been seen before, so plays between the two runs may be missing.'
+        as what,
+    case
+        when is_filled_by_export then '✓ Filled by the export'
+        else '⚠ Open'
+    end as status
+from backtrack.gaps
+where newest_first is not null
+order by newest_first
+```
+
+```sql nameless
+with counted as (
+    select
+        count(*) filter (where playlist_id is not null) as played_from,
+        count(*) filter (where playlist_id is not null and not has_name) as no_name
+    from backtrack.playlists
+)
+
+select
+    cast(no_name as integer) as no_name,
+    case
+        when played_from = 0 then 'no playlist played from yet'
+        else 'of ' || cast(cast(played_from as integer) as varchar) || ' played from'
+    end as note,
+    case
+        when played_from = 0 then 'No play has been started from a playlist yet.'
+        when no_name = 0
+            then 'Every playlist played from has a name: '
+                || cast(cast(played_from as integer) as varchar) || ' in all.'
+        else cast(cast(no_name as integer) as varchar) || ' of the '
+            || cast(cast(played_from as integer) as varchar)
+            || ' playlists played from '
+            || case
+                when no_name = 1 then 'has'
+                else 'have'
+            end
+            || ' no name. This is information, not a fault:'
+            || ' the sync can''t read a playlist Spotify made, so it never gets a name.'
+            || ' A playlist whose lookup failed shows here too.'
+    end as sentence
+from counted
+```
+
+```sql answers
+select
+    case
+        when answered = 0 then 'Nothing to judge'
+        when behind = 0 then '✓ Kept up'
+        else '✗ Behind'
+    end as word,
+    case
+        when answered = 0 then 'no playlist has an answer'
+        else 'last saved ' || last_answer_nz
+    end as last_saved,
+    case
+        when answered = 0
+            then 'No play has come from a playlist that has an answer, so there is'
+                || ' nothing to judge.'
+        when behind = 0
+            then '✓ The last playlist answer was saved on ' || last_answer_nz
+                || '. The last play from a playlist that has an answer was on '
+                || last_play_nz || '. Each of those playlists has an answer saved in'
+                || ' the hour of its own last play or later, so answers have kept up.'
+        else '✗ The last playlist answer was saved on ' || last_answer_nz
+            || '. The last play from a playlist that has an answer was on '
+            || last_play_nz || '. ' || cast(cast(behind as integer) as varchar)
+            || ' of the ' || cast(cast(answered as integer) as varchar)
+            || ' playlists with an answer have one saved before the hour of their own'
+            || ' last play, so answers have not kept up.'
+    end as sentence
+from backtrack.playlist_answers
+```
+
+```sql build
+with counted as (
+    select
+        count(*) as results,
+        count(*) filter (where outcome = 'failed') as failed,
+        bool_or(is_older_than_load) as is_older,
+        max(finished_at_nz) as finished_at_nz
+    from backtrack.build_results
+)
+
+select
+    case
+        when failed > 0 then '✗ Failed'
+        when is_older then '⚠ Not of this load'
+        else '✓ Passed'
+    end as word,
+    'finished ' || finished_at_nz as finished,
+    case
+        when failed > 0
+            then '✗ The last dbt build, finished on ' || finished_at_nz || ', failed: '
+                || cast(cast(failed as integer) as varchar) || ' of its '
+                || cast(cast(results as integer) as varchar)
+                || ' models and tests failed.'
+        when is_older
+            then '⚠ The last dbt build on record finished on ' || finished_at_nz
+                || ' and every one of its models and tests passed.'
+        else '✓ The last dbt build, finished on ' || finished_at_nz
+            || ', passed: no model or test failed.'
+    end as sentence,
+    case
+        when is_older
+            then '⚠ That build is older than the last load, so its results are not of the'
+                || ' rows this site shows. Run make build, then build the site again.'
+        else 'That build ran after the last load, so its results are of the rows this'
+            || ' site shows.'
+    end as load_note
+from counted
+```
+
+```sql result_counts
+with outcomes as (
+    select
+        1 as position,
+        'passed' as outcome,
+        '✓ Passed' as result
+    union all
+    select
+        2 as position,
+        'failed' as outcome,
+        '✗ Failed' as result
+    union all
+    select
+        3 as position,
+        'warned' as outcome,
+        '⚠ Warned' as result
+    union all
+    select
+        4 as position,
+        'skipped' as outcome,
+        '– Skipped' as result
+)
+
+select
+    outcomes.result,
+    cast(count(results.outcome) as integer) as models_and_tests
+from outcomes
+left join backtrack.build_results as results
+    on outcomes.outcome = results.outcome
+group by
+    outcomes.position,
+    outcomes.result
+order by outcomes.position
+```
+
+```sql not_passed
+select
+    name,
+    case
+        when kind = 'model' then 'Model'
+        when kind = 'test' then 'Test'
+        else kind
+    end as kind,
+    case
+        when outcome = 'failed' then '✗ Failed'
+        when outcome = 'warned' then '⚠ Warned'
+        else '– Skipped'
+    end as result
+from backtrack.build_results
+where outcome != 'passed'
+order by
+    case
+        when outcome = 'failed' then 1
+        when outcome = 'warned' then 2
+        else 3
+    end,
+    kind,
+    name
+```
+
 ```sql checks
 with edges as (
     select
@@ -42,7 +378,7 @@ figures as (
     select
         1 as position,
         'Plays' as figure,
-        page_plays.plays as on_the_pages,
+        page_plays.plays as from_the_sites_rows,
         recount.plays as in_the_marts
     from page_plays
     cross join backtrack.check_totals as recount
@@ -50,7 +386,7 @@ figures as (
     select
         2 as position,
         'Different songs' as figure,
-        page_plays.songs as on_the_pages,
+        page_plays.songs as from_the_sites_rows,
         recount.songs as in_the_marts
     from page_plays
     cross join backtrack.check_totals as recount
@@ -58,7 +394,7 @@ figures as (
     select
         3 as position,
         'Sessions' as figure,
-        page_sessions.sessions as on_the_pages,
+        page_sessions.sessions as from_the_sites_rows,
         recount.sessions as in_the_marts
     from page_sessions
     cross join backtrack.check_totals as recount
@@ -66,10 +402,10 @@ figures as (
 
 select
     figure,
-    cast(on_the_pages as integer) as on_the_pages,
+    cast(from_the_sites_rows as integer) as from_the_sites_rows,
     cast(in_the_marts as integer) as in_the_marts,
     case
-        when on_the_pages = in_the_marts then '✓ Same'
+        when from_the_sites_rows = in_the_marts then '✓ Same'
         else '✗ Different'
     end as result
 from figures
@@ -78,11 +414,87 @@ order by position
 
 Data as of <Value data={freshness} column=last_day_long />
 
+This page is about the pipeline and not about a period, so it has no period picker. Every time on it is New Zealand time.
+
+<BigValue data={sync} value=word title="Sync, as of the last load" comparison=last_run comparisonDelta=false comparisonTitle="" />
+<BigValue data={sync} value=expected_runs title="Runs in the last 30 days" comparison=expected_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={build} value=word title="Last build" comparison=finished comparisonDelta=false comparisonTitle="" />
+<BigValue data={gap_totals} value=open_gaps title="Possible gaps still open" comparison=note comparisonDelta=false comparisonTitle="" />
+<BigValue data={nameless} value=no_name title="Playlists with no name" comparison=note comparisonDelta=false comparisonTitle="" />
+<BigValue data={answers} value=word title="Playlist answers" comparison=last_saved comparisonDelta=false comparisonTitle="" />
+
+## The sync
+
+Sync status: <Value data={sync} column=sentence />
+
+Nothing here knows the time now. The sync is judged as of the last load: the last time `make load` filled the warehouse.
+
+### Runs per day
+
+<BarChart data={run_days} x=day_label y=runs series=verdict sort=false labels=true title="Runs saved on each of the last 30 days" yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
+{#if expected_line[0]?.runs > 0}
+    <ReferenceLine data={expected_line} y=runs label=label />
+{/if}
+</BarChart>
+
+What the bars are: <Value data={runs_note} column=bars />
+
+What a verdict is: <Value data={runs_note} column=verdicts />
+
+Short days: <Value data={runs_note} column=short />
+
+<DataTable data={short_days} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No short day to list.">
+    <Column id=day title="Short day" />
+    <Column id=runs title="Runs saved" />
+    <Column id=expected title="Expected" />
+    <Column id=missing title="Missing" />
+</DataTable>
+
+## Possible gaps
+
+Spotify hands the sync the last 50 plays and no more. When a run brings back 50 plays and has seen none of them before, plays older than those 50 may have been missed. Each such run is listed here, newest first, with the run before it. Nothing says a play was lost, only that one could have been. A gap is filled by the export when the export's last play is at or after the run that found it: the export then holds every play of that time.
+
+<DataTable data={gap_rows} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No possible gap: no run brought back 50 plays it had not seen before.">
+    <Column id=run_before title="Run before" />
+    <Column id=found_at title="Run that found it" />
+    <Column id=what title="What happened" wrap=true />
+    <Column id=status title="Status" />
+</DataTable>
+
+## Playlists
+
+Playlists with no name: <Value data={nameless} column=sentence />
+
+Playlist answers: <Value data={answers} column=sentence />
+
+Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one. An answer and a play are compared by the hour, in New Zealand time.
+
+## The last dbt build
+
+Last build: <Value data={build} column=sentence />
+
+Is it of this load: <Value data={build} column=load_note />
+
+<DataTable data={result_counts} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="The build gave no results.">
+    <Column id=result title="Result" />
+    <Column id=models_and_tests title="Models and tests" />
+</DataTable>
+
+A build failed when a model or a test failed. A warning alone is not a failure. A model or a test is skipped when something it reads failed first. Each one that did not pass is named here:
+
+<DataTable data={not_passed} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Every model and test passed.">
+    <Column id=name title="Name" />
+    <Column id=kind title="Kind" />
+    <Column id=result title="Result" />
+</DataTable>
+
+## The site's rows against the marts
+
 Each figure below is counted twice, for all time: once in the browser, from the rows the site was built with, counted the way the pages count, and once by the warehouse, straight from the marts. A difference means the site's rows don't match the marts. It is not a check of each page's own queries.
 
 <DataTable data={checks} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Nothing to check: the warehouse gave no figures.">
     <Column id=figure title="Figure" />
-    <Column id=on_the_pages title="On the pages" />
+    <Column id=from_the_sites_rows title="From the site's rows" />
     <Column id=in_the_marts title="Counted again from the marts" />
     <Column id=result title="Check" />
 </DataTable>

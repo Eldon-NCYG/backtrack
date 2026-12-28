@@ -1,0 +1,1446 @@
+"""What the Data health page says: the sync's runs, the gaps, the playlists and dbt's results.
+
+The page's source queries and its own queries are run here with Python's DuckDB, on small
+warehouses made up for the test (tests/dashboard_pages.py), under three session time
+zones. What each should give is worked out by hand: the runs are written as times on a New
+Zealand clock and the texts a page shows are written out. The dbt models behind the marts
+are tested in tests/test_sync_runs.py, and the page's check block in
+tests/test_dashboard_pages.py.
+
+The last dbt build's results come from a file and not from the marts (ADR 0037).
+`write_results` makes one up in dbt's shape, with a message, SQL and a path on every
+result, so a test can see that none of them reaches the site.
+
+The real builds at the end need Node and the installed packages, so they run on the
+laptop and are skipped where there is no dashboard/node_modules.
+
+Every time, playlist and name in this file is invented.
+"""
+
+import importlib.util
+import json
+import re
+import shutil
+from datetime import UTC, datetime
+
+import duckdb
+import pytest
+from dashboard_pages import (
+    DASHBOARD,
+    EXPECTED_FROM,
+    EXPECTED_RUNS,
+    NZ,
+    PAGES,
+    QUERY_FAILED,
+    RESULTS_PATH,
+    ROOT,
+    ZONES,
+    Gap,
+    Play,
+    built_text,
+    crafted_warehouse,
+    load_sources,
+    needs_node,
+    nz_text,
+    page_queries,
+    run_page_query,
+    source_queries,
+    strict_build,
+    write_results,
+)
+
+PAGE = "data-health.md"
+SCRIPT = DASHBOARD / "build_results_check.py"
+
+
+@pytest.fixture(params=ZONES)
+def zone(request):
+    return request.param
+
+
+def day_runs(day: str, count: int = EXPECTED_RUNS) -> list[str]:
+    """The first `count` runs of one New Zealand day under the schedule, as UTC times.
+
+    The schedule (ADR 0018): at 17 and 47 past, in the hours 0, 1 and 8 to 23, New Zealand
+    time. That is 36 a day. A 37th, for a day with more, is a run at 02:17.
+    """
+    year, month, date = (int(part) for part in day.split("-"))
+    slots = [(hour, minute) for hour in (0, 1, *range(8, 24)) for minute in (17, 47)]
+    assert len(slots) == 36
+    slots.append((2, 17))
+    return [
+        datetime(year, month, date, hour, minute, tzinfo=NZ)
+        .astimezone(UTC)
+        .strftime("%Y-%m-%dT%H:%M:%S")
+        for hour, minute in slots[:count]
+    ]
+
+
+def site(zone, plays, last_day, *, results=None, **more):
+    """The source step done on a crafted warehouse, with a results file of the test's own."""
+    return load_sources(crafted_warehouse(plays, last_day, time_zone=zone, **more), results)
+
+
+def source_rows(con, name):
+    result = con.execute(f"select * from backtrack.{name}")
+    columns = [column[0] for column in result.description]
+    return [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
+
+
+def one(con, name):
+    (row,) = run_page_query(con, PAGE, name)
+    return row
+
+
+def rows(con, name):
+    return [tuple(row.values()) for row in run_page_query(con, PAGE, name)]
+
+
+# A busy week, with one of everything the page can show. The warehouse holds seven days,
+# 4 to 10 January 2027, all under the schedule. New Zealand is 13 hours ahead of UTC then.
+FIRST_DAY = "2027-01-04"
+LAST_DAY = "2027-01-10"
+RUNS = [
+    *day_runs("2027-01-04"),
+    *day_runs("2027-01-05"),
+    # One run short, one run more than a whole day, and a day with none at all.
+    *day_runs("2027-01-06", 35),
+    *day_runs("2027-01-07", 37),
+    *day_runs("2027-01-09"),
+    # The last day, not over yet: its last run is at 01:17.
+    *day_runs("2027-01-10", 3),
+]
+# Loaded at 08:30 on the 10th, New Zealand time: 7 hours 13 minutes after the last run.
+LOADED = "2027-01-09T19:30:00"
+GAPS = [
+    # Found at 09:47 on the 5th, and the export reaches past it.
+    Gap("2027-01-04T20:17:00", "2027-01-04T20:47:00", filled=True),
+    # Found at 13:17 on the 7th, and still open.
+    Gap("2027-01-06T23:47:00", "2027-01-07T00:17:00", plays=50),
+]
+# A crafted play's instant is its day and hour read as UTC, plus a second for each play
+# before it in the list. So "road-trip" was last played from at 14:00:01 UTC on the 9th.
+PLAYS = [
+    Play("2027-01-05", "song-a", hour=9, playlist="road-trip"),
+    Play("2027-01-09", "song-b", hour=14, playlist="road-trip"),
+    Play("2027-01-08", "song-d", hour=7, playlist="stale"),
+    Play("2027-01-09", "song-c", hour=20, playlist="made-by-spotify"),
+    Play("2027-01-10", "song-e", hour=1),
+]
+NAMES = {"made-by-spotify": None}
+# "road-trip" was answered half an hour after its last play. "stale" was last answered
+# six days before its last play. "made-by-spotify" never got an answer.
+ANSWERS = {"road-trip": "2027-01-09T14:30:00", "stale": "2027-01-02T00:00:00"}
+# A build that failed, finished at 08:45 on the 10th: a quarter of an hour after the load.
+OUTCOMES = {
+    "model.backtrack.fct_plays": "success",
+    "model.backtrack.dim_track": "error",
+    "model.backtrack.mart_monthly_top": "skipped",
+    "test.backtrack.unique_dim_track_track_id.abc123": "fail",
+    "test.backtrack.not_null_fct_plays_track_id.1a2b3c4d5e": "pass",
+    "test.backtrack.accepted_values_x.ff00": "warn",
+    # A status dbt doesn't have today. It must never count as a pass.
+    "test.backtrack.some_new_status.aa": "partial success",
+}
+FINISHED = "2027-01-09T19:45:00"
+
+
+def busy(zone, tmp_path, **changes):
+    made = {
+        "first_day": FIRST_DAY,
+        "runs": RUNS,
+        "loaded_at": LOADED,
+        "gaps": GAPS,
+        "playlists": NAMES,
+        "playlist_answers": ANSWERS,
+        **changes,
+    }
+    outcomes = made.pop("outcomes", OUTCOMES)
+    finished = made.pop("finished_at", FINISHED)
+    results = write_results(tmp_path / "run_results.json", outcomes, finished_at=finished)
+    return site(zone, PLAYS, LAST_DAY, results=results, **made)
+
+
+def quiet(zone):
+    """One play, one run, no playlist, no gap, and a build that passed."""
+    return site(zone, [Play(LAST_DAY, "song-a")], LAST_DAY)
+
+
+def test_the_helper_writes_a_whole_day_of_the_schedule_as_utc():
+    runs = day_runs("2027-01-05")
+    assert len(runs) == 36 and len(set(runs)) == 36
+    # 00:17 on the 5th in New Zealand is 11:17 on the 4th in UTC, and 23:47 is 10:47.
+    assert runs[0] == "2027-01-04T11:17:00"
+    assert runs[-1] == "2027-01-05T10:47:00"
+    assert nz_text(runs[0]) == "5 January 2027, 00:17"
+    assert nz_text(runs[-1]) == "5 January 2027, 23:47"
+    # The pause: 01:47 to 08:17 is 6 hours 30 minutes.
+    assert (nz_text(runs[3]), nz_text(runs[4])) == (
+        "5 January 2027, 01:47",
+        "5 January 2027, 08:17",
+    )
+    assert len(day_runs("2027-01-07", 37)) == 37
+    # The two numbers the crafted mart is made with are the dbt project's own.
+    project = (ROOT / "transform" / "dbt_project.yml").read_text(encoding="utf-8")
+    assert f"  sync_runs_per_day: {EXPECTED_RUNS}\n" in project
+    assert f'  sync_runs_per_day_from: "{EXPECTED_FROM}"\n' in project
+
+
+# The sync's status: late only when the last run is more than 8 hours before the load.
+
+
+@pytest.mark.parametrize(
+    ("last_run", "loaded", "late", "hours"),
+    [
+        # Half an hour, the schedule's own step.
+        ("2027-01-09T19:17:00", "2027-01-09T19:47:00", False, 0),
+        # An ordinary night: 01:47 to 08:17.
+        ("2027-01-09T12:47:00", "2027-01-09T19:17:00", False, 6),
+        # Exactly 8 hours is not late. One microsecond more is.
+        ("2027-01-09T12:00:00", "2027-01-09T20:00:00", False, 8),
+        ("2027-01-09T12:00:00", "2027-01-09T20:00:00.000001", True, 8),
+        ("2027-01-09T12:00:00", "2027-01-09T20:01:00", True, 8),
+        ("2027-01-08T12:00:00", "2027-01-09T20:00:00", True, 32),
+        # The longest quiet night, when the clocks go back (4 April 2027): 01:47 to 08:17
+        # on the clock is 7 hours 30 minutes of time. Not late.
+        ("2027-04-03T12:47:00", "2027-04-03T20:17:00", False, 7),
+        # The same night, loaded at 09:48: the clock reads 8 hours 1 minute after 01:47,
+        # and 9 hours 1 minute have passed. Late, by the instants.
+        ("2027-04-03T12:47:00", "2027-04-03T21:48:00", True, 9),
+        # The night the clocks go forward (26 September 2027), loaded at 09:30: the clock
+        # reads 7 hours 43 minutes after 01:47, and 6 hours 43 minutes have passed.
+        ("2027-09-25T13:47:00", "2027-09-25T20:30:00", False, 6),
+        # And loaded at 10:48 that morning: 9 hours 1 minute on the clock, 8 hours 1 minute
+        # of time. Late, though a count by the clock's own hours would be later still.
+        ("2027-09-25T13:47:00", "2027-09-25T21:48:00", True, 8),
+    ],
+)
+def test_the_sync_is_late_only_when_its_last_run_is_more_than_8_hours_before_the_load(
+    zone, last_run, loaded, late, hours
+):
+    last_day = datetime.fromisoformat(last_run).replace(tzinfo=UTC).astimezone(NZ).date()
+    con = site(
+        zone,
+        [],
+        last_day.isoformat(),
+        # An earlier run, so the last one is picked and not the only one.
+        runs=["2026-12-20T00:17:00", last_run],
+        loaded_at=loaded,
+        first_day="2026-12-20",
+    )
+
+    (status,) = source_rows(con, "sync_status")
+
+    assert status == {
+        "last_run_nz": nz_text(last_run),
+        "last_load_nz": nz_text(loaded),
+        "runs": 2,
+        "is_late": late,
+        "hours_before_load": hours,
+    }
+    assert one(con, "sync")["word"] == ("✗ Late" if late else "✓ On schedule")
+
+
+def test_the_status_texts_are_new_zealand_clock_times_across_a_clock_change(zone):
+    # 12:47 UTC on 3 April 2027 is 01:47 on the 4th, in daylight time. Three hours later
+    # the clocks have gone back, and 20:17 UTC is 08:17 standard time.
+    con = site(
+        zone, [], "2027-04-04", runs=["2027-04-03T12:47:00"], loaded_at="2027-04-03T20:17:00"
+    )
+
+    (status,) = source_rows(con, "sync_status")
+
+    assert status["last_run_nz"] == "4 April 2027, 01:47"
+    assert status["last_load_nz"] == "4 April 2027, 08:17"
+    row = one(con, "sync")
+    assert row["last_run"] == "last run 4 April 2027, 01:47"
+    assert row["sentence"] == (
+        "✓ As of the last load, on 4 April 2027, 08:17, the sync was on schedule. Its last "
+        "run, on 4 April 2027, 01:47, was no more than 8 hours before that load. The longest "
+        "pause the schedule leaves is 7 hours 30 minutes."
+    )
+
+
+def test_a_late_sync_says_how_long_before_the_load_its_last_run_was(zone):
+    con = site(
+        zone, [], LAST_DAY, runs=["2027-01-08T12:00:00"], loaded_at="2027-01-09T20:30:00"
+    )
+
+    row = one(con, "sync")
+
+    assert row["word"] == "✗ Late"
+    assert row["sentence"] == (
+        "✗ As of the last load, on 10 January 2027, 09:30, the sync was late. Its last run, "
+        "on 9 January 2027, 01:00, was more than 8 hours before that load (32 whole hours). "
+        "The longest pause the schedule leaves is 7 hours 30 minutes."
+    )
+
+
+def test_with_no_run_at_all_the_status_is_one_row_and_the_page_says_no_run(zone):
+    con = site(zone, [Play(LAST_DAY)], LAST_DAY, runs=[])
+
+    assert source_rows(con, "sync_status") == [
+        {
+            "last_run_nz": None,
+            "last_load_nz": None,
+            "runs": 0,
+            "is_late": None,
+            "hours_before_load": None,
+        }
+    ]
+    # No run: the mart of days is empty, and its source query still gives one row.
+    assert source_rows(con, "sync_days") == [
+        {
+            "day": None,
+            "day_label": None,
+            "day_long": None,
+            "runs": None,
+            "expected_runs": None,
+            "is_short": None,
+        }
+    ]
+    row = one(con, "sync")
+    assert (row["word"], row["last_run"]) == ("✗ No run", "no run is saved")
+    assert row["sentence"] == "The sync has saved no run, so there is nothing to judge."
+    assert (row["expected_runs"], row["expected_note"]) == (
+        "No day to judge",
+        "no day in the last 30 has a verdict",
+    )
+    assert rows(con, "run_days") == []
+    assert rows(con, "expected_line") == [(None, None)]
+    assert rows(con, "short_days") == []
+    assert one(con, "runs_note")["bars"] == "No run is saved, so there is no day to draw."
+
+
+# Runs per day.
+
+
+def test_each_of_the_busy_weeks_days_has_its_runs_and_its_verdict(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    assert [tuple(row.values()) for row in source_rows(con, "sync_days")] == [
+        ("2027-01-04", "4 Jan", "4 January 2027", 36, 36, False),
+        ("2027-01-05", "5 Jan", "5 January 2027", 36, 36, False),
+        ("2027-01-06", "6 Jan", "6 January 2027", 35, 36, True),
+        # More than a whole day's runs is no fault.
+        ("2027-01-07", "7 Jan", "7 January 2027", 37, 36, False),
+        # A day with no run is a row, with a zero.
+        ("2027-01-08", "8 Jan", "8 January 2027", 0, 36, True),
+        ("2027-01-09", "9 Jan", "9 January 2027", 36, 36, False),
+        # The last day is not over, so it is never called short.
+        ("2027-01-10", "10 Jan", "10 January 2027", 3, 36, None),
+    ]
+    # The chart's rows, in day order: a short day has a mark in its label and in its
+    # series' name, and its number is the bar's own.
+    assert rows(con, "run_days") == [
+        ("2027-01-04", "4 Jan", 36, "Full day"),
+        ("2027-01-05", "5 Jan", 36, "Full day"),
+        ("2027-01-06", "▲ 6 Jan", 35, "▲ Short day"),
+        ("2027-01-07", "7 Jan", 37, "Full day"),
+        ("2027-01-08", "▲ 8 Jan", 0, "▲ Short day"),
+        ("2027-01-09", "9 Jan", 36, "Full day"),
+        ("2027-01-10", "10 Jan", 3, "No verdict"),
+    ]
+    assert rows(con, "expected_line") == [(36, "36 expected")]
+    # The short days, newest first, each with its number.
+    assert rows(con, "short_days") == [
+        ("▲ 8 January 2027", 0, 36, 36),
+        ("▲ 6 January 2027", 35, 36, 1),
+    ]
+    note = one(con, "runs_note")
+    assert note["short"] == "▲ 2 short days in the days with a verdict."
+    assert "A whole day has 36 runs, on the two days the clocks change too." in note["verdicts"]
+    assert "A run that failed saved nothing, so it is not counted here" in note["bars"]
+    # Six days have a verdict. 36 + 36 + 35 + 36 (the 37 counts as a whole day) + 0 + 36.
+    row = one(con, "sync")
+    assert row["expected_runs"] == "179 of 216"
+    assert row["expected_note"] == "expected runs, over 6 days with a verdict"
+    assert row["word"] == "✓ On schedule"
+    assert row["last_run"] == "last run 10 January 2027, 01:17"
+
+
+def test_the_days_are_the_last_30_up_to_dim_dates_last_and_earlier_ones_have_no_verdict(zone):
+    # dim_date runs from 1 December 2026 to 10 January 2027: 41 days. The schedule's first
+    # whole day is 16 December.
+    runs = [
+        *day_runs("2026-12-05", 5),
+        *day_runs("2026-12-13", 20),
+        *day_runs("2026-12-15", 36),
+        *day_runs("2026-12-16", 36),
+        *day_runs("2026-12-17", 34),
+        *day_runs("2027-01-10", 2),
+    ]
+    con = site(zone, [], LAST_DAY, runs=runs, first_day="2026-12-01")
+
+    found = source_rows(con, "sync_days")
+
+    # 30 days: 12 December to 10 January. The run on the 5th is in none of them.
+    assert len(found) == 30
+    assert [found[0]["day"], found[-1]["day"]] == ["2026-12-12", "2027-01-10"]
+    assert [row["day"] for row in found] == sorted(row["day"] for row in found)
+    by_day = {row["day"]: (row["runs"], row["expected_runs"], row["is_short"]) for row in found}
+    # Before the schedule a day has its count and no verdict, however few its runs.
+    assert by_day["2026-12-12"] == (0, None, None)
+    assert by_day["2026-12-13"] == (20, None, None)
+    assert by_day["2026-12-15"] == (36, None, None)
+    assert by_day["2026-12-16"] == (36, 36, False)
+    assert by_day["2026-12-17"] == (34, 36, True)
+    assert by_day["2026-12-18"] == (0, 36, True)
+    assert by_day["2027-01-10"] == (2, 36, None)
+    labels = {row["day"]: row["day_label"] for row in found}
+    assert (labels["2026-12-12"], labels["2027-01-10"]) == ("12 Dec", "10 Jan")
+    # On the page: four days with no verdict before the schedule, and the last day.
+    verdicts = [row[3] for row in rows(con, "run_days")]
+    assert verdicts.count("No verdict") == 5
+    assert verdicts.count("Full day") == 1
+    assert verdicts.count("▲ Short day") == 24
+    # 25 days have a verdict: 16 December to 9 January. Only 36 + 34 runs are there.
+    row = one(con, "sync")
+    assert row["expected_runs"] == "70 of 900"
+    assert row["expected_note"] == "expected runs, over 25 days with a verdict"
+
+
+def test_a_warehouse_from_before_the_schedule_shows_counts_and_no_verdict(zone):
+    runs = [*day_runs("2026-11-07", 24), *day_runs("2026-11-08", 9)]
+    con = site(zone, [], "2026-11-08", runs=runs, first_day="2026-11-02")
+
+    assert [(row["day"], row["runs"]) for row in source_rows(con, "sync_days")] == [
+        ("2026-11-02", 0),
+        ("2026-11-03", 0),
+        ("2026-11-04", 0),
+        ("2026-11-05", 0),
+        ("2026-11-06", 0),
+        ("2026-11-07", 24),
+        ("2026-11-08", 9),
+    ]
+    assert {row[3] for row in rows(con, "run_days")} == {"No verdict"}
+    # No line at the expected runs, no short day, and nothing to judge.
+    assert rows(con, "expected_line") == [(None, None)]
+    assert rows(con, "short_days") == []
+    note = one(con, "runs_note")
+    assert note["verdicts"] == (
+        "None of these days is under the schedule the sync runs on now, so none has a "
+        "verdict: each shows its count and no more."
+    )
+    assert note["short"] == "No day has a verdict, so there is none to call short."
+    assert one(con, "sync")["expected_runs"] == "No day to judge"
+
+
+def test_a_single_run_on_the_last_day_is_drawn_and_not_judged(zone):
+    con = quiet(zone)
+
+    assert rows(con, "run_days") == [("2027-01-10", "10 Jan", 1, "No verdict")]
+    assert rows(con, "short_days") == []
+    assert one(con, "runs_note")["short"] == "No day has a verdict, so there is none to call short."
+    row = one(con, "sync")
+    assert row["word"] == "✓ On schedule"
+    assert row["last_run"] == "last run 10 January 2027, 14:00"
+    assert row["expected_runs"] == "No day to judge"
+
+
+def test_one_short_day_is_said_in_the_singular_and_none_gets_a_tick(zone):
+    runs = [*day_runs("2027-01-08", 30), *day_runs("2027-01-09"), *day_runs("2027-01-10", 1)]
+    con = site(zone, [], LAST_DAY, runs=runs, first_day="2027-01-08")
+    assert one(con, "runs_note")["short"] == "▲ 1 short day in the days with a verdict."
+    assert one(con, "sync")["expected_note"] == "expected runs, over 2 days with a verdict"
+
+    runs = [*day_runs("2027-01-09"), *day_runs("2027-01-10", 1)]
+    con = site(zone, [], LAST_DAY, runs=runs, first_day="2027-01-09")
+    assert one(con, "runs_note")["short"] == "✓ No short day in the days with a verdict."
+    row = one(con, "sync")
+    assert row["expected_runs"] == "36 of 36"
+    assert row["expected_note"] == "expected runs, over 1 day with a verdict"
+
+
+# Possible gaps.
+
+
+def test_the_gaps_are_listed_newest_first_with_both_run_times_and_a_status(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    assert source_rows(con, "gaps") == [
+        {
+            "newest_first": 1,
+            "run_before_nz": "7 January 2027, 12:47",
+            "found_at_nz": "7 January 2027, 13:17",
+            "plays": 50,
+            "is_filled_by_export": False,
+        },
+        {
+            "newest_first": 2,
+            "run_before_nz": "5 January 2027, 09:17",
+            "found_at_nz": "5 January 2027, 09:47",
+            "plays": 50,
+            "is_filled_by_export": True,
+        },
+    ]
+    what = (
+        "This run brought back 50 plays and none had been seen before, so plays between "
+        "the two runs may be missing."
+    )
+    assert rows(con, "gap_rows") == [
+        ("7 January 2027, 12:47", "7 January 2027, 13:17", what, "⚠ Open"),
+        ("5 January 2027, 09:17", "5 January 2027, 09:47", what, "✓ Filled by the export"),
+    ]
+    assert rows(con, "gap_totals") == [(1, "⚠ of 2 found, 1 filled by the export")]
+
+
+def test_newest_first_is_by_the_instant_and_not_by_the_text(zone):
+    # "9 January" sorts after "10 January" as text. The gap found on the 10th is newest.
+    gaps = [
+        Gap("2027-01-08T20:17:00", "2027-01-08T20:47:00"),
+        Gap("2027-01-09T20:17:00", "2027-01-09T20:47:00", plays=52),
+        Gap("2026-12-30T20:17:00", "2026-12-30T20:47:00", filled=True),
+    ]
+    con = site(zone, [], "2027-01-10", gaps=gaps, first_day="2026-12-30")
+
+    assert [row[1] for row in rows(con, "gap_rows")] == [
+        "10 January 2027, 09:47",
+        "9 January 2027, 09:47",
+        "31 December 2026, 09:47",
+    ]
+    assert "52 plays" in rows(con, "gap_rows")[0][2]
+    assert rows(con, "gap_totals") == [(2, "⚠ of 3 found, 1 filled by the export")]
+
+
+def test_with_no_gap_the_source_gives_one_row_of_nulls_and_the_page_counts_none(zone):
+    con = quiet(zone)
+
+    assert source_rows(con, "gaps") == [
+        {
+            "newest_first": None,
+            "run_before_nz": None,
+            "found_at_nz": None,
+            "plays": None,
+            "is_filled_by_export": None,
+        }
+    ]
+    assert rows(con, "gap_rows") == []
+    assert rows(con, "gap_totals") == [(0, "✓ none found")]
+
+
+def test_gaps_that_the_export_all_fills_leave_none_open(zone):
+    gaps = [
+        Gap("2027-01-08T20:17:00", "2027-01-08T20:47:00", filled=True),
+        Gap("2027-01-09T20:17:00", "2027-01-09T20:47:00", filled=True),
+    ]
+    con = site(zone, [], LAST_DAY, gaps=gaps)
+
+    assert rows(con, "gap_totals") == [(0, "✓ all 2 filled by the export")]
+    assert {row[3] for row in rows(con, "gap_rows")} == {"✓ Filled by the export"}
+
+
+# Playlists with no name, and the playlist answers.
+
+
+def test_playlists_with_no_name_are_counted_as_information(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    assert one(con, "nameless") == {
+        "no_name": 1,
+        "note": "of 3 played from",
+        "sentence": (
+            "1 of the 3 playlists played from has no name. This is information, not a fault: "
+            "the sync can't read a playlist Spotify made, so it never gets a name. A playlist "
+            "whose lookup failed shows here too."
+        ),
+    }
+
+
+def test_two_playlists_with_no_name_and_none(zone):
+    plays = [Play(LAST_DAY, playlist=name) for name in ("made-one", "made-two", "mine")]
+    con = site(zone, plays, LAST_DAY, playlists={"made-one": None, "made-two": None})
+    row = one(con, "nameless")
+    assert row["no_name"] == 2
+    assert row["sentence"].startswith("2 of the 3 playlists played from have no name. ")
+
+    con = site(zone, plays, LAST_DAY)
+    row = one(con, "nameless")
+    assert (row["no_name"], row["note"]) == (0, "of 3 played from")
+    assert row["sentence"] == "Every playlist played from has a name: 3 in all."
+
+
+def test_with_no_playlist_the_page_says_none_and_does_not_count_the_row_of_nulls(zone):
+    con = quiet(zone)
+
+    # playlists.sql gives one row of nulls when no play came from a playlist.
+    assert [row["playlist_id"] for row in source_rows(con, "playlists")] == [None]
+    assert one(con, "nameless") == {
+        "no_name": 0,
+        "note": "no playlist played from yet",
+        "sentence": "No play has been started from a playlist yet.",
+    }
+    assert source_rows(con, "playlist_answers") == [
+        {"answered": 0, "behind": 0, "last_answer_nz": None, "last_play_nz": None}
+    ]
+    assert one(con, "answers") == {
+        "word": "Nothing to judge",
+        "last_saved": "no playlist has an answer",
+        "sentence": (
+            "No play has come from a playlist that has an answer, so there is nothing to judge."
+        ),
+    }
+
+
+def test_an_answer_older_than_its_playlists_last_play_is_behind(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    # Two playlists have an answer. "stale" has one from before its last play. The last
+    # play of all came from "made-by-spotify", which has no answer and is not judged.
+    assert source_rows(con, "playlist_answers") == [
+        {
+            "answered": 2,
+            "behind": 1,
+            "last_answer_nz": "10 January 2027, 03:30",
+            "last_play_nz": "9 January 2027, between 14:00 and 15:00",
+        }
+    ]
+    assert one(con, "answers") == {
+        "word": "✗ Behind",
+        "last_saved": "last saved 10 January 2027, 03:30",
+        "sentence": (
+            "✗ The last playlist answer was saved on 10 January 2027, 03:30. The last play "
+            "from a playlist that has an answer was on 9 January 2027, between 14:00 and "
+            "15:00. 1 of the 2 playlists with an answer have one saved before the hour of "
+            "their own last play, so answers have not kept up."
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("answered_at", "behind"),
+    [
+        # The play is in the hour from 23:00 on 9 January in New Zealand, which starts at
+        # 10:00 UTC. An answer saved in that hour, or after it, has kept up: at its first
+        # minute, at its last, and the day after. One saved the minute before has not, nor
+        # one saved at the same time of day the day before.
+        ("2027-01-09T10:00:00", 0),
+        ("2027-01-09T10:59:59", 0),
+        ("2027-01-10T08:00:00", 0),
+        ("2027-01-09T09:59:59", 1),
+        ("2027-01-08T10:30:00", 1),
+    ],
+)
+def test_an_answer_from_the_hour_of_the_last_play_or_later_has_kept_up(
+    zone, answered_at, behind
+):
+    # hour_nz is 23: the play is shown in the day's last hour. The play's own instant is
+    # not read: the crafted warehouse gives it one that no rule here could use.
+    plays = [Play("2027-01-09", "song-a", hour=23, playlist="mine")]
+    con = site(zone, plays, LAST_DAY, playlist_answers={"mine": answered_at})
+
+    (found,) = source_rows(con, "playlist_answers")
+
+    assert (found["answered"], found["behind"]) == (1, behind)
+    assert found["last_play_nz"] == "9 January 2027, between 23:00 and 24:00"
+    assert found["last_answer_nz"] == nz_text(answered_at)
+    row = one(con, "answers")
+    assert row["word"] == ("✗ Behind" if behind else "✓ Kept up")
+    if not behind:
+        assert row["sentence"] == (
+            f"✓ The last playlist answer was saved on {nz_text(answered_at)}. The last play "
+            "from a playlist that has an answer was on 9 January 2027, between 23:00 and "
+            "24:00. Each of those playlists has an answer saved in the hour of its own "
+            "last play or later, so answers have kept up."
+        )
+
+
+def test_a_skipped_play_counts_for_the_answers_and_an_unanswered_playlist_does_not(zone):
+    plays = [
+        Play("2027-01-06", "song-a", hour=5, playlist="mine"),
+        # A play that doesn't count still had its playlist asked about.
+        Play("2027-01-08", "song-b", hour=7, playlist="mine", counted=False),
+        Play("2027-01-09", "song-c", hour=9, playlist="made-by-spotify"),
+    ]
+    con = site(
+        zone,
+        plays,
+        LAST_DAY,
+        playlists={"made-by-spotify": None},
+        playlist_answers={"mine": "2027-01-07T00:00:00"},
+    )
+
+    (found,) = source_rows(con, "playlist_answers")
+
+    assert (found["answered"], found["behind"]) == (1, 1)
+    assert found["last_play_nz"] == "8 January 2027, between 07:00 and 08:00"
+
+
+# The last dbt build's results.
+
+RESULT_COLUMNS = ["kind", "name", "status", "outcome", "finished_at_nz", "is_older_than_load"]
+
+
+def test_each_result_has_its_kind_its_name_and_one_of_four_outcomes(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    found = source_rows(con, "build_results")
+
+    assert [list(row) for row in found] == [RESULT_COLUMNS] * 7
+    assert sorted((row["kind"], row["name"], row["status"], row["outcome"]) for row in found) == [
+        ("model", "dim_track", "error", "failed"),
+        ("model", "fct_plays", "success", "passed"),
+        ("model", "mart_monthly_top", "skipped", "skipped"),
+        ("test", "accepted_values_x", "warn", "warned"),
+        ("test", "not_null_fct_plays_track_id", "pass", "passed"),
+        # A status this query doesn't know is a failure, never a pass.
+        ("test", "some_new_status", "partial success", "failed"),
+        ("test", "unique_dim_track_track_id", "fail", "failed"),
+    ]
+    # 19:45 UTC on the 9th is 08:45 on the 10th in New Zealand, whatever the session's zone.
+    assert {row["finished_at_nz"] for row in found} == {"10 January 2027, 08:45"}
+    assert {row["is_older_than_load"] for row in found} == {False}
+
+
+def test_no_message_sql_or_path_from_the_results_file_reaches_the_site(zone, tmp_path):
+    results = write_results(tmp_path / "run_results.json", OUTCOMES, finished_at=FINISHED)
+    written = results.read_text(encoding="utf-8")
+    # The file holds all three, on every result, and a path in its own settings.
+    for secret in ("SECRET-MESSAGE", "SECRET-SQL", "secret_relation", "SECRET-PATH"):
+        assert secret in written, secret
+    con = site(zone, PLAYS, LAST_DAY, results=results, runs=RUNS, loaded_at=LOADED)
+
+    saved = json.dumps(source_rows(con, "build_results"))
+    on_the_page = json.dumps(
+        [run_page_query(con, PAGE, name) for name in page_queries(PAGE)], default=str
+    )
+
+    for text in (saved, on_the_page):
+        assert "secret" not in text.lower()
+        assert "got 3 results" not in text
+    # The query names the three fields it reads, and no more of the file can be read.
+    sql = source_queries()["build_results"]
+    assert "'metadata': 'struct(generated_at varchar)'" in sql
+    assert "'results': 'struct(unique_id varchar, status varchar)[]'" in sql
+    for unread in ("message", "compiled_code", "relation_name", "invocation_command"):
+        code = "\n".join(line.split("--")[0] for line in sql.splitlines())
+        assert unread not in code, unread
+
+
+@pytest.mark.parametrize(
+    ("finished_at", "text"),
+    [
+        # Summer: 13 hours ahead. Winter: 12.
+        ("2027-01-09T19:45:00", "10 January 2027, 08:45"),
+        ("2027-07-01T11:59:00", "1 July 2027, 23:59"),
+        ("2027-07-01T12:00:00", "2 July 2027, 00:00"),
+        # Either side of the clocks going back at 14:00 UTC on 3 April 2027.
+        ("2027-04-03T13:30:00", "4 April 2027, 02:30"),
+        ("2027-04-03T14:30:00", "4 April 2027, 02:30"),
+        # Either side of the clocks going forward at 14:00 UTC on 25 September 2027.
+        ("2027-09-25T13:59:00", "26 September 2027, 01:59"),
+        ("2027-09-25T14:00:00", "26 September 2027, 03:00"),
+    ],
+)
+def test_the_builds_time_is_new_zealand_text_under_any_session_zone(
+    zone, tmp_path, finished_at, text
+):
+    results = write_results(tmp_path / "run_results.json", finished_at=finished_at)
+    con = site(zone, [], LAST_DAY, results=results)
+
+    assert {row["finished_at_nz"] for row in source_rows(con, "build_results")} == {text}
+    assert one(con, "build")["finished"] == f"finished {text}"
+
+
+@pytest.mark.parametrize(
+    ("finished_at", "older"),
+    [
+        # The load is at 19:30:00 UTC. A build that finished before it is of other rows.
+        ("2027-01-09T19:29:59.999999", True),
+        ("2027-01-09T19:30:00", False),
+        ("2027-01-09T19:45:00", False),
+        ("2026-12-31T00:00:00", True),
+    ],
+)
+def test_a_build_that_finished_before_the_last_load_is_older_than_it(
+    zone, tmp_path, finished_at, older
+):
+    con = busy(zone, tmp_path, finished_at=finished_at, outcomes={"model.backtrack.a": "success"})
+
+    assert {row["is_older_than_load"] for row in source_rows(con, "build_results")} == {older}
+    row = one(con, "build")
+    if older:
+        assert row["word"] == "⚠ Not of this load"
+        assert row["sentence"].startswith("⚠ The last dbt build on record finished on ")
+        assert row["load_note"] == (
+            "⚠ That build is older than the last load, so its results are not of the rows "
+            "this site shows. Run make build, then build the site again."
+        )
+    else:
+        assert row["word"] == "✓ Passed"
+        assert row["load_note"] == (
+            "That build ran after the last load, so its results are of the rows this site shows."
+        )
+
+
+def test_with_no_load_on_record_the_build_is_never_said_to_be_of_these_rows(zone, tmp_path):
+    results = write_results(tmp_path / "run_results.json")
+    con = site(zone, [Play(LAST_DAY)], LAST_DAY, results=results, runs=[])
+
+    assert {row["is_older_than_load"] for row in source_rows(con, "build_results")} == {True}
+    assert one(con, "build")["word"] == "⚠ Not of this load"
+
+
+def test_a_failed_build_says_so_names_what_failed_and_counts_each_outcome(zone, tmp_path):
+    con = busy(zone, tmp_path)
+
+    assert one(con, "build") == {
+        "word": "✗ Failed",
+        "finished": "finished 10 January 2027, 08:45",
+        "sentence": (
+            "✗ The last dbt build, finished on 10 January 2027, 08:45, failed: 3 of its 7 "
+            "models and tests failed."
+        ),
+        "load_note": (
+            "That build ran after the last load, so its results are of the rows this site shows."
+        ),
+    }
+    assert rows(con, "result_counts") == [
+        ("✓ Passed", 2),
+        ("✗ Failed", 3),
+        ("⚠ Warned", 1),
+        ("– Skipped", 1),
+    ]
+    # Failed first, then warned, then skipped: each by kind and name.
+    assert rows(con, "not_passed") == [
+        ("dim_track", "Model", "✗ Failed"),
+        ("some_new_status", "Test", "✗ Failed"),
+        ("unique_dim_track_track_id", "Test", "✗ Failed"),
+        ("accepted_values_x", "Test", "⚠ Warned"),
+        ("mart_monthly_top", "Model", "– Skipped"),
+    ]
+
+
+def test_a_failed_build_that_is_also_older_than_the_load_says_both(zone, tmp_path):
+    con = busy(zone, tmp_path, finished_at="2027-01-01T00:00:00")
+
+    row = one(con, "build")
+
+    assert row["word"] == "✗ Failed"
+    assert row["load_note"].startswith("⚠ That build is older than the last load")
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "word", "counts", "named"),
+    [
+        # A warning alone is not a failure, and it is named.
+        (
+            {"model.backtrack.a": "success", "test.backtrack.b.1": "warn"},
+            "✓ Passed",
+            [1, 0, 1, 0],
+            [("b", "Test", "⚠ Warned")],
+        ),
+        # One error is a failure, and what it skipped is shown as skipped.
+        (
+            {"model.backtrack.a": "error", "test.backtrack.b.1": "skipped"},
+            "✗ Failed",
+            [0, 1, 0, 1],
+            [("a", "Model", "✗ Failed"), ("b", "Test", "– Skipped")],
+        ),
+        ({"test.backtrack.b.1": "fail"}, "✗ Failed", [0, 1, 0, 0], [("b", "Test", "✗ Failed")]),
+        # Everything passed: nothing is named.
+        (
+            {"model.backtrack.a": "success", "test.backtrack.b.1": "pass"},
+            "✓ Passed",
+            [2, 0, 0, 0],
+            [],
+        ),
+    ],
+)
+def test_a_build_failed_when_a_model_or_a_test_is_error_or_fail(
+    zone, tmp_path, outcomes, word, counts, named
+):
+    con = busy(zone, tmp_path, outcomes=outcomes)
+
+    assert one(con, "build")["word"] == word
+    assert [row[1] for row in rows(con, "result_counts")] == counts
+    assert [row[0] for row in rows(con, "result_counts")] == [
+        "✓ Passed",
+        "✗ Failed",
+        "⚠ Warned",
+        "– Skipped",
+    ]
+    assert rows(con, "not_passed") == named
+
+
+def test_on_the_fake_warehouse_the_counts_are_dbts_own_result_line(built, tmp_path, zone):
+    # The `built` warehouse and its results file are dbt's own, from one clean build.
+    copy = tmp_path / "listening.duckdb"
+    shutil.copy(built["warehouse"], copy)
+    con = duckdb.connect(str(copy))
+    con.execute(f"set TimeZone = '{zone}'")
+    load_sources(con, built["target"] / "run_results.json")
+
+    line = re.search(
+        r"Done\. PASS=(\d+) WARN=(\d+) ERROR=(\d+) SKIP=(\d+)", built["result"].stdout
+    )
+    passed, warned, failed, skipped = (int(number) for number in line.groups())
+
+    assert passed > 0 and (warned, failed, skipped) == (0, 0, 0)
+    assert rows(con, "result_counts") == [
+        ("✓ Passed", passed),
+        ("✗ Failed", failed),
+        ("⚠ Warned", warned),
+        ("– Skipped", skipped),
+    ]
+    assert rows(con, "not_passed") == []
+    row = one(con, "build")
+    assert row["word"] == "✓ Passed"
+    # dbt ran after the load, so the build is of these rows.
+    assert row["load_note"].startswith("That build ran after the last load")
+    # The page's other queries run on dbt's own marts too, and the fake week has no gap.
+    assert rows(con, "gap_totals") == [(0, "✓ none found")]
+    assert one(con, "sync")["expected_runs"] == "No day to judge"
+    assert one(con, "answers")["word"] == "✓ Kept up"
+    assert len(rows(con, "run_days")) > 0
+
+
+# What the page's rules are, read from its text.
+
+
+def page_text():
+    return (PAGES / PAGE).read_text(encoding="utf-8")
+
+
+def test_every_query_of_the_page_is_one_this_file_runs():
+    # A query added to the page with no test would count unchecked. `checks` and
+    # `freshness` are run by tests/test_dashboard_pages.py.
+    assert sorted(page_queries(PAGE)) == [
+        "answers",
+        "build",
+        "checks",
+        "expected_line",
+        "freshness",
+        "gap_rows",
+        "gap_totals",
+        "nameless",
+        "not_passed",
+        "result_counts",
+        "run_days",
+        "runs_note",
+        "short_days",
+        "sync",
+    ]
+    this_file = (ROOT / "tests" / "test_dashboard_data_health.py").read_text(encoding="utf-8")
+    for name in set(page_queries(PAGE)) - {"checks", "freshness"}:
+        assert f'(con, "{name}")' in this_file, name
+
+
+def test_the_page_has_no_picker_keeps_the_freshness_line_and_says_its_times_are_new_zealands():
+    text = page_text()
+
+    assert "\nData as of <Value data={freshness} column=last_day_long />\n" in text
+    for picker in ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "inputs."):
+        assert picker not in text, picker
+    assert (
+        "\nThis page is about the pipeline and not about a period, so it has no period "
+        "picker. Every time on it is New Zealand time.\n"
+    ) in text
+    # The check block's first count is named for what it is counted from.
+    assert '<Column id=from_the_sites_rows title="From the site\'s rows" />' in text
+    assert "On the pages" not in text and "on_the_pages" not in text
+    # The page says what a short day means and that a failed run isn't counted, what a
+    # gap is, and that a playlist with no name is no fault.
+    for said in (
+        "A run that failed saved nothing, so it is",
+        "A day with fewer is short:",
+        "Nothing says a play was lost, only that one could have been.",
+        "A gap is filled by the export when the export's last play is at or after the run "
+        "that found it",
+        "This is information, not a fault:",
+        "A build failed when a model or a test failed. A warning alone is not a failure.",
+        "The sync is judged as of the last load",
+    ):
+        assert said in text, said
+
+
+def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and_a_word():
+    queries = page_queries(PAGE)
+    for name, sql in queries.items():
+        code = "\n".join(line.split("--")[0] for line in sql.splitlines()).lower()
+        # No clock, no zone, and nothing that turns an instant or a date into another.
+        for forbidden in (
+            "time zone",
+            "timezone",
+            "strftime",
+            "strptime",
+            "now()",
+            "current_",
+            "today",
+            "date_trunc",
+            "date_part",
+            "extract(",
+            "interval",
+            "epoch",
+            "timestamp",
+        ):
+            assert forbidden not in code, f"{name}: {forbidden}"
+    # Each status is a mark and a word, never a colour alone.
+    text = page_text()
+    for status in (
+        "'✓ On schedule'",
+        "'✗ Late'",
+        "'▲ Short day'",
+        "'⚠ Open'",
+        "'✓ Filled by the export'",
+        "'✓ Kept up'",
+        "'✗ Behind'",
+        "'✓ Passed'",
+        "'✗ Failed'",
+        "'⚠ Warned'",
+        "'– Skipped'",
+        "'⚠ Not of this load'",
+    ):
+        assert status in text, status
+    # The chart: one bar a day in day order, each with its number, a whole-number axis,
+    # and a line at the runs expected, drawn only when a day has an expectation.
+    (chart,) = re.findall(r"<BarChart [^>]*>", text)
+    for setting in (
+        "data={run_days}",
+        "x=day_label",
+        "y=runs",
+        "series=verdict",
+        "sort=false",
+        "labels=true",
+        "echartsOptions={{yAxis: {minInterval: 1}}}",
+        "emptySet=pass",
+    ):
+        assert setting in chart, setting
+    assert (
+        "{#if expected_line[0]?.runs > 0}\n"
+        "    <ReferenceLine data={expected_line} y=runs label=label />\n"
+        "{/if}\n</BarChart>"
+    ) in text
+    # Every table and chart has an empty state, so a build with nothing to list passes.
+    for component in re.findall(r"<(?:DataTable|BarChart) [^>]*>", text):
+        assert "emptySet=pass" in component and "emptyMessage=" in component, component
+
+
+def test_every_query_is_read_by_a_component_outside_any_if():
+    # A query read only inside an {#if} that is off is not run by the strict build, and a
+    # mistake in it would pass. `expected_line` is read by the {#if} itself.
+    text = page_text().split("\nData as of ", 1)[1]
+    read = set(re.findall(r"data=\{(\w+)\}", text)) | set(re.findall(r"\{#if (\w+)\[0\]", text))
+    assert read == set(page_queries(PAGE))
+    # One {#if} on the page, around the line at the expected runs, and no {:else}.
+    assert text.count("{#if ") == 1 and "{:else" not in text
+    # A <Value> reads each of these, so a mistake in one stops the strict build by itself.
+    assert set(re.findall(r"<Value data=\{(\w+)\}", text)) == VALUES
+    assert VALUES | set(PLANTED) == set(page_queries(PAGE)) - {"checks"}
+    # Each line that shows a value starts with words: a line that starts with a component
+    # runs on after whatever is above it.
+    for line in ("Data as of " + text).splitlines():
+        assert not line.startswith("<Value"), line
+
+
+# A tile, a <Value> or the {#if} reads each of these with no empty state, so each must
+# give one row whatever the warehouse and the results file hold. The rule test in
+# tests/test_dashboard_pages.py lists them as queries that always give a row.
+ONE_ROW = ("sync", "expected_line", "runs_note", "gap_totals", "nameless", "answers", "build")
+
+
+def test_the_queries_read_with_no_empty_state_give_one_row_whatever_is_there(zone, tmp_path):
+    # The results file always holds a result: the look before the build refuses one with
+    # none (dashboard/build_results_check.py), so no site is built on it.
+    sites = {
+        "no play and no run": site(zone, [], LAST_DAY, runs=[]),
+        "plays and no run": site(zone, PLAYS, LAST_DAY, runs=[]),
+        "one of each": quiet(zone),
+        "the busy week": busy(zone, tmp_path),
+    }
+    for name, con in sites.items():
+        for query in ONE_ROW:
+            assert len(run_page_query(con, PAGE, query)) == 1, f"{name}: {query}"
+        # The counts of the build's results are four rows, one for each outcome.
+        assert len(run_page_query(con, PAGE, "result_counts")) == 4, name
+    # Every other query of the page but the check and the freshness line can give no
+    # rows, and its component says what to show then.
+    can_be_empty = set(page_queries(PAGE)) - set(ONE_ROW) - {"checks", "freshness"}
+    assert can_be_empty == {"run_days", "short_days", "gap_rows", "result_counts", "not_passed"}
+    for query in ("short_days", "gap_rows", "not_passed"):
+        assert run_page_query(sites["no play and no run"], PAGE, query) == [], query
+
+
+VALUES = {"freshness", "sync", "runs_note", "nameless", "answers", "build"}
+# The queries no <Value> reads: a table, a chart, a tile or the {#if} reads each.
+PLANTED = [
+    "expected_line",
+    "gap_rows",
+    "gap_totals",
+    "not_passed",
+    "result_counts",
+    "run_days",
+    "short_days",
+]
+# A column that does not exist, for each query: the text as written, and with the mistake.
+SWAPS = {
+    "run_days": (
+        "cast(runs as integer) as runs,\n    case",
+        "cast(runss as integer) as runs,\n    case",
+    ),
+    "expected_line": (
+        "cast(max(expected_runs) as integer) as runs,",
+        "cast(max(expected_runss) as integer) as runs,",
+    ),
+    "short_days": (
+        "cast(expected_runs - runs as integer) as missing",
+        "cast(expected_runs - runss as integer) as missing",
+    ),
+    "gap_totals": (
+        "count(*) filter (where newest_first is not null) as gaps,",
+        "count(*) filter (where newest_firstt is not null) as gaps,",
+    ),
+    "gap_rows": ("found_at_nz as found_at,", "found_at_nzz as found_at,"),
+    "result_counts": (
+        "cast(count(results.outcome) as integer)",
+        "cast(count(results.outcomee) as integer)",
+    ),
+    "not_passed": ("where outcome != 'passed'", "where outcomee != 'passed'"),
+    "sync": (
+        "        is_late,\n        last_run_nz,",
+        "        is_latee,\n        last_run_nz,",
+    ),
+    "runs_note": (
+        "count(*) filter (where is_short is not null) as judged,",
+        "count(*) filter (where is_shortt is not null) as judged,",
+    ),
+    "nameless": (
+        "count(*) filter (where playlist_id is not null) as played_from,",
+        "count(*) filter (where playlist_idd is not null) as played_from,",
+    ),
+    "answers": (
+        "        when answered = 0 then 'Nothing to judge'",
+        "        when answeredd = 0 then 'Nothing to judge'",
+    ),
+    "build": (
+        "bool_or(is_older_than_load) as is_older,",
+        "bool_or(is_older_than_loadd) as is_older,",
+    ),
+}
+
+
+def _planted(page: str, names) -> str:
+    """The page with a column that doesn't exist in each of these queries."""
+    for name in names:
+        good, bad = SWAPS[name]
+        assert page.count(good) == 1, good
+        page = page.replace(good, bad)
+    return page
+
+
+@pytest.mark.parametrize("name", sorted(VALUES - {"freshness"}) + sorted(PLANTED))
+def test_each_planted_column_breaks_its_query_and_no_other(zone, tmp_path, monkeypatch, name):
+    # The planted mistakes are real ones: with one in, that query fails here too.
+    con = busy(zone, tmp_path)
+    changed = tmp_path / PAGE
+    changed.write_text(_planted(page_text(), [name]), encoding="utf-8")
+    monkeypatch.setattr("dashboard_pages.PAGES", tmp_path)
+
+    for query in page_queries(PAGE):
+        if query == name:
+            with pytest.raises(duckdb.Error):
+                run_page_query(con, PAGE, query)
+        else:
+            run_page_query(con, PAGE, query)
+
+
+# No source query but the results file's turns an instant into a day or a text.
+
+
+def test_no_source_query_but_the_results_files_names_a_time_zone():
+    for name, sql in source_queries().items():
+        code = "\n".join(line.split("--")[0] for line in sql.splitlines()).lower()
+        if name == "build_results":
+            # Its one conversion names the zone, so the session's zone is never used.
+            assert code.count("at time zone 'pacific/auckland'") == 1
+            assert code.count("time zone") == 1
+            assert f"'{RESULTS_PATH}'" in code
+            continue
+        for forbidden in ("time zone", "timezone", "now()", "current_", "today()", "localtime"):
+            assert forbidden not in code, f"{name}: {forbidden}"
+        # A strftime in another source query is of a DATE dbt made: a day, a week's start
+        # or a month. None is handed an instant.
+        for formatted in re.findall(r"strftime\(\s*([^,]+),", code):
+            assert not formatted.strip().endswith("_at"), f"{name}: {formatted}"
+            assert "at)" not in formatted, f"{name}: {formatted}"
+
+
+def test_every_source_query_gives_the_same_rows_under_any_session_zone(tmp_path):
+    # A query that turned an instant into a day, an hour or a text by the session's zone
+    # would give other rows in another zone. The busy week is built under each and every
+    # source query's rows are compared.
+    found = {}
+    for zone in ZONES:
+        folder = tmp_path / zone.replace("/", "-")
+        folder.mkdir()
+        con = busy(zone, folder)
+        found[zone] = {
+            name: con.execute(f"select * from backtrack.{name} order by all").fetchall()
+            for name in source_queries()
+        }
+    assert found["UTC"] == found["Pacific/Auckland"] == found["America/Los_Angeles"]
+    assert found["UTC"]["sync_status"] and found["UTC"]["build_results"]
+
+
+# The look at dbt's results file before a build: dashboard/build_results_check.py.
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("build_results_check", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check = load_script()
+
+
+def test_a_whole_builds_results_file_will_do(tmp_path):
+    assert check.problem(write_results(tmp_path / "run_results.json")) == ""
+    assert check.problem(write_results(tmp_path / "failed.json", OUTCOMES)) == ""
+    # The script looks at the file `make build` writes, found from its own place.
+    assert check.RESULTS_FILE == ROOT / "transform" / "target" / "run_results.json"
+    assert check.NAMED == "transform/target/run_results.json"
+    assert (DASHBOARD / RESULTS_PATH).resolve() == check.RESULTS_FILE
+
+
+def _changed(tmp_path, change):
+    path = write_results(tmp_path / "run_results.json")
+    content = json.loads(path.read_text(encoding="utf-8"))
+    change(content)
+    path.write_text(json.dumps(content), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("written", "problem"),
+    [
+        # Empty, half written, and JSON that is not dbt's results.
+        ("", "NOT_WHOLE"),
+        ('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/run', "NOT_WHOLE"),
+        ("[]", "NOT_WHOLE"),
+        ("null", "NOT_WHOLE"),
+        ('{"results": []}', "NOT_WHOLE"),
+        ("not json at all", "NOT_WHOLE"),
+    ],
+)
+def test_a_file_that_is_empty_half_written_or_not_json_will_not_do(tmp_path, written, problem):
+    path = tmp_path / "run_results.json"
+    path.write_text(written, encoding="utf-8")
+
+    assert check.problem(path) == getattr(check, problem)
+
+
+def test_a_half_written_copy_of_a_real_file_will_not_do(tmp_path):
+    whole = write_results(tmp_path / "whole.json", OUTCOMES).read_text(encoding="utf-8")
+    for kept in (1, len(whole) // 3, len(whole) - 1):
+        path = tmp_path / "run_results.json"
+        path.write_text(whole[:kept], encoding="utf-8")
+        assert check.problem(path) == check.NOT_WHOLE, kept
+
+
+def _manifest(content):
+    content["metadata"]["dbt_schema_version"] = "https://schemas.getdbt.com/dbt/manifest/v12.json"
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        # Another of dbt's files, a file with no time, and one with no result to read.
+        (_manifest, "NOT_WHOLE"),
+        (lambda content: content["metadata"].pop("dbt_schema_version"), "NOT_WHOLE"),
+        (lambda content: content["metadata"].pop("generated_at"), "NOT_WHOLE"),
+        (lambda content: content["metadata"].update(generated_at="yesterday"), "NOT_WHOLE"),
+        # A time with no zone: nothing says which instant it is.
+        (lambda content: content["metadata"].update(generated_at="2027-01-09T19:45"), "NOT_WHOLE"),
+        (lambda content: content.update(metadata=[]), "NOT_WHOLE"),
+        (lambda content: content.update(results=[]), "NOT_WHOLE"),
+        (lambda content: content.update(results={}), "NOT_WHOLE"),
+        (lambda content: content.pop("results"), "NOT_WHOLE"),
+        (lambda content: content["results"][0].pop("status"), "NOT_WHOLE"),
+        (lambda content: content["results"][0].pop("unique_id"), "NOT_WHOLE"),
+        (lambda content: content["results"][0].update(unique_id="fct_plays"), "NOT_WHOLE"),
+        (lambda content: content["results"][0].update(status=""), "NOT_WHOLE"),
+        (lambda content: content["results"].append("a result"), "NOT_WHOLE"),
+        # dbt's results, of another command or of part of the project.
+        (lambda content: content["args"].update(which="test"), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(which="compile"), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(which="run"), "NOT_A_BUILD"),
+        (lambda content: content["args"].pop("which"), "NOT_A_BUILD"),
+        (lambda content: content.pop("args"), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(select=["fct_plays"]), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(exclude=["fct_plays"]), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(selector="nightly"), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(resource_types=["model"]), "NOT_A_BUILD"),
+        (lambda content: content["args"].update(exclude_resource_types=["test"]), "NOT_A_BUILD"),
+    ],
+)
+def test_a_file_that_is_not_a_whole_builds_results_will_not_do(tmp_path, change, problem):
+    assert check.problem(_changed(tmp_path, change)) == getattr(check, problem)
+
+
+def test_a_missing_file_or_a_folder_in_its_place_will_not_do(tmp_path):
+    assert check.problem(tmp_path / "run_results.json") == check.MISSING
+    (tmp_path / "a-folder.json").mkdir()
+    assert check.problem(tmp_path / "a-folder.json") == check.MISSING
+
+
+def test_dbts_own_results_file_will_do_and_a_dbt_test_runs_will_not(built, tmp_path):
+    assert check.problem(built["target"] / "run_results.json") == ""
+    # The same file, as `dbt test` would leave it: the models' rows are not in it.
+    content = json.loads((built["target"] / "run_results.json").read_text(encoding="utf-8"))
+    assert content["args"]["which"] == "build"
+    assert not any(content["args"].get(setting) for setting in check.NARROWED_BY)
+    content["args"]["which"] = "test"
+    path = tmp_path / "run_results.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    assert check.problem(path) == check.NOT_A_BUILD
+
+
+def test_each_message_says_to_run_make_build_and_quotes_nothing_from_the_file():
+    for message in (check.MISSING, check.NOT_WHOLE, check.NOT_A_BUILD):
+        assert message.startswith("Build stopped: ")
+        assert "transform/target/run_results.json" in message
+    assert check.WHAT_TO_DO == (
+        "Run `make build`, then build the dashboard again. No site was written."
+    )
+    # The script prints one of three fixed lines and reads no value out of the file to
+    # print: it has one `print`, of a constant and what to do.
+    code = SCRIPT.read_text(encoding="utf-8")
+    assert code.count("print(") == 1
+    assert 'print(f"{found} {WHAT_TO_DO}", file=sys.stderr)' in code
+
+
+# Real builds, with Evidence itself.
+
+
+def _text(build):
+    return built_text(build, "data-health").replace("&#39;", "'")
+
+
+@needs_node
+def test_the_strict_build_passes_with_nothing_to_list_and_shows_each_empty_state(tmp_path):
+    # No gap, no playlist, no failed test and a single run.
+    result, build = strict_build(tmp_path, [Play(LAST_DAY, "song-a")], LAST_DAY)
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert QUERY_FAILED not in result.stdout + result.stderr
+    text = _text(build)
+    for said in (
+        "Data as of 10 January 2027",
+        "Sync, as of the last load ✓ On schedule last run 10 January 2027, 14:00",
+        "Runs in the last 30 days No day to judge no day in the last 30 has a verdict",
+        "Last build ✓ Passed finished 1 January 2030, 13:00",
+        "Possible gaps still open 0 ✓ none found",
+        "Playlists with no name 0 no playlist played from yet",
+        "Playlist answers Nothing to judge no playlist has an answer",
+        "Short days: No day has a verdict, so there is none to call short.",
+        "No short day to list.",
+        "No possible gap: no run brought back 50 plays it had not seen before.",
+        "Playlists with no name: No play has been started from a playlist yet.",
+        "Playlist answers: No play has come from a playlist that has an answer",
+        "Last build: ✓ The last dbt build, finished on 1 January 2030, 13:00, passed",
+        "Every model and test passed.",
+    ):
+        assert said in text, said
+    assert "Dataset is empty" not in text
+    assert "secret" not in text.lower()
+
+
+@needs_node
+def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
+    def results(path):
+        write_results(path, OUTCOMES, finished_at=FINISHED)
+
+    result, build = strict_build(
+        tmp_path,
+        PLAYS,
+        LAST_DAY,
+        results=results,
+        first_day=FIRST_DAY,
+        runs=RUNS,
+        loaded_at=LOADED,
+        gaps=GAPS,
+        playlists=NAMES,
+        playlist_answers=ANSWERS,
+    )
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert QUERY_FAILED not in result.stdout + result.stderr
+    text = _text(build)
+    for said in (
+        "Sync, as of the last load ✓ On schedule last run 10 January 2027, 01:17",
+        "Runs in the last 30 days 179 of 216 expected runs, over 6 days with a verdict",
+        "Last build ✗ Failed finished 10 January 2027, 08:45",
+        "Possible gaps still open 1 ⚠ of 2 found, 1 filled by the export",
+        "Playlists with no name 1 of 3 played from",
+        "Playlist answers ✗ Behind last saved 10 January 2027, 03:30",
+        "Sync status: ✓ As of the last load, on 10 January 2027, 08:30, the sync was on schedule.",
+        "Short days: ▲ 2 short days in the days with a verdict.",
+        "Playlists with no name: 1 of the 3 playlists played from has no name.",
+        "1 of the 2 playlists with an answer have one saved before the hour of their own",
+        "failed: 3 of its 7 models and tests failed.",
+        "Is it of this load: That build ran after the last load",
+    ):
+        assert said in text, said
+    # Nothing of dbt's messages, SQL or paths is in any file of the site.
+    for path in sorted(build.rglob("*")):
+        if path.is_file() and path.suffix in (".html", ".json", ".js", ".parquet"):
+            held = path.read_bytes()
+            for secret in (
+                b"SECRET-MESSAGE",
+                b"SECRET-SQL",
+                b"SECRET-PATH",
+                b"secret_schema",
+                b"secret_table",
+                b"secret_relation",
+            ):
+                assert secret not in held, f"{path.relative_to(build)}: {secret.decode()}"
+
+
+@needs_node
+def test_a_bad_column_in_any_query_no_value_reads_is_named_by_the_build(tmp_path):
+    result, _ = strict_build(
+        tmp_path,
+        PLAYS,
+        LAST_DAY,
+        change_page=lambda page: _planted(page, PLANTED),
+        page=PAGE,
+        first_day=FIRST_DAY,
+        runs=RUNS,
+        loaded_at=LOADED,
+        gaps=GAPS,
+    )
+
+    # Evidence prints the line `make dashboard-build` looks for, naming each query. The
+    # Makefile then fails and removes the site (tests/test_dashboard_make.py).
+    printed = (result.stdout + result.stderr).splitlines()
+    named = {line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line}
+    assert named >= set(PLANTED), (sorted(set(PLANTED) - named), printed[-40:])
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["sync", "build"])
+def test_a_bad_column_in_a_query_a_value_reads_stops_the_strict_build(tmp_path, name):
+    result, _ = strict_build(
+        tmp_path,
+        [Play(LAST_DAY, "song-a")],
+        LAST_DAY,
+        change_page=lambda page: _planted(page, [name]),
+        page=PAGE,
+    )
+
+    assert result.returncode != 0
+
+
+@needs_node
+def test_a_real_build_stops_at_the_source_step_when_the_results_file_is_not_there(tmp_path):
+    # The Makefile's own look comes first (tests/test_dashboard_make.py). Even without
+    # it, Evidence can't run the source query, and --strict stops there: no site.
+    def results(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    result, build = strict_build(tmp_path, [Play(LAST_DAY, "song-a")], LAST_DAY, results=results)
+
+    assert result.returncode != 0
+    assert not build.exists()

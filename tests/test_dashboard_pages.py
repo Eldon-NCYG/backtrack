@@ -27,7 +27,9 @@ from dashboard_pages import (
     picked,
     run_page_query,
     source_queries,
+    source_sql,
     strict_build,
+    write_results,
 )
 from test_dashboard import Table, _reads
 
@@ -135,15 +137,19 @@ def test_the_play_grain_query_keeps_a_play_whose_track_or_day_has_no_row_of_its_
     ]
 
 
-def test_no_source_query_hands_a_page_a_date_or_a_timestamp(zone):
+def test_no_source_query_hands_a_page_a_date_or_a_timestamp(zone, tmp_path):
     # A DATE reaches the browser as a timestamp at midnight UTC and can show as the day
     # before, and a timestamp loses its zone. So a day is handed over as text and an hour
     # as a whole number, in every source query.
     con = _site([Play("2026-11-08", playlist="road-trip")], "2026-11-08", zone)
+    # The results query reads a file, so it is described on one the test wrote.
+    results = write_results(tmp_path / "run_results.json")
     types = [
         (name, column, kind)
         for name, sql in source_queries().items()
-        for column, kind, *_ in con.execute(f"describe select * from (\n{sql}\n)").fetchall()
+        for column, kind, *_ in con.execute(
+            f"describe select * from (\n{source_sql(name, sql, results)}\n)"
+        ).fetchall()
     ]
 
     assert {table for table, _, _ in types} == set(source_queries())
@@ -1474,7 +1480,7 @@ def test_the_listening_clock_has_all_168_cells_in_order_whatever_was_played(zone
 
 def _checks(con):
     return [
-        (row["figure"], row["on_the_pages"], row["in_the_marts"], row["result"])
+        (row["figure"], row["from_the_sites_rows"], row["in_the_marts"], row["result"])
         for row in run_page_query(con, DATA_HEALTH, "checks")
     ]
 
@@ -1597,7 +1603,12 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "top_songs",
         "totals",
     ]
-    assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
+    # The Data health page has more queries than these two since it was finished. The
+    # rest are run by tests/test_dashboard_data_health.py, which lists every one.
+    assert {"checks", "freshness"} <= set(page_queries(DATA_HEALTH))
+    assert "test_every_query_of_the_page_is_one_this_file_runs" in (
+        PAGES.parents[1] / "tests" / "test_dashboard_data_health.py"
+    ).read_text(encoding="utf-8")
     # The Charts page's queries are run by tests/test_dashboard_charts.py and the Habits
     # page's by tests/test_dashboard_habits.py, each with the same test of its own. No
     # other page is there to go unchecked.
@@ -1776,9 +1787,16 @@ def test_no_page_works_a_day_or_an_hour_out_in_the_browser():
         for worked_out in WORKED_OUT_IN_THE_BROWSER:
             assert worked_out not in text, f"{page}: {worked_out}"
     # A source query runs in the warehouse and may do date sums. It still never reads the
-    # clock, the session's time zone or a play's own instant.
+    # clock, the session's time zone or a play's own instant. One names a time zone: the
+    # results query, whose instant comes from a file dbt writes after its last model, so
+    # no model can make its text (ADR 0037). It names New Zealand's and never the
+    # session's, once, and tests/test_dashboard_data_health.py holds it to that.
     for name, sql in source_queries().items():
         for worked_out in WORKED_OUT_IN_THE_BROWSER[:5] + ("timezone", "at time zone"):
+            if (name, worked_out) == ("build_results", "at time zone"):
+                assert sql.lower().count("at time zone") == 1
+                assert sql.lower().count("at time zone 'pacific/auckland'") == 1
+                continue
             assert worked_out not in sql.lower(), f"{name}: {worked_out}"
 
 
@@ -1804,9 +1822,11 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
     }
     # On the pages, only the Overview's top playlists list, the Charts page's list of items
     # and the Habits page's starting places read the playlists' names, and only the new
-    # favourites and the totals read the first plays. The Charts page counts its plays
-    # before it joins that list of items (tests/test_dashboard_charts.py), and the Habits
-    # page looks a play's playlist up in a list that has each one once
+    # favourites and the totals read the first plays. The Data health page reads the
+    # playlists too, to count the ones with no name, and joins them to nothing. The Charts
+    # page counts its plays before it joins that list of items
+    # (tests/test_dashboard_charts.py), and the Habits page looks a play's playlist up in a
+    # list that has each one once
     # (tests/test_dashboard_habits.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
@@ -1815,15 +1835,20 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
                 if table.name in reading:
                     reading[table.name].add((page, name))
     assert reading == {
-        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items"), (HABITS, "starts")},
+        "playlists": {
+            (OVERVIEW, "top_playlists"),
+            (CHARTS, "items"),
+            (HABITS, "starts"),
+            (DATA_HEALTH, "nameless"),
+        },
         "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
     }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
-# need no empty state. Every other component that takes rows has one. The last five are
-# the Habits page's.
+# need no empty state. Every other component that takes rows has one. The five after
+# `notes` are the Habits page's, and the last seven are the Data health page's.
 ALWAYS_A_ROW = (
     "freshness",
     "period",
@@ -1836,6 +1861,13 @@ ALWAYS_A_ROW = (
     "year_note",
     "start_state",
     "skips",
+    "sync",
+    "expected_line",
+    "runs_note",
+    "gap_totals",
+    "nameless",
+    "answers",
+    "build",
 )
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
@@ -1870,11 +1902,18 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
-    # The last five are the Habits page's alone: tests/test_dashboard_habits.py shows each
+    # The next five are the Habits page's alone: tests/test_dashboard_habits.py shows each
     # always gives one row, whichever period is picked.
-    for name in ALWAYS_A_ROW[6:]:
+    for name in ALWAYS_A_ROW[6:11]:
         assert name in page_queries(HABITS), name
         assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
+    # The last seven are the Data health page's alone: tests/test_dashboard_data_health.py
+    # shows each gives one row whatever the warehouse and the results file hold.
+    assert len(ALWAYS_A_ROW) == 18
+    for name in ALWAYS_A_ROW[11:]:
+        assert name in page_queries(DATA_HEALTH), name
+        for other in (OVERVIEW, CHARTS, HABITS):
+            assert name not in page_queries(other), f"{other}: {name}"
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None

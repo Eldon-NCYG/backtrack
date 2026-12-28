@@ -140,7 +140,11 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 # if the one before it worked:
 # 1. the path printer, which stops here when there is no warehouse yet and says what to
 #    run first. Evidence would otherwise open an empty database and build an empty site
-# 2. that path as seen from the source's folder
+# 2. that path as seen from the source's folder, and a look at dbt's results file,
+#    transform/target/run_results.json, which one source query reads (ADR 0037). When it
+#    is missing, empty, half written or not a whole `dbt build`'s, the script says to run
+#    `make build` and the target stops here, with the last build's site removed: a site
+#    must never say a build passed when nothing knows that
 # 3. the Node packages, if they aren't installed yet
 # 4. the last build's site and the rows Evidence saved for it are removed, so a site only
 #    ever holds the rows of the warehouse it was built from
@@ -171,6 +175,7 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills
 	warehouse="$$($(PY) -m ingestion.warehouse_path)" && \
 		relative="$$($(PY) -c '$(RELATIVE_PATH)' "$$warehouse" dashboard/sources/backtrack)" && \
+		{ $(PY) dashboard/build_results_check.py || { rm -rf dashboard/build; exit 1; }; } && \
 		$(MAKE) -s --no-print-directory dashboard/node_modules/.package-lock.json && \
 		cd dashboard && \
 		rm -rf build .evidence/template/static/data && \
