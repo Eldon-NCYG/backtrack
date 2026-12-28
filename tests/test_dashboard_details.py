@@ -9,9 +9,12 @@ None of this needs Node. The real builds at the end do, and are skipped without 
 """
 
 import json
+import os
 import re
+import time
 from html import escape
 
+import duckdb
 import pytest
 from dashboard_pages import (
     ADDRESS,
@@ -21,6 +24,7 @@ from dashboard_pages import (
     ZONES,
     Play,
     asked,
+    build_site,
     built_text,
     compiled,
     crafted_warehouse,
@@ -33,6 +37,7 @@ from dashboard_pages import (
     strict_build,
 )
 from test_dashboard import COVER_LINK, Table, _reads
+from test_dashboard_charts import LONG_PLAYS, long_history
 
 ARTIST = "artist.md"
 SONG = "song.md"
@@ -1420,12 +1425,13 @@ def test_the_strict_build_passes_with_no_counted_play(tmp_path):
             "came from."
         ),
     }
+    a_kind = {ARTIST: "an artist", SONG: "a song", PLAYLIST: "a playlist"}
     for page in DETAILS:
         text, html = _built(build, page)
-        # The sentence, the way back, and the picker's own empty state. No figure.
+        # The sentence, the way back, and the list's own empty state. No figure.
         assert f"Data as of 2 March 2026 {sentences[page]} Back to Charts" in text, page
         assert '<a href="/charts/"' in html, page
-        assert text.count(sentences[page].split(". ")[0].rstrip(".") + ".") == 2, page
+        assert text.rstrip().endswith(f"Find {a_kind[page]} No {SLUGS[page]} to list."), page
         for title in ("Plays per month", "Rank, all time", "Most played", "Where the plays"):
             assert title not in text, f"{page}: {title}"
 
@@ -1601,3 +1607,44 @@ def test_a_bad_column_far_from_a_value_still_stops_the_strict_build(tmp_path):
 
     assert result.returncode != 0
     assert not (build / "artist" / "index.html").exists()
+
+
+# A long history, on the laptop and only when asked for:
+#   BACKTRACK_LONG_HISTORY=1 .venv/bin/python -m pytest tests/test_dashboard_details.py -k long -s
+@needs_node
+@pytest.mark.skipif(
+    os.environ.get("BACKTRACK_LONG_HISTORY") != "1",
+    reason="a laptop-only check of some minutes: set BACKTRACK_LONG_HISTORY=1 to run it",
+)
+def test_a_long_history_builds_the_three_detail_pages_in_under_five_minutes(tmp_path):
+    # The Charts page's long history: 12 years and 250,000 plays, with thousands of songs
+    # and hundreds of artists to list, far past the number that chose one page per kind.
+    warehouse = long_history(tmp_path / "listening.duckdb")
+    con = duckdb.connect(str(warehouse), read_only=True)
+    (plays,) = con.execute("select count(*) from marts.fct_plays").fetchone()
+    con.close()
+    assert plays == LONG_PLAYS
+    copy = tmp_path / "copy.duckdb"
+    copy.write_bytes(warehouse.read_bytes())
+    con = load_sources(duckdb.connect(str(copy)))
+    listed = {page: len(_q(con, page, PICKER[page])) for page in DETAILS}
+    con.close()
+    assert listed[ARTIST] > 500 and listed[SONG] > 5_000 and listed[PLAYLIST] > 30, listed
+
+    started = time.monotonic()
+    result, build = build_site(tmp_path, warehouse)
+    seconds = time.monotonic() - started
+
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert QUERY_FAILED not in result.stdout + result.stderr
+    sizes = {}
+    for page in DETAILS:
+        built = build / SLUGS[page] / "index.html"
+        assert built.is_file(), page
+        sizes[SLUGS[page]] = built.stat().st_size
+    print(
+        f"\nlong history: {plays} plays, {listed[ARTIST]} artists, {listed[SONG]} songs and "
+        f"{listed[PLAYLIST]} playlists built in {seconds:.0f} s; built pages' bytes: {sizes}"
+    )
+    assert seconds < 300
+
