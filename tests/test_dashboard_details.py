@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 from html import escape
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -187,6 +188,66 @@ def test_each_page_reads_its_address_in_one_place():
         # ID arrives can change in that one query and nowhere else.
         readers = {name for name, sql in queries.items() if "${asked}" in sql}
         assert readers == {"chosen"}, page
+
+
+# What each address means: the query string as the browser has it, and the ID it asks for
+# once the page has read it. The percent codes are the browser's to undo; a NUL is read as
+# a space; an address with no `id`, or an empty one, asks for nothing.
+ADDRESSES = [
+    ("?id=ada", "ada"),
+    ("?id=it%27s", "it's"),
+    ("?id=x'%20or%20''='", "x' or ''='"),
+    ("?id=%3Cb%20onclick%3Dalert(1)%3E%22%26", '<b onclick=alert(1)>"&'),
+    ("?id=100%25", "100%"),
+    ("?id=%2525", "%25"),
+    ("?id=t%00b", "t b"),
+    ("?id=%00", " "),
+    ("?id=", ""),
+    ("", ""),
+    ("?other=ada", ""),
+]
+RUN_ADDRESS = """
+const {query, searches} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+// Evidence puts a page's query in a template literal: its ${...} are JavaScript.
+const fill = new Function('_mounted', '$page', 'return `' + query + '`;');
+const page = (search) => ({url: new URL('http://site.test/song/' + search)});
+const out = {
+    unread: fill(false, page('?id=ada')),
+    read: searches.map((search) => fill(true, page(search))),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the page's own JS")
+def test_the_pages_own_expression_turns_each_address_into_the_query_the_tests_run(zone):
+    # The other tests fill the address in with `asked`, a copy in Python of what the page's
+    # one piece of JavaScript does. Here that JavaScript itself is run, in Node, as the
+    # browser runs it: the `asked` query's text as a template literal, with a page whose
+    # address is each of the ones above. The text it gives is the text `asked` gives, and
+    # the query it makes gives the stamp for the ID the address means.
+    con = _site(zone)
+    for page in DETAILS:
+        query = page_queries(page)["asked"]
+        assert "`" not in query and "\\" not in query, page
+        # The query's text on each side of its one `${...}`, whatever that holds: what the
+        # expression gives is checked by running it, not by its wording.
+        before, after = re.fullmatch(r"(.*')\$\{.*\}(' as stamp\n?)", query, re.DOTALL).groups()
+        ran = subprocess.run(
+            ["node", "-e", RUN_ADDRESS],
+            input=json.dumps({"query": query, "searches": [search for search, _ in ADDRESSES]}),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = json.loads(ran.stdout)
+        # Until the page is up the stamp is empty, whatever the address.
+        assert out["unread"] == before + not_read()["address"] + after, page
+        assert con.execute(out["unread"]).fetchall() == [("",)], page
+        for (search, item), sql in zip(ADDRESSES, out["read"], strict=True):
+            assert sql == before + asked(item)["address"] + after, (page, search)
+            assert "\0" not in sql, (page, search)
+            assert con.execute(sql).fetchall() == [("id=" + item,)], (page, search)
 
 
 def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(zone):
