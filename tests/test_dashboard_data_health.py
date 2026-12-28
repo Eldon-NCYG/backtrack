@@ -585,7 +585,7 @@ def test_with_no_playlist_the_page_says_none_and_does_not_count_the_row_of_nulls
 def test_an_answer_older_than_its_playlists_last_play_is_behind(zone, tmp_path):
     con = busy(zone, tmp_path)
 
-    # Two playlists have an answer. "stale" has one from before its last play. The last
+    # Two playlists have an answer. "stale" has one older than its last play. The last
     # play of all came from "made-by-spotify", which has no answer and is not judged.
     assert source_rows(con, "playlist_answers") == [
         {
@@ -601,8 +601,8 @@ def test_an_answer_older_than_its_playlists_last_play_is_behind(zone, tmp_path):
         "sentence": (
             "✗ The last playlist answer was saved on 10 January 2027, 03:30. The last play "
             "from a playlist that has an answer was on 9 January 2027, between 14:00 and "
-            "15:00. 1 of the 2 playlists with an answer have one saved before the hour of "
-            "their own last play, so answers have not kept up."
+            "15:00. 1 of the 2 playlists with an answer have one older than their own last "
+            "play, so answers have not kept up."
         ),
     }
 
@@ -610,22 +610,19 @@ def test_an_answer_older_than_its_playlists_last_play_is_behind(zone, tmp_path):
 @pytest.mark.parametrize(
     ("answered_at", "behind"),
     [
-        # The play is in the hour from 23:00 on 9 January in New Zealand, which starts at
-        # 10:00 UTC. An answer saved in that hour, or after it, has kept up: at its first
-        # minute, at its last, and the day after. One saved the minute before has not, nor
-        # one saved at the same time of day the day before.
-        ("2027-01-09T10:00:00", 0),
-        ("2027-01-09T10:59:59", 0),
+        # The crafted play's instant is 23:00:00 UTC on the 9th. An answer at that instant,
+        # or after it, has kept up: a second after, and the day after. One a second before
+        # has not, nor one a microsecond before. The dbt model's own tests
+        # (tests/test_marts_playlist_answers.py) hold the comparison itself.
+        ("2027-01-09T23:00:00", 0),
+        ("2027-01-09T23:00:01", 0),
         ("2027-01-10T08:00:00", 0),
-        ("2027-01-09T09:59:59", 1),
-        ("2027-01-08T10:30:00", 1),
+        ("2027-01-09T22:59:59", 1),
+        ("2027-01-09T22:59:59.999999", 1),
     ],
 )
-def test_an_answer_from_the_hour_of_the_last_play_or_later_has_kept_up(
-    zone, answered_at, behind
-):
-    # hour_nz is 23: the play is shown in the day's last hour. The play's own instant is
-    # not read: the crafted warehouse gives it one that no rule here could use.
+def test_an_answer_at_or_after_the_last_play_has_kept_up(zone, answered_at, behind):
+    # hour_nz is 23: the play is shown in the day's last hour.
     plays = [Play("2027-01-09", "song-a", hour=23, playlist="mine")]
     con = site(zone, plays, LAST_DAY, playlist_answers={"mine": answered_at})
 
@@ -640,8 +637,8 @@ def test_an_answer_from_the_hour_of_the_last_play_or_later_has_kept_up(
         assert row["sentence"] == (
             f"✓ The last playlist answer was saved on {nz_text(answered_at)}. The last play "
             "from a playlist that has an answer was on 9 January 2027, between 23:00 and "
-            "24:00. Each of those playlists has an answer saved in the hour of its own "
-            "last play or later, so answers have kept up."
+            "24:00. Each of those playlists has an answer at least as new as its own last "
+            "play, so answers have kept up."
         )
 
 
@@ -1378,7 +1375,7 @@ def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
         "Sync status: ✓ As of the last load, on 10 January 2027, 08:30, the sync was on schedule.",
         "Short days: ▲ 2 short days in the days with a verdict.",
         "Playlists with no name: 1 of the 3 playlists played from has no name.",
-        "1 of the 2 playlists with an answer have one saved before the hour of their own",
+        "1 of the 2 playlists with an answer have one older than their own last play",
         "failed: 3 of its 7 models and tests failed.",
         "Is it of this load: That build ran after the last load",
     ):

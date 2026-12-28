@@ -235,14 +235,14 @@ select
         when behind = 0
             then '✓ The last playlist answer was saved on ' || last_answer_nz
                 || '. The last play from a playlist that has an answer was on '
-                || last_play_nz || '. Each of those playlists has an answer saved in'
-                || ' the hour of its own last play or later, so answers have kept up.'
+                || last_play_nz || '. Each of those playlists has an answer at least as'
+                || ' new as its own last play, so answers have kept up.'
         else '✗ The last playlist answer was saved on ' || last_answer_nz
             || '. The last play from a playlist that has an answer was on '
             || last_play_nz || '. ' || cast(cast(behind as integer) as varchar)
             || ' of the ' || cast(cast(answered as integer) as varchar)
-            || ' playlists with an answer have one saved before the hour of their own'
-            || ' last play, so answers have not kept up.'
+            || ' playlists with an answer have one older than their own last play, so'
+            || ' answers have not kept up.'
     end as sentence
 from backtrack.playlist_answers
 ```
@@ -467,7 +467,7 @@ Playlists with no name: <Value data={nameless} column=sentence />
 
 Playlist answers: <Value data={answers} column=sentence />
 
-Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one. An answer and a play are compared by the hour, in New Zealand time.
+Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one.
 
 ## The last dbt build
 

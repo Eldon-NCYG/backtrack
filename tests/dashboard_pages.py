@@ -147,7 +147,9 @@ def crafted_warehouse(
     the day's own in `dim_date`, and tracks that tie share a rank.
 
     A playlist's latest answer was fetched at `playlist_answers[playlist]`, a UTC time, and
-    it has had no answer when it is not listed.
+    it has had no answer when it is not listed. `mart_playlist_answers` holds whether those
+    answers have kept up with the plays, compared as the dbt model compares them: the
+    answer's instant with the instant of the playlist's last play.
 
     The sync's runs are `runs`, each the UTC time of one saved response, and one run at
     01:00 UTC on `last_day` when none is given: early afternoon of that day in New
@@ -321,6 +323,73 @@ def crafted_warehouse(
                 nz_text(answered) if answered else None,
             ],
         )
+
+    # Whether the answers have kept up, worked out as the dbt model does. The crafted
+    # warehouse has one user, so the dimension's answers are that user's.
+    con.execute(
+        """
+        create table marts.mart_playlist_answers as
+        with last_plays as (
+            select
+                user_id,
+                playlist_id,
+                played_at as last_play_at,
+                date_nz as last_play_date_nz,
+                hour_nz as last_play_hour_nz
+            from marts.fct_plays
+            where playlist_id is not null
+            qualify row_number() over (
+                partition by user_id, playlist_id
+                order by played_at desc
+            ) = 1
+        ),
+
+        judged as (
+            select
+                last_plays.*,
+                answers.last_fetched_at,
+                answers.last_fetched_at_nz,
+                answers.last_fetched_at < last_plays.last_play_at as is_behind
+            from last_plays
+            inner join marts.dim_playlist as answers
+                on last_plays.playlist_id = answers.playlist_id
+            where answers.last_fetched_at is not null
+        ),
+
+        summed as (
+            select
+                user_id,
+                count(*) as answered_playlists,
+                count(*) filter (where is_behind) as behind_playlists,
+                max(last_fetched_at) as last_answer_at,
+                arg_max(last_fetched_at_nz, last_fetched_at) as last_answer_at_nz,
+                max(last_play_at) as last_play_at,
+                arg_max(last_play_date_nz, last_play_at) as last_play_date_nz,
+                arg_max(last_play_hour_nz, last_play_at) as last_play_hour_nz
+            from judged
+            group by user_id
+        ),
+
+        users as (
+            select distinct user_id
+            from marts.fct_plays
+        )
+
+        select
+            users.user_id,
+            cast(coalesce(summed.answered_playlists, 0) as integer) as answered_playlists,
+            cast(coalesce(summed.behind_playlists, 0) as integer) as behind_playlists,
+            summed.behind_playlists > 0 as is_behind,
+            summed.last_answer_at,
+            summed.last_answer_at_nz,
+            summed.last_play_at,
+            summed.last_play_date_nz,
+            summed.last_play_hour_nz
+        from users
+        left join summed
+            on users.user_id = summed.user_id
+        """
+    )
 
     run_times = sorted(instant(run) for run in (runs if runs is not None else []))
     if runs is None:

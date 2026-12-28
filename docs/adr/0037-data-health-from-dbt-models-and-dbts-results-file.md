@@ -27,10 +27,13 @@ Two rules were in the way of the times the page shows. Timestamps become New Zea
 - `fct_sync_runs` (marts): one row per run.
 - `fct_possible_gaps` (marts): one row per possible gap, with the run before it, the run that found it, and whether the export fills it.
 - `mart_sync_days` (marts): one row per user per day of `dim_date`, with the runs that day, the runs expected and whether the day is short.
+- `mart_playlist_answers` (marts): one row per user, with whether the playlist answers have kept up with the plays.
 
 The gap rule in `fct_possible_gaps` is the loader's rule, written again in SQL: a run that is not the first, brought back a full page of plays, and had seen none of them before. A test runs both on the same crafted syncs and on the fake warehouse and fails when they differ. `make load` still prints its lines. A gap is filled by the export when the export's last play is at or after the run that found it.
 
-All five carry `user_id`, as the tables about my listening do ([ADR 0025](0025-listening-tables-carry-user-id.md)): a run is something one user's sync did.
+A playlist a user has an answer for is behind when that answer is older than the user's last play from it. `mart_playlist_answers` compares the two instants, and hands the page the verdict, the answer's time as staging's text and the play's New Zealand day and hour.
+
+All six carry `user_id`, as the tables about my listening do ([ADR 0025](0025-listening-tables-carry-user-id.md)): a run is something one user's sync did.
 
 **3. The schedule's numbers are dbt vars, in `transform/dbt_project.yml`.** A whole day has 36 runs ([ADR 0018](0018-sync-pauses-from-2-to-8-am.md)), counted from 2026-12-16, the first whole day under that schedule. A day before it shows its count and gets no verdict. The last day of `dim_date` gets none either: it may not be over. The page size the gap rule needs, 50, is a var too, and a test holds it equal to the loader's.
 
@@ -61,16 +64,17 @@ The test that holds source queries to `marts` allows exactly this: that one quer
 - **Evidence's JavaScript source for the results file.** A fourth package at an exact version, for what one function of the installed DuckDB already does.
 - **Load the results into a raw table after `make build`.** The marts would have to be built again to model them, and that build would write new results.
 - **A dbt `on-run-end` hook that writes the results to a table.** dbt would stay the only writer. But a build that stops before the hook leaves the last build's rows, with nothing to say they are stale, and the hook is more to maintain than one source query.
+- **Compare a playlist's answer with its last play in a source query.** No model more. But the query would read a play's own instant, which no source query does, and comparing by the hour from the play's day and hour would miss an answer saved in the same hour, before the play.
 - **Convert the results file's time on the page.** The browser would do it in its own time zone.
 - **A results file for each warehouse.** Fake and real builds share `transform/target/`. Keeping two would change where dbt writes, for a limit one sentence covers: after a fake build, run `make build` again before building the real site.
 
 ## Consequences
 
 - `make load` prints two more lines: the new table's row count and its fetch-time range. It prints nothing more about plays.
-- The build is 23 models and 177 tests: `PASS=200`. It was 18 models and 130 tests.
+- The build is 24 models and 182 tests: `PASS=206`. It was 18 models and 130 tests.
 - `stg_playlists` and `dim_playlist` each have one more column, `last_fetched_at_nz`.
-- The playlist check compares by the hour, on a New Zealand clock: the play's `date_nz` and `hour_nz` with the answer's text. No source query reads a play's own instant, and that rule stands. So an answer saved in the same hour as the play, before it, is not told apart from one saved after it.
-- The lists of tables that carry `user_id`, in `CLAUDE.md`, the data model and ADR 0025, gain the five new models.
+- No source query reads a play's own instant, and that rule stands: the playlist check's comparison is in dbt, and its source query reads one mart.
+- The lists of tables that carry `user_id`, in `CLAUDE.md`, the data model and ADR 0025, gain the six new models.
 - The sync is judged "as of the last load": nothing on a static site knows the time now. The fake data is weeks old when it is loaded, so on a fake build the sync reads as late. That is the rule working, not a fault.
 - A run that failed saved nothing, so it is not counted. A short day says a run is missing, not why.
 - Fake and real builds share one results file. The page says when the file is older than the last load, which is what a build of the other warehouse leaves behind once the warehouse is loaded again.

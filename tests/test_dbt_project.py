@@ -78,6 +78,7 @@ TABLES = [
     "fct_sessions",
     "fct_sync_runs",
     "mart_monthly_top",
+    "mart_playlist_answers",
     "mart_sync_days",
     "mart_track_first_play",
 ]
@@ -217,32 +218,38 @@ SYNC_TESTS = {
     "accepted_values_mart_sync_days_is_short__False__True__False",
     # stg_playlists: the New Zealand text of the last answer's fetch.
     "not_null_stg_playlists_last_fetched_at_nz",
+    # mart_playlist_answers: its key, its two counts and its verdict.
+    "unique_mart_playlist_answers_user_id",
+    "not_null_mart_playlist_answers_user_id",
+    "not_null_mart_playlist_answers_answered_playlists",
+    "not_null_mart_playlist_answers_behind_playlists",
+    "accepted_values_mart_playlist_answers_is_behind__False__True__False",
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_seventy_seven_tests_and_builds_the_23_models(
+def test_clean_build_passes_all_one_hundred_and_eighty_two_tests_and_builds_the_24_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
     # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
     # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139.
     # `mart_track_first_play` added 8 more tests and one model, the eighteenth: 130 tests
-    # and PASS=148. The sync's runs added 47 more tests and five models: 177 tests and
-    # PASS=200 now. The five lots are named above, and the five tests after this one find
-    # them.
+    # and PASS=148. The sync's runs and the playlist answers added 52 more tests and six
+    # models: 182 tests and PASS=206 now. The five lots are named above, and the five tests
+    # after this one find them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 200
-    assert len(MODELS) == 23
+    assert len(found) == 206
+    assert len(MODELS) == 24
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 177
-    # What dbt prints last says the same: 177 tests and 23 models, and nothing else.
-    finished = "Finished running 14 table models, 177 data tests, 9 view models"
+    assert tests == ["pass"] * 182
+    # What dbt prints last says the same: 182 tests and 24 models, and nothing else.
+    finished = "Finished running 15 table models, 182 data tests, 9 view models"
     assert finished in built["result"].stdout
-    assert "PASS=200 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=206 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -333,7 +340,7 @@ def test_mart_track_first_play_added_exactly_these_eight_tests_and_each_one_pass
 def test_the_syncs_runs_added_exactly_these_forty_seven_tests_and_each_one_passes(built):
     found = statuses(built["target"])
     names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
-    assert len(SYNC_TESTS) == 47
+    assert len(SYNC_TESTS) == 52
     assert set(names) >= SYNC_TESTS, sorted(SYNC_TESTS - set(names))
     for name in SYNC_TESTS:
         assert names[name] == "pass", name
@@ -348,6 +355,7 @@ def test_the_syncs_runs_added_exactly_these_forty_seven_tests_and_each_one_passe
         "model.backtrack.fct_sync_runs",
         "model.backtrack.fct_possible_gaps",
         "model.backtrack.mart_sync_days",
+        "model.backtrack.mart_playlist_answers",
     }
     nodes = json.loads((built["target"] / "manifest.json").read_text())["nodes"].values()
     on_the_new = {
@@ -597,7 +605,7 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert found[f"model.backtrack.{name}"] == "success", name
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
-    # The eight staging views, the one intermediate view and the fourteen marts tables are
+    # The eight staging views, the one intermediate view and the fifteen marts tables are
     # in the fake warehouse, and each has rows to read but fct_possible_gaps: the fake
     # sync kept up, so the fake week has no possible gap.
     no_rows = {"fct_possible_gaps"}

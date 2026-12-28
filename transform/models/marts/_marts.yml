@@ -1,11 +1,12 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# There are fourteen: the catalogue's five, which are the track, album and artist
+# There are fifteen: the catalogue's five, which are the track, album and artist
 # dimensions and the two bridges between them, dim_date, the calendar, dim_playlist, the
 # playlists played from, the two facts, fct_sessions and fct_plays, two summaries worked
 # out from the play fact, mart_monthly_top and mart_track_first_play, and the sync's own
-# three, fct_sync_runs, fct_possible_gaps and mart_sync_days (ADR 0037). A dimension has
+# four, fct_sync_runs, fct_possible_gaps, mart_sync_days and mart_playlist_answers
+# (ADR 0037). A dimension has
 # no user_id: a track is the same track, and a day the same day, whoever plays it. A fact
 # is something one user did, or one user's sync did, so it has one, and so has each
 # summary of one user's plays or runs (ADR 0025).
@@ -766,3 +767,60 @@ models:
               arguments:
                 values: [true, false]
                 quote: false
+
+  - name: mart_playlist_answers
+    description: >
+      Grain: one row per user. A row is one `user_id`: every user with a play, with
+      whether the sync's playlist answers have kept up with that user's plays. A playlist
+      is judged when the user has both an answer for it and a play from it, and it is
+      behind when its latest answer is older than the user's last play from it: the run
+      that brought that play should have asked again. The two instants are compared
+      here. A playlist with no answer, such as one made by Spotify, is not judged, and a
+      skipped or a short play counts like any other.
+    columns:
+      - name: user_id
+        description: Whose answers and plays these are. 1 until there is more than one user.
+        data_tests:
+          - unique
+          - not_null
+      - name: answered_playlists
+        description: >
+          How many playlists were judged: the ones the user has an answer for and a play
+          from. 0 when there is none.
+        data_tests:
+          - not_null
+      - name: behind_playlists
+        description: >
+          How many of the judged playlists have an answer older than the user's last play
+          from them. 0 when every one has kept up, and when none was judged.
+        data_tests:
+          - not_null
+      - name: is_behind
+        description: >
+          True when one or more judged playlists is behind, false when every one has kept
+          up. Null when no playlist was judged.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
+      - name: last_answer_at
+        description: >
+          When the newest answer among the judged playlists was fetched (UTC). Null when
+          no playlist was judged.
+      - name: last_answer_at_nz
+        description: >
+          `last_answer_at` as New Zealand time, in text, such as `5 December 2026,
+          08:17`: the `last_fetched_at_nz` of that answer, carried from `stg_playlists`
+          for the dashboard's Data health page to show as it is.
+      - name: last_play_at
+        description: >
+          The instant of the user's newest play from a judged playlist (UTC). Null when
+          no playlist was judged.
+      - name: last_play_date_nz
+        description: >
+          The New Zealand day of that play: its `date_nz`, carried from `fct_plays`.
+      - name: last_play_hour_nz
+        description: >
+          The New Zealand hour of that play, 0 to 23: its `hour_nz`, carried from
+          `fct_plays`.

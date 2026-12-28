@@ -1196,7 +1196,7 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_nine_views_the_fourteen_tables_and_nothing_else(built):
+def test_the_build_makes_the_nine_views_the_fifteen_tables_and_nothing_else(built):
     # Ten tables until phase 4 added the eleventh, mart_track_first_play. Seven views and
     # eleven tables until the sync's runs added two views and three tables (ADR 0037).
     assert relations(built["warehouse"]) == [
@@ -1213,6 +1213,7 @@ def test_the_build_makes_the_nine_views_the_fourteen_tables_and_nothing_else(bui
         ("marts", "fct_sessions", "BASE TABLE"),
         ("marts", "fct_sync_runs", "BASE TABLE"),
         ("marts", "mart_monthly_top", "BASE TABLE"),
+        ("marts", "mart_playlist_answers", "BASE TABLE"),
         ("marts", "mart_sync_days", "BASE TABLE"),
         ("marts", "mart_track_first_play", "BASE TABLE"),
         ("raw", "playlists_api", "BASE TABLE"),
@@ -1304,6 +1305,7 @@ def test_every_model_and_every_model_column_has_a_description(built):
         "fct_sync_runs",
         "int_sessions",
         "mart_monthly_top",
+        "mart_playlist_answers",
         "mart_sync_days",
         "mart_track_first_play",
         "stg_album_artists",

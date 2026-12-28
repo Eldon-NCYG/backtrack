@@ -1084,9 +1084,9 @@ def test_make_all_twice_passes_and_gives_the_same_rows_of_the_three_new_models(t
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert "WARNING" not in result.stdout
     assert rows() == first
-    # Nine views and fourteen tables, each where it belongs, in the one fake warehouse. Ten
+    # Nine views and fifteen tables, each where it belongs, in the one fake warehouse. Ten
     # tables until phase 4 added mart_track_first_play, and seven views and eleven tables
-    # until it added the sync's runs (ADR 0037).
+    # until it added the sync's runs and the playlist answers (ADR 0037).
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
@@ -1094,7 +1094,7 @@ def test_make_all_twice_passes_and_gives_the_same_rows_of_the_three_new_models(t
     )
     assert made == [
         ("intermediate", "VIEW", 1),
-        ("marts", "BASE TABLE", 14),
+        ("marts", "BASE TABLE", 15),
         ("staging", "VIEW", 8),
     ]
     assert duckdb_files_under(tmp_path) == {warehouse}
