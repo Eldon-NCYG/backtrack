@@ -1435,6 +1435,30 @@ def test_the_count_of_skips_is_compared_only_when_every_play_of_both_periods_say
     assert skips(days[7:]) == [14, "20.0%", nothing_before, nothing_before]
 
 
+def test_one_play_that_does_not_say_is_enough_to_leave_the_count_of_skips_uncompared(zone):
+    # Every play of 2 and 3 March says, but for one: 1 skip of 4 on each day. The share is
+    # still compared, out of the plays that say.
+    day = "the day before"
+    says = [
+        play
+        for date in ("2026-03-02", "2026-03-03")
+        for play in [Play(date, counted=False, skipped=True)] + [Play(date, skipped=False)] * 3
+    ]
+    now = "Not compared: not every play in this period says"
+    before = f"Not compared: not every play in {day} says"
+    for silent, expected in (
+        ([], f"Same as {day}"),
+        ([Play("2026-03-03")], now),
+        ([Play("2026-03-02")], before),
+        # A play too short to count is a play all the same.
+        ([Play("2026-03-03", counted=False)], now),
+        ([Play("2026-03-02", counted=False)], before),
+    ):
+        con = _session_site(zone, says + silent)
+        skips = _one(con, "skips", _custom("2026-03-03", "2026-03-03"))
+        assert (skips["skipped_change"], skips["share_change"]) == (expected, f"Same as {day}")
+
+
 def test_skips_are_compared_with_the_period_before_in_words(zone):
     day = "the day before"
     # 2 of 4 after 2 of 4.
