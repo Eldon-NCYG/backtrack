@@ -1147,7 +1147,7 @@ def test_user_id_comes_from_user_id_and_defaults_to_1(
 
     assert load(capsys)[0] == 0
 
-    for table in ("plays_api", "playlists_api"):
+    for table in ("plays_api", "playlists_api", "responses_api"):
         assert query(FAKE_WAREHOUSE, f"select distinct user_id from raw.{table}") == [(expected,)]
 
 

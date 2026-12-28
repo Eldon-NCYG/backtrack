@@ -168,8 +168,11 @@ RESPONSES = {**SYNCS, **{fetched_at: [] for fetched_at in QUIET_RUNS}}
 # A second user, added to the raw tables by hand: an empty response, then a full one
 # holding the very plays user 1's first response held. They are new to user 2, so it is a
 # gap for user 2. A rule that forgot whose plays they are would call them seen before.
+# User 1's ORDINARY response is fetched between the two, so a rule that took the fetch
+# before from any user's responses would name that one, and not user 2's own.
 OTHER_EMPTY = FIRST + timedelta(minutes=1)
-OTHER_FULL = FIRST + timedelta(minutes=2)
+OTHER_FULL = ORDINARY + timedelta(minutes=1)
+assert OTHER_EMPTY < ORDINARY < OTHER_FULL
 OTHER_USER = {OTHER_EMPTY: [], OTHER_FULL: FIRST_PLAYS}
 
 # The export's last play is at the very instant the NO_TIME run was fetched. So the gaps
@@ -743,7 +746,9 @@ def test_the_same_plays_are_new_to_a_second_user_and_the_fetch_before_is_that_us
     (gap,) = [row for row in crafted["builds"]["UTC"]["gaps"] if row[0] == 2]
 
     assert gap[1] == source_file(OTHER_FULL, user_id=2)
+    # User 2's own empty response, though user 1's ORDINARY one was fetched after it.
     assert gap[2] == micros(OTHER_EMPTY)
+    assert gap[2] != micros(ORDINARY)
 
 
 def test_the_export_fills_a_gap_only_when_its_last_play_is_at_or_after_the_run_that_found_it(

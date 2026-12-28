@@ -9980,8 +9980,9 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert "passes 135 checks" not in run_it
     assert "passes 139 checks" not in run_it
     assert (
-        "`dbt build` tests the API's two raw tables, the export's and the track lookups'"
+        "`dbt build` tests the API's three raw tables, the export's and the track lookups'"
     ) in run_it
+    assert "the API's two raw tables" not in run_it
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
