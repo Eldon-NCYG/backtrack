@@ -349,7 +349,7 @@ def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
         ("mine", "Mine", 1, 2, "/playlist/?id=mine"),
         ("made", "Spotify-made playlist", 2, 1, "/playlist/?id=made"),
     ]
-    assert [row["owner"] for row in _q(con, PLAYLIST, "playlists")] == ["Me", ""]
+    assert [row["owner"] for row in _q(con, PLAYLIST, "playlists")] == ["Me", None]
 
     # The list is the same whatever the address asks for, and before it is read.
     for page in DETAILS:
@@ -363,6 +363,54 @@ def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
     assert _one(con, ARTIST, "chosen", "eve")["state"] == "missing"
     assert _one(con, SONG, "chosen", "e1")["state"] == "missing"
     assert _one(con, PLAYLIST, "chosen", "unplayed")["state"] == "missing"
+
+
+def test_no_column_a_picker_searches_holds_an_empty_text(zone):
+    # The search box compares what is typed with every column the list shows, using
+    # DuckDB's `jaccard`, which fails on an empty text: one empty name would break the
+    # search for every row. Spotify does hand out a track with an empty name.
+    con = _site(
+        zone,
+        plays=[Play("2026-03-01", "a1", playlist="mine"), Play("2026-03-02", "a2", playlist="p2")],
+        artists={"a1": ["ada"], "a2": ["bob"]},
+        artist_names={"ada": ""},
+        track_names={"a1": "", "a2": "Beta"},
+        playlists={"mine": "", "p2": None},
+        playlist_owners={"mine": "", "p2": None},
+    )
+    shown = {
+        ARTIST: ["place", "artist_name", "plays"],
+        SONG: ["place", "name", "artist", "plays"],
+        PLAYLIST: ["place", "name", "owner", "plays"],
+    }
+    for page in DETAILS:
+        (table,) = re.findall(
+            rf"<DataTable data=\{{{PICKER[page]}\}} rows=10 search=true [^>]*>\n(.*?)</DataTable>",
+            _page_text(page),
+            re.DOTALL,
+        )
+        assert re.findall(r"<Column id=(\w+) ", table) == shown[page], page
+        rows = _q(con, page, PICKER[page])
+        assert len(rows) == 2, page
+        for row in rows:
+            for column in shown[page]:
+                assert row[column] != "", f"{page}: {column}"
+        # The comparison Evidence's search makes runs on every text column, with no error.
+        listed = compiled(page_queries(page), PICKER[page], asked())
+        for column in shown[page][1:-1]:
+            con.execute(f"select jaccard('be', lower({column})) from ({listed})").fetchall()
+    # An empty name shows as a missing one does, on the page too.
+    assert [row["artist_name"] for row in _q(con, ARTIST, "artists")] == ["(no name)", "Bob"]
+    assert _one(con, ARTIST, "chosen", "ada")["artist_name"] == "(no name)"
+    assert [(row["name"], row["artist"]) for row in _q(con, SONG, "songs")] == [
+        ("(no name)", "(no artist yet)"),
+        ("Beta", "Bob"),
+    ]
+    assert [(row["name"], row["owner"]) for row in _q(con, PLAYLIST, "playlists")] == [
+        ("(no name)", None),
+        ("Spotify-made playlist", None),
+    ]
+    assert _one(con, PLAYLIST, "figures", "mine")["owner_note"] == ""
 
 
 def test_a_page_opens_on_the_most_played_and_an_unknown_id_is_not_found(zone):
@@ -475,6 +523,35 @@ def test_an_items_rank_and_plays_are_the_charts_pages_for_all_time(zone):
         2 / COUNTED_SINCE_THE_SYNC
     )
     assert _one(con, ARTIST, "chosen", "ada")["share"] == pytest.approx(11 / COUNTED)
+
+
+def test_a_rank_tie_goes_to_the_name_that_sorts_first_and_then_to_the_id(zone):
+    # Three of each kind with one play each. By name: Apple, then the two called Pear by
+    # their IDs. By ID alone the order would be the other way round.
+    plays = [
+        Play("2026-03-01", "s1", playlist="p1"),
+        Play("2026-03-01", "s2", playlist="p2"),
+        Play("2026-03-01", "s3", playlist="p3"),
+    ]
+    con = _site(
+        zone,
+        plays=plays,
+        artists={"s1": ["r1"], "s2": ["r2"], "s3": ["r3"]},
+        artist_names={"r1": "Pear", "r2": "Pear", "r3": "Apple"},
+        track_names={"s1": "Pear", "s2": "Pear", "s3": "Apple"},
+        playlists={"p1": "Pear", "p2": "Pear", "p3": "Apple"},
+        albums={},
+    )
+    kinds = {ARTIST: "artists", SONG: "songs", PLAYLIST: "playlists"}
+    for page, last in ((ARTIST, "r"), (SONG, "s"), (PLAYLIST, "p")):
+        ranked = [(row[ID_COLUMN[page]], row["place"]) for row in _q(con, page, PICKER[page])]
+        assert ranked == [(f"{last}3", 1), (f"{last}1", 2), (f"{last}2", 3)], page
+        # The page opens on the first of them, and each one's rank is its place in the list.
+        assert _one(con, page, "chosen")[ID_COLUMN[page]] == f"{last}3"
+        assert _one(con, page, "figures", f"{last}2")["rank"] == "#3"
+        # The Charts page ranks them the same way.
+        charts = run_page_query(con, CHARTS, "ranking", picked("all", tab=kinds[page]))
+        assert [(row["item_id"], row["rank"]) for row in charts] == ranked, page
 
 
 def test_the_most_played_month_goes_to_the_earlier_month_on_a_tie(zone):
@@ -780,6 +857,7 @@ def test_the_starting_places_say_since_when_they_count_or_why_there_are_none(zon
         zone, plays=[Play("2026-03-02", "a1", context="album"), Play("2026-03-02", "a2")]
     )
     assert _one(on_the_day, SONG, "place_state", "a2")["state"] == "since"
+    assert _one(on_the_day, ARTIST, "place_state", "ada")["state"] == "since"
     assert _places(on_the_day, SONG, "a2")[-1] == ("Not recorded", "", 1, 1)
     # No play says where it was started from: nothing is placed, and the page says why.
     never = _site(zone, plays=[Play("2026-03-01", "a1"), Play("2026-03-02", "a1")])
@@ -894,7 +972,7 @@ def test_the_playlists_figures_count_since_the_first_sync_and_say_so(zone):
     made = _one(con, PLAYLIST, "chosen", "made")
     assert (made["name"], made["owner"], made["plays"], made["place"]) == (
         "Spotify-made playlist",
-        "",
+        None,
         1,
         2,
     )

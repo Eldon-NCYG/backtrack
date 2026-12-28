@@ -30,6 +30,9 @@ select
 -- The plays are counted before the name is joined, and each artist has one name, so no
 -- play is dropped or repeated. A tie goes to the name that sorts first, then to the ID,
 -- as on the Charts page, so a rank here is the rank there for all time.
+--
+-- The list has a search box, and Evidence's search fails on a column that holds an empty
+-- text. So a name that is empty shows as one that is missing does.
 with counted as (
     select
         artist_id,
@@ -57,7 +60,7 @@ total as (
 
 select
     counted.artist_id,
-    coalesce(names.artist_name, '(no name)') as artist_name,
+    coalesce(nullif(names.artist_name, ''), '(no name)') as artist_name,
     cast(
         row_number() over (
             order by

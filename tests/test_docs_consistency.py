@@ -11857,3 +11857,127 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "year, where plays start, how long sessions last, and skips. Skips come from the "
         "export, so they stop on the day it was requested."
     )
+
+
+def test_the_dashboard_plan_says_how_the_detail_pages_count():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    pages = {
+        kind: _read(f"dashboard/pages/{kind}.md") for kind in ("artist", "song", "playlist")
+    }
+
+    assert _table_row(so_far, "Artist")[2] == (
+        "One artist, for all time: the first and the last day played, plays with their share, "
+        "the rank among artists, different songs, the most played month, plays per month, the "
+        "7 most played songs, and where the plays start. Under them, the list of every artist "
+        "to pick from."
+    )
+    assert _table_row(so_far, "Song")[2] == (
+        "One song, for all time: its album and its artist, the first and the last day played, "
+        "plays with their share, the rank among songs, the most played month, plays per "
+        "month, and where the plays start. Under them, the list of every song to pick from."
+    )
+    assert _table_row(so_far, "Playlist")[2] == (
+        "One playlist, since the first sync: plays with their share, the rank among "
+        "playlists, different songs, the most played month, plays per month, and its 7 most "
+        "played songs. Under them, the list of every playlist to pick from."
+    )
+    assert "\nHow the detail pages count, on top of that:\n" in so_far
+    assert so_far.index("How the Habits page counts") < so_far.index(
+        "How the detail pages count"
+    )
+    details = so_far[so_far.index("How the detail pages count") :]
+
+    # The rules these pages settled, each in a bullet of its own.
+    for lead, pieces in {
+        "What gets a page.": (
+            "Each song and each playlist with a counted play, and each artist who is the "
+            "primary artist of a song with one.",
+            "Two with the same name are two, told apart by ID.",
+        ),
+        "One page for each kind, with a list to pick from.": (
+            "The other shape was one built page for every artist, song and playlist.",
+            "`dashboard/detail_pages_shape.py` opens the warehouse read-only, counts the pages "
+            "that shape would need, and prints `yes` when they are more than 600 and `no` "
+            "otherwise.",
+            "600 pages took 285 seconds and 1,000 took 400.",
+            "The script printed `yes` on my warehouse, so the site has one page for each kind",
+        ),
+        "The address says which one.": (
+            "A page's address carries the ID, as in `/artist/?id=` and the artist's ID, and "
+            "never a name.",
+            "With no ID the page opens on the most played one.",
+        ),
+        "Nothing is drawn until it is for the address.": (
+            "a blank moment under the freshness line, never another one's figures",
+            "Each page reads its address in one query, `asked`, which is the one piece of "
+            "JavaScript in a page's queries.",
+        ),
+        "Not found.": (
+            "An ID that nothing in the list has shows a sentence saying so and a link back to "
+            "Charts, and no figure.",
+        ),
+        "All time, with no pickers.": (
+            "A detail page has no period picker and no grain picker, and compares nothing.",
+            'A day is shown as a date, never as "yesterday".',
+        ),
+        "The totals.": (
+            "the most played month, which goes to the earlier month on a tie",
+            "The first day played is the first-play mart's",
+            "A rank tie goes to the name that sorts first, then to the ID, so a rank is the "
+            "Charts page's rank for all time.",
+        ),
+        "Plays per month.": (
+            "One bar for every New Zealand month the warehouse holds, zero included, so the "
+            "bars add up to the plays.",
+        ),
+        "The 7 most played songs": ("A tie goes to the name that sorts first.",),
+        "Where an artist's or a song's plays start.": (
+            "Each playlist the warehouse has a name for is a group under its own name, most "
+            "played first.",
+            'Then come four groups that are always listed, zero included: "Albums", "Artist '
+            'pages", "Spotify-made playlists" for a playlist with no name in `dim_playlist`, '
+            'and "Not recorded".',
+            "Albums are one group and not named one by one.",
+            "Something not played since the first sync day shows a sentence and never a zero, "
+            "and something played before it too says since when the page counts.",
+        ),
+        "A playlist's page counts since the first sync only": (
+            "Its plays, share and rank are the Charts page's Playlists figures for all time.",
+        ),
+        "Covers follow the Charts page's rule.": (
+            "An artist has no photo, so an artist's page shows the cover on that artist's "
+            "Charts row.",
+        ),
+    }.items():
+        bullet = _bullet(details, lead)
+        for piece in pieces:
+            assert piece in bullet, (lead, piece)
+
+    # The number in the plan is the script's own, and so are the two builds it was read from.
+    script = _read("dashboard/detail_pages_shape.py")
+    assert "\nTHRESHOLD = 600\n" in script
+    assert "600 pages took 285 seconds and 1,000 took 400" in script
+    # Each page says what the plan says of it: all time, the 7 songs, and what "Not recorded"
+    # holds.
+    for kind in ("artist", "song"):
+        assert "Every figure is for all time" in pages[kind], kind
+        assert (
+            "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
+            'those plays are under "Not recorded".'
+        ) in pages[kind], kind
+    assert "The 7 most played. A tie goes to the name that sorts first." in pages["artist"]
+    assert "The 7 most played from this playlist." in pages["playlist"]
+    for kind, page in pages.items():
+        assert "\nsidebar_link: false\n" in page, kind
+        assert "sidebar_position" not in page, kind
+        assert "[Back to Charts](/charts/)" in page, kind
+    # The rule for every page says the detail pages have neither picker.
+    rules = _section(plan, "## Rules for every page")
+    assert (
+        "- **The detail pages have neither picker.** Everything on an artist's, a song's or a "
+        "playlist's page is for all time, and nothing there is compared."
+    ) in rules.splitlines()
+    # Nothing here points at the mockup, at private notes or at a real figure.
+    for word in ("notion", "mockup link", "~/.claude", "scratch"):
+        assert word not in details.lower(), word

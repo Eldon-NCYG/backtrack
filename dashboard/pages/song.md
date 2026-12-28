@@ -31,6 +31,9 @@ select
 -- album and one primary artist at most, so no play is dropped or repeated. A tie goes to
 -- the name that sorts first, then to the ID, as on the Charts page, so a rank here is the
 -- rank there for all time.
+--
+-- The list has a search box, and Evidence's search fails on a column that holds an empty
+-- text. So a name that is empty shows as one that is missing does.
 with counted as (
     select
         track_id,
@@ -58,8 +61,8 @@ total as (
 
 select
     counted.track_id,
-    coalesce(described.track_name, '(no name)') as name,
-    coalesce(described.artist_name, '(no artist yet)') as artist,
+    coalesce(nullif(described.track_name, ''), '(no name)') as name,
+    coalesce(nullif(described.artist_name, ''), '(no artist yet)') as artist,
     described.artist_id,
     described.album_id,
     cast(

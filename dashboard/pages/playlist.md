@@ -52,6 +52,10 @@ left join backtrack.days as days
 -- made. A tie goes to the name that sorts first, then to the ID, as on the Charts page,
 -- so the plays, the share and the rank here are that page's Playlists figures for all
 -- time.
+--
+-- The list has a search box, and Evidence's search fails on a column that holds an empty
+-- text. So a name that is empty shows as one that is missing does, and a
+-- playlist with no owner has none, not an empty one.
 with counted as (
     select
         playlist_id,
@@ -84,8 +88,8 @@ total as (
 
 select
     counted.playlist_id,
-    coalesce(names.playlist_name, '(no name)') as name,
-    coalesce(names.owner_name, '') as owner,
+    coalesce(nullif(names.playlist_name, ''), '(no name)') as name,
+    nullif(names.owner_name, '') as owner,
     cast(
         row_number() over (
             order by
@@ -325,10 +329,7 @@ shared as (
 select
     chosen.stamp,
     coalesce(covers.cover, no_cover.cover) as cover,
-    case chosen.owner
-        when '' then ''
-        else 'By ' || chosen.owner || '. '
-    end as owner_note,
+    coalesce('By ' || chosen.owner || '. ', '') as owner_note,
     'Counted since the first play that says where it was started from, on '
     || first_sync.first_day_label
     || '. Older plays don''t say which playlist they came from.' as since_note,
