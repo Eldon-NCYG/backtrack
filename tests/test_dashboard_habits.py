@@ -1648,7 +1648,7 @@ SESSION_VALUES = [
 SKIP_VALUES = [("skipped", "Skipped plays", " fmt=num0"), ("share", "Share skipped", "")]
 WORDS = 'comparisonDelta=false comparisonTitle=""'
 CLOCK = (
-    "<Heatmap data={listening_clock} x=hour y=weekday value=plays "
+    "<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 "
     'title="Plays by weekday and hour, New Zealand time" valueLabels=false '
     'emptySet=pass emptyMessage="No plays in this period." />\n'
 )

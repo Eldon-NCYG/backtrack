@@ -11503,10 +11503,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "Each row has a small line of its counted plays across the period cut into 12 "
             "parts, as equal as whole days allow, or one part per day when the period is "
             "shorter than 12 days, with 0 where it had none.",
-            "On the Playlists tab a part that ends before the first sync day has no figure, "
-            "so the line starts where the figures do.",
-            "A period of one day leaves the Trend cell blank: the trend is then one point, "
-            "and Evidence's small line draws a line between points and no point.",
+            "On the Playlists tab the trend covers the period from the first sync day on: when "
+            "the period starts before that day, the parts are cut by the same rule from the "
+            "days since it, so no part lies before the first sync and each has a figure.",
+            "A period of one day leaves the Trend cell blank, and so does a Playlists period "
+            "with one day since the first sync: the trend is then one point, and Evidence's "
+            "small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '
@@ -11565,10 +11567,16 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "as a compilation, gets the most played of those.",
             "A tie goes to the album name that sorts first.",
             "A row with no cover shows a plain grey square, not a broken image.",
-            "That square is behind every cover too, and the image has no size of its own, "
-            "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "
-            "image when its address does not load, so a dead cover shows the grey square "
-            "there too.",
+            "A cover is drawn as the background of that same square and not as an image "
+            "element, so a cover whose address does not load leaves the plain square, in any "
+            "browser: nothing is there for a browser to mark as a broken image.",
+            "The link holds no text, so it carries words for what it is.",
+            "The cover is the one piece of markup the page writes by hand, with the one tag "
+            "that keeps the site's address out of a cover's request.",
+            "Only the image's URL and the ID in the link go into it. The ID has the characters "
+            "that mean something in markup written out first. The URL sits in a style, so the "
+            "characters that could end it there, or that a style reads as something else, are "
+            "written as percent codes",
             "a name is never put in markup.",
             "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
@@ -11591,9 +11599,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        'style="max-width: 40px; max-height: 40px" />',
         "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
-        "place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\">'",
+        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url('''",
+        "''') center / contain no-repeat\"></a>'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
     ):
@@ -11620,6 +11628,22 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "A browser that opens the Charts page asks Spotify's image server for each cover: the "
         "one thing a page fetches from anywhere else."
     ) in fetched
+    for piece in (
+        "and nothing about this site is sent with the request: the Charts page holds "
+        '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
+        "out the address of the site and of the page that asked, in everything the page "
+        "asks another server for.",
+        "The tag is in the page's body and not in its head, where such a tag usually goes: "
+        "Evidence writes each page's head itself and a page can't add to it.",
+        "Chrome follows the tag there: a cover's request was seen to go out with no "
+        "`Referer`, with the site opened on the laptop and by its address on the home "
+        "network.",
+        "Safari was not looked at.",
+    ):
+        assert piece in fetched, piece
+    assert "its host and port" not in plan
+    assert "<img" not in page and "referrerpolicy" not in page
+    assert '<meta name="referrer" content="no-referrer" />' in page
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
 
@@ -11636,8 +11660,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
-    dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
-    assert "Safari was not looked at." in dead
+    # A dead cover is the plain square by how the cover is drawn, so it is no limit now.
+    assert "A cover that does not load" not in limits
+    assert "WebKit" not in plan and "Safari" not in limits
     labels = _bullet(
         limits, "A chart's axis shows every label after the appearance is switched."
     )
@@ -11672,6 +11697,18 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "not yet: the stock chart colours lines in the order drawn, so a colour stays with a "
         "rank and not with an item."
     ) in rules.splitlines()
+    # A count is a whole number with separators, on every page: the Overview and the Charts
+    # page name a format for each number they show, and write the separators into a sentence.
+    assert _bullet(rules, "Whole numbers.") == (
+        "- **Whole numbers.** A count or a rank is shown whole, with separators between its "
+        "thousands and no decimal: 13,138, and not 13,138.0 or 13.1k. Evidence picks a format "
+        "from a column's values when a number names none, so every number a page shows names "
+        "its own, and a number in a sentence has its separators written by the query. A share "
+        "keeps its one decimal."
+    )
+    for name in ("index.md", "charts.md"):
+        page = _read(f"dashboard/pages/{name}")
+        assert "fmt=num0" in page and "format('{:,}', " in page, name
     # The data sources page still asks for the logo: it is the rule, and the plan says what
     # of it is built.
     assert "and show the Spotify logo" in _read("docs/data-sources.md")

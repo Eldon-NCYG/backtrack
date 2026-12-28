@@ -3,6 +3,8 @@ title: Charts
 sidebar_position: 1
 ---
 
+<meta name="referrer" content="no-referrer" />
+
 ```sql freshness
 select
     last_day,
@@ -121,8 +123,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -379,10 +385,18 @@ images as (
     where image_url != ''
 ),
 
--- The cover is the one piece of markup this page writes: an image that opens its album or
--- playlist on Spotify. Only the image's address and the ID in the link go into it, never
--- a name, and each has the five characters that mean something in markup written out as
--- entities first, so neither can end the attribute it is put in.
+-- The cover is the one piece of markup this page writes: a square that shows the image
+-- and opens its album or playlist on Spotify. Only the image's address and the ID in the
+-- link go into it, never a name.
+--
+-- The ID has the five characters that mean something in markup written out as entities,
+-- so it cannot end the attribute it is put in. The address sits in a style, inside
+-- url('…'), so it is read twice: as an attribute and then as a style. Its & is written as
+-- an entity. Every character that could end the address there, or that a style reads as
+-- something else (both quotes, the angle and round brackets, the backslash, a space, a
+-- tab and the three line breaks), is written as its percent code, which an address may
+-- hold in place of the character. The backslash and the breaks are named by number, as
+-- chr() takes them.
 pictured as (
     select
         described.item_id,
@@ -393,9 +407,12 @@ pictured as (
             described.link_id,
             '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
         ) as link_id,
-        replace(replace(replace(replace(replace(
-            images.image_url,
-            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
+        replace(replace(replace(replace(replace(replace(replace(replace(replace(
+            replace(replace(replace(replace(
+                images.image_url,
+                '&', '&amp;'), '"', '%22'), '''', '%27'), '<', '%3C'),
+            '>', '%3E'), chr(92), '%5C'), '(', '%28'), ')', '%29'), ' ', '%20'),
+            chr(9), '%09'), chr(10), '%0A'), chr(12), '%0C'), chr(13), '%0D'
         ) as image_url
     from described
     left join images
@@ -403,14 +420,17 @@ pictured as (
         and described.link_id = images.link_id
 )
 
--- The image is drawn whole in the middle of a 40 pixel square, with nothing over it: 40
--- pixels are the most it can be each way, so it is scaled down and never cropped. An item
--- with no image gets a plain grey square and no link.
+-- The image is the background of a 40 pixel square, with nothing over it: "contain" scales
+-- it to fit the square whole, so it is never cropped, and it is drawn once, in the middle.
+-- An item with no image gets the plain grey square and no link.
 --
--- The same grey square is behind every image, and the image has no width or height of its
--- own. Chrome draws an image like that as nothing when its address does not load, so a
--- dead cover looks like a row with no cover. Given a width and a height it draws a box
--- with a broken-image icon in it.
+-- The cover is a background and not an image element so that an address that does not
+-- load leaves that same grey square, in any browser. A background that fails is not
+-- drawn. An image element that fails is: Chrome draws a box with a broken-image icon when
+-- it has a size, and WebKit a question-mark icon whatever its size. A playlist's address
+-- stops working within a day, so this is how most playlist covers end up.
+--
+-- The link holds no text, so its title and its label say what it is.
 select
     item_id,
     name,
@@ -419,9 +439,7 @@ select
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
         else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
-            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
-            || '</a>'
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" aria-label="Cover: open on Spotify" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') center / contain no-repeat"></a>'
     end as cover
 from pictured
 ```
@@ -549,9 +567,9 @@ select
         when not bounds.is_compared then ''
         when ranked_before.rank is null then 'NEW'
         when ranked_before.rank > ranked.rank then
-            '▲ ' || cast(ranked_before.rank - ranked.rank as integer)
+            '▲ ' || format('{:,}', cast(ranked_before.rank - ranked.rank as integer))
         when ranked_before.rank < ranked.rank then
-            '▼ ' || cast(ranked.rank - ranked_before.rank as integer)
+            '▼ ' || format('{:,}', cast(ranked.rank - ranked_before.rank as integer))
         else 'Same'
     end as moved
 from ranked
@@ -581,6 +599,11 @@ with top as (
 -- per day when the period is shorter than 12 days. Evidence's table draws a small line
 -- only along dates, so each part is handed a made-up one. Nothing is read from these 12
 -- dates and none is shown: they put the parts in order and nothing else.
+--
+-- On the Playlists tab the parts are cut from the first sync day on when the period starts
+-- before it, since no playlist figure counts an earlier day. Cut over the whole period, a
+-- history of years with a sync of weeks would have every figure in its last part, and a
+-- line of one figure is not drawn.
 parts as (
     select
         part,
@@ -601,7 +624,10 @@ period_days as (
         count(*) over () as days_in_period
     from backtrack.days as days
     cross join ${period} as period
-    where days.day between period.start_day and period.end_day
+    cross join ${first_sync} as first_sync
+    where
+        days.day between period.start_day and period.end_day
+        and ('${inputs.tab}' != 'playlists' or days.day >= first_sync.first_day)
 ),
 
 day_parts as (
@@ -611,13 +637,9 @@ day_parts as (
     from period_days
 ),
 
--- The parts the period has, each with its last day: 12, or one per day of a shorter period.
-part_ends as (
-    select
-        part,
-        max(day) as last_day
+part_count as (
+    select max(part) as parts
     from day_parts
-    group by part
 ),
 
 part_plays as (
@@ -635,34 +657,21 @@ part_plays as (
         day_parts.part
 ),
 
--- Every part is in every row's trend, with 0 where the item had no play. On the Playlists
--- tab a part that ends before the first sync day has no figure at all, as on the chart
--- below: not a 0, which would say the playlist was not played. The small line has a gap
--- there.
+-- Every part is in every row's trend, with 0 where the item had no play.
 trends as (
     select
         top.item_id,
         list(
-            {
-                'part': parts.made_up_day,
-                'plays': case
-                    when
-                        '${inputs.tab}' = 'playlists'
-                        and part_ends.last_day < first_sync.first_day
-                        then null
-                    else cast(coalesce(part_plays.plays, 0) as integer)
-                end
-            }
+            {'part': parts.made_up_day, 'plays': cast(coalesce(part_plays.plays, 0) as integer)}
             order by parts.part
         ) as trend
     from top
     cross join parts
-    inner join part_ends
-        on parts.part = part_ends.part
-    cross join ${first_sync} as first_sync
+    cross join part_count
     left join part_plays
         on top.item_id = part_plays.item_id
         and parts.part = part_plays.part
+    where parts.part <= part_count.parts
     group by top.item_id
 )
 
@@ -1023,12 +1032,12 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 <Value data={notes} column=rule />
 
 <DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
@@ -1043,7 +1052,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
 
@@ -1058,5 +1067,5 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
