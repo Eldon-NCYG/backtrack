@@ -21,7 +21,7 @@ import importlib.util
 import json
 import re
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
@@ -38,6 +38,7 @@ from dashboard_pages import (
     Gap,
     Play,
     built_text,
+    compiled,
     crafted_warehouse,
     load_sources,
     needs_node,
@@ -962,7 +963,7 @@ def test_the_page_has_no_picker_keeps_the_freshness_line_and_says_its_times_are_
         "picker. Every time on it is New Zealand time.\n"
     ) in text
     # The check block's first count is named for what it is counted from.
-    assert '<Column id=from_the_sites_rows title="From the site\'s rows" />' in text
+    assert '<Column id=from_the_sites_rows fmt=num0 title="From the site\'s rows" />' in text
     assert "On the pages" not in text and "on_the_pages" not in text
     # The page says what a short day means and that a failed run isn't counted, what a
     # gap is, and that a playlist with no name is no fault.
@@ -1024,16 +1025,18 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "data={run_days}",
         "x=day_label",
         "y=runs",
+        "yFmt=num0",
         "series=verdict",
         "sort=false",
         "labels=true",
+        "labelFmt=num0",
         "echartsOptions={{yAxis: {minInterval: 1}}}",
         "emptySet=pass",
     ):
         assert setting in chart, setting
     assert (
         "{#if expected_line[0]?.runs > 0}\n"
-        "    <ReferenceLine data={expected_line} y=runs label=label />\n"
+        "    <ReferenceLine data={expected_line} y=runs label=label hideValue=true />\n"
         "{/if}\n</BarChart>"
     ) in text
     # Every table and chart has an empty state, so a build with nothing to list passes.
@@ -1056,6 +1059,210 @@ def test_every_query_is_read_by_a_component_outside_any_if():
     # runs on after whatever is above it.
     for line in ("Data as of " + text).splitlines():
         assert not line.startswith("<Value"), line
+
+
+# Counts show as whole numbers at any size. When a component names no format, Evidence
+# picks one from the column's values: a tile showed 13,138 as "13,138.0" and a table showed
+# 5,996 as "6.00k". So every number a component shows names the format `num0`, a whole
+# number with thousands separators, and every number glued into a sentence is written by
+# printf with a separator.
+
+NUMBER_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "FLOAT", "DOUBLE", "DECIMAL")
+A_FORMAT = re.compile(r" \w*[fF]mt=num0\b")
+
+
+def number_columns(con):
+    """The columns of each of the page's queries that are numbers, as the site saves them."""
+    found = {}
+    for name in page_queries(PAGE):
+        sql = compiled(page_queries(PAGE), name, {})
+        described = con.execute(f"describe select * from (\n{sql}\n)").fetchall()
+        found[name] = {column for column, kind, *_ in described if kind.startswith(NUMBER_TYPES)}
+    return found
+
+
+def unformatted_counts(text, numbers):
+    """Each place the page's markup shows a number column without the format `num0`."""
+    missing = []
+    tables = re.findall(r"<DataTable [^>]*data=\{(\w+)\}[^>]*>(.*?)</DataTable>", text, re.S)
+    for query, body in tables:
+        for attributes in re.findall(r"<Column ([^>]*?)/>", body):
+            column = re.search(r"\bid=(\w+)", attributes)[1]
+            if column in numbers[query] and "fmt=num0" not in attributes.split():
+                missing.append(f"table {query}.{column}")
+    for attributes in re.findall(r"<BigValue ([^>]*?)/>", text):
+        query = re.search(r"data=\{(\w+)\}", attributes)[1]
+        for setting, fmt in (("value", "fmt"), ("comparison", "comparisonFmt")):
+            column = re.search(rf"\b{setting}=(\w+)", attributes)
+            if column and column[1] in numbers[query] and f"{fmt}=num0" not in attributes.split():
+                missing.append(f"tile {query}.{column[1]}")
+    for attributes in re.findall(r"<Value ([^>]*?)/>", text):
+        query = re.search(r"data=\{(\w+)\}", attributes)[1]
+        column = re.search(r"\bcolumn=(\w+)", attributes)[1]
+        if column in numbers[query] and "fmt=num0" not in attributes.split():
+            missing.append(f"value {query}.{column}")
+    for attributes in re.findall(r"<BarChart ([^>]*?)>", text):
+        query = re.search(r"data=\{(\w+)\}", attributes)[1]
+        column = re.search(r"\by=(\w+)", attributes)[1]
+        if column not in numbers[query]:
+            continue
+        # yFmt is the axis and the tooltip, and labelFmt the number on each bar.
+        if "yFmt=num0" not in attributes.split():
+            missing.append(f"chart {query}.{column}: axis and tooltip")
+        if "labels=true" in attributes.split() and "labelFmt=num0" not in attributes.split():
+            missing.append(f"chart {query}.{column}: labels")
+    return missing
+
+
+def test_every_count_a_component_shows_names_the_whole_number_format():
+    numbers = number_columns(quiet("UTC"))
+    text = page_text()
+
+    assert unformatted_counts(text, numbers) == []
+    # The rule has something to hold: these are the number columns the page's components
+    # show, and each is formatted once.
+    assert {name: sorted(columns) for name, columns in numbers.items() if columns} == {
+        "checks": ["from_the_sites_rows", "in_the_marts"],
+        "expected_line": ["runs"],
+        "gap_totals": ["open_gaps"],
+        "nameless": ["no_name"],
+        "result_counts": ["models_and_tests"],
+        "run_days": ["runs"],
+        "short_days": ["expected", "missing", "runs"],
+    }
+    # Two tiles, the chart's axis and its labels, and six table columns.
+    assert len(A_FORMAT.findall(text)) == 10
+    # No other format is used, and no component shows a number Evidence would format
+    # itself: the line at the expected runs shows its label, which is text, and not its
+    # value.
+    assert set(re.findall(r"\b\w*[fF]mt=(\w+)", text.split("\nData as of ", 1)[1])) == {"num0"}
+    assert "<ReferenceLine data={expected_line} y=runs label=label hideValue=true />" in text
+
+
+def test_a_count_shown_without_its_format_is_caught():
+    numbers = number_columns(quiet("UTC"))
+    text = page_text()
+    places = list(A_FORMAT.finditer(text))
+    assert len(places) == 10
+
+    caught = []
+    for place in places:
+        without = text[: place.start()] + text[place.end() :]
+        missing = unformatted_counts(without, numbers)
+        assert len(missing) == 1, place.group()
+        caught += missing
+    assert sorted(caught) == [
+        "chart run_days.runs: axis and tooltip",
+        "chart run_days.runs: labels",
+        "table checks.from_the_sites_rows",
+        "table checks.in_the_marts",
+        "table result_counts.models_and_tests",
+        "table short_days.expected",
+        "table short_days.missing",
+        "table short_days.runs",
+        "tile gap_totals.open_gaps",
+        "tile nameless.no_name",
+    ]
+    # A number column a <Value> showed bare would be caught too.
+    planted = text.replace(
+        "Sync status: <Value data={sync} column=sentence />",
+        "Sync status: <Value data={gap_totals} column=open_gaps />",
+    )
+    assert unformatted_counts(planted, numbers) == ["value gap_totals.open_gaps"]
+
+
+def test_no_number_is_glued_into_a_sentence_without_a_thousands_separator():
+    code = "\n".join(page_queries(PAGE).values()).lower()
+
+    # A number becomes text in one way only: printf with a thousands separator, on a whole
+    # number. A plain cast to text would write 13138, or 13138.0 for the double the site
+    # saved.
+    assert "varchar" not in code
+    assert "::" not in code
+    assert "format(" not in code
+    writes = re.findall(r"printf\(([^,]+),", code)
+    assert len(writes) == 19
+    assert set(writes) == {"'%"}
+    assert code.count("printf('%,d', cast(") == 19
+    for written in re.findall(r"printf\('%,d', (.+)", code):
+        assert written.startswith("cast(") and " as integer)" in written, written
+
+
+# A site whose figures are in the thousands: 5,996 runs in one day, a sync 13,138 hours
+# late, 6,000 gaps, 10,016 playlists and a build of 18,342 results.
+BIG_RUNS = 5_996
+BIG_HOURS = 13_138
+
+
+def big(zone, tmp_path):
+    # The runs are a second apart from midnight on 8 January, New Zealand time.
+    first_run = datetime(2027, 1, 7, 11, 0, 0, tzinfo=UTC)
+    runs = [first_run + timedelta(seconds=number) for number in range(BIG_RUNS)]
+    loaded = runs[-1] + timedelta(hours=BIG_HOURS, minutes=30)
+    stamp = "%Y-%m-%dT%H:%M:%S"
+    # 6,000 gaps a minute apart, the first 4 filled by the export.
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    gaps = [
+        Gap(
+            (start + timedelta(minutes=number)).strftime(stamp),
+            (start + timedelta(minutes=number, seconds=30)).strftime(stamp),
+            filled=number < 4,
+        )
+        for number in range(6_000)
+    ]
+    # 5,012 playlists with no name and no answer, and 5,004 with an answer older than
+    # their one play.
+    nameless = [f"nameless-{number}" for number in range(5_012)]
+    answered = [f"answered-{number}" for number in range(5_004)]
+    plays = [Play("2027-01-09", "song-a", hour=9, playlist=name) for name in nameless + answered]
+    outcomes = {"model.backtrack.fct_plays": "success"}
+    outcomes |= {f"test.backtrack.passed_{number}.abc": "pass" for number in range(12_345)}
+    outcomes |= {f"test.backtrack.failed_{number}.abc": "fail" for number in range(BIG_RUNS)}
+    results = write_results(tmp_path / "run_results.json", outcomes, finished_at=FINISHED)
+    made = {
+        "first_day": "2026-12-12",
+        "runs": [run.strftime(stamp) for run in runs],
+        "loaded_at": loaded.strftime(stamp),
+        "gaps": gaps,
+        "playlists": dict.fromkeys(nameless),
+        "playlist_answers": dict.fromkeys(answered, "2027-01-01T00:00:00"),
+    }
+    return plays, made, results
+
+
+def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
+    plays, made, results = big("Pacific/Auckland", tmp_path)
+    con = site("Pacific/Auckland", plays, LAST_DAY, results=results, **made)
+    found = {name: run_page_query(con, PAGE, name) for name in page_queries(PAGE)}
+
+    sync = one(con, "sync")
+    assert "(13,138 whole hours)" in sync["sentence"]
+    assert sync["expected_runs"] == "36 of 900"
+    assert one(con, "gap_totals") == {
+        "open_gaps": 5996,
+        "note": "⚠ of 6,000 found, 4 filled by the export",
+    }
+    assert one(con, "nameless")["no_name"] == 5012
+    assert one(con, "nameless")["note"] == "of 10,016 played from"
+    assert one(con, "nameless")["sentence"].startswith(
+        "5,012 of the 10,016 playlists played from have no name."
+    )
+    assert "5,004 of the 5,004 playlists with an answer" in one(con, "answers")["sentence"]
+    assert "failed: 5,996 of its 18,342 models and tests failed." in one(con, "build")["sentence"]
+    # What a component shows as a number stays one, for its format to write.
+    assert max(row["runs"] for row in found["run_days"]) == BIG_RUNS
+    assert [row["models_and_tests"] for row in found["result_counts"]] == [12346, 5996, 0, 0]
+    assert [row["from_the_sites_rows"] for row in found["checks"]][0] == 10016
+    # No sentence, note or label holds a run of four digits or more but the year of a date,
+    # written out ("10 January 2027") or as a day's own text ("2027-01-10").
+    a_date = r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b|\b\d{4}-\d{2}-\d{2}\b"
+    for name, rows_found in found.items():
+        for row in rows_found:
+            for column, value in row.items():
+                # A model's or a test's name is dbt's own text, not a count.
+                if isinstance(value, str) and (name, column) != ("not_passed", "name"):
+                    rest = re.sub(a_date, "", value)
+                    assert not re.search(r"\d{4,}", rest), f"{name}.{column}: {value}"
 
 
 # A tile, a <Value> or the {#if} reads each of these with no empty state, so each must

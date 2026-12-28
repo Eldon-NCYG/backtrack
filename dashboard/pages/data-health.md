@@ -28,7 +28,7 @@ status as (
         is_late,
         last_run_nz,
         last_load_nz,
-        cast(cast(hours_before_load as integer) as varchar) as hours
+        printf('%,d', cast(hours_before_load as integer)) as hours
     from backtrack.sync_status
 )
 
@@ -57,13 +57,13 @@ select
     end as sentence,
     case
         when judged.days = 0 then 'No day to judge'
-        else cast(cast(judged.runs_there as integer) as varchar)
-            || ' of ' || cast(cast(judged.runs_expected as integer) as varchar)
+        else printf('%,d', cast(judged.runs_there as integer))
+            || ' of ' || printf('%,d', cast(judged.runs_expected as integer))
     end as expected_runs,
     case
         when judged.days = 0 then 'no day in the last 30 has a verdict'
         when judged.days = 1 then 'expected runs, over 1 day with a verdict'
-        else 'expected runs, over ' || cast(cast(judged.days as integer) as varchar)
+        else 'expected runs, over ' || printf('%,d', cast(judged.days as integer))
             || ' days with a verdict'
     end as expected_note
 from status
@@ -91,7 +91,7 @@ order by day
 ```sql expected_line
 select
     cast(max(expected_runs) as integer) as runs,
-    cast(cast(max(expected_runs) as integer) as varchar) || ' expected' as label
+    printf('%,d', cast(max(expected_runs) as integer)) || ' expected' as label
 from backtrack.sync_days
 where day is not null
 ```
@@ -117,7 +117,7 @@ select
         when expected is null
             then 'None of these days is under the schedule the sync runs on now, so none'
                 || ' has a verdict: each shows its count and no more.'
-        else 'A whole day has ' || cast(cast(expected as integer) as varchar)
+        else 'A whole day has ' || printf('%,d', cast(expected as integer))
             || ' runs, on the two days the clocks change too. A day with fewer is short:'
             || ' it is marked ▲ and listed below with its number. More is no fault. A day'
             || ' before the schedule began has no verdict, and neither has the last day,'
@@ -127,7 +127,7 @@ select
         when judged = 0 then 'No day has a verdict, so there is none to call short.'
         when short_days = 0 then '✓ No short day in the days with a verdict.'
         when short_days = 1 then '▲ 1 short day in the days with a verdict.'
-        else '▲ ' || cast(cast(short_days as integer) as varchar)
+        else '▲ ' || printf('%,d', cast(short_days as integer))
             || ' short days in the days with a verdict.'
     end as short
 from counted
@@ -162,10 +162,10 @@ select
     cast(open_gaps as integer) as open_gaps,
     case
         when gaps = 0 then '✓ none found'
-        when open_gaps = 0 then '✓ all ' || cast(cast(gaps as integer) as varchar)
+        when open_gaps = 0 then '✓ all ' || printf('%,d', cast(gaps as integer))
             || ' filled by the export'
-        else '⚠ of ' || cast(cast(gaps as integer) as varchar) || ' found, '
-            || cast(cast(filled as integer) as varchar) || ' filled by the export'
+        else '⚠ of ' || printf('%,d', cast(gaps as integer)) || ' found, '
+            || printf('%,d', cast(filled as integer)) || ' filled by the export'
     end as note
 from counted
 ```
@@ -174,7 +174,7 @@ from counted
 select
     run_before_nz as run_before,
     found_at_nz as found_at,
-    'This run brought back ' || cast(cast(plays as integer) as varchar)
+    'This run brought back ' || printf('%,d', cast(plays as integer))
         || ' plays and none had been seen before, so plays between the two runs may be missing.'
         as what,
     case
@@ -198,15 +198,15 @@ select
     cast(no_name as integer) as no_name,
     case
         when played_from = 0 then 'no playlist played from yet'
-        else 'of ' || cast(cast(played_from as integer) as varchar) || ' played from'
+        else 'of ' || printf('%,d', cast(played_from as integer)) || ' played from'
     end as note,
     case
         when played_from = 0 then 'No play has been started from a playlist yet.'
         when no_name = 0
             then 'Every playlist played from has a name: '
-                || cast(cast(played_from as integer) as varchar) || ' in all.'
-        else cast(cast(no_name as integer) as varchar) || ' of the '
-            || cast(cast(played_from as integer) as varchar)
+                || printf('%,d', cast(played_from as integer)) || ' in all.'
+        else printf('%,d', cast(no_name as integer)) || ' of the '
+            || printf('%,d', cast(played_from as integer))
             || ' playlists played from '
             || case
                 when no_name = 1 then 'has'
@@ -241,8 +241,8 @@ select
                 || ' new as its own last play, so answers have kept up.'
         else '✗ The last playlist answer was saved on ' || last_answer_nz
             || '. The last play from a playlist that has an answer was on '
-            || last_play_nz || '. ' || cast(cast(behind as integer) as varchar)
-            || ' of the ' || cast(cast(answered as integer) as varchar)
+            || last_play_nz || '. ' || printf('%,d', cast(behind as integer))
+            || ' of the ' || printf('%,d', cast(answered as integer))
             || ' playlists with an answer have one older than their own last play, so'
             || ' answers have not kept up.'
     end as sentence
@@ -269,8 +269,8 @@ select
     case
         when failed > 0
             then '✗ The last dbt build, finished on ' || finished_at_nz || ', failed: '
-                || cast(cast(failed as integer) as varchar) || ' of its '
-                || cast(cast(results as integer) as varchar)
+                || printf('%,d', cast(failed as integer)) || ' of its '
+                || printf('%,d', cast(results as integer))
                 || ' models and tests failed.'
         when is_older
             then '⚠ The last dbt build on record finished on ' || finished_at_nz
@@ -421,8 +421,8 @@ This page is about the pipeline and not about a period, so it has no period pick
 <BigValue data={sync} value=word title="Sync, as of the last load" comparison=last_run comparisonDelta=false comparisonTitle="" />
 <BigValue data={sync} value=expected_runs title="Runs in the last 30 days" comparison=expected_note comparisonDelta=false comparisonTitle="" />
 <BigValue data={build} value=word title="Last build" comparison=finished comparisonDelta=false comparisonTitle="" />
-<BigValue data={gap_totals} value=open_gaps title="Possible gaps still open" comparison=note comparisonDelta=false comparisonTitle="" />
-<BigValue data={nameless} value=no_name title="Playlists with no name" comparison=note comparisonDelta=false comparisonTitle="" />
+<BigValue data={gap_totals} value=open_gaps fmt=num0 title="Possible gaps still open" comparison=note comparisonDelta=false comparisonTitle="" />
+<BigValue data={nameless} value=no_name fmt=num0 title="Playlists with no name" comparison=note comparisonDelta=false comparisonTitle="" />
 <BigValue data={answers} value=word title="Playlist answers" comparison=last_saved comparisonDelta=false comparisonTitle="" />
 
 ## The sync
@@ -433,9 +433,9 @@ Nothing here knows the time now. The sync is judged as of the last load: the las
 
 ### Runs per day
 
-<BarChart data={run_days} x=day_label y=runs series=verdict sort=false labels=true title="Runs saved on each of the last 30 days" yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
+<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false labels=true labelFmt=num0 title="Runs saved on each of the last 30 days" yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
 {#if expected_line[0]?.runs > 0}
-    <ReferenceLine data={expected_line} y=runs label=label />
+    <ReferenceLine data={expected_line} y=runs label=label hideValue=true />
 {/if}
 </BarChart>
 
@@ -447,9 +447,9 @@ Short days: <Value data={runs_note} column=short />
 
 <DataTable data={short_days} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No short day to list.">
     <Column id=day title="Short day" />
-    <Column id=runs title="Runs saved" />
-    <Column id=expected title="Expected" />
-    <Column id=missing title="Missing" />
+    <Column id=runs fmt=num0 title="Runs saved" />
+    <Column id=expected fmt=num0 title="Expected" />
+    <Column id=missing fmt=num0 title="Missing" />
 </DataTable>
 
 ## Possible gaps
@@ -479,7 +479,7 @@ Is it of this load: <Value data={build} column=load_note />
 
 <DataTable data={result_counts} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="The build gave no results.">
     <Column id=result title="Result" />
-    <Column id=models_and_tests title="Models and tests" />
+    <Column id=models_and_tests fmt=num0 title="Models and tests" />
 </DataTable>
 
 A build failed when a model or a test failed. A warning alone is not a failure. A model or a test is skipped when something it reads failed first. Each one that did not pass is named here:
@@ -496,8 +496,8 @@ Each figure below is counted twice, for all time: once in the browser, from the 
 
 <DataTable data={checks} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Nothing to check: the warehouse gave no figures.">
     <Column id=figure title="Figure" />
-    <Column id=from_the_sites_rows title="From the site's rows" />
-    <Column id=in_the_marts title="Counted again from the marts" />
+    <Column id=from_the_sites_rows fmt=num0 title="From the site's rows" />
+    <Column id=in_the_marts fmt=num0 title="Counted again from the marts" />
     <Column id=result title="Check" />
 </DataTable>
 

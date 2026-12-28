@@ -12070,6 +12070,11 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "So after a fake build, run `make build` again before building the real site.",
             f"([ADR 0037](../docs/adr/{ADR_0037}))",
         ),
+        "Every count is a whole number, with thousands separators.": (
+            "each number a tile, a table column or the chart shows names the format `num0`",
+            "each number in a sentence is written by `printf` with a separator",
+            "A test fails when the page shows a count without one.",
+        ),
         "The last build's results must be there.": (
             "it stops, says to run `make build`, and leaves no site",
             "A build that failed leaves a whole file, so the site is built and says so.",
