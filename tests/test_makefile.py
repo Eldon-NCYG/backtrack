@@ -245,6 +245,7 @@ RUNS = {
     "enrich": "ingestion.lookups.enrich_tracks",
     "load": "ingestion.load",
     "compare": "ingestion.compare_sources",
+    "detail-shape": "dashboard.detail_pages_shape",
 }
 
 

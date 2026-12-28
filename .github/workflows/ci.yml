@@ -16,9 +16,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # About twice the slowest run so far. At 10 minutes a slow runner was cancelled in the
-    # unit tests with no test failed.
-    timeout-minutes: 20
+    # About twice the slowest run so far: 16 min 32 s on the Charts page's pull request
+    # (2026-12-29), and each page adds tests. At 10 minutes a slow runner was cancelled in
+    # the unit tests with no test failed.
+    timeout-minutes: 30
     env:
       # Fail if uv.lock is out of date with pyproject.toml, instead of quietly rewriting it.
       UV_LOCKED: "1"

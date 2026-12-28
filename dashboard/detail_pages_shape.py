@@ -13,23 +13,24 @@ itself is never printed.
 What gets a page: each song and each playlist with a counted play, and each artist who is
 the primary artist of a song with one. They are counted by ID, so two with one name are two.
 
-It asks the loader's own rule which warehouse to read (ingestion/warehouse_path.py), as
-`make build` does. It takes no argument and has no setting of its own. The warehouse is
-opened read-only and asked one query: nothing is written and nothing is sent anywhere.
+Run it with `make detail-shape`, and in no other way. Only `make` reads `.env`: run by
+hand, this file would answer for the fake warehouse without a word. `FAKE=1` after it asks
+about the fake one on purpose. It asks the loader's own rule which warehouse to read
+(ingestion/warehouse_path.py), takes no argument and has no setting of its own. The
+warehouse is opened read-only and asked one query.
 
-Run it from the repo's root, by its path:
-
-    PYTHONPATH=. .venv/bin/python dashboard/detail_pages_shape.py
-
-Whatever goes wrong (no warehouse, one that another program has open, models not built
-yet), it prints one fixed line on stderr, nothing on stdout, and exits 1.
+Whatever goes wrong (no warehouse, one another program has open, models not built yet,
+no way to the loader's code), it prints one fixed line on stderr and exits 1.
 """
 
 import sys
 
-import duckdb
+try:
+    import duckdb
 
-from ingestion.warehouse_path import warehouse_path
+    from ingestion.warehouse_path import warehouse_path
+except ImportError:  # run by its path: `main` then stops on its one line
+    duckdb = warehouse_path = None
 
 # The largest number of detail pages tried with which `make dashboard-build` built the
 # whole site in under 5 minutes. Measured on my laptop on 28 December 2026, on a made-up
@@ -40,13 +41,12 @@ THRESHOLD = 600
 
 NO_ANSWER = (
     "No answer: the warehouse could not be read. Run `make all`, close whatever has it "
-    "open, and try again."
+    "open, and run `make detail-shape` again."
 )
 
-# One row, one number: the songs, the playlists and the primary artists that have a
-# counted play, added up. count(distinct ...) leaves out a play with no playlist, and the
-# inner join leaves out a song with no artist yet. Each count is one row even with no
-# play at all, so the sum is then 0 and never empty.
+# One row, one number: the songs, playlists and primary artists with a counted play, added
+# up. count(distinct ...) leaves out a play with no playlist, and the inner join a song
+# with no artist yet. Each count is one row even with no play, so the sum is never empty.
 PAGES = """
     with counted as (
         select

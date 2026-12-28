@@ -3,6 +3,8 @@ title: Charts
 sidebar_position: 1
 ---
 
+<meta name="referrer" content="no-referrer" />
+
 ```sql freshness
 select
     last_day,
@@ -121,8 +123,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -314,11 +320,24 @@ with artist_albums as (
         albums.artist_id
 ),
 
+-- A song, an artist and a playlist each have a page of their own, and an album has none.
+-- name_link is the address of the row's own page and detail_link that of the artist beside
+-- a song or an album: each is made from the ID, written so that an address can hold it,
+-- and never from a name. Where there is no page or no ID there is no address: an album's
+-- name, a playlist's owner, and a song or an album with no artist yet.
+--
+-- The name here is the one the rows are put in order by. What a row shows is "(no name)"
+-- where that name is missing or empty, so a link always has a word to click.
 described as (
     select distinct
         plays.track_id as item_id,
         coalesce(plays.track_name, '(no name)') as name,
-        coalesce(plays.artist_name, '(no artist yet)') as detail,
+        case
+            when plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(plays.artist_name, ''), '(no name)')
+        end as detail,
+        '/song/?id=' || url_encode(plays.track_id) as name_link,
+        '/artist/?id=' || url_encode(plays.artist_id) as detail_link,
         'album' as link_kind,
         plays.album_id as link_id
     from backtrack.plays as plays
@@ -328,6 +347,8 @@ described as (
         plays.artist_id as item_id,
         plays.artist_name as name,
         '' as detail,
+        '/artist/?id=' || url_encode(plays.artist_id) as name_link,
+        null as detail_link,
         'album' as link_kind,
         artist_albums.album_id as link_id
     from backtrack.plays as plays
@@ -341,7 +362,12 @@ described as (
     select
         albums.album_id as item_id,
         albums.album_name as name,
-        coalesce(albums.artist_name, '') as detail,
+        case
+            when albums.artist_id is null then ''
+            else coalesce(nullif(albums.artist_name, ''), '(no name)')
+        end as detail,
+        null as name_link,
+        '/artist/?id=' || url_encode(albums.artist_id) as detail_link,
         'album' as link_kind,
         albums.album_id as link_id
     from backtrack.albums as albums
@@ -353,6 +379,8 @@ described as (
         playlists.playlist_id as item_id,
         playlists.playlist_name as name,
         coalesce(playlists.owner_name, '') as detail,
+        '/playlist/?id=' || url_encode(playlists.playlist_id) as name_link,
+        null as detail_link,
         'playlist' as link_kind,
         playlists.playlist_id as link_id
     from backtrack.playlists as playlists
@@ -379,23 +407,36 @@ images as (
     where image_url != ''
 ),
 
--- The cover is the one piece of markup this page writes: an image that opens its album or
--- playlist on Spotify. Only the image's address and the ID in the link go into it, never
--- a name, and each has the five characters that mean something in markup written out as
--- entities first, so neither can end the attribute it is put in.
+-- The cover is the one piece of markup this page writes: a square that shows the image
+-- and opens its album or playlist on Spotify. Only the image's address and the ID in the
+-- link go into it, never a name.
+--
+-- The ID has the five characters that mean something in markup written out as entities,
+-- so it cannot end the attribute it is put in. The address sits in a style, inside
+-- url('…'), so it is read twice: as an attribute and then as a style. Its & is written as
+-- an entity. Every character that could end the address there, or that a style reads as
+-- something else (both quotes, the angle and round brackets, the backslash, a space, a
+-- tab and the three line breaks), is written as its percent code, which an address may
+-- hold in place of the character. The backslash and the breaks are named by number, as
+-- chr() takes them.
 pictured as (
     select
         described.item_id,
         described.name,
         described.detail,
+        described.name_link,
+        described.detail_link,
         described.link_kind,
         replace(replace(replace(replace(replace(
             described.link_id,
             '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
         ) as link_id,
-        replace(replace(replace(replace(replace(
-            images.image_url,
-            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
+        replace(replace(replace(replace(replace(replace(replace(replace(replace(
+            replace(replace(replace(replace(
+                images.image_url,
+                '&', '&amp;'), '"', '%22'), '''', '%27'), '<', '%3C'),
+            '>', '%3E'), chr(92), '%5C'), '(', '%28'), ')', '%29'), ' ', '%20'),
+            chr(9), '%09'), chr(10), '%0A'), chr(12), '%0C'), chr(13), '%0D'
         ) as image_url
     from described
     left join images
@@ -403,25 +444,28 @@ pictured as (
         and described.link_id = images.link_id
 )
 
--- The image is drawn whole in the middle of a 40 pixel square, with nothing over it: 40
--- pixels are the most it can be each way, so it is scaled down and never cropped. An item
--- with no image gets a plain grey square and no link.
+-- The image is the background of a 40 pixel square, with nothing over it: "contain" scales
+-- it to fit the square whole, so it is never cropped, and it is drawn once, in the middle.
+-- An item with no image gets the plain grey square and no link.
 --
--- The same grey square is behind every image, and the image has no width or height of its
--- own. Chrome draws an image like that as nothing when its address does not load, so a
--- dead cover looks like a row with no cover. Given a width and a height it draws a box
--- with a broken-image icon in it.
+-- The cover is a background and not an image element so that an address that does not
+-- load leaves that same grey square, in any browser. A background that fails is not
+-- drawn. An image element that fails is: Chrome draws a box with a broken-image icon when
+-- it has a size, and WebKit a question-mark icon whatever its size. A playlist's address
+-- stops working within a day, so this is how most playlist covers end up.
+--
+-- The link holds no text, so its title and its label say what it is.
 select
     item_id,
     name,
     detail,
+    name_link,
+    detail_link,
     case
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
         else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" style="display: grid; place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)">'
-            || '<img src="' || image_url || '" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width: 40px; max-height: 40px" />'
-            || '</a>'
+            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" aria-label="Cover: open on Spotify" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') center / contain no-repeat"></a>'
     end as cover
 from pictured
 ```
@@ -499,17 +543,22 @@ names as (
     select
         item_id,
         name,
-        detail
+        detail,
+        name_link,
+        detail_link
     from ${items}
 ),
 
 -- The plays are counted before any name is joined, and each item has one name at most, so
 -- no play is dropped or repeated. A tie goes to the name that sorts first, then to the ID.
+-- An empty name is shown as a missing one is, and sorts as itself.
 ranked as (
     select
         counted.item_id,
-        coalesce(names.name, '(no name)') as name,
+        coalesce(nullif(names.name, ''), '(no name)') as name,
         coalesce(names.detail, '') as detail,
+        names.name_link,
+        names.detail_link,
         counted.plays,
         row_number() over (
             order by
@@ -543,15 +592,17 @@ select
     ranked.item_id,
     ranked.name,
     ranked.detail,
+    ranked.name_link,
+    ranked.detail_link,
     cast(ranked.plays as integer) as plays,
     ranked.plays / nullif(total.plays, 0) as share,
     case
         when not bounds.is_compared then ''
         when ranked_before.rank is null then 'NEW'
         when ranked_before.rank > ranked.rank then
-            '▲ ' || cast(ranked_before.rank - ranked.rank as integer)
+            '▲ ' || format('{:,}', cast(ranked_before.rank - ranked.rank as integer))
         when ranked_before.rank < ranked.rank then
-            '▼ ' || cast(ranked.rank - ranked_before.rank as integer)
+            '▼ ' || format('{:,}', cast(ranked.rank - ranked_before.rank as integer))
         else 'Same'
     end as moved
 from ranked
@@ -570,6 +621,8 @@ with top as (
         item_id,
         name,
         detail,
+        name_link,
+        detail_link,
         plays,
         share,
         moved
@@ -581,6 +634,11 @@ with top as (
 -- per day when the period is shorter than 12 days. Evidence's table draws a small line
 -- only along dates, so each part is handed a made-up one. Nothing is read from these 12
 -- dates and none is shown: they put the parts in order and nothing else.
+--
+-- On the Playlists tab the parts are cut from the first sync day on when the period starts
+-- before it, since no playlist figure counts an earlier day. Cut over the whole period, a
+-- history of years with a sync of weeks would have every figure in its last part, and a
+-- line of one figure is not drawn.
 parts as (
     select
         part,
@@ -601,7 +659,10 @@ period_days as (
         count(*) over () as days_in_period
     from backtrack.days as days
     cross join ${period} as period
-    where days.day between period.start_day and period.end_day
+    cross join ${first_sync} as first_sync
+    where
+        days.day between period.start_day and period.end_day
+        and ('${inputs.tab}' != 'playlists' or days.day >= first_sync.first_day)
 ),
 
 day_parts as (
@@ -611,13 +672,9 @@ day_parts as (
     from period_days
 ),
 
--- The parts the period has, each with its last day: 12, or one per day of a shorter period.
-part_ends as (
-    select
-        part,
-        max(day) as last_day
+part_count as (
+    select max(part) as parts
     from day_parts
-    group by part
 ),
 
 part_plays as (
@@ -635,34 +692,21 @@ part_plays as (
         day_parts.part
 ),
 
--- Every part is in every row's trend, with 0 where the item had no play. On the Playlists
--- tab a part that ends before the first sync day has no figure at all, as on the chart
--- below: not a 0, which would say the playlist was not played. The small line has a gap
--- there.
+-- Every part is in every row's trend, with 0 where the item had no play.
 trends as (
     select
         top.item_id,
         list(
-            {
-                'part': parts.made_up_day,
-                'plays': case
-                    when
-                        '${inputs.tab}' = 'playlists'
-                        and part_ends.last_day < first_sync.first_day
-                        then null
-                    else cast(coalesce(part_plays.plays, 0) as integer)
-                end
-            }
+            {'part': parts.made_up_day, 'plays': cast(coalesce(part_plays.plays, 0) as integer)}
             order by parts.part
         ) as trend
     from top
     cross join parts
-    inner join part_ends
-        on parts.part = part_ends.part
-    cross join ${first_sync} as first_sync
+    cross join part_count
     left join part_plays
         on top.item_id = part_plays.item_id
         and parts.part = part_plays.part
+    where parts.part <= part_count.parts
     group by top.item_id
 )
 
@@ -672,6 +716,8 @@ select
     coalesce(items.cover, '') as cover,
     top.name,
     top.detail,
+    top.name_link,
+    top.detail_link,
     top.plays,
     top.share,
     trends.trend
@@ -921,6 +967,8 @@ items as (
         item_id,
         name,
         detail,
+        name_link,
+        detail_link,
         cover
     from ${items}
 ),
@@ -948,7 +996,7 @@ select
     months.month_label,
     coalesce(items.cover, '') as cover,
     case
-        when placed.item_id is not null then coalesce(items.name, '(no name)')
+        when placed.item_id is not null then coalesce(nullif(items.name, ''), '(no name)')
         when month_totals.plays is null then 'No counted play this month'
         else
             case '${inputs.tab}'
@@ -959,6 +1007,8 @@ select
             end
     end as name,
     coalesce(items.detail, '') as detail,
+    items.name_link,
+    items.detail_link,
     cast(placed.plays as integer) as plays
 from months
 left join placed
@@ -1022,16 +1072,26 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=rule />
 
+{#key inputs.tab}
 <DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+{/if}
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
+{/key}
 
 <Value data={notes} column=moves /> <Value data={notes} column=share />
 
@@ -1043,7 +1103,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
 
@@ -1053,10 +1113,20 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=months />
 
+{#key inputs.tab}
 <DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+{/if}
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
+{/key}

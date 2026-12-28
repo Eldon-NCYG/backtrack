@@ -355,17 +355,19 @@ def test_the_clean_up_changed_only_the_header_comment():
     # after the others, so the old fingerprint still holds everything above it: the
     # triggers, the permissions and the test and terraform jobs are byte for byte what
     # they were. The new fingerprint is of the whole file from `on:` again.
+    # Both moved when the test job's limit went from 20 minutes to 30 (four lines: the
+    # limit and the comment above it), once the Charts page's run took 16 min 32 s.
     header, found, body = WORKFLOW.partition("\non:\n")
     assert found
     before, added, dashboard_job = ("on:\n" + body).partition("\n\n  # The dashboard: ")
     assert added and dashboard_job.count("\n  dashboard:\n") == 1
     unchanged = hashlib.sha256((before + "\n").encode("utf-8")).hexdigest()
-    assert unchanged == "3a3c56fbc374c3536a8bedd276c43af8192cac96d40fbe41c1bd3b5b596c441b", (
+    assert unchanged == "ed6a1ddbf27b862e828e0cfadb465527b98c269199c120c4a351917b870f5e6a", (
         "The triggers, the permissions or the test or terraform job changed. "
         f"The fingerprint of what stands above the dashboard's job is now {unchanged}."
     )
     now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
-    assert now == "21184f01999b47107c79ec8ddb0d84ae447ad817390126c1fbe69d593d9a17d0", (
+    assert now == "42e24439b30e21ab635f61e60e8ff2d5251ea491e832e88473f23a38cdc7c155", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
         "change to CI's steps should update it or delete it on purpose. "
         f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."
@@ -388,11 +390,12 @@ def test_the_clean_up_changed_only_the_header_comment():
 def test_each_job_has_a_time_limit_and_the_test_jobs_leaves_room_for_the_suite():
     # A job with no limit runs for up to six hours when a step hangs. The test job's was
     # 10 minutes until the unit tests alone ran past it on a slow runner: GitHub
-    # cancelled the job with no test failed, and `main` showed red. 20 minutes is about
-    # twice the suite's slowest run. The terraform job takes under a minute.
+    # cancelled the job with no test failed, and `main` showed red. It was 20 until the
+    # Charts page's pull request took 16 min 32 s. 30 minutes is about twice the suite's
+    # slowest run. The terraform job takes under a minute.
     # The dashboard job takes a few minutes, most of it the two installs.
     limits = {
         name: re.findall(r"^    timeout-minutes: (\d+)$", block, re.MULTILINE)
         for name, block in _jobs().items()
     }
-    assert limits == {"test": ["20"], "terraform": ["10"], "dashboard": ["15"]}
+    assert limits == {"test": ["30"], "terraform": ["10"], "dashboard": ["15"]}

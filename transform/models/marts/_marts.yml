@@ -296,10 +296,11 @@ models:
       exactly 30 minutes doesn't end it. The plays are grouped in `int_sessions`, and this
       table has one row for each group. A session is made of every play in `fct_plays`,
       counted or not, so every play has its session here, and a session whose plays were
-      all skipped still has a row. It has no length in minutes: `played_at` is the end of
-      a play (ADR 0032), and only the export says how long a play ran, so the table says
-      when the first and the last play ended. One track longer than 30 minutes splits a
-      session in two.
+      all skipped still has a row. It has no length column: `played_at` is the end of a
+      play (ADR 0032), and only the export says how long a play ran, so the table says
+      when the first and the last play ended. The dashboard works a session's length out
+      from those two, the time from its first play to its last (ADR 0036). One track longer
+      than 30 minutes splits a session in two.
     columns:
       - name: session_id
         description: >

@@ -32,7 +32,7 @@ RELATIVE_PATH := import os, sys; print(os.path.relpath(sys.argv[1], os.path.real
 # leave from. Nothing is sent, and the address it names is one set aside for examples.
 LAN_ADDRESS := import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])
 
-.PHONY: setup auth fake sync package upload enrich load build all compare test lint dashboard dashboard-build
+.PHONY: setup auth fake sync package upload enrich load build all compare detail-shape test lint dashboard dashboard-build
 
 setup:  ## create the virtualenv and install the locked dependencies
 	uv sync
@@ -124,6 +124,15 @@ all:    ## load the raw zone, then build the models
 # marts lack the new plays: it then stops with no numbers and says to run `make build`.
 compare: ## print how the two sources compare where they overlap, in counts only (reads the warehouse, writes nothing)
 	$(PY) -m ingestion.compare_sources
+
+# The question that picked the detail pages' shape (dashboard/detail_pages_shape.py): would
+# one built page for each artist, song and playlist be more pages than build in five
+# minutes? It prints `yes` or `no` and nothing else, never the count. It reads the models
+# `make build` built, in the warehouse the same rule picks (fake with no .env, and
+# `make detail-shape FAKE=1` works too), opened read-only. This target is the way to run
+# it: only make reads .env, so the file run by hand would answer for the fake warehouse.
+detail-shape: ## print `yes` or `no`: does the warehouse need more detail pages than build in five minutes? (reads the warehouse, writes nothing)
+	$(PY) -m dashboard.detail_pages_shape
 
 # The dashboard's Node packages, exactly as the lock file lists them: about 840 packages
 # and 690 MB under dashboard/node_modules/, which is never committed. `npm ci` installs

@@ -44,6 +44,9 @@ ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
 ADR_0034 = "0034-ingestion-has-one-folder-per-source.md"
 ADR_0035 = "0035-a-songs-first-play-is-its-first-counted-play.md"
+ADR_0036 = "0036-a-sessions-length-is-the-time-from-its-first-play-to-its-last.md"
+ADR_0011 = "0011-count-plays-not-minutes.md"
+ADR_0036_POINTER = f"- **Changed by:** [ADR 0036]({ADR_0036}). "
 ADR_0037 = "0037-data-health-from-dbt-models-and-dbts-results-file.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
@@ -2784,9 +2787,21 @@ def _header_before_adr_0032(name: str) -> list[str]:
 
     ADR 0032 added one to the foot of the headers of ADRs 0011, 0021 and 0024. The tests
     of the ADRs before it check where their own pointers sit, so they read the header
-    without that line, and ADR 0032's test checks the line itself.
+    without that line, and ADR 0032's test checks the line itself. ADR 0036's pointers
+    came later still, so they are left out here too.
     """
-    return [line for line in _header(name) if not line.startswith(ADR_0032_POINTER)]
+    older = _header_before_adr_0036(name)
+    return [line for line in older if not line.startswith(ADR_0032_POINTER)]
+
+
+def _header_before_adr_0036(name: str) -> list[str]:
+    """An ADR's header as it was before ADR 0036, which put its pointer in last.
+
+    ADR 0036 added one to the foot of the headers of ADRs 0011 and 0032. The tests of
+    the ADRs before it check that their own pointer closes a header, so they read the
+    header without that line, and ADR 0036's test checks the line itself.
+    """
+    return [line for line in _header(name) if not line.startswith(ADR_0036_POINTER)]
 
 
 def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
@@ -6319,7 +6334,12 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
     for said in (
         "`started_at` and `ended_at` are the session's first and last `played_at`",
         "`date_nz` is its first play's day",
-        "It has no length in minutes",
+        # The fact holds no length. The dashboard works one out from the two instants (the
+        # ADR 0036 test, further down), and nothing builds minutes listened.
+        "It has no length column",
+        "so `ms_played` could give minutes listened, and nothing builds that",
+        "The dashboard works out a session's length from the two instants, the time from its "
+        f"first play to its last ([ADR 0036](adr/{ADR_0036})).",
         # What the union changed (ADR 0032): the count is the counted plays, the skips are
         # there, and what `played_at` marks is no longer open.
         "A session is made of every play in it, counted or not.",
@@ -7425,7 +7445,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
     # and the file names the command nowhere else. `make enrich` came after it, with the
     # track lookups, and their own test reads its line. `make compare` came after that,
     # with the comparison of the two sources (phase 3, step 8). The dashboard's two
-    # targets came last (phase 4), and their own test reads their lines.
+    # targets came after it (phase 4), then `make detail-shape`, and their own tests read
+    # their lines.
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7444,6 +7465,7 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "all",
         "dashboard-build",
         "dashboard",
+        "detail-shape",
     ]
     assert (
         "make upload    # dry run of the export's upload, with `ip_addr` dropped; "
@@ -9191,17 +9213,20 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     assert not re.search(r"[A-Za-z0-9]{22}", adr.replace(ADR_0031, ""))
 
     # The index lists it. It was the last line until ADR 0032 was written, which follows
-    # it, then ADR 0033, ADR 0034 and ADR 0035 after that: so it is the fifth line from
-    # the end now. ADR 0032's test reads the line after it, ADR 0033's the next, ADR
-    # 0034's the one after that and ADR 0035's the last.
+    # it, then ADR 0033, ADR 0034, ADR 0035, ADR 0036 and ADR 0037 after that: so it is
+    # the seventh line from the end now. ADR 0032's test reads the line after it, ADR
+    # 0033's the next, ADR 0034's, ADR 0035's and ADR 0036's the three after that, and ADR
+    # 0037's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-3].startswith(f"- [0034]({ADR_0034}): ")
-    assert index[-4].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-5].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-6].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-2].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-3].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-4].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-5].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-6].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-7].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-6], piece
+        assert piece in index[-7], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9748,7 +9773,8 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         ),
     }
     for name, said in pointers.items():
-        older = _header(name)
+        # ADR 0036 put a pointer below this one on ADR 0011: its test reads that line.
+        older = _header_before_adr_0036(name)
         assert "- **Status:** accepted" in older, name
         assert older[-1] == ADR_0032_POINTER + said, name
         assert len([line for line in older if line.startswith(ADR_0032_POINTER)]) == 1, name
@@ -9762,10 +9788,10 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     assert ADR_0026 not in pointed
 
     # The index lists it with the three picks. It was the last line until ADR 0033 was
-    # written, which follows it, then ADR 0034 and ADR 0035 after that, whose test reads
-    # the last.
+    # written, which follows it, then ADR 0034, ADR 0035, ADR 0036 and ADR 0037 after
+    # that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-5] == (
+    assert index[-6] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -10182,7 +10208,8 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
 
     # ADR 0032 points here from the last line of its header, with what changed and what
     # still stands, and no other ADR does. Its two lines on the album say so in place.
-    older = _header(ADR_0032)
+    # ADR 0036 put a pointer below it since, and its test reads that line.
+    older = _header_before_adr_0036(ADR_0032)
     assert older[-1] == ADR_0033_POINTER + (
         "A track only the export has is no longer always a name: with a found lookup answer "
         "it has its ISRC, its length, its album and its artists, and its rows in the bridges. "
@@ -10209,9 +10236,9 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     assert "the first real lookups are not loaded yet" not in union_adr
 
     # The index lists it. It was the last line until ADR 0034 was written, which follows
-    # it, and ADR 0035 after that, whose test reads the last.
+    # it, then ADR 0035, ADR 0036 and ADR 0037 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-4] == (
+    assert index[-5] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10812,10 +10839,12 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     assert f'handler = "{entry}"' in _read("infra/modules/sync/sync_function.tf")
 
     # The index lists it, and the three docs that draw the repo's folders say the same. It
-    # was the last line until ADR 0035 came after it.
+    # was the last line until ADR 0035 came after it, and then ADR 0036 and ADR 0037.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-3] == (
+    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-2].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-3].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-4] == (
         f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
         "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
         "stays in the root. A move only: "
@@ -10855,10 +10884,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for switch in ("REFRESH", "PHONE"):
         assert f'if [ "$({switch})" = "1" ]; then' in makefile, switch
 
-    # CLAUDE.md's Commands block: the two lines, last, after `make all`.
+    # CLAUDE.md's Commands block: the two lines after `make all`. They were the last until
+    # `make detail-shape` came after them, and its own test reads its line.
     instructions = _read("CLAUDE.md")
     block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
-    assert block.splitlines()[-3:] == [
+    assert block.splitlines()[-4:-1] == [
         "make all       # load + build",
         "make dashboard-build  # build the dashboard's static site in dashboard/build from the "
         "warehouse `make load` fills (the first run installs the Node packages from the lock "
@@ -10886,11 +10916,15 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "make all first, PHONE=1 serves it to the home network)"
     ) in commands
     (built,) = [
-        line for line in run_it.splitlines() if line.startswith("The dashboard's first pages")
+        line for line in run_it.splitlines() if line.startswith("The dashboard's pages")
     ]
     for piece in (
-        "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page, the Habits page and the Data health page.",
+        "The dashboard's pages are built (phase 4): an Evidence project in `dashboard/` "
+        "with the Overview page, the Charts page, the Habits page, the Data health page, and "
+        "a detail page each for an artist, a song and a playlist.",
+        "A detail page shows one artist, song or playlist for all time: the one its address "
+        "asks for, or the most played one. Each name on the Overview and the Charts page "
+        "links to its own.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -10923,13 +10957,24 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert so_far.strip().startswith("Four pages, and the two pickers.")
+    assert so_far.strip().startswith(
+        "Four pages in the nav and three detail pages, and the two pickers."
+    )
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
     assert _table_row(so_far, "Habits")[1] == "`pages/habits.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "\nThe detail pages are not built yet." in so_far
+    assert _table_row(so_far, "Artist")[1] == "`pages/artist.md`"
+    assert _table_row(so_far, "Song")[1] == "`pages/song.md`"
+    assert _table_row(so_far, "Playlist")[1] == "`pages/playlist.md`"
+    assert "The detail pages are not built yet." not in plan
+    assert (
+        "The three detail pages are not in the nav: each is opened by its address, and has "
+        "the list of its kind to pick from. Every artist, song and playlist named on the "
+        "Overview and on the Charts page is a link to its detail page."
+    ) in so_far
+    assert "are not built yet" not in so_far.split("How the pages count:")[0].split("|\n\n")[-1]
     assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
@@ -10995,10 +11040,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with four pages so far: the Overview, "
-        "the Charts page, the Habits page, and a Data health page that shows the sync's runs, "
-        "the possible gaps, the playlists and the last dbt build's results, and checks that "
-        "the rows the site was built with match the marts.",
+        "The Evidence project in `dashboard/` exists, with all seven pages of step 1: the "
+        "Overview, the Charts page, the Habits page, a Data health page that shows the sync's "
+        "runs, the possible gaps, the playlists and the last dbt build's results, and checks "
+        "that the rows the site was built with match the marts, and a detail page each for an "
+        "artist, a song and a playlist, which shows the one its address asks for and which "
+        "each name on the Overview and the Charts page links to.",
         "The build's results come from the file dbt writes, "
         "`transform/target/run_results.json`: the one thing a source query reads that is not "
         f"in `marts` ([ADR 0037](adr/{ADR_0037})).",
@@ -11030,18 +11077,19 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
         "top 15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
-        "where plays start, how long sessions last and skips) and the Data health page (the "
+        "where plays start, how long sessions last and skips), the Data health page (the "
         "sync's status and its runs per day, possible gaps, playlists with no name, the "
         "playlist answers, the last dbt build's results, and a check that the rows the site "
-        "was built with match the marts).",
+        "was built with match the marts) and the three detail pages (one page each for an "
+        "artist, a song and a playlist, for all time, showing the one its address asks for).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        " The detail pages come next",
+        " Each artist, song and playlist named on the Overview and the Charts page links to "
+        "its detail page. Every page of step 1 is built",
     ):
         assert piece in built_so_far, piece
-    assert "Charts, Habits" not in built_so_far
     assert "Habits, the detail pages" not in built_so_far
     assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
 
@@ -11133,9 +11181,9 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         assert private not in adr.lower(), private
     assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-26"}
 
-    # The index lists it, last.
+    # The index lists it. It was the last line until ADR 0036 and ADR 0037 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2] == (
+    assert index[-3] == (
         f"- [0035]({ADR_0035}): a song's first play is its first counted play, not its first "
         "row of any kind, which could be a two-second skip. It is worked out in a mart of its "
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
@@ -11435,7 +11483,15 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The plan names the files that are there, and each page file is in its table.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
-    assert pages == ["charts.md", "data-health.md", "habits.md", "index.md"]
+    assert pages == [
+        "artist.md",
+        "charts.md",
+        "data-health.md",
+        "habits.md",
+        "index.md",
+        "playlist.md",
+        "song.md",
+    ]
     for page in pages:
         assert f"`pages/{page}`" in so_far, page
     for source in (
@@ -11532,10 +11588,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "Each row has a small line of its counted plays across the period cut into 12 "
             "parts, as equal as whole days allow, or one part per day when the period is "
             "shorter than 12 days, with 0 where it had none.",
-            "On the Playlists tab a part that ends before the first sync day has no figure, "
-            "so the line starts where the figures do.",
-            "A period of one day leaves the Trend cell blank: the trend is then one point, "
-            "and Evidence's small line draws a line between points and no point.",
+            "On the Playlists tab the trend covers the period from the first sync day on: when "
+            "the period starts before that day, the parts are cut by the same rule from the "
+            "days since it, so no part lies before the first sync and each has a figure.",
+            "A period of one day leaves the Trend cell blank, and so does a Playlists period "
+            "with one day since the first sync: the trend is then one point, and Evidence's "
+            "small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '
@@ -11594,10 +11652,16 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "as a compilation, gets the most played of those.",
             "A tie goes to the album name that sorts first.",
             "A row with no cover shows a plain grey square, not a broken image.",
-            "That square is behind every cover too, and the image has no size of its own, "
-            "only 40 pixels as the most it can be each way: Chrome draws nothing for such an "
-            "image when its address does not load, so a dead cover shows the grey square "
-            "there too.",
+            "A cover is drawn as the background of that same square and not as an image "
+            "element, so a cover whose address does not load leaves the plain square, in any "
+            "browser: nothing is there for a browser to mark as a broken image.",
+            "The link holds no text, so it carries words for what it is.",
+            "The cover is the one piece of markup the page writes by hand, with the one tag "
+            "that keeps the site's address out of a cover's request.",
+            "Only the image's URL and the ID in the link go into it. The ID has the characters "
+            "that mean something in markup written out first. The URL sits in a style, so the "
+            "characters that could end it there, or that a style reads as something else, are "
+            "written as percent codes",
             "a name is never put in markup.",
             "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
@@ -11620,9 +11684,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        'style="max-width: 40px; max-height: 40px" />',
         "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
-        "place-items: center; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\">'",
+        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url('''",
+        "''') center / contain no-repeat\"></a>'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
     ):
@@ -11646,9 +11710,27 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     how = _section(plan, "## How it is built and opened")
     fetched = _bullet(how, "Nothing is sent or fetched to build or serve it.")
     assert (
-        "A browser that opens the Charts page asks Spotify's image server for each cover: the "
-        "one thing a page fetches from anywhere else."
+        "A browser that opens the Charts page or a detail page asks Spotify's image server "
+        "for each cover: the one thing a page fetches from anywhere else."
     ) in fetched
+    for piece in (
+        "and nothing about this site is sent with the request: each of those four pages holds "
+        '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
+        "out the address of the site and of the page that asked, in everything the page "
+        "asks another server for.",
+        "The tag is in the page's body and not in its head, where such a tag usually goes: "
+        "Evidence writes each page's head itself and a page can't add to it.",
+        "Chrome follows the tag there: a cover's request was seen to go out with no "
+        "`Referer`, with the site opened on the laptop and by its address on the home "
+        "network.",
+        "From each detail page it was seen on the laptop, with the page opened by its "
+        "address and reached by a link from the Overview.",
+        "Safari was not looked at.",
+    ):
+        assert piece in fetched, piece
+    assert "its host and port" not in plan
+    assert "<img" not in page and "referrerpolicy" not in page
+    assert '<meta name="referrer" content="no-referrer" />' in page
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
 
@@ -11665,8 +11747,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
-    dead = _bullet(limits, "A cover that does not load is the plain grey square in Chrome.")
-    assert "Safari was not looked at." in dead
+    # A dead cover is the plain square by how the cover is drawn, so it is no limit now.
+    assert "A cover that does not load" not in limits
+    assert "WebKit" not in plan and "Safari" not in limits
     labels = _bullet(
         limits, "A chart's axis shows every label after the appearance is switched."
     )
@@ -11693,17 +11776,173 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     rules = _section(plan, "## Rules for every page")
     images = _bullet(rules, "Images are URLs")
     assert (
-        "The Charts page's covers are uncropped, with nothing over them, and open the album "
-        "or playlist on Spotify. The Spotify logo beside them is not built yet."
+        "The covers, on the Charts page and the detail pages, are uncropped, with nothing "
+        "over them, and open the album or playlist on Spotify. The Spotify logo beside them "
+        "is not built yet."
     ) in images
     assert (
         "  - Each series keeps its colour when a filter changes. The Charts page's top 4 does "
         "not yet: the stock chart colours lines in the order drawn, so a colour stays with a "
         "rank and not with an item."
     ) in rules.splitlines()
+    # A count is a whole number with separators, on every page: the Overview and the Charts
+    # page name a format for each number they show, and write the separators into a sentence.
+    assert _bullet(rules, "Whole numbers.") == (
+        "- **Whole numbers.** A count or a rank is shown whole, with separators between its "
+        "thousands and no decimal: 13,138, and not 13,138.0 or 13.1k. Evidence picks a format "
+        "from a column's values when a number names none, so every number a page shows names "
+        "its own, and a number in a sentence has its separators written by the query. A share "
+        "keeps its one decimal."
+    )
+    for name in ("index.md", "charts.md"):
+        page = _read(f"dashboard/pages/{name}")
+        assert "fmt=num0" in page and "format('{:,}', " in page, name
     # The data sources page still asks for the logo: it is the rule, and the plan says what
     # of it is built.
     assert "and show the Spotify logo" in _read("docs/data-sources.md")
+
+
+# ADR 0036: a session's length is the time from its first play to its last.
+
+
+def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0036}")
+    assert adr.startswith(
+        "# 0036: A session's length is the time from its first play to its last, in whole "
+        "minutes\n"
+    )
+    header = _header(ADR_0036)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-28" in header
+    # It changes what two older ADRs say, and each points back. Their own text stands.
+    changes = [line for line in header if line.startswith("- **Changes:**")]
+    assert len(changes) == 1
+    assert changes[0].startswith(
+        f"- **Changes:** [ADR 0011]({ADR_0011}) and [ADR 0032]({ADR_0032}). "
+    )
+    assert not [line for line in header if line.startswith("- **Changed by:**")]
+    pointer = ADR_0036_POINTER
+    pointed = {
+        path.name
+        for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
+        if any(line.startswith(pointer) for line in _header(path.name))
+    }
+    assert pointed == {ADR_0011, ADR_0032}
+    assert (
+        f"{pointer}One page shows time: the Habits page shows how long a session lasted, the "
+        "time from its first play to its last. That is not minutes listened, and every count "
+        "and every ranking still counts plays."
+    ) in _header(ADR_0011)
+    assert (
+        f"{pointer}A session has a length now: the time from its first play to its last, in "
+        "whole minutes, worked out from `started_at` and `ended_at` in the dashboard's "
+        "`sessions.sql` source query. `ms_played` is still not used for it."
+    ) in _header(ADR_0032)
+    # The words each older ADR was written with are still there.
+    assert "No page shows minutes or hours listened." in _read(f"docs/adr/{ADR_0011}")
+    assert "- A session has no length in minutes yet." in _read(f"docs/adr/{ADR_0032}")
+    for heading in (
+        "## Context",
+        "## Decision",
+        "## Why",
+        "## Alternatives considered",
+        "## Consequences",
+    ):
+        assert f"\n{heading}\n" in adr, heading
+
+    # The question, and the answer.
+    context = _section(adr, "## Context")
+    assert (
+        "The questions: does the dashboard show how long a session lasted, and if it does, "
+        "which length?"
+    ) in context
+    decision = _section(adr, "## Decision")
+    for piece in (
+        "**A session's length is the time from its first play to its last.**",
+        "It is `ended_at` less `started_at`, the two instants `fct_sessions` holds, in whole "
+        "minutes, rounded down.",
+        "**It is worked out in the `sessions.sql` source query**",
+        "No dbt model changes, and no page reads either instant.",
+        "**It is elapsed time, not minutes listened.**",
+        "**The Habits page is the one place the dashboard shows time.**",
+        "**Every count and every ranking on the dashboard still counts plays.**",
+        # What it leaves out, and why.
+        "**It leaves out the first song's own playing time.**",
+        "A session of one play is 0 minutes long.",
+        "**A skipped play at a session's edge still counts towards it.**",
+    ):
+        assert piece in decision, piece
+    # What it names is what the source query and the fact have.
+    source = _read("dashboard/sources/backtrack/sessions.sql")
+    assert "epoch_us(ended_at) - epoch_us(started_at)" in source
+    assert {"started_at", "ended_at"} <= set(_marts_columns("fct_sessions"))
+    assert "minutes" not in _marts_columns("fct_sessions")
+
+    # Why not the export's listen time, and the options not picked.
+    why = _section(adr, "## Why")
+    assert "Only the export has it" in _bullet(why, "`ms_played` is not.")
+    assert "would stop where the export stops" in _bullet(why, "`ms_played` is not.")
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead, why_not in (
+        ("No lengths at all,", "as ADR 0011's words read"),
+        ("The sum of `ms_played`.", "only the export's plays have it"),
+        ("A column on `fct_sessions`.", "one page reads it"),
+    ):
+        assert why_not in _bullet(alternatives, lead), lead
+
+    # The repo is public: no link to a private place, no absolute path, no em dash, and no
+    # date but its own. It holds no figure from my listening: the only numbers are its
+    # date, the ADRs it names, the 30 minutes that end a session and the phase 4 spec.
+    assert "\u2014" not in adr
+    assert not re.search(r"/Users/|/home/", adr)
+    for private in ("notion", "mockup", "employer", "career"):
+        assert private not in adr.lower(), private
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", adr)) == {"2026-12-28"}
+    body = adr.partition("\n## Context\n")[2]
+    numbers = re.findall(r"\d+", re.sub(r"ADR \d{4}|\(\d{4}-[a-z0-9-]+\.md\)", "", body))
+    assert set(numbers) == {"0", "30", "4"}
+    assert "the phase 4 spec" in body
+
+    # The index lists it. It was the last line until ADR 0037 came after it.
+    index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
+    assert index[-2] == (
+        f"- [0036]({ADR_0036}): a session's length is the time from its first play to its "
+        "last, `ended_at` less `started_at` in whole minutes, worked out in the dashboard's "
+        "`sessions.sql` source query. It is elapsed time, not minutes listened, which only "
+        "the export could give. The Habits page is the one place the dashboard shows time: "
+        "every count and ranking still counts plays."
+    )
+
+    # The three docs that said there was no length, or that every number counts plays, say
+    # the one exception.
+    plan = _read("dashboard/README.md")
+    assert _bullet(plan, "Plays, not minutes.") == (
+        "- **Plays, not minutes.** Every number and ranking counts plays "
+        f"([ADR 0011](../docs/adr/{ADR_0011})). The one exception is on the Habits page: how "
+        "long a session lasted, the time from its first play to its last, which is not minutes "
+        f"listened ([ADR 0036](../docs/adr/{ADR_0036}))."
+    )
+    assert (
+        f"The decision and the options not picked are in [ADR 0036](../docs/adr/{ADR_0036})."
+    ) in _bullet(plan, "A session and its length.")
+    assert (
+        f"Every number counts plays, not minutes ([ADR 0011](../adr/{ADR_0011})). The one "
+        "exception is the length of a session on the Habits page, the time from its first play "
+        f"to its last ([ADR 0036](../adr/{ADR_0036}))."
+    ) in _read(PHASE_4)
+    data_model = _read("docs/data-model.md")
+    assert "It has no length in minutes" not in data_model
+    # The table's own description in dbt says the same: no column, and where the length is
+    # worked out.
+    marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
+    assert "It has no length in minutes" not in marts_yml
+    assert (
+        "It has no length column: `played_at` is the end of a play (ADR 0032), and only the "
+        "export says how long a play ran, so the table says when the first and the last play "
+        "ended. The dashboard works a session's length out from those two, the time from its "
+        "first play to its last (ADR 0036)."
+    ) in marts_yml
+    assert f"([ADR 0036](adr/{ADR_0036}))" in data_model
 
 
 def test_the_dashboard_plan_says_how_the_habits_page_counts():
@@ -11732,6 +11971,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "(`int_sessions`).",
             "Its length is `ended_at` less `started_at`, worked out by the warehouse in "
             "`sources/backtrack/sessions.sql` and handed over in whole minutes, rounded down.",
+            "It is the time that passed between the two, the same whatever zone the site is "
+            "built in and whether or not the clocks changed in between.",
             "No page reads either instant.",
             "A play's time marks its end "
             "([ADR 0032](../docs/adr/0032-one-row-per-play-from-the-api-and-the-export.md)), so "
@@ -11754,7 +11995,9 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "to one decimal.",
             '"No sessions in" the period before is for a length or an average when the period '
             "before had no session",
-            '"Up from 0 min in" is for a length when the sessions before were all of one play.',
+            # Not "when the sessions before were all of one play": the typical length is 0
+            # whenever the middle session before was under a minute long.
+            '"Up from 0 min in" is for a length when the length before was 0 minutes.',
             "All time shows no comparison, and a period with no session shows one sentence in "
             "place of the four figures.",
         ),
@@ -11827,11 +12070,39 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "How many of the period's plays were skipped, and their share of the plays that say "
             "whether they were (`skipped` is not null), to one decimal.",
             "Only the export says, so a play only the sync has is in neither figure.",
-            "Both are compared with the period before: the count in the Overview's words, and "
-            "the share as up or down from the share before.",
+            "The share is compared with the period before, as up or down from the share before: "
+            "it is out of the plays that say, so it is like with like.",
+            "The count is compared, in the Overview's words, only when every play of both "
+            "periods says whether it was skipped.",
+            "The export stops while the sync carries on, so a period that reaches past the "
+            "export's last play has only a part of its skips, and set against a whole period "
+            "the same listening would read as a fall.",
+            'Then the count shows no comparison, and its line says which period is short: "Not '
+            'compared: not every play in this period says", or the same of the period before.',
             "A period with no play that says shows a sentence, and neither a zero nor a share.",
             "The page names the last day a play says, read from the plays.",
-            "A skipped play is never a counted play, so it is in no other count on the page.",
+            "A skipped play is never a counted play, so it is in no count of plays on the page.",
+            # No more than that: a session is made of every play (ADR 0032).
+            "It is still a play of its session, so it can join two runs of plays into one "
+            "session, start a session on the day before, and stretch a session's length.",
+        ),
+        # The rule itself is one of the rules for every page, "Whole numbers.": this bullet
+        # says which of this page's figures it reaches.
+        "The counts are whole numbers.": (
+            'By the rule for every page ("Whole numbers", below), each count the page draws '
+            "names the format `num0`: the Sessions and Skipped plays figures, the plays of "
+            "each starting place, of each day of the year and of each cell of the clock, and "
+            "the sessions of each length.",
+            "The count in the skips sentence and a percentage in a comparison are inside text, "
+            "so their queries write the separators.",
+            "A length, plays per session and a skips share are text the query has already "
+            "shaped.",
+        ),
+        'A "No ..." sentence waits for its query.': (
+            "While a period's queries run again, a query has no rows for a moment.",
+            'So "No session started in this period.", "No plays in this period." and "No play '
+            'in this period says whether it was skipped." show only once their query has '
+            "answered (`dataLoaded`), and not in the moment before.",
         ),
         "Stock components only.": (
             "The page writes no markup of its own beyond the two wrappers that hold the month "
@@ -11848,10 +12119,20 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
     assert (
         "A session is a run of plays with no more than 30 minutes between one and the next."
     ) in page
+    # One count of microseconds less the other: the time that passed, whatever zone the
+    # site is built in. Taking one instant from the other goes by that zone's calendar.
+    source = _read("dashboard/sources/backtrack/sessions.sql")
     assert (
-        "cast(floor(epoch(ended_at - started_at) / 60) as integer) as minutes"
-    ) in _read("dashboard/sources/backtrack/sessions.sql")
-    for words in ("'No sessions in '", "'Up from 0 min in '", "'Up from none in '"):
+        "cast((epoch_us(ended_at) - epoch_us(started_at)) // 60000000 as integer) as minutes"
+    ) in source
+    assert "ended_at - started_at" not in source
+    for words in (
+        "'No sessions in '",
+        "'Up from 0 min in '",
+        "'Up from none in '",
+        "'Not compared: not every play in this period says'",
+        "'Not compared: not every play in ' || period.compared_with || ' says'",
+    ):
         assert words in page, words
     # The one chart option the plan names is the only one the page hands a chart.
     assert page.count("echartsOptions=") == 1
@@ -12162,3 +12443,265 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "The rest of the page is not built.",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
+
+
+def test_the_dashboard_plan_says_how_the_detail_pages_count():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    pages = {
+        kind: _read(f"dashboard/pages/{kind}.md") for kind in ("artist", "song", "playlist")
+    }
+
+    assert _table_row(so_far, "Artist")[2] == (
+        "One artist, for all time: the first and the last day played, plays with their share, "
+        "the rank among artists, different songs, the most played month, plays per month, the "
+        "7 most played songs, and where the plays start. Under them, the list of every artist "
+        "to pick from."
+    )
+    assert _table_row(so_far, "Song")[2] == (
+        "One song, for all time: its album and its artist, the first and the last day played, "
+        "plays with their share, the rank among songs, the most played month, plays per "
+        "month, and where the plays start. Under them, the list of every song to pick from."
+    )
+    assert _table_row(so_far, "Playlist")[2] == (
+        "One playlist, since the first sync: plays with their share, the rank among "
+        "playlists, different songs, the most played month, plays per month, and its 7 most "
+        "played songs. Under them, the list of every playlist to pick from."
+    )
+    assert "\nHow the detail pages count, on top of that:\n" in so_far
+    assert so_far.index("How the Habits page counts") < so_far.index(
+        "How the detail pages count"
+    )
+    details = so_far[so_far.index("How the detail pages count") :]
+
+    # The rules these pages settled, each in a bullet of its own.
+    for lead, pieces in {
+        "What gets a page.": (
+            "Each song and each playlist with a counted play, and each artist who is the "
+            "primary artist of a song with one.",
+            "Two with the same name are two, told apart by ID.",
+            "Where a name is missing or empty the page shows a word, never a blank: "
+            '"(no name)" for a song, an artist or a playlist, "(no artist yet)" and '
+            '"(no album yet)", the first two being the Charts page\'s words.',
+            'A playlist Spotify made stays "Spotify-made playlist".',
+        ),
+        "One page for each kind, with a list to pick from.": (
+            "The other shape was one built page for every artist, song and playlist.",
+            "`make detail-shape` runs `dashboard/detail_pages_shape.py`, which opens the "
+            "warehouse read-only, counts the pages that shape would need, and prints `yes` "
+            "when they are more than 600 and `no` otherwise.",
+            "Only `make` reads `.env`, so the script run by hand would answer for the fake "
+            "warehouse: the target is the way to run it.",
+            "600 pages took 285 seconds and 1,000 took 400.",
+            "The script printed `yes` on my warehouse, so the site has one page for each kind",
+        ),
+        "The address says which one.": (
+            "A page's address carries the ID, as in `/artist/?id=` and the artist's ID, and "
+            "never a name.",
+            "With no ID the page opens on the most played one.",
+            "A text box shortens it to the names that hold what is typed, whatever their "
+            "case and accents, and a name in the list opens that one on the same page.",
+            "Where a page writes an ID into a link it is percent-encoded, so an ID with `&`, "
+            "`#` or `+` in it still opens its own page.",
+        ),
+        "Nothing is drawn until it is for the address.": (
+            "a blank moment under the freshness line, never another one's figures",
+            "Each page reads its address in one query, `asked`, which is the one piece of "
+            "JavaScript in a page's queries.",
+            "A query that fails in the browser, as when a data file does not load, counts as "
+            "settled: the page opens and Evidence's own error shows in that query's place, so "
+            "a failure is never a page that stays blank.",
+            "While the site is built a failed query stops `make dashboard-build`.",
+        ),
+        "Not found.": (
+            "An ID that nothing in the list has shows a sentence saying so and a link back to "
+            "Charts, and no figure.",
+            "A NUL in the ID is read as a space, because the browser's DuckDB cannot take "
+            "one inside a query: such an address is not found too.",
+        ),
+        "All time, with no pickers.": (
+            "A detail page has no period picker and no grain picker, and compares nothing.",
+            'A day is shown as a date, never as "yesterday".',
+        ),
+        "The totals.": (
+            "the most played month, which goes to the earlier month on a tie",
+            "The first day played is the first-play mart's",
+            "A rank tie goes to the name that sorts first, then to the ID, so a rank is the "
+            "Charts page's rank for all time.",
+            "Every count and every place in a list is drawn in full",
+            'A count inside a sentence has its thousands separator, as in "Among 5,996 songs".',
+        ),
+        "Plays per month.": (
+            "One bar for every New Zealand month the warehouse holds, zero included, so the "
+            "bars add up to the plays.",
+        ),
+        "The 7 most played songs": ("A tie goes to the name that sorts first.",),
+        "Where an artist's or a song's plays start.": (
+            "Each playlist the warehouse has a name for is a group under its own name, most "
+            "played first.",
+            'Then come four groups that are always listed, zero included: "Albums", "Artist '
+            'pages", "Spotify-made playlists" for a playlist with no name in `dim_playlist`, '
+            'and "Not recorded".',
+            "Albums are one group and not named one by one.",
+            "Something not played since the first sync day shows a sentence and never a zero, "
+            "and something played before it too says since when the page counts.",
+        ),
+        "A playlist's page counts since the first sync only": (
+            "Its plays, share and rank are the Charts page's Playlists figures for all time.",
+        ),
+        "Covers follow the Charts page's rule.": (
+            "An artist has no photo, so an artist's page shows the cover on that artist's "
+            "Charts row.",
+            "The markup is the Charts page's, word for word: the cover is the background of a "
+            "linked grey square, with no image element, and each detail page holds the same "
+            "`no-referrer` tag.",
+        ),
+        "Stock components only": (
+            "A name in a table is a link column, not the stock table's row link",
+            "so the list has a text box and its own query.",
+        ),
+    }.items():
+        bullet = _bullet(details, lead)
+        for piece in pieces:
+            assert piece in bullet, (lead, piece)
+
+    # The number in the plan is the script's own, and so are the two builds it was read from.
+    script = _read("dashboard/detail_pages_shape.py")
+    assert "\nTHRESHOLD = 600\n" in script
+    assert "600 pages took 285 seconds and 1,000 took 400" in script
+    # Each page says what the plan says of it: all time, the 7 songs, and what "Not recorded"
+    # holds.
+    for kind in ("artist", "song"):
+        assert "Every figure is for all time" in pages[kind], kind
+        assert (
+            "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
+            'those plays are under "Not recorded".'
+        ) in pages[kind], kind
+    assert "The 7 most played. A tie goes to the name that sorts first." in pages["artist"]
+    assert "The 7 most played from this playlist." in pages["playlist"]
+    for kind, page in pages.items():
+        assert "contentType=link linkLabel=" in page and "link=link" not in page, kind
+        assert "<TextInput name=find " in page and "search=" not in page, kind
+        assert "\nsidebar_link: false\n" in page, kind
+        assert "sidebar_position" not in page, kind
+        assert "[Back to Charts](/charts/)" in page, kind
+    # The rule for every page says the detail pages have neither picker.
+    rules = _section(plan, "## Rules for every page")
+    assert (
+        "- **The detail pages have neither picker.** Everything on an artist's, a song's or a "
+        "playlist's page is for all time, and nothing there is compared."
+    ) in rules.splitlines()
+    # Nothing here points at the mockup, at private notes or at a real figure.
+    for word in ("notion", "mockup link", "~/.claude", "scratch"):
+        assert word not in details.lower(), word
+
+
+def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    overview = _read("dashboard/pages/index.md")
+    charts = _read("dashboard/pages/charts.md")
+    for lead, pieces in {
+        "A name opens its page.": (
+            "Each song, artist and playlist named in the new favourites and in the three top "
+            "lists is a link to its detail page, and so is each one on the Charts page.",
+            "The link is made from the ID, percent-encoded as the detail pages' own links are, "
+            "and never from the name: two songs with one name open two pages.",
+            "A song with no artist yet has no artist link.",
+            'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
+            "a link always has a word to click.",
+            "In a table the name is a link column, as on the detail pages, and in a card it is "
+            "a link written by hand.",
+            "A table with a link column is not sorted by a click on a heading: Evidence would "
+            "sort the names by the address under them, which is by ID.",
+        ),
+        "Names are links, tab by tab.": (
+            "In the top 15 and among the number ones, a song's, an artist's and a playlist's "
+            "name opens its detail page, and so does the artist beside a song or an album.",
+            "An album has no page and a playlist's owner is no artist, so on those tabs the "
+            "column is plain text.",
+            "The table is drawn afresh when a tab is picked, which keeps its columns in order "
+            "when one changes from links to text.",
+        ),
+        "Back puts the pickers back.": (
+            "A name opens its page in the same tab, and the browser's Back returns to the "
+            "Overview or the Charts page with the period, the grain and the tab it opens on, "
+            "not the ones that were picked.",
+            "Evidence keeps a picker's value in the page and not in the address, so it is gone "
+            "once another page is opened.",
+        ),
+        "A cell with no page is still in the link's colour.": (
+            "In a column of links, a row with nothing to open keeps its words and has no "
+            'address: "(no artist yet)" beside a song, and the sentence for a month with no '
+            "number one.",
+            "Clicking it does nothing.",
+            "Evidence's link column has no plain cell, and writing the link by hand would put "
+            "a name into markup.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+    # The two limits are under "Known limits", and the two rules where the pages' rules are.
+    limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
+    assert "Back puts the pickers back." in limits
+    assert "A cell with no page is still in the link's colour." in limits
+    how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
+    assert "A name opens its page." in how and "Names are links, tab by tab." in how
+
+    # What the plan says is what the pages have.
+    for page in (overview, charts):
+        assert "url_encode(" in page and "contentType=link" in page
+        assert "openInNewTab" not in page
+        assert "'(no name)'" in page
+    assert overview.count("sortable=false") == 3 and charts.count("sortable=false") == 2
+    assert charts.count("{#key inputs.tab}") == 2
+    plain_on_albums = (
+        "{#if inputs.tab === 'albums'}\n" '    <Column id=name title="Name" wrap=true />'
+    )
+    assert charts.count(plain_on_albums) == 2
+    assert "{#if song.artist_link}<a href={song.artist_link} " in overview
+
+
+def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_the_script():
+    makefile = _read("Makefile")
+    (target,) = [line for line in makefile.splitlines() if line.startswith("detail-shape:")]
+    assert "\ndetail-shape: ## " in makefile
+    assert "\t$(PY) -m dashboard.detail_pages_shape\n" in makefile
+    assert "(reads the warehouse, writes nothing)" in target
+
+    # CLAUDE.md's Commands block: one line, the last, and the file names it nowhere else.
+    instructions = _read("CLAUDE.md")
+    block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    assert block.splitlines()[-1] == (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse, writes "
+        "nothing)"
+    )
+    assert instructions.count("detail-shape") == 1
+
+    # The README's block: after `make compare`, which reads the same warehouse.
+    commands = (
+        _section(_read("README.md"), "## Run it").split("```bash\n", 1)[1].split("```")[0]
+    ).splitlines()
+    line = (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse "
+        "`make build` built, writes nothing)"
+    )
+    assert line in commands
+    assert commands[commands.index(line) - 1].startswith("make compare ")
+
+    # The dashboard's own plan: in its block of commands, and named as the way to run the
+    # script. No document tells anyone to run the file by its path.
+    plan = _read("dashboard/README.md")
+    how = _section(plan, "## How it is built and opened")
+    assert (
+        "make detail-shape               # print `yes` or `no`: more detail pages than build "
+        "in five minutes?"
+    ) in how.split("```bash\n", 1)[1].split("```")[0].splitlines()
+    for path in ("README.md", "CLAUDE.md", "dashboard/README.md", "docs/architecture.md"):
+        text = _read(path)
+        assert "python dashboard/detail_pages_shape.py" not in text, path
+        assert "PYTHONPATH=. " not in text, path
+

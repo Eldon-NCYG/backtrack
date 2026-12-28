@@ -120,8 +120,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -300,7 +304,7 @@ worded as (
             when changed.percent = 0 then 'About the same as ' || period.compared_with
             else
                 case when changed.amount > changed.amount_before then '▲ ' else '▼ ' end
-                || changed.percent
+                || format('{:,}', changed.percent)
                 || '% vs '
                 || period.compared_with
         end as change
@@ -328,6 +332,11 @@ with last_day as (
     from backtrack.days
 ),
 
+-- A card's song and its artist each open their own page: the link is made from the ID,
+-- written so that an address can hold it, and never from a name. A song with no artist
+-- yet has no artist link. A name that is missing or empty shows as "(no name)", so a link
+-- always has a word to click.
+--
 -- A song first played less than 14 days before the last day is still counting: the last
 -- day may not be over, so the 14th day is not counted as done until the day after it.
 found as (
@@ -374,6 +383,7 @@ songs as (
     select distinct
         track_id,
         track_name,
+        artist_id,
         artist_name
     from backtrack.plays
 ),
@@ -387,8 +397,13 @@ ranked as (
                 found.track_id
         ) as rank,
         found.track_id,
-        coalesce(songs.track_name, '(no name)') as song,
-        coalesce(songs.artist_name, '(no artist yet)') as artist,
+        coalesce(nullif(songs.track_name, ''), '(no name)') as song,
+        case
+            when songs.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(songs.artist_name, ''), '(no name)')
+        end as artist,
+        '/song/?id=' || url_encode(found.track_id) as song_link,
+        '/artist/?id=' || url_encode(songs.artist_id) as artist_link,
         first_14_days.plays,
         case
             when not found.still_counting then 'plays in its first two weeks'
@@ -411,6 +426,8 @@ select
     track_id,
     song,
     artist,
+    song_link,
+    artist_link,
     cast(plays as integer) as plays,
     plays_label,
     first_day_label,
@@ -469,7 +486,7 @@ select
     || case
         when plays is null then 'still to come'
         when plays = 1 then '1 play'
-        else plays || ' plays'
+        else format('{:,}', cast(plays as bigint)) || ' plays'
     end as title
 from bars
 order by
@@ -478,11 +495,20 @@ order by
 ```
 
 ```sql top_songs
+-- A name that is missing or empty shows as "(no name)". The rows are put in order by the
+-- name as the warehouse has it, as the Charts page and the song's own page do, so a song
+-- has one rank on all three. The song and its artist each link to their own page by ID: a
+-- song with no artist yet has no artist link.
 with counted as (
     select
         plays.track_id,
-        coalesce(plays.track_name, '(no name)') as song,
-        coalesce(plays.artist_name, '(no artist yet)') as artist,
+        plays.artist_id,
+        coalesce(plays.track_name, '(no name)') as sorts_as,
+        coalesce(nullif(plays.track_name, ''), '(no name)') as song,
+        case
+            when plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(plays.artist_name, ''), '(no name)')
+        end as artist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -492,6 +518,7 @@ with counted as (
     group by
         plays.track_id,
         plays.track_name,
+        plays.artist_id,
         plays.artist_name
 )
 
@@ -499,11 +526,13 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            song,
+            sorts_as,
             track_id
     ) as integer) as rank,
     song,
     artist,
+    '/song/?id=' || url_encode(track_id) as song_link,
+    '/artist/?id=' || url_encode(artist_id) as artist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
@@ -511,10 +540,13 @@ limit 10
 ```
 
 ```sql top_artists
+-- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
+-- is missing or empty, and it links to the artist's page by ID.
 with counted as (
     select
         plays.artist_id,
-        plays.artist_name as artist,
+        plays.artist_name as sorts_as,
+        coalesce(nullif(plays.artist_name, ''), '(no name)') as artist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -531,10 +563,11 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            artist,
+            sorts_as,
             artist_id
     ) as integer) as rank,
     artist,
+    '/artist/?id=' || url_encode(artist_id) as artist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
@@ -594,10 +627,14 @@ from states
 ```
 
 ```sql top_playlists
+-- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
+-- is missing or empty, and it links to the playlist's page by ID. A playlist Spotify made
+-- keeps the words the source query gives it.
 with counted as (
     select
         plays.playlist_id,
-        playlists.playlist_name as playlist,
+        playlists.playlist_name as sorts_as,
+        coalesce(nullif(playlists.playlist_name, ''), '(no name)') as playlist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -616,10 +653,11 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            playlist,
+            sorts_as,
             playlist_id
     ) as integer) as rank,
     playlist,
+    '/playlist/?id=' || url_encode(playlist_id) as playlist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
@@ -754,19 +792,19 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 {#if inputs.period === 'all'}
 
-<BigValue data={totals} value=plays title="Plays" />
-<BigValue data={totals} value=songs title="Different songs" />
-<BigValue data={totals} value=artists title="Different artists" />
-<BigValue data={totals} value=new_songs title="Songs new to me" />
-<BigValue data={totals} value=sessions title="Sessions" />
+<BigValue data={totals} value=plays title="Plays" fmt=num0 />
+<BigValue data={totals} value=songs title="Different songs" fmt=num0 />
+<BigValue data={totals} value=artists title="Different artists" fmt=num0 />
+<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 />
+<BigValue data={totals} value=sessions title="Sessions" fmt=num0 />
 
 {:else}
 
-<BigValue data={totals} value=plays title="Plays" comparison=plays_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=songs title="Different songs" comparison=songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=artists title="Different artists" comparison=artists_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=new_songs title="Songs new to me" comparison=new_songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=sessions title="Sessions" comparison=sessions_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=plays title="Plays" fmt=num0 comparison=plays_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=songs title="Different songs" fmt=num0 comparison=songs_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=artists title="Different artists" fmt=num0 comparison=artists_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 comparison=new_songs_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
 
 {/if}
 
@@ -779,10 +817,10 @@ Songs first played in this period, ranked by their plays in the 14 days from tha
 <Grid cols=5>
 {#each new_favourites as song}
 <div class="rounded-md border border-base-300 p-3">
-<div class="text-xs text-base-content-muted">#{song.rank}</div>
-<div class="font-medium">{song.song}</div>
-<div class="text-xs text-base-content-muted">{song.artist}</div>
-<div class="mt-2 text-xl font-medium">{song.plays}</div>
+<div class="text-xs text-base-content-muted">#{fmt(song.rank, 'num0')}</div>
+<div class="font-medium"><a href={song.song_link} class="text-primary hover:brightness-110">{song.song}</a></div>
+<div class="text-xs text-base-content-muted">{#if song.artist_link}<a href={song.artist_link} class="text-primary hover:brightness-110">{song.artist}</a>{:else}{song.artist}{/if}</div>
+<div class="mt-2 text-xl font-medium">{fmt(song.plays, 'num0')}</div>
 <div class="text-xs text-base-content-muted">{song.plays_label}</div>
 <div class="mt-2 flex h-10 items-end gap-px">
 {#each new_favourite_days.filter((day) => day.track_id === song.track_id) as day}
@@ -810,17 +848,17 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 <Grid cols=2>
 
-<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left />
-    <Column id=song title="Song" wrap=true />
-    <Column id=artist title="Artist" wrap=true />
-    <Column id=plays title="Plays" />
+<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=song_link title="Song" contentType=link linkLabel=song wrap=true />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
-<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left />
-    <Column id=artist title="Artist" wrap=true />
-    <Column id=plays title="Plays" />
+<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 <div>
@@ -833,10 +871,10 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 {:else}
 
-<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
-    <Column id=rank title="#" align=left />
-    <Column id=playlist title="Playlist" wrap=true />
-    <Column id=plays title="Plays" />
+<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=playlist_link title="Playlist" contentType=link linkLabel=playlist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 {#if playlist_state[0]?.state === 'partly'}
@@ -853,8 +891,8 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 ## Plays over time
 
-<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
+<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
 
 ## Listening clock
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />

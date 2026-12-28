@@ -121,8 +121,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -291,7 +295,7 @@ worded as (
             when changed.percent = 0 then 'About the same as ' || period.compared_with
             else
                 case when changed.amount > changed.amount_before then '▲ ' else '▼ ' end
-                || changed.percent
+                || format('{:,}', changed.percent)
                 || '% vs '
                 || period.compared_with
         end as change,
@@ -399,6 +403,8 @@ shared as (
     cross join total
 )
 
+-- The page shows the hour, the day and the day's share. `hour_plays` and `day_plays` are
+-- not shown: the tests read them, to see that each is the one with the most plays.
 select
     cast(total.plays as integer) as plays,
     lpad(cast(top_hour.hour_nz as varchar), 2, '0') || ':00' as hour,
@@ -834,16 +840,17 @@ with spans as (
 
 -- Only a play that says whether it was skipped is looked at, counted or not: a skipped
 -- play never counts. The share is kept in tenths of a percent, as a whole number, so it
--- is compared as it is shown.
+-- is compared as it is shown. `unsaid` is the plays that don't say: only the export
+-- says, and it stops while the sync carries on.
 counts as (
     select
         spans.span,
         count(plays.skipped) as recorded,
-        count(*) filter (where plays.skipped) as skipped
+        count(*) filter (where plays.skipped) as skipped,
+        count(plays.date_nz) - count(plays.skipped) as unsaid
     from spans
     left join backtrack.plays as plays
-        on plays.skipped is not null
-        and plays.date_nz between spans.start_day and spans.end_day
+        on plays.date_nz between spans.start_day and spans.end_day
     group by spans.span
 ),
 
@@ -851,8 +858,10 @@ compared as (
     select
         max(recorded) filter (where span = 'now') as recorded,
         max(skipped) filter (where span = 'now') as skipped,
+        max(unsaid) filter (where span = 'now') as unsaid,
         max(recorded) filter (where span = 'before') as recorded_before,
-        max(skipped) filter (where span = 'before') as skipped_before
+        max(skipped) filter (where span = 'before') as skipped_before,
+        max(unsaid) filter (where span = 'before') as unsaid_before
     from counts
 ),
 
@@ -860,8 +869,10 @@ shared as (
     select
         recorded,
         skipped,
+        unsaid,
         recorded_before,
         skipped_before,
+        unsaid_before,
         case
             when recorded > 0 then cast(round(1000.0 * skipped / recorded) as integer)
         end as tenths,
@@ -898,12 +909,18 @@ select
         when not period.has_comparison then 'No whole period before this one'
         when shared.recorded_before = 0 then
             'No play in ' || period.compared_with || ' says whether it was skipped'
+        -- The count is compared only like with like: when a play of either period does
+        -- not say, the count is of a part of it, and a part is not set against a whole.
+        -- The share below is out of the plays that say, so it is still compared.
+        when shared.unsaid > 0 then 'Not compared: not every play in this period says'
+        when shared.unsaid_before > 0 then
+            'Not compared: not every play in ' || period.compared_with || ' says'
         when shared.skipped = shared.skipped_before then 'Same as ' || period.compared_with
         when shared.skipped_before = 0 then 'Up from none in ' || period.compared_with
         when shared.percent = 0 then 'About the same as ' || period.compared_with
         else
             case when shared.skipped > shared.skipped_before then '▲ ' else '▼ ' end
-            || shared.percent
+            || format('{:,}', shared.percent)
             || '% vs '
             || period.compared_with
     end as skipped_change,
@@ -921,12 +938,14 @@ select
             || '% in '
             || period.compared_with
     end as share_change,
+    -- A count inside a sentence gets no format from a component, so its commas are put in
+    -- here: '{:,}' gives one at each thousand.
     case
         when shared.recorded = 1 then
             'out of the 1 play in this period that says whether it was skipped.'
         when shared.recorded > 1 then
             'out of the '
-            || cast(shared.recorded as integer)
+            || format('{:,}', cast(shared.recorded as integer))
             || ' plays in this period that say whether they were skipped.'
     end as out_of,
     case
@@ -974,14 +993,14 @@ A session is a run of plays with no more than 30 minutes between one and the nex
 
 {#if inputs.period === 'all'}
 
-<BigValue data={session_totals} value=sessions title="Sessions" />
+<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 />
 <BigValue data={session_totals} value=typical title="Typical session" />
 <BigValue data={session_totals} value=longest title="Longest session" />
 <BigValue data={session_totals} value=plays_per_session title="Plays per session" />
 
 {:else}
 
-<BigValue data={session_totals} value=sessions title="Sessions" comparison=sessions_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" />
@@ -990,7 +1009,7 @@ A session is a run of plays with no more than 30 minutes between one and the nex
 
 The typical session is the median: half the period's sessions are shorter and half are longer.
 
-{:else}
+{:else if session_totals.dataLoaded}
 
 No session started in this period.
 
@@ -1003,19 +1022,19 @@ No session started in this period.
 <BigValue data={busiest} value=hour title="Busiest hour" />
 <BigValue data={busiest} value=day title="Busiest day" comparison=day_share comparisonDelta=false comparisonTitle="" />
 
-{:else}
+{:else if busiest.dataLoaded}
 
 No plays in this period.
 
 {/if}
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
 
 ## Every day for a year
 
 <Value data={year_note} column=note />
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
 
 ## Where plays start
 
@@ -1023,7 +1042,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 <DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count in this period.">
     <Column id=started_from title="Started from" />
-    <Column id=plays title="Plays" contentType=bar />
+    <Column id=plays title="Plays" contentType=bar fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
 </DataTable>
 
@@ -1035,7 +1054,7 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 ## How long sessions last
 
-<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
+<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
 
 ## Skips
 
@@ -1043,19 +1062,19 @@ What each counted play was started from. Spotify gives no starting place for Lik
 
 {#if inputs.period === 'all'}
 
-<BigValue data={skips} value=skipped title="Skipped plays" />
+<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 />
 <BigValue data={skips} value=share title="Share skipped" />
 
 {:else}
 
-<BigValue data={skips} value=skipped title="Skipped plays" comparison=skipped_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" />
 <BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" />
 
 {/if}
 
 The share is <Value data={skips} column=out_of />
 
-{:else}
+{:else if skips.dataLoaded}
 
 No play in this period says whether it was skipped.
 

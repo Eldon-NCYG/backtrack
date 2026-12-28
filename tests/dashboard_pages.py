@@ -674,12 +674,26 @@ def page_queries(page: str) -> dict[str, str]:
     return {name: sql.strip() for name, sql in QUERY_BLOCK.findall(text)}
 
 
+# How a detail page reads which artist, song or playlist its address asks for: the one
+# piece of JavaScript in a page's queries, in the page's `asked` query and nowhere else. It
+# is empty until the page has read its address, which is while the site is built and until
+# the page is up in the browser. After that it is `id=` and the ID in the address, with
+# every single quote doubled so it cannot end the text it is put in. A NUL, the one
+# character the browser's DuckDB can't take inside a query, is read as a space: no ID has
+# either, so the page says "not found" where its queries would fail.
+ADDRESS = (
+    "${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '')"
+    """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
+)
+
+
 def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> str:
     """One page query as the browser runs it.
 
     Evidence puts another query's whole text, in brackets, where `${its_name}` stands, and
     a picker's value where `${inputs...}` stands. An input the test did not give is an
-    error here: in the browser a query with an unset input never runs.
+    error here: in the browser a query with an unset input never runs. A detail page's
+    `ADDRESS` is filled in the same way, from `asked` or `not_read`.
     """
 
     def another_query(match: re.Match) -> str:
@@ -688,8 +702,27 @@ def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> s
     def a_value(match: re.Match) -> str:
         return str(inputs[match.group(1)])
 
-    sql = re.sub(r"\$\{(\w+)\}", another_query, queries[name])
+    sql = queries[name]
+    if ADDRESS in sql:
+        sql = sql.replace(ADDRESS, str(inputs["address"]))
+    sql = re.sub(r"\$\{(\w+)\}", another_query, sql)
     return re.sub(r"\$\{inputs\.([\w.]+)\}", a_value, sql)
+
+
+def asked(item_id: str = "", find: str = "") -> dict[str, object]:
+    """A detail page's address once the page has read it, asking for this ID or for none.
+
+    The page doubles every single quote in the ID before it puts it in a query and reads
+    a NUL as a space, and the same is done here. `find` is what the text box over the
+    page's list holds: Evidence doubles its single quotes too.
+    """
+    address = "id=" + item_id.replace("'", "''").replace("\0", " ")
+    return {"address": address, "find": find.replace("'", "''")}
+
+
+def not_read() -> dict[str, object]:
+    """A detail page's address before the page has read it, as while the site is built."""
+    return {"address": "", "find": ""}
 
 
 def run_page_query(
@@ -729,6 +762,56 @@ def picked(
         "grain": grain,
         "tab": tab,
     }
+
+
+# A history whose figures reach the thousands, for the rule that a count is shown as a whole
+# number with separators. A custom period of 1,201 days ends on the last day, with 1,201 days
+# before it in the warehouse. 1,100 songs have one play in each. Two more sort after them
+# by name, which is what orders a tie: one goes from 1 play to 3 (from place 1,102 to 2, up
+# 1,100), the other from 2 plays to 1 (from the top to place 1,103, down 1,102). A new song
+# has 1,500 plays on its first day and is the period's number one. No ID or name holds a
+# digit, so a run of four digits in a sentence is a figure or a year.
+THOUSANDS_LAST_DAY = "2026-11-08"
+THOUSANDS_FIRST_DAY = "2019-01-01"
+THOUSANDS_FROM = "2023-07-27"
+THOUSANDS_NEW_DAY = "2026-10-10"
+
+
+def thousands_of_plays() -> list[Play]:
+    letters = "abcdefghijk"
+    steady = [f"song-{a}{b}{c}" for a in letters for b in letters for c in letters][:1100]
+    before, now = "2023-07-01", "2026-11-01"
+    plays = [Play(day, song) for day in (before, now) for song in steady]
+    plays += [Play(before, "zz-riser")] + [Play(now, "zz-riser")] * 3
+    plays += [Play(before, "zz-faller")] * 2 + [Play(now, "zz-faller")]
+    plays += [Play(THOUSANDS_NEW_DAY, "fresh")] * 1500
+    return plays
+
+
+def thousands_picked(**more) -> dict[str, object]:
+    """The custom period of 1,201 days that ends on the last day."""
+    return picked("custom", custom_from=THOUSANDS_FROM, custom_to=THOUSANDS_LAST_DAY, **more)
+
+
+def bare_figures(
+    con: duckdb.DuckDBPyConnection, page: str, inputs: dict[str, object]
+) -> list[str]:
+    """Every text a page's queries give with four digits in a row that are not a year.
+
+    A number a query glues into a sentence is text by the time a component has it, so no
+    format on the component reaches it: the query writes the separators itself. Markup and
+    addresses are not sentences and are passed over.
+    """
+    found = set()
+    for name in page_queries(page):
+        for row in run_page_query(con, page, name, inputs):
+            for column, value in row.items():
+                if not isinstance(value, str) or value.startswith(("<", "http")):
+                    continue
+                runs = re.findall(r"\d{4,}", value)
+                if any(not re.fullmatch(r"(19|20)\d\d", run) for run in runs):
+                    found.add(f"{name}.{column}: {value}")
+    return sorted(found)
 
 
 # The real builds, with Evidence itself, on crafted warehouses. They need Node and the
