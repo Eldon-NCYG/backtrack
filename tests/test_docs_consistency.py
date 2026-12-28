@@ -10899,7 +10899,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "with the Overview page, the Charts page, the Habits page, the start of the Data "
         "health page, and a detail page each for an artist, a song and a playlist.",
         "A detail page shows one artist, song or playlist for all time: the one its address "
-        "asks for, or the most played one.",
+        "asks for, or the most played one. Each name on the Overview and the Charts page "
+        "links to its own.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -10944,8 +10945,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert "The detail pages are not built yet." not in plan
     assert (
         "The three detail pages are not in the nav: each is opened by its address, and has "
-        "the list of its kind to pick from."
+        "the list of its kind to pick from. Every artist, song and playlist named on the "
+        "Overview and on the Charts page is a link to its detail page."
     ) in so_far
+    assert "are not built yet" not in so_far.split("How the pages count:")[0].split("|\n\n")[-1]
     assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
@@ -11014,7 +11017,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "The Evidence project in `dashboard/` exists, with seven pages so far: the Overview, "
         "the Charts page, the Habits page, a Data health page that checks that the rows the "
         "site was built with match the marts, and a detail page each for an artist, a song "
-        "and a playlist, which shows the one its address asks for.",
+        "and a playlist, which shows the one its address asks for and which each name on the "
+        "Overview and the Charts page links to.",
         "Another hands them each session with its length in whole minutes, so no page reads "
         "an instant.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
@@ -11051,8 +11055,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        " The links to the detail pages from the Overview and Charts, and the rest of Data "
-        "health, come next",
+        " Each artist, song and playlist named on the Overview and the Charts page links to "
+        "its detail page. The rest of Data health comes next",
     ):
         assert piece in built_so_far, piece
     assert "Habits, the detail pages" not in built_so_far
@@ -11665,6 +11669,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "Chrome follows the tag there: a cover's request was seen to go out with no "
         "`Referer`, with the site opened on the laptop and by its address on the home "
         "network.",
+        "From each detail page it was seen on the laptop, with the page opened by its "
+        "address and reached by a link from the Overview.",
         "Safari was not looked at.",
     ):
         assert piece in fetched, piece
@@ -12257,6 +12263,73 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
     # Nothing here points at the mockup, at private notes or at a real figure.
     for word in ("notion", "mockup link", "~/.claude", "scratch"):
         assert word not in details.lower(), word
+
+
+def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    overview = _read("dashboard/pages/index.md")
+    charts = _read("dashboard/pages/charts.md")
+    for lead, pieces in {
+        "A name opens its page.": (
+            "Each song, artist and playlist named in the new favourites and in the three top "
+            "lists is a link to its detail page, and so is each one on the Charts page.",
+            "The link is made from the ID, percent-encoded as the detail pages' own links are, "
+            "and never from the name: two songs with one name open two pages.",
+            "A song with no artist yet has no artist link.",
+            'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
+            "a link always has a word to click.",
+            "In a table the name is a link column, as on the detail pages, and in a card it is "
+            "a link written by hand.",
+            "A table with a link column is not sorted by a click on a heading: Evidence would "
+            "sort the names by the address under them, which is by ID.",
+        ),
+        "Names are links, tab by tab.": (
+            "In the top 15 and among the number ones, a song's, an artist's and a playlist's "
+            "name opens its detail page, and so does the artist beside a song or an album.",
+            "An album has no page and a playlist's owner is no artist, so on those tabs the "
+            "column is plain text.",
+            "The table is drawn afresh when a tab is picked, which keeps its columns in order "
+            "when one changes from links to text.",
+        ),
+        "Back puts the pickers back.": (
+            "A name opens its page in the same tab, and the browser's Back returns to the "
+            "Overview or the Charts page with the period, the grain and the tab it opens on, "
+            "not the ones that were picked.",
+            "Evidence keeps a picker's value in the page and not in the address, so it is gone "
+            "once another page is opened.",
+        ),
+        "A cell with no page is still in the link's colour.": (
+            "In a column of links, a row with nothing to open keeps its words and has no "
+            'address: "(no artist yet)" beside a song, and the sentence for a month with no '
+            "number one.",
+            "Clicking it does nothing.",
+            "Evidence's link column has no plain cell, and writing the link by hand would put "
+            "a name into markup.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+    # The two limits are under "Known limits", and the two rules where the pages' rules are.
+    limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
+    assert "Back puts the pickers back." in limits
+    assert "A cell with no page is still in the link's colour." in limits
+    how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
+    assert "A name opens its page." in how and "Names are links, tab by tab." in how
+
+    # What the plan says is what the pages have.
+    for page in (overview, charts):
+        assert "url_encode(" in page and "contentType=link" in page
+        assert "openInNewTab" not in page
+        assert "'(no name)'" in page
+    assert overview.count("sortable=false") == 3 and charts.count("sortable=false") == 2
+    assert charts.count("{#key inputs.tab}") == 2
+    plain_on_albums = (
+        "{#if inputs.tab === 'albums'}\n" '    <Column id=name title="Name" wrap=true />'
+    )
+    assert charts.count(plain_on_albums) == 2
+    assert "{#if song.artist_link}<a href={song.artist_link} " in overview
 
 
 def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_the_script():

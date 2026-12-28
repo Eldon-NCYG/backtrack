@@ -818,8 +818,8 @@ Songs first played in this period, ranked by their plays in the 14 days from tha
 {#each new_favourites as song}
 <div class="rounded-md border border-base-300 p-3">
 <div class="text-xs text-base-content-muted">#{fmt(song.rank, 'num0')}</div>
-<div class="font-medium">{song.song}</div>
-<div class="text-xs text-base-content-muted">{song.artist}</div>
+<div class="font-medium"><a href={song.song_link} class="text-primary hover:brightness-110">{song.song}</a></div>
+<div class="text-xs text-base-content-muted">{#if song.artist_link}<a href={song.artist_link} class="text-primary hover:brightness-110">{song.artist}</a>{:else}{song.artist}{/if}</div>
 <div class="mt-2 text-xl font-medium">{fmt(song.plays, 'num0')}</div>
 <div class="text-xs text-base-content-muted">{song.plays_label}</div>
 <div class="mt-2 flex h-10 items-end gap-px">
@@ -848,16 +848,16 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 <Grid cols=2>
 
-<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
+<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=song title="Song" wrap=true />
-    <Column id=artist title="Artist" wrap=true />
+    <Column id=song_link title="Song" contentType=link linkLabel=song wrap=true />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
-<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
+<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=artist title="Artist" wrap=true />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
@@ -871,9 +871,9 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 {:else}
 
-<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
+<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=playlist title="Playlist" wrap=true />
+    <Column id=playlist_link title="Playlist" contentType=link linkLabel=playlist wrap=true />
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 

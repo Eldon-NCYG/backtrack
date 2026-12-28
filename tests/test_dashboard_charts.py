@@ -1992,19 +1992,39 @@ def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
 
 # What the page holds besides its queries.
 
+# The two columns of names, as both tables have them. A name is a link to its own page
+# where its kind has one: a song's, an artist's and a playlist's name, and the artist
+# beside a song or an album. An album has no page and a playlist's owner is no artist, so
+# on those tabs the column is plain text: Evidence's link column would draw every cell of
+# it in the link's colour. A column put in by an `{#if}` after the table is drawn would
+# go to the table's far end, so each table is inside a `{#key}` on the tab: picking a tab
+# draws it afresh, with its columns in the order written.
+NAME_COLUMNS = """{#if inputs.tab === 'albums'}
+    <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
+    <Column id=detail title="By" wrap=true />
+{/if}
+"""
 TOP_TABLE = (
+    "{#key inputs.tab}\n"
     "<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No {inputs.tab} to rank in this period.">'
     """
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Name" wrap=true />
-    <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
+"""
+    + NAME_COLUMNS
+    + """    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
+{/key}
 """
 )
 # A line chart, written as the two components Evidence's own LineChart is made of. LineChart
@@ -2032,15 +2052,17 @@ CHART = (
 # The table has no rows on the Playlists tab of a warehouse the sync has not reached, which
 # has plays all the same: its empty state says nothing of plays.
 ONES_TABLE = (
+    "{#key inputs.tab}\n"
     "<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No month has a number one yet.">'
     """
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Name" wrap=true />
-    <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
+"""
+    + NAME_COLUMNS
+    + """    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
+{/key}
 """
 )
 BEFORE_THE_FIRST_SYNC = (
@@ -2086,9 +2108,15 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     # The number ones never follow the period, so no `{#if}` holds them: they are on the
     # page whatever is picked, the period before the first sync day included.
     assert always.count(ONES_TABLE) == 1
-    assert always.rstrip().endswith("</DataTable>")
-    assert "{#if" not in always
-    assert "{/if}" not in always
+    assert always.rstrip().endswith(ONES_TABLE.rstrip())
+    # The only `{#if}` after the heading is inside the table, around its two columns of
+    # names: none holds the table itself.
+    around = always.replace(ONES_TABLE, "")
+    assert "{#if" not in around and "{/if}" not in around and "{:else}" not in around
+    assert ONES_TABLE.count("{#if") == TOP_TABLE.count("{#if") == NAME_COLUMNS.count("{#if") == 2
+    # A `{#key}` holds each table and nothing else, and no other is on the page.
+    assert text.count("{#key ") == text.count("{#key inputs.tab}\n<DataTable ") == 2
+    assert text.count("{/key}") == text.count("</DataTable>\n{/key}\n") == 2
     assert ONES_TABLE not in of_the_period
     assert "The number one of every month" not in of_the_period
     assert (cards.count("<DataTable "), cards.count("<Chart "), cards.count("<Line ")) == (2, 1, 1)

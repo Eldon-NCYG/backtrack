@@ -20,6 +20,7 @@ import pytest
 from dashboard_pages import (
     ADDRESS,
     PAGES,
+    QUERY_BLOCK,
     QUERY_FAILED,
     ROOT,
     ZONES,
@@ -2351,6 +2352,83 @@ def test_no_link_of_the_overview_or_the_charts_page_is_without_text(zone):
                     assert re.fullmatch(r"/(artist|song|playlist)/\?id=\S+", address), address
 
 
+LINK_CLASS = 'class="text-primary hover:brightness-110"'
+OVERVIEW_TABLES = """\
+<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false sortable=false \
+emptySet=pass emptyMessage="No plays in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=song_link title="Song" contentType=link linkLabel=song wrap=true />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
+</DataTable>
+
+<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false sortable=false \
+emptySet=pass emptyMessage="No plays in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
+</DataTable>
+"""
+OVERVIEW_PLAYLISTS = """\
+<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false \
+sortable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
+    <Column id=rank title="#" align=left fmt=num0 />
+    <Column id=playlist_link title="Playlist" contentType=link linkLabel=playlist wrap=true />
+    <Column id=plays title="Plays" fmt=num0 />
+</DataTable>
+"""
+# A card's two names. The song always has a page. A song with no artist yet has no artist
+# link, and its words stay plain text.
+CARD_NAMES = (
+    f'<div class="font-medium"><a href={{song.song_link}} {LINK_CLASS}>{{song.song}}</a></div>\n'
+    '<div class="text-xs text-base-content-muted">{#if song.artist_link}'
+    f"<a href={{song.artist_link}} {LINK_CLASS}>{{song.artist}}</a>"
+    "{:else}{song.artist}{/if}</div>\n"
+)
+
+
+def test_the_overview_and_the_charts_page_draw_each_name_as_a_link_in_the_tables_own_flow():
+    overview, charts = _page_text(OVERVIEW), _page_text(CHARTS)
+    assert OVERVIEW_TABLES in overview and OVERVIEW_PLAYLISTS in overview
+    assert overview.count("<DataTable ") == 3
+    # The cards are written by hand, so their links are too: the only two on the page,
+    # each to an address a query made, in the colour Evidence's own table gives a link.
+    assert CARD_NAMES in overview
+    assert re.findall(r"<a [^>]*>", overview) == [
+        f"<a href={{song.song_link}} {LINK_CLASS}>",
+        f"<a href={{song.artist_link}} {LINK_CLASS}>",
+    ]
+    assert re.findall(r"<a [^>]*>", QUERY_BLOCK.sub("", charts)) == []
+    for page, text in ((OVERVIEW, overview), (CHARTS, charts)):
+        columns = re.findall(r"<Column ([^>]*)/>", text)
+        links = [column for column in columns if "contentType=link" in column]
+        assert links, page
+        for column in links:
+            # The cell shows the name and goes to the address: the column is named after
+            # the address, and its label is the name beside it.
+            assert re.fullmatch(
+                r'id=(\w+)_link title="[A-Z][a-z]+" contentType=link linkLabel=\w+ wrap=true ',
+                column,
+            ), column
+        # The link is a cell of the table's own flow, never the table's row link, which
+        # adds a column that scrolls a phone sideways. It opens in the same tab, so Back
+        # returns to the list.
+        assert not re.search(r"<DataTable [^>]*\blink=", text), page
+        assert "openInNewTab" not in text and "target=" not in QUERY_BLOCK.sub("", text), page
+        # A table with a link column is not sorted by a click on a heading: the Name
+        # heading would sort by the address under the name, which is by ID.
+        for table in re.findall(r"<DataTable [^>]*>", text):
+            assert " sortable=false " in table, table
+    # Each of the Overview's names is drawn from the column the query made for it.
+    drawn = re.findall(r"<Column (id=\w+) [^>]*contentType=link[^>]*/>", overview)
+    assert drawn == [
+        "id=song_link",
+        "id=artist_link",
+        "id=artist_link",
+        "id=playlist_link",
+    ]
+
+
 SLUGS = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}
 
 
@@ -2504,6 +2582,99 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
     # and the artist of a song: every ID listed is linked to from somewhere.
     for kind, ids in listed.items():
         assert {item for path, item in linked if path == kind} == ids, kind
+
+
+LINKED_PLAYS = [
+    # Two new favourites: one with the odd IDs, one with no artist yet and an empty name.
+    *[Play("2026-03-01", ODD_IDS["song"], playlist=ODD_IDS["playlist"])] * 9,
+    *[Play("2026-03-01", "bare")] * 8,
+    Play("2026-03-02", "t2", playlist="made"),
+]
+LINKED = {
+    "artists": {ODD_IDS["song"]: [ODD_IDS["artist"]], "bare": [], "t2": ["tag"]},
+    "artist_names": {ODD_IDS["artist"]: MARKUP, "tag": "A & B"},
+    "track_names": {ODD_IDS["song"]: QUOTES, "bare": "", "t2": MARKUP},
+    "playlists": {ODD_IDS["playlist"]: "A & B", "made": None},
+}
+
+
+@needs_node
+def test_no_link_of_any_built_page_is_dead_and_each_names_an_item_its_page_lists(tmp_path):
+    result, build = strict_build(tmp_path, LINKED_PLAYS, "2026-03-02", **LINKED)
+    _passed(result)
+    con = load_sources(crafted_warehouse(LINKED_PLAYS, "2026-03-02", **LINKED))
+    listed = {
+        SLUGS[page]: {row[ID_COLUMN[page]] for row in _q(con, page, PICKER[page])}
+        for page in DETAILS
+    }
+    assert listed == {
+        "artist": {ODD_IDS["artist"], "tag"},
+        "song": {ODD_IDS["song"], "bare", "t2"},
+        "playlist": {ODD_IDS["playlist"], "made"},
+    }
+
+    # Every internal link of every built page: its page was built, and its ID is one that
+    # page's list holds.
+    pages = sorted(path.parent for path in build.rglob("index.html"))
+    assert len(pages) == 7
+    walked = {}
+    for folder in pages:
+        built = (folder / "index.html").read_text(encoding="utf-8")
+        walked[folder.name] = _internal_links(built)
+        assert walked[folder.name], folder.name
+        for path, item in walked[folder.name]:
+            assert (build / path / "index.html").is_file(), (folder.name, path)
+            if item is not None:
+                assert item in listed[path], (folder.name, path, item)
+    # The Overview is built with its 30 days, which hold every play: each song, artist and
+    # playlist is linked from it. The Charts page is built on its Songs tab: each song and
+    # each artist is.
+    every = {(kind, item) for kind, items in listed.items() for item in items}
+    assert {link for link in walked["build"] if link[1] is not None} == every
+    assert {link for link in walked["charts"] if link[1] is not None} == {
+        link for link in every if link[0] != "playlist"
+    }
+    # Nothing on the Habits page or the Data health page links to an item.
+    for page in ("habits", "data-health"):
+        assert {link for link in walked[page] if link[1] is not None} == set(), page
+
+    # The cards are in the built file as they are drawn: each name is the text of its link,
+    # with its quotes and its `<` written out, and the song with no artist yet has its
+    # words and no link.
+    home = (build / "index.html").read_text(encoding="utf-8")
+    song = quote(ODD_IDS["song"], safe="")
+    artist = quote(ODD_IDS["artist"], safe="")
+    plain = home.replace("&#39;", "'").replace("&quot;", '"')
+    assert (
+        f'<div class="font-medium"><a href="/song/?id={song}" {LINK_CLASS}>'
+        "It's \"the\" one</a></div>"
+    ) in plain
+    assert f'<a href="/artist/?id={artist}" {LINK_CLASS}>&lt;b>x&lt;/b></a>' in plain
+    assert f'<a href="/song/?id=bare" {LINK_CLASS}>(no name)</a>' in plain
+    assert '<div class="text-xs text-base-content-muted">(no artist yet)</div>' in home
+    assert "<b>x</b>" not in home
+
+    # The links the browser draws later, on a tab or a period the build did not pick, are
+    # read from the queries: for all time and on every tab, each names a page that was
+    # built and an ID that page lists.
+    linked = set()
+    for page, name, tab in [
+        (OVERVIEW, "new_favourites", "songs"),
+        (OVERVIEW, "top_songs", "songs"),
+        (OVERVIEW, "top_artists", "songs"),
+        (OVERVIEW, "top_playlists", "songs"),
+        *[(CHARTS, name, tab) for name in ("top", "number_ones") for tab in TABS],
+    ]:
+        rows = run_page_query(con, page, name, picked("all", tab=tab))
+        assert rows, (page, name, tab)
+        for row in rows:
+            for column, address in row.items():
+                if column.endswith("_link") and address is not None:
+                    ((path, item),) = _internal_links(f'<a href="{escape(address)}">')
+                    assert (build / path / "index.html").is_file(), (page, name, tab)
+                    assert item in listed[path], (page, name, tab, address)
+                    linked.add((path, item))
+    assert linked == every
 
 
 @needs_node

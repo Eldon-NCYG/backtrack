@@ -1072,16 +1072,26 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=rule />
 
+{#key inputs.tab}
 <DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
+{/if}
     <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
+{/key}
 
 <Value data={notes} column=moves /> <Value data={notes} column=share />
 
@@ -1103,10 +1113,20 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=months />
 
+{#key inputs.tab}
 <DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
+{/if}
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
+{/key}
