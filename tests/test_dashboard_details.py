@@ -293,48 +293,330 @@ def test_the_pages_are_not_in_the_nav_and_have_no_picker_of_a_period():
         assert queries["matches"].count("'${inputs.find}'") == 1, page
 
 
+# The list under each page: a stock table whose name column is a link.
+LISTS = {
+    ARTIST: (
+        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+        'emptySet=pass emptyMessage="No artist to list.">\n'
+        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
+        'wrap=true />\n'
+        '    <Column id=plays title="Plays" fmt=num0 />\n'
+        '</DataTable>'
+    ),
+    SONG: (
+        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+        'emptySet=pass emptyMessage="No song to list.">\n'
+        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
+        '    <Column id=artist title="By" wrap=true />\n'
+        '    <Column id=plays title="Plays" fmt=num0 />\n'
+        '</DataTable>'
+    ),
+    PLAYLIST: (
+        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
+        'emptySet=pass emptyMessage="No playlist to list.">\n'
+        '    <Column id=place title="#" align=left fmt=id />\n'
+        '    <Column id=link title="Playlist" contentType=link linkLabel=name '
+        'wrap=true />\n'
+        '    <Column id=owner title="By" wrap=true />\n'
+        '    <Column id=plays title="Plays" fmt=num0 />\n'
+        '</DataTable>'
+    ),
+}
+
+
+# What each page draws for an item, between its wrapper's two tags, line by line.
+PLACES_DRAWN = [
+    "## Where the plays start",
+    "",
+    "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}",
+    "",
+    "<Value data={place_state} column=note />",
+    "",
+    "{:else}",
+    "",
+    (
+        '<DataTable data={places} rows=all downloadable=false sortable=false emptySet=pass '
+        'emptyMessage="No plays to count.">'
+    ),
+    '    <Column id=started_from title="Started from" wrap=true />',
+    '    <Column id=kind title="Kind" />',
+    '    <Column id=plays title="Plays" fmt=num0 />',
+    '    <Column id=share title="Share" fmt=pct1 />',
+    "</DataTable>",
+    "",
+    "{#if place_state[0]?.state === 'partly'}",
+    "",
+    "<Value data={place_state} column=note />",
+    "",
+    "{/if}",
+    "",
+    (
+        'Spotify gives no starting place for Liked Songs, radio, search or the queue, so those '
+        'plays are under "Not recorded".'
+    ),
+    "",
+    "{/if}",
+    "",
+]
+GONE_DRAWN = [
+    "{:else}",
+    "",
+    "<Value data={chosen} column=note />",
+    "",
+    "[Back to Charts](/charts/)",
+    "",
+    "{/if}",
+]
+DRAWN = {
+    ARTIST: [
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        "## <Value data={chosen} column=artist_name />",
+        "",
+        "{@html figures[0]?.cover ?? ''}",
+        "",
+        (
+            "First played on <Value data={figures} column=first_day_label /> and last played on "
+            "<Value data={figures} column=last_day_label />. Every figure is for all time and "
+            "counts plays in New Zealand days: a skipped or a short play is not one, and a play is "
+            "the artist's when they are the primary artist of its song."
+        ),
+        "",
+        (
+            '<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 '
+            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        (
+            '<BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note '
+            'comparisonDelta=false comparisonTitle="" />'
+        ),
+        '<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />',
+        (
+            '<BigValue data={figures} value=top_month title="Most played month" '
+            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        "",
+        "## Plays per month",
+        "",
+        (
+            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
+            'title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: '
+            '{minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />'
+        ),
+        "",
+        "## Most played songs",
+        "",
+        "The 7 most played. A tie goes to the name that sorts first.",
+        "",
+        (
+            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
+            'emptyMessage="No songs to show.">'
+        ),
+        '    <Column id=place title="#" align=left fmt=id />',
+        '    <Column id=cover title="Cover" contentType=html />',
+        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
+        '    <Column id=album title="Album" wrap=true />',
+        '    <Column id=first_day_label title="First played" />',
+        '    <Column id=plays title="Plays" fmt=num0 />',
+        "</DataTable>",
+        "",
+        *PLACES_DRAWN,
+        *GONE_DRAWN,
+    ],
+    SONG: [
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        "## <Value data={chosen} column=name />",
+        "",
+        "{@html figures[0]?.cover ?? ''}",
+        "",
+        (
+            "On the album <Value data={figures} column=album />. First played on <Value "
+            "data={figures} column=first_day_label /> and last played on <Value data={figures} "
+            "column=last_day_label />. Every figure is for all time and counts plays in New "
+            "Zealand days: a skipped or a short play is not one."
+        ),
+        "",
+        '<BigValue data={figures} value=artist title="Artist" link={figures[0]?.artist_link} />',
+        (
+            '<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 '
+            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        (
+            '<BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note '
+            'comparisonDelta=false comparisonTitle="" />'
+        ),
+        (
+            '<BigValue data={figures} value=top_month title="Most played month" '
+            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        "",
+        "## Plays per month",
+        "",
+        (
+            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
+            'title="Plays per month, all time" yAxisTitle="Plays" echartsOptions={{yAxis: '
+            '{minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />'
+        ),
+        "",
+        *PLACES_DRAWN,
+        *GONE_DRAWN,
+    ],
+    PLAYLIST: [
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        "## <Value data={chosen} column=name />",
+        "",
+        "{@html figures[0]?.cover ?? ''}",
+        "",
+        (
+            "<Value data={figures} column=owner_note /> <Value data={figures} column=since_note /> "
+            "Every figure counts plays in New Zealand days: a skipped or a short play is not one, "
+            "and a play is the playlist's when it was started from it."
+        ),
+        "",
+        (
+            '<BigValue data={figures} value=plays title="Plays, since the first sync" fmt=num0 '
+            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        (
+            '<BigValue data={figures} value=rank title="Rank, since the first sync" '
+            'comparison=rank_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        '<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />',
+        (
+            '<BigValue data={figures} value=top_month title="Most played month" '
+            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
+        ),
+        "",
+        "## Plays per month",
+        "",
+        (
+            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
+            'title="Plays per month, since the first sync" yAxisTitle="Plays" '
+            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
+            'show." />'
+        ),
+        "",
+        "## Most played songs",
+        "",
+        "The 7 most played from this playlist. A tie goes to the name that sorts first.",
+        "",
+        (
+            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
+            'emptyMessage="No songs to show.">'
+        ),
+        '    <Column id=place title="#" align=left fmt=id />',
+        '    <Column id=cover title="Cover" contentType=html />',
+        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
+        '    <Column id=artist title="By" wrap=true />',
+        '    <Column id=plays title="Plays" fmt=num0 />',
+        "</DataTable>",
+        "",
+        *GONE_DRAWN,
+    ],
+}
+
+# The heading and the sentence over each page's list.
+EVERY = {
+    ARTIST: (
+        "## Every artist",
+        "Every artist with a counted play, most played first. Type part of a name to shorten "
+        "the list, and pick a name to open that artist here.",
+    ),
+    SONG: (
+        "## Every song",
+        "Every song with a counted play, most played first. Type part of a song's or an "
+        "artist's name to shorten the list, and pick a name to open that song here.",
+    ),
+    PLAYLIST: (
+        "## Every playlist",
+        "Every playlist a counted play was started from, most played first. Type part of a "
+        "playlist's or an owner's name to shorten the list, and pick a name to open that "
+        "playlist here.",
+    ),
+}
+
+
+def _drawn(page):
+    """What a page draws: its text after its last query."""
+    return _page_text(page).rpartition("\n```\n")[2]
+
+
+def test_what_each_page_draws_is_pinned_word_for_word():
+    # Every card, every `<Value>`, the chart and every column, with the query and the
+    # column each one reads, its title and its format. A card that shows another column
+    # under its title, a column or a card that is gone, two days swapped: each is a line
+    # that differs here. What the columns hold is worked out by hand in the tests below.
+    for page in DETAILS:
+        heading, sentence = EVERY[page]
+        assert _drawn(page).split("\n") == [
+            "",
+            "Data as of <Value data={freshness} column=last_day_long />",
+            "",
+            WRAPPERS[page],
+            "",
+            *DRAWN[page],
+            "",
+            "</div>",
+            "",
+            heading,
+            "",
+            sentence,
+            "",
+            FIND_BOX[page],
+            "",
+            *LISTS[page].split("\n"),
+            "",
+        ], page
+
+
+def test_every_column_a_page_draws_is_one_its_query_gives(zone):
+    con = _site(zone)
+    read_by_a_tag = r"<(?:Value|BigValue|BarChart|DataTable) data=\{(\w+)\}([^>]*)>"
+    for page in DETAILS:
+        drawn = _drawn(page)
+        gives = {
+            name: set(_q(con, page, name, MOST_PLAYED[page])[0])
+            for name in page_queries(page)
+            if name != "asked"
+        }
+        reads = set()
+        for query, props in re.findall(read_by_a_tag, drawn):
+            reads |= {
+                (query, column)
+                for column in re.findall(r" (?:column|value|comparison|x|y)=(\w+)", props)
+            }
+        tables = re.findall(r"<DataTable data=\{(\w+)\}[^>]*>\n(.*?)</DataTable>", drawn, re.DOTALL)
+        for query, columns in tables:
+            reads |= {
+                (query, column) for column in re.findall(r" (?:id|linkLabel)=(\w+)", columns)
+            }
+        # What the page reads in its own braces: a state, a stamp, a cover, a link.
+        reads |= set(re.findall(r"(\w+)\[0\]\??\.(\w+)", drawn))
+        assert len(reads) > 20, page
+        for query, column in sorted(reads):
+            assert column in gives[query], f"{page}: {query}.{column}"
+        # And no tag is left that names no query: each one that draws rows reads one.
+        assert len(re.findall(r"<(?:Value|BigValue|BarChart|DataTable) ", drawn)) == len(
+            re.findall(read_by_a_tag, drawn)
+        ), page
+
+
 def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
     # The stock table can make each row a link (`link=`), and then writes a hidden link at
     # the end of the row, outside the box the table scrolls in: on a phone, a table wider
     # than the screen then makes the whole page scroll sideways. So a name is a link
     # column instead, which stays inside that box. The stock search box (`search=`) would
     # compare what is typed with the link's address too, so the list has a text box.
-    lists = {
-        ARTIST: (
-            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-            'emptySet=pass emptyMessage="No artist to list.">\n'
-            '    <Column id=place title="#" align=left fmt=id />\n'
-            '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
-            'wrap=true />\n'
-            '    <Column id=plays title="Plays" fmt=num0 />\n'
-            '</DataTable>'
-        ),
-        SONG: (
-            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-            'emptySet=pass emptyMessage="No song to list.">\n'
-            '    <Column id=place title="#" align=left fmt=id />\n'
-            '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
-            '    <Column id=artist title="By" wrap=true />\n'
-            '    <Column id=plays title="Plays" fmt=num0 />\n'
-            '</DataTable>'
-        ),
-        PLAYLIST: (
-            '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-            'emptySet=pass emptyMessage="No playlist to list.">\n'
-            '    <Column id=place title="#" align=left fmt=id />\n'
-            '    <Column id=link title="Playlist" contentType=link linkLabel=name '
-            'wrap=true />\n'
-            '    <Column id=owner title="By" wrap=true />\n'
-            '    <Column id=plays title="Plays" fmt=num0 />\n'
-            '</DataTable>'
-        ),
-    }
     for page in DETAILS:
         text = _page_text(page)
         for word in ("link=link", "search=", "openInNewTab"):
             assert word not in text, f"{page}: {word}"
         # The text box is right over the list it shortens.
-        assert f"{FIND_BOX[page]}\n\n{lists[page]}\n" in text, page
+        assert f"{FIND_BOX[page]}\n\n{LISTS[page]}\n" in text, page
         # Every table: no row link, and any link column shows a name.
         tables = re.findall(r"<DataTable ([^>]*)>\n(.*?)</DataTable>", text, re.DOTALL)
         assert tables, page
