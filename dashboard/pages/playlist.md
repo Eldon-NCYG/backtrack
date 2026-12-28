@@ -19,8 +19,13 @@ from backtrack.freshness
 -- which is nothing when the address names no playlist. Every query below hands the stamp
 -- it was run with on, so the page can tell rows it worked out for this address from rows
 -- saved when the site was built.
+--
+-- Two characters of the ID are changed on the way in. A single quote is doubled, so it
+-- cannot end the text. A NUL is read as a space: the browser's DuckDB cannot take one
+-- inside a query, and no ID has either, so such an address is "not found" like any
+-- unknown ID.
 select
-    '${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '').replaceAll("'", "''") : ''}' as stamp
+    '${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '').replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}' as stamp
 ```
 
 ```sql first_sync
@@ -99,7 +104,7 @@ select
     ) as place,
     cast(counted.plays as integer) as plays,
     counted.plays / nullif(total.plays, 0) as share,
-    '/playlist/?id=' || counted.playlist_id as link
+    '/playlist/?id=' || url_encode(counted.playlist_id) as link
 from counted
 cross join total
 left join names
@@ -363,16 +368,16 @@ select
     || '.'
     || shared.tenths % 10
     || '% of plays since then' as share_note,
-    '#' || chosen.place as rank,
+    '#' || format('{:,}', chosen.place) as rank,
     case chosen.playlists
         when 1 then 'The only playlist with a play'
-        else 'Among ' || chosen.playlists || ' playlists'
+        else 'Among ' || format('{:,}', chosen.playlists) || ' playlists'
     end as rank_note,
     cast(spans.songs as integer) as songs,
     top_month.month_label as top_month,
     case top_month.plays
         when 1 then '1 play'
-        else top_month.plays || ' plays'
+        else format('{:,}', top_month.plays) || ' plays'
     end as top_month_note
 from chosen
 cross join spans
@@ -448,7 +453,7 @@ select
     ranked.name,
     ranked.artist,
     cast(ranked.plays as integer) as plays,
-    '/song/?id=' || ranked.track_id as link
+    '/song/?id=' || url_encode(ranked.track_id) as link
 from ranked
 cross join chosen
 left join ${covers} as covers
@@ -463,7 +468,7 @@ order by ranked.place
 
 Data as of <Value data={freshness} column=last_day_long />
 
-<div style="display: {chosen[0]?.stamp && (chosen[0].state !== 'found' || (figures[0]?.stamp === chosen[0].stamp && months[0]?.stamp === chosen[0].stamp && songs[0]?.stamp === chosen[0].stamp)) ? 'contents' : 'none'}">
+<div style="display: {chosen.error || (chosen[0]?.stamp && (chosen[0].state !== 'found' || ((figures.error || figures[0]?.stamp === chosen[0].stamp) && (months.error || months[0]?.stamp === chosen[0].stamp) && (songs.error || songs[0]?.stamp === chosen[0].stamp)))) ? 'contents' : 'none'}">
 
 {#if chosen[0]?.state === 'found'}
 

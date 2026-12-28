@@ -1963,7 +1963,9 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
         if page in DETAILS:
             assert plain_tags[:3] == COVER_TAGS and len(plain_tags) == 4, page
-            assert plain_tags[3].startswith('<div style="display: {chosen[0]?.stamp && '), page
+            assert plain_tags[3].startswith(
+                '<div style="display: {chosen.error || (chosen[0]?.stamp && '
+            ), page
             # The cover in the page's header is that query's markup, shown as it is: the
             # one place a page hands the browser markup outside a table.
             assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text

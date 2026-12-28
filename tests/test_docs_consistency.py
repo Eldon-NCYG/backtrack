@@ -11915,15 +11915,23 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "With no ID the page opens on the most played one.",
             "A text box shortens it to the names that hold what is typed, whatever their "
             "case and accents, and a name in the list opens that one on the same page.",
+            "Where a page writes an ID into a link it is percent-encoded, so an ID with `&`, "
+            "`#` or `+` in it still opens its own page.",
         ),
         "Nothing is drawn until it is for the address.": (
             "a blank moment under the freshness line, never another one's figures",
             "Each page reads its address in one query, `asked`, which is the one piece of "
             "JavaScript in a page's queries.",
+            "A query that fails in the browser, as when a data file does not load, counts as "
+            "settled: the page opens and Evidence's own error shows in that query's place, so "
+            "a failure is never a page that stays blank.",
+            "While the site is built a failed query stops `make dashboard-build`.",
         ),
         "Not found.": (
             "An ID that nothing in the list has shows a sentence saying so and a link back to "
             "Charts, and no figure.",
+            "A NUL in the ID is read as a space, because the browser's DuckDB cannot take "
+            "one inside a query: such an address is not found too.",
         ),
         "All time, with no pickers.": (
             "A detail page has no period picker and no grain picker, and compares nothing.",
@@ -11935,6 +11943,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "A rank tie goes to the name that sorts first, then to the ID, so a rank is the "
             "Charts page's rank for all time.",
             "Every count and every place in a list is drawn in full",
+            'A count inside a sentence has its thousands separator, as in "Among 5,996 songs".',
         ),
         "Plays per month.": (
             "One bar for every New Zealand month the warehouse holds, zero included, so the "

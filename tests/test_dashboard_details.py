@@ -13,6 +13,7 @@ import os
 import re
 import time
 from html import escape
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import duckdb
 import pytest
@@ -198,17 +199,36 @@ def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(
     # The page's own expression doubles the quote, in the address's text and nowhere else.
     assert """.replaceAll("'", "''")""" in ADDRESS
     assert asked("it's")["address"] == "id=it''s"
+    # The browser's DuckDB cannot take a NUL inside a query: every query of the page would
+    # fail and the page would have nothing to say. The expression reads a NUL as a space,
+    # which no ID has either, so such an address is "not found" like any unknown ID.
+    assert ADDRESS.endswith(
+        """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
+    )
+    assert asked("a\0b'\0")["address"] == "id=a b'' "
+    for page in DETAILS:
+        for odd in ("\0", "ada\0", "\0'\0"):
+            assert "\0" not in compiled(page_queries(page), "chosen", asked(odd)), page
+            row = _one(con, page, "chosen", odd)
+            assert row["state"] == "missing" and row["note"].startswith("Not found: no "), page
 
 
 # The wrapper that keeps a page's figures out of sight until they are for its address. The
 # built page holds the most played item's rows, and a link can ask for another: nothing
 # is drawn until `chosen` has read the address and every query drawn inside has the same
 # stamp.
+#
+# A query that failed in the browser has no rows and so no stamp: waiting for one would
+# leave the page blank for good, with Evidence's own error out of sight inside. So a query
+# that has failed counts as settled, and `chosen` failing opens the wrapper by itself:
+# the error then shows where the query is drawn.
 def _wrapper(*queries):
-    same = " && ".join(f"{query}[0]?.stamp === chosen[0].stamp" for query in queries)
+    settled = " && ".join(
+        f"({query}.error || {query}[0]?.stamp === chosen[0].stamp)" for query in queries
+    )
     return (
-        "<div style=\"display: {chosen[0]?.stamp && (chosen[0].state !== 'found' || "
-        f"({same})) ? 'contents' : 'none'}}\">"
+        "<div style=\"display: {chosen.error || (chosen[0]?.stamp && "
+        f"(chosen[0].state !== 'found' || ({settled}))) ? 'contents' : 'none'}}\">"
     )
 
 
@@ -224,6 +244,26 @@ STAMPED = {
 }
 MOST_PLAYED = {ARTIST: "ada", SONG: "a1", PLAYLIST: "mine"}
 ANOTHER = {ARTIST: "dee", SONG: "old1", PLAYLIST: "made"}
+
+
+def test_a_failed_query_opens_the_wrapper_and_no_other_word_of_script_is_on_the_page():
+    for page in DETAILS:
+        wrapper = WRAPPERS[page]
+        # `chosen` and each query the wrapper waits for is asked whether it failed, once.
+        assert re.findall(r"(\w+)\.error", wrapper) == ["chosen", *STAMPED[page][1:]], page
+        # Nowhere else does the page ask: a failed query is drawn by the stock component
+        # that reads it, which shows Evidence's own error.
+        assert ".error" not in _page_text(page).replace(wrapper, ""), page
+        # What the page's own braces hold, wrapper aside: a state, a cover, a link.
+        rest = _drawn(page).replace(wrapper, "")
+        braces = set(re.findall(r"\{[#@:/]?[^{}\n]*\[0\][^{}\n]*\}", rest))
+        assert braces <= {
+            "{#if chosen[0]?.state === 'found'}",
+            "{@html figures[0]?.cover ?? ''}",
+            "{figures[0]?.artist_link}",
+            "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}",
+            "{#if place_state[0]?.state === 'partly'}",
+        }, page
 
 
 def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
@@ -1831,6 +1871,121 @@ def test_an_artists_cover_is_their_most_played_own_album_that_has_an_image(zone)
     assert "open.spotify.com" not in cover
 
 
+# Links to a detail page, and counts inside sentences.
+
+ODD_IDS = {"artist": "r &=#%+/?é'\"<", "song": "t &=#%+/?é'\"<", "playlist": "p &=#%+/?é'\"<"}
+
+
+def test_an_id_is_percent_encoded_where_it_goes_into_a_link(zone):
+    # An ID with the characters that mean something in an address. Left as they are, the
+    # browser would read `&`, `#` and `+` as the end of the ID or as a space, and the link
+    # would open another item or none.
+    artist, song, playlist = ODD_IDS["artist"], ODD_IDS["song"], ODD_IDS["playlist"]
+    con = load_sources(
+        crafted_warehouse(
+            [Play("2026-03-01", song, playlist=playlist)] * 2,
+            "2026-03-02",
+            time_zone=zone,
+            artists={song: [artist]},
+            artist_names={artist: "Ada"},
+            track_names={song: "Alpha"},
+            playlists={playlist: "Mine"},
+        )
+    )
+    links = {
+        (ARTIST, "artists", "link"): ("artist", artist),
+        (ARTIST, "matches", "link"): ("artist", artist),
+        (ARTIST, "songs", "link"): ("song", song),
+        (SONG, "songs", "link"): ("song", song),
+        (SONG, "matches", "link"): ("song", song),
+        (SONG, "figures", "artist_link"): ("artist", artist),
+        (PLAYLIST, "playlists", "link"): ("playlist", playlist),
+        (PLAYLIST, "matches", "link"): ("playlist", playlist),
+        (PLAYLIST, "songs", "link"): ("song", song),
+    }
+    for (page, name, column), (kind, item) in links.items():
+        link = _one(con, page, name)[column]
+        assert link == f"/{kind}/?id={quote(item, safe='')}", (page, name)
+        # Only letters, digits and the four marks an address leaves alone, after `?id=`.
+        assert re.fullmatch(r"/[a-z]+/\?id=[A-Za-z0-9._~%-]+", link), link
+        # What the browser hands the page for that address is the ID, whole.
+        assert parse_qs(urlsplit(link).query, keep_blank_values=True) == {"id": [item]}
+    # Every link a page's queries write goes through the same call, and no other does.
+    for page in DETAILS:
+        text = _page_text(page)
+        written = re.findall(r"'/(?:artist|song|playlist)/\?id=' \|\| (\S+)", text)
+        assert written and all(what.startswith("url_encode(") for what in written), page
+        assert len(written) == text.count("?id='") == text.count("url_encode("), page
+    # And the page asked for such an ID finds it.
+    assert _one(con, ARTIST, "chosen", artist)["state"] == "found"
+    assert _one(con, SONG, "chosen", song)["state"] == "found"
+    assert _one(con, PLAYLIST, "chosen", playlist)["state"] == "found"
+
+
+def test_a_count_inside_a_sentence_has_its_thousands_separator(zone):
+    # 1,200 songs, each by an artist of its own and from a playlist of its own. The first
+    # was played 1,234 times in one month, the others once each.
+    plays = [Play("2026-03-01", "s0000", playlist="p0000")] * 1234
+    plays += [Play("2026-03-02", f"s{n:04}", playlist=f"p{n:04}") for n in range(1, 1200)]
+    con = load_sources(
+        crafted_warehouse(
+            plays,
+            "2026-03-02",
+            time_zone=zone,
+            artists={f"s{n:04}": [f"r{n:04}"] for n in range(1200)},
+            covers={},
+        )
+    )
+    for page, first, kinds in (
+        (ARTIST, "r0000", "artists"),
+        (SONG, "s0000", "songs"),
+        (PLAYLIST, "p0000", "playlists"),
+    ):
+        top = _one(con, page, "figures", first)
+        assert (top["plays"], top["rank"], top["rank_note"], top["top_month_note"]) == (
+            1234,
+            "#1",
+            f"Among 1,200 {kinds}",
+            "1,234 plays",
+        ), page
+        last = _q(con, page, PICKER[page])[-1]
+        assert last["place"] == 1200, page
+        bottom = _one(con, page, "figures", last[ID_COLUMN[page]])
+        assert (bottom["rank"], bottom["rank_note"], bottom["top_month_note"]) == (
+            "#1,200",
+            f"Among 1,200 {kinds}",
+            "1 play",
+        ), page
+    # No count is glued into a sentence as it comes: each goes through the one call.
+    for page in DETAILS:
+        text = _page_text(page)
+        for count in ("chosen.place", "chosen.artists", "chosen.songs", "chosen.playlists"):
+            assert f"|| {count}" not in text, f"{page}: {count}"
+        assert "top_month.plays ||" not in text, page
+        assert text.count("format('{:,}', ") == 3, page
+
+
+def test_the_starting_places_are_one_text_on_the_artists_and_the_songs_page():
+    # The two queries are copied between the two pages. The song's are the artist's with
+    # the song's key in place of the artist's and "the song's" for "the artist's", and
+    # nothing else: a fix made on one page and not on the other fails here.
+    artist, song = page_queries(ARTIST), page_queries(SONG)
+    for name in ("place_state", "places"):
+        assert "track_id" not in artist[name] and "song" not in artist[name], name
+        assert artist[name].count("artist_id") >= 2, name
+        assert artist[name].count("the artist's") >= 1, name
+        # The artist's page names its artist in those two ways and no other. What is left
+        # is a starting place: a play started from an artist's page on Spotify.
+        left = artist[name].replace("artist_id", "").replace("the artist's", "")
+        for place in ("'Artist pages'", "'artist'", "an artist's page"):
+            left = left.replace(place, "")
+        assert "artist" not in left.lower(), name
+        as_the_songs = artist[name].replace("artist_id", "track_id").replace(
+            "the artist's", "the song's"
+        )
+        assert song[name] == as_the_songs, name
+
+
 # Shares, by hand.
 
 
@@ -1950,13 +2105,16 @@ HOSTILE = {
 
 
 def _internal_links(html):
-    """Every link of a built page to another page of the site: (its path, its ID or None)."""
+    """Every link of a built page to another page of the site: (its path, its ID or None).
+
+    The ID is as the browser hands it to the page: a link holds it percent-encoded.
+    """
     links = set()
     for href in re.findall(r'<a [^>]*?href="(/[^"]*)"', html):
         path, _, query = href.replace("&amp;", "&").partition("?")
         if path.startswith("/_app/") or "." in path.rsplit("/", 1)[-1] or "#" in path:
             continue
-        links.add((path.strip("/"), query.removeprefix("id=") if query else None))
+        links.add((path.strip("/"), unquote(query.removeprefix("id=")) if query else None))
     return links
 
 
@@ -2023,12 +2181,13 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
             if item is not None:
                 assert item in listed[path], (folder.name, path, item)
             walked.add((path, item))
-    # A built page holds the links outside its tables: the artist of the song it was built
-    # with, and the nav's.
+    # A built page holds the nav's links, the artist of the song it was built with, and
+    # one hidden link for each row of each link column, which the stock table writes while
+    # the site is built: SvelteKit checks every one of them.
     assert ("artist", "tag") in walked
     assert ("charts", None) in walked
-    # A table's rows are drawn in the browser, so their links are read from the queries:
-    # each names a page that was built and an ID that page lists.
+    # The links are read from the queries too, for every item and not only the one a page
+    # was built with: each names a page that was built and an ID that page lists.
     linked = set()
     for page in DETAILS:
         for name in page_queries(page):
