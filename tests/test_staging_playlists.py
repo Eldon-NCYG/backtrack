@@ -25,10 +25,11 @@ import json
 import re
 import shutil
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pytest
-from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
+from dbt_runs import RAW_TABLES, TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
 # The check that a model never asks the time or the zone is test_marts_dim_date.py's.
 from test_marts_dim_date import CLOCKS, split_sql
@@ -53,6 +54,8 @@ TYPES = {
     "image_url": "VARCHAR",
     "snapshot_id": "VARCHAR",
     "last_fetched_at": "TIMESTAMP WITH TIME ZONE",
+    # The same instant as New Zealand text, for the dashboard to show (ADR 0037).
+    "last_fetched_at_nz": "VARCHAR",
 }
 # The one expression the two-column key is tested with.
 KEY_EXPRESSION = "cast(user_id as varchar) || '|' || playlist_id"
@@ -61,6 +64,15 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # The session time zones the crafted warehouse is built under, in this order. dbt gets each
 # one in the TZ variable, which DuckDB takes as the session's zone (test_staging.py shows it).
 ZONES = ["UTC", "America/Los_Angeles", "Pacific/Auckland"]
+
+
+def nz_text(moment):
+    """An instant as the model writes it out: New Zealand time, such as
+    `3 March 2027, 13:00`. Worked out with Python's own time zone data."""
+    if isinstance(moment, str):
+        moment = datetime.fromisoformat(moment.replace("Z", "+00:00"))
+    shown = moment.astimezone(ZoneInfo("Pacific/Auckland"))
+    return f"{shown.day} {shown:%B %Y, %H:%M}"
 
 
 def micros(moment):
@@ -83,8 +95,8 @@ def staged(warehouse, zone="UTC"):
     rows = query(
         warehouse,
         "select user_id, playlist_id, playlist_name, description, owner_name, is_public, "
-        "is_collaborative, image_url, snapshot_id, epoch_us(last_fetched_at) "
-        "from staging.stg_playlists",
+        "is_collaborative, image_url, snapshot_id, epoch_us(last_fetched_at), "
+        "last_fetched_at_nz from staging.stg_playlists",
         zone,
     )
     found = {}
@@ -268,6 +280,7 @@ def row(user_id, playlist_id, name, fetched_at, **changes):
         "image_url": f"https://images.example/{playlist_id}.jpg",
         "snapshot_id": f"snapshot of {name}",
         "last_fetched_at": micros(fetched_at),
+        "last_fetched_at_nz": nz_text(fetched_at),
     }
     return {**expected, **changes}
 
@@ -311,6 +324,7 @@ EXPECTED = {
         "image_url": None,
         "snapshot_id": None,
         "last_fetched_at": micros("2027-03-03T02:00:00Z"),
+        "last_fetched_at_nz": "3 March 2027, 15:00",
     },
     (1, MANY_IMAGES): row(
         1,
@@ -463,6 +477,7 @@ def test_every_fake_row_is_its_playlists_last_answer(built, fake_week):
             "image_url": details["images"][0]["url"] if details["images"] else None,
             "snapshot_id": details["snapshot_id"],
             "last_fetched_at": micros(fetched_at),
+            "last_fetched_at_nz": nz_text(fetched_at),
         }
 
 
@@ -616,13 +631,16 @@ def test_an_answer_with_nothing_but_an_id_has_a_row_of_nulls_and_passes(crafted)
         "user_id",
         "playlist_id",
         "last_fetched_at",
+        "last_fetched_at_nz",
     }
 
 
 # AC3: booleans, an instant, and the first image.
 
 
-def test_the_view_has_exactly_its_ten_columns_with_these_types(built, crafted):
+def test_the_view_has_exactly_its_eleven_columns_with_these_types(built, crafted):
+    # Ten until the Data health page needed the last fetch as New Zealand text (ADR 0037).
+    assert len(TYPES) == 11
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         described = query(warehouse, "describe staging.stg_playlists")
         assert [r[0] for r in described] == list(TYPES)
@@ -653,6 +671,30 @@ def test_last_fetched_at_is_the_same_instant_as_the_kept_answers_fetched_at(buil
             key: found["last_fetched_at"] for key, found in rows.items()
         }
         assert rows
+
+
+def test_last_fetched_at_nz_is_that_instant_on_a_new_zealand_clock_built_under_any_zone(crafted):
+    by_hand = {
+        # March is summer time in New Zealand, 13 hours ahead of UTC.
+        (1, PRIVATE): "3 March 2027, 13:00",
+        (1, RENAMED): "2 March 2027, 01:00",
+        # 15:00 UTC on the 4th is 4 am on the 5th.
+        (2, SHARED): "5 March 2027, 04:00",
+    }
+    for zone, build in crafted["builds"].items():
+        for key, text in by_hand.items():
+            assert build["rows"][key]["last_fetched_at_nz"] == text, (zone, key)
+        for found in build["rows"].values():
+            moment = EPOCH + timedelta(microseconds=found["last_fetched_at"])
+            assert found["last_fetched_at_nz"] == nz_text(moment), zone
+
+
+def test_every_fake_rows_text_is_its_last_fetch_on_a_new_zealand_clock(built):
+    rows = staged(built["warehouse"])
+    assert rows
+    for found in rows.values():
+        moment = EPOCH + timedelta(microseconds=found["last_fetched_at"])
+        assert found["last_fetched_at_nz"] == nz_text(moment)
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -708,6 +750,7 @@ def model_tests(target):
 def test_the_model_has_these_tests_and_no_others(built, crafted, no_answers):
     assert attached(built["target"]) == [
         ("not_null", "last_fetched_at"),
+        ("not_null", "last_fetched_at_nz"),
         ("not_null", "playlist_id"),
         ("not_null", "user_id"),
         ("unique", KEY_EXPRESSION),
@@ -741,7 +784,7 @@ def test_no_detail_column_has_a_not_null_test(built):
     # Only what the API guarantees is tested: a playlist can be private or not, and can have
     # no description, no cover and an owner with no display name.
     not_null = {column for kind, column in attached(built["target"]) if kind == "not_null"}
-    assert not_null == {"user_id", "playlist_id", "last_fetched_at"}
+    assert not_null == {"user_id", "playlist_id", "last_fetched_at", "last_fetched_at_nz"}
     for column in ("is_public", "description", "image_url", "owner_name"):
         assert column not in not_null
 
@@ -873,14 +916,22 @@ def test_the_staging_yml_names_the_model_where_it_says_what_the_file_holds():
 # AC12: nothing reads the clock or the session's time zone, and the builds pass.
 
 
-def test_the_model_reads_no_clock_and_turns_no_instant_into_a_day_or_text():
+def test_the_model_reads_no_clock_and_the_one_text_it_makes_is_the_shared_macros():
     code, _ = model_sql()
     for clock in CLOCKS:
         assert clock not in code, clock
-    # last_fetched_at is fetched_at as it is: an instant, with no zone to name.
+    # last_fetched_at is fetched_at as it is: an instant, with no zone to name. The model
+    # itself converts nothing: the one New Zealand text is made by macros/nz_text.sql,
+    # which names the zone (ADR 0037).
     for conversion in ("time zone", "timezone", "strftime", "::", "as date", "as timestamp"):
         assert conversion not in code, conversion
-    assert "fetched_at as last_fetched_at" in code
+    assert "fetched_at as last_fetched_at," in code
+    assert "{{ nz_text('fetched_at') }} as last_fetched_at_nz" in code
+    assert code.count("nz_text(") == 1
+    macro, _ = split_sql((TRANSFORM / "macros" / "nz_text.sql").read_text())
+    assert "at time zone 'pacific/auckland'" in macro
+    for clock in CLOCKS:
+        assert clock not in macro, clock
 
 
 def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
@@ -893,6 +944,6 @@ def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert crafted["raw_before"]["playlists_api"][1] == len(CRAFTED_ANSWERS)
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]

@@ -5505,6 +5505,7 @@ LAST_MODELS = {
             "image_url",
             "snapshot_id",
             "last_fetched_at",
+            "last_fetched_at_nz",
         ],
     ),
     "dim_playlist": (
@@ -5520,6 +5521,7 @@ LAST_MODELS = {
             "is_collaborative",
             "image_url",
             "last_fetched_at",
+            "last_fetched_at_nz",
         ],
     ),
     "mart_monthly_top": (
@@ -5541,6 +5543,7 @@ DIM_PLAYLIST_DRAWN = [
     "bool is_collaborative",
     "string image_url",
     "timestamptz last_fetched_at",
+    "string last_fetched_at_nz",
 ]
 # What the architecture and the README said was still to come of phase 3, word for word.
 # `raw.plays_export` was the last of the three until the export's part of the load was
@@ -11154,7 +11157,8 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         assert said in built, said
     # What the doc says of its tests is what the .yml has under the model.
     marts_yml = _read("transform/models/marts/_marts.yml")
-    entry = marts_yml.partition(f"  - name: {FIRST_PLAY_MART}\n")[2]
+    # The model's own entry: up to the next model's, since the sync's three came after it.
+    entry = marts_yml.partition(f"  - name: {FIRST_PLAY_MART}\n")[2].partition("\n  - name: ")[0]
     assert entry.count("- not_null") == len(FIRST_PLAY_COLUMNS)
     assert entry.count("- relationships:") == 2
     assert "to: ref('dim_track')" in entry and "to: ref('dim_date')" in entry
@@ -11235,7 +11239,9 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
     ) in transform
     # The .yml's header counts the marts and the tests in transform/tests/ too.
     marts_header = marts_yml.partition("version: 2")[0]
-    assert "There are eleven" in marts_header
+    # Eleven with this mart, and fourteen since the sync's three (ADR 0037).
+    assert "There are fourteen" in marts_header
+    assert "mart_track_first_play" in marts_header
     assert "Six more tests live in transform/tests/" in marts_header
     assert FIRST_PLAY_TEST in marts_header
 

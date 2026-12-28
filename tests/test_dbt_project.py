@@ -43,15 +43,19 @@ PLAYLISTS_NOT_NULL = {"user_id", "fetched_at", "playlist_id", "answer", "source_
 EXPORT_NOT_NULL = {"user_id", "delivery_date", "position", "record", "source_file", "loaded_at"}
 # Every column of raw.tracks: the loader fills each one for every answer.
 TRACKS_NOT_NULL = {"track_id", "found", "answer", "source_file", "loaded_at"}
+# Every column of raw.responses_api: the loader fills each one for every saved response.
+RESPONSES_NOT_NULL = {"user_id", "fetched_at", "source_file", "plays", "loaded_at"}
 
 
 # The models `dbt build` makes. The staging views: stg_plays and stg_playlists, then the
-# catalogue's four.
+# catalogue's four, then the two the sync's runs are read with (ADR 0037).
 VIEWS = [
     "stg_album_artists",
     "stg_albums",
     "stg_playlists",
     "stg_plays",
+    "stg_response_plays",
+    "stg_sync_runs",
     "stg_track_artists",
     "stg_tracks",
 ]
@@ -59,7 +63,8 @@ VIEWS = [
 INTERMEDIATE_VIEWS = ["int_sessions"]
 # The marts' tables: the catalogue's three dimensions and two bridges, the calendar, the
 # playlists played from, the two facts, the monthly top tracks, and each track's first
-# play, which phase 4 added (ADR 0035).
+# play, which phase 4 added (ADR 0035). Then the sync's own three, for the Data health
+# page (ADR 0037): the runs, the possible gaps, and the runs of each day.
 TABLES = [
     "bridge_album_artist",
     "bridge_track_artist",
@@ -69,8 +74,11 @@ TABLES = [
     "dim_playlist",
     "dim_track",
     "fct_plays",
+    "fct_possible_gaps",
     "fct_sessions",
+    "fct_sync_runs",
     "mart_monthly_top",
+    "mart_sync_days",
     "mart_track_first_play",
 ]
 MODELS = [*TABLES, *INTERMEDIATE_VIEWS, *VIEWS]
@@ -152,28 +160,89 @@ FIRST_PLAY_TESTS = {
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_thirty_tests_and_builds_the_eighteen_models(
+# The 47 tests the sync's runs added to the 130 (phase 4, ADR 0037), with five models: two
+# staging views and three marts tables, the nineteenth to the twenty-third.
+SYNC_TESTS = {
+    # The new source, raw.responses_api: its one-column key, and what the loader always fills.
+    "source_unique_raw_responses_api_source_file",
+    "source_not_null_raw_responses_api_source_file",
+    "source_not_null_raw_responses_api_user_id",
+    "source_not_null_raw_responses_api_fetched_at",
+    "source_not_null_raw_responses_api_plays",
+    "source_not_null_raw_responses_api_loaded_at",
+    # stg_sync_runs: its key, and every other column.
+    "unique_stg_sync_runs_source_file",
+    "not_null_stg_sync_runs_source_file",
+    "not_null_stg_sync_runs_user_id",
+    "not_null_stg_sync_runs_fetched_at",
+    "not_null_stg_sync_runs_date_nz",
+    "not_null_stg_sync_runs_fetched_at_nz",
+    "not_null_stg_sync_runs_plays",
+    "not_null_stg_sync_runs_loaded_at",
+    "not_null_stg_sync_runs_loaded_at_nz",
+    # stg_response_plays: its two-column key, and what raw.plays_api always fills.
+    "stg_response_plays_key_is_unique",
+    "not_null_stg_response_plays_source_file",
+    "not_null_stg_response_plays_position",
+    "not_null_stg_response_plays_user_id",
+    "not_null_stg_response_plays_fetched_at",
+    # fct_sync_runs: the same tests as the staging model it stores.
+    "unique_fct_sync_runs_source_file",
+    "not_null_fct_sync_runs_source_file",
+    "not_null_fct_sync_runs_user_id",
+    "not_null_fct_sync_runs_fetched_at",
+    "not_null_fct_sync_runs_date_nz",
+    "not_null_fct_sync_runs_fetched_at_nz",
+    "not_null_fct_sync_runs_plays",
+    "not_null_fct_sync_runs_loaded_at",
+    "not_null_fct_sync_runs_loaded_at_nz",
+    # fct_possible_gaps: its key, which is a run in fct_sync_runs, and every other column.
+    "unique_fct_possible_gaps_source_file",
+    "not_null_fct_possible_gaps_source_file",
+    "relationships_fct_possible_gaps_source_file__source_file__ref_fct_sync_runs_",
+    "not_null_fct_possible_gaps_user_id",
+    "not_null_fct_possible_gaps_previous_fetched_at",
+    "not_null_fct_possible_gaps_previous_fetched_at_nz",
+    "not_null_fct_possible_gaps_found_at",
+    "not_null_fct_possible_gaps_found_at_nz",
+    "not_null_fct_possible_gaps_plays",
+    "not_null_fct_possible_gaps_is_filled_by_export",
+    "accepted_values_fct_possible_gaps_is_filled_by_export__False__True__False",
+    # mart_sync_days: its two-column key, its day in dim_date, its count and its verdict.
+    "mart_sync_days_key_is_unique",
+    "not_null_mart_sync_days_user_id",
+    "not_null_mart_sync_days_date_day",
+    "relationships_mart_sync_days_date_day__date_day__ref_dim_date_",
+    "not_null_mart_sync_days_runs",
+    "accepted_values_mart_sync_days_is_short__False__True__False",
+    # stg_playlists: the New Zealand text of the last answer's fetch.
+    "not_null_stg_playlists_last_fetched_at_nz",
+}
+
+
+def test_clean_build_passes_all_one_hundred_and_seventy_seven_tests_and_builds_the_23_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
     # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
     # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139.
     # `mart_track_first_play` added 8 more tests and one model, the eighteenth: 130 tests
-    # and PASS=148 now. The four lots are named above, and the four tests after this one
-    # find them.
+    # and PASS=148. The sync's runs added 47 more tests and five models: 177 tests and
+    # PASS=200 now. The five lots are named above, and the five tests after this one find
+    # them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 148
-    assert len(MODELS) == 18
+    assert len(found) == 200
+    assert len(MODELS) == 23
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 130
-    # What dbt prints last says the same: 130 tests and 18 models, and nothing else.
-    finished = "Finished running 11 table models, 130 data tests, 7 view models"
+    assert tests == ["pass"] * 177
+    # What dbt prints last says the same: 177 tests and 23 models, and nothing else.
+    finished = "Finished running 14 table models, 177 data tests, 9 view models"
     assert finished in built["result"].stdout
-    assert "PASS=148 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=200 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -184,7 +253,7 @@ def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built
     assert set(names) >= UNION_TESTS, sorted(UNION_TESTS - set(names))
     for name in UNION_TESTS:
         assert names[name] == "pass", name
-    later = len(LOOKUP_TESTS) + len(HOUR_TESTS) + len(FIRST_PLAY_TESTS)
+    later = len(LOOKUP_TESTS) + len(HOUR_TESTS) + len(FIRST_PLAY_TESTS) + len(SYNC_TESTS)
     assert len(names) - len(UNION_TESTS) - later == 95
 
 
@@ -204,7 +273,8 @@ def test_the_lookups_added_exactly_these_six_tests_and_each_one_passes(built):
         and node["depends_on"]["nodes"] == ["source.backtrack.raw.tracks"]
     }
     assert on_the_source == LOOKUP_TESTS
-    assert len(names) - len(LOOKUP_TESTS) - len(HOUR_TESTS) - len(FIRST_PLAY_TESTS) == 112
+    later = len(HOUR_TESTS) + len(FIRST_PLAY_TESTS) + len(SYNC_TESTS)
+    assert len(names) - len(LOOKUP_TESTS) - later == 112
 
 
 def test_hour_nz_added_exactly_these_four_tests_and_each_one_passes(built):
@@ -236,7 +306,7 @@ def test_hour_nz_added_exactly_these_four_tests_and_each_one_passes(built):
         ("accepted_values", "model.backtrack.stg_plays", hours, False),
         ("not_null", "model.backtrack.stg_plays", None, None),
     ]
-    assert len(names) - len(HOUR_TESTS) - len(FIRST_PLAY_TESTS) == 118
+    assert len(names) - len(HOUR_TESTS) - len(FIRST_PLAY_TESTS) - len(SYNC_TESTS) == 118
 
 
 def test_mart_track_first_play_added_exactly_these_eight_tests_and_each_one_passes(built):
@@ -257,7 +327,40 @@ def test_mart_track_first_play_added_exactly_these_eight_tests_and_each_one_pass
         and "model.backtrack.mart_track_first_play" in node["depends_on"]["nodes"]
     }
     assert on_the_mart == FIRST_PLAY_TESTS
-    assert len(names) - len(FIRST_PLAY_TESTS) == 122
+    assert len(names) - len(FIRST_PLAY_TESTS) - len(SYNC_TESTS) == 122
+
+
+def test_the_syncs_runs_added_exactly_these_forty_seven_tests_and_each_one_passes(built):
+    found = statuses(built["target"])
+    names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
+    assert len(SYNC_TESTS) == 47
+    assert set(names) >= SYNC_TESTS, sorted(SYNC_TESTS - set(names))
+    for name in SYNC_TESTS:
+        assert names[name] == "pass", name
+    assert not SYNC_TESTS & (UNION_TESTS | LOOKUP_TESTS | HOUR_TESTS | FIRST_PLAY_TESTS)
+    # Every test that reads the new source or one of the five new models is one of the
+    # 47, and so is the one test on stg_playlists' new column: dropping one from a .yml
+    # fails here.
+    new = {
+        "source.backtrack.raw.responses_api",
+        "model.backtrack.stg_sync_runs",
+        "model.backtrack.stg_response_plays",
+        "model.backtrack.fct_sync_runs",
+        "model.backtrack.fct_possible_gaps",
+        "model.backtrack.mart_sync_days",
+    }
+    nodes = json.loads((built["target"] / "manifest.json").read_text())["nodes"].values()
+    on_the_new = {
+        node["name"]
+        for node in nodes
+        if node["resource_type"] == "test"
+        and (
+            new & set(node["depends_on"]["nodes"])
+            or node.get("column_name") == "last_fetched_at_nz"
+        )
+    }
+    assert on_the_new == SYNC_TESTS
+    assert len(names) - len(SYNC_TESTS) == 130
 
 
 def test_clean_build_prints_no_warning(built):
@@ -268,7 +371,7 @@ def test_clean_build_prints_no_warning(built):
 def test_sources_list_the_columns_the_warehouse_has(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
     con = duckdb.connect(str(built["warehouse"]), read_only=True)
-    for table in ("plays_api", "playlists_api", "plays_export", "tracks"):
+    for table in ("plays_api", "playlists_api", "plays_export", "responses_api", "tracks"):
         source = manifest["sources"][f"source.backtrack.raw.{table}"]
         actual = [row[0] for row in con.execute(f"describe raw.{table}").fetchall()]
         assert list(source["columns"]) == actual
@@ -279,10 +382,12 @@ def test_every_source_table_and_column_has_a_description(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
     # Two until stg_plays began to read the export (ADR 0032), and three until the
     # catalogue's staging models began to read raw.tracks, the lookups' table (ADR 0033).
+    # Four until stg_sync_runs began to read raw.responses_api (ADR 0037).
     assert sorted(source["name"] for source in manifest["sources"].values()) == [
         "playlists_api",
         "plays_api",
         "plays_export",
+        "responses_api",
         "tracks",
     ]
     for source in manifest["sources"].values():
@@ -293,7 +398,8 @@ def test_every_source_table_and_column_has_a_description(built):
 
 def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
     manifest = json.loads((built["target"] / "manifest.json").read_text())
-    columns = {"plays_api": set(), "playlists_api": set(), "plays_export": set(), "tracks": set()}
+    tables = ("plays_api", "playlists_api", "plays_export", "responses_api", "tracks")
+    columns = {table: set() for table in tables}
     for node in manifest["nodes"].values():
         metadata = node.get("test_metadata")
         # A test on a source names it in `sources`. A test on a model has none there:
@@ -304,6 +410,7 @@ def test_not_null_tests_are_on_the_columns_the_loader_always_fills(built):
         "plays_api": PLAYS_NOT_NULL,
         "playlists_api": PLAYLISTS_NOT_NULL,
         "plays_export": EXPORT_NOT_NULL,
+        "responses_api": RESPONSES_NOT_NULL,
         "tracks": TRACKS_NOT_NULL,
     }
 
@@ -490,8 +597,10 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         assert found[f"model.backtrack.{name}"] == "success", name
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert duckdb_files_under(tmp_path) == {tmp_path / "data" / "fake" / "listening.duckdb"}
-    # The six staging views, the one intermediate view and the eleven marts tables are in
-    # the fake warehouse, and each has rows to read.
+    # The eight staging views, the one intermediate view and the fourteen marts tables are
+    # in the fake warehouse, and each has rows to read but fct_possible_gaps: the fake
+    # sync kept up, so the fake week has no possible gap.
+    no_rows = {"fct_possible_gaps"}
     con = duckdb.connect(str(tmp_path / "data" / "fake" / "listening.duckdb"), read_only=True)
     for schema, kind, names in (
         ("staging", "VIEW", VIEWS),
@@ -505,7 +614,8 @@ def test_make_fake_then_make_all_with_no_env_file_builds_and_tests_the_fake_ware
         ).fetchall()
         assert [row[0] for row in made] == names
         for name in names:
-            assert con.execute(f"select count(*) from {schema}.{name}").fetchone()[0] > 0, name
+            (rows,) = con.execute(f"select count(*) from {schema}.{name}").fetchone()
+            assert (rows == 0) == (name in no_rows), name
     # Nothing else was built: no fifth schema, and no main_marts or main_intermediate.
     schemas = con.execute(
         "select distinct table_schema from information_schema.tables order by all"

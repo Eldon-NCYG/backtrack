@@ -42,6 +42,7 @@ import duckdb
 import pytest
 from dbt_runs import (
     DBT,
+    RAW_TABLES,
     TRANSFORM,
     duckdb_files_under,
     manifest,
@@ -2437,7 +2438,7 @@ def test_fct_sessions_takes_its_day_from_the_first_play_and_adds_no_duration():
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 
@@ -2461,8 +2462,9 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     assert not_passed(tmp_path / "transform" / "target") == {}
     assert "WARN=0 ERROR=0 SKIP=0" in result.stdout
     assert {model: rows_of(warehouse, model) for model in TYPES} == first
-    # Seven views and eleven tables, each where it belongs, in the one fake warehouse. Ten
-    # tables until phase 4 added mart_track_first_play.
+    # Nine views and fourteen tables, each where it belongs, in the one fake warehouse. Ten
+    # tables until phase 4 added mart_track_first_play, and seven views and eleven tables
+    # until it added the sync's runs (ADR 0037).
     made = query(
         warehouse,
         "select table_schema, table_type, count(*) from information_schema.tables "
@@ -2470,7 +2472,7 @@ def test_make_all_twice_passes_and_gives_the_same_rows(tmp_path):
     )
     assert made == [
         ("intermediate", "VIEW", 1),
-        ("marts", "BASE TABLE", 11),
-        ("staging", "VIEW", 6),
+        ("marts", "BASE TABLE", 14),
+        ("staging", "VIEW", 8),
     ]
     assert duckdb_files_under(tmp_path) == {warehouse}

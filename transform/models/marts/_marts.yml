@@ -1,13 +1,14 @@
 # The marts: what each table is, what each column means, and the tests on them.
 # dbt matches an entry to its model by name, so `dim_track` here is dim_track.sql.
 #
-# There are eleven: the catalogue's five, which are the track, album and artist dimensions
-# and the two bridges between them, dim_date, the calendar, dim_playlist, the playlists
-# played from, the two facts, fct_sessions and fct_plays, and two summaries worked out
-# from the play fact, mart_monthly_top and mart_track_first_play. A dimension has no
-# user_id: a track is the same track, and a day the same day, whoever plays it. A fact is
-# something one user did, so it has one, and so has each summary of one user's plays
-# (ADR 0025).
+# There are fourteen: the catalogue's five, which are the track, album and artist
+# dimensions and the two bridges between them, dim_date, the calendar, dim_playlist, the
+# playlists played from, the two facts, fct_sessions and fct_plays, two summaries worked
+# out from the play fact, mart_monthly_top and mart_track_first_play, and the sync's own
+# three, fct_sync_runs, fct_possible_gaps and mart_sync_days (ADR 0037). A dimension has
+# no user_id: a track is the same track, and a day the same day, whoever plays it. A fact
+# is something one user did, or one user's sync did, so it has one, and so has each
+# summary of one user's plays or runs (ADR 0025).
 #
 # DuckDB is not asked to enforce a foreign key, so a `relationships` test does the job: it
 # fails for any value in the column that isn't in the other table's column. It skips
@@ -281,6 +282,11 @@ models:
         description: >
           When the sync fetched the answer these details come from (UTC). Null when the
           playlist never got an answer.
+      - name: last_fetched_at_nz
+        description: >
+          `last_fetched_at` as New Zealand time, in text, such as `5 December 2026,
+          08:17`, carried from `stg_playlists` for the dashboard's Data health page to
+          show as it is. Null when the playlist never got an answer.
 
   - name: fct_sessions
     description: >
@@ -597,3 +603,166 @@ models:
               arguments:
                 to: ref('dim_date')
                 field: date_day
+
+  # The sync's own record, for the dashboard's Data health page (ADR 0037): the runs, the
+  # possible gaps, and the runs of each day against the schedule. All three carry a
+  # user_id: they are about one user's sync (ADR 0025).
+  - name: fct_sync_runs
+    description: >
+      Grain: one row per saved response of the sync. A row is one `source_file`: a run of
+      the sync that fetched Spotify's answer and saved it, with plays in it or not. It
+      has the rows and the columns of `stg_sync_runs`, stored as a table for the
+      dashboard, and works nothing out. A run that failed saved nothing and has no row,
+      so the rows of a day are the runs that worked.
+    columns:
+      - name: user_id
+        description: Whose sync this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: source_file
+        description: The response file's path in the raw zone. One row per file.
+        data_tests:
+          - unique
+          - not_null
+      - name: fetched_at
+        description: When the sync fetched the response, an instant stored in UTC.
+        data_tests:
+          - not_null
+      - name: date_nz
+        description: >
+          The Pacific/Auckland calendar day of `fetched_at`, from `stg_sync_runs`. It is
+          not tested against `dim_date`: a run after the last one that held a play is on
+          a day `dim_date` doesn't reach.
+        data_tests:
+          - not_null
+      - name: fetched_at_nz
+        description: >
+          `fetched_at` as New Zealand time, in text, such as `5 December 2026, 08:17`,
+          for the dashboard to show as it is. It does not sort in time order.
+        data_tests:
+          - not_null
+      - name: plays
+        description: How many plays the response held, readable or not. 0 for an empty one.
+        data_tests:
+          - not_null
+      - name: loaded_at
+        description: >
+          When `make load` built the raw row, an instant stored in UTC. Every row of one
+          load carries the same one, so the newest is when the warehouse was last loaded.
+        data_tests:
+          - not_null
+      - name: loaded_at_nz
+        description: "`loaded_at` as New Zealand time, in text, in the same form as `fetched_at_nz`."
+        data_tests:
+          - not_null
+
+  - name: fct_possible_gaps
+    description: >
+      Grain: one row per possible gap. A row is one `source_file`: a response, not the
+      user's first, that held a full page of plays with none of them in an earlier
+      response. Spotify gives only the last 50 plays, so plays may have been pushed out
+      between that response and the fetch before it. The rule is the one `make load`
+      prints its gap lines with, written again in SQL, and a pytest holds the two equal.
+      Each row has the fetch before the gap, the fetch that found it, and whether the
+      export fills it. With no gap the table is empty.
+    columns:
+      - name: user_id
+        description: Whose plays the gap is in. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: source_file
+        description: >
+          The path in the raw zone of the response that found the gap. A `source_file`
+          in `fct_sync_runs`.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_sync_runs')
+                field: source_file
+      - name: previous_fetched_at
+        description: >
+          When the user's response before this one was fetched, an instant stored in UTC.
+          An empty response counts. The plays that may be missing were played after it.
+        data_tests:
+          - not_null
+      - name: previous_fetched_at_nz
+        description: "`previous_fetched_at` as New Zealand time, in text, from `stg_sync_runs`."
+        data_tests:
+          - not_null
+      - name: found_at
+        description: >
+          When the response that found the gap was fetched, an instant stored in UTC: its
+          `fetched_at` in `fct_sync_runs`.
+        data_tests:
+          - not_null
+      - name: found_at_nz
+        description: "`found_at` as New Zealand time, in text, from `stg_sync_runs`."
+        data_tests:
+          - not_null
+      - name: plays
+        description: How many plays the response that found the gap held, all of them new.
+        data_tests:
+          - not_null
+      - name: is_filled_by_export
+        description: >
+          True when the user's last play in the export is at or after `found_at`: the
+          export holds every play up to its last, so it has the ones the sync may have
+          missed. False when the export ends earlier, or the user has none.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false
+
+  - name: mart_sync_days
+    description: >
+      Grain: one row per user per New Zealand calendar day. A row is one `user_id` and
+      `date_day`: every day of `dim_date`, for every user with a sync run, with how many
+      runs saved a response that day, a day with none included. From the first whole day
+      under the schedule (ADR 0018) a day also has the runs the schedule gives, and
+      every such day but the last, which is still going, says whether it is short of
+      them. Earlier days have a count and no verdict. The two numbers of the schedule
+      are vars in `dbt_project.yml`.
+    data_tests:
+      # One expression for the two-column key, as on mart_monthly_top. user_id is a number
+      # and date_day a date, so each is cast to text.
+      - unique:
+          name: mart_sync_days_key_is_unique
+          arguments:
+            column_name: "cast(user_id as varchar) || '|' || cast(date_day as varchar)"
+    columns:
+      - name: user_id
+        description: Whose sync this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: date_day
+        description: The New Zealand calendar day. A `date_day` in `dim_date`.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: runs
+        description: >
+          How many of the user's sync runs saved a response that day: the rows of
+          `fct_sync_runs` whose `date_nz` is this day. 0 for a day with none.
+        data_tests:
+          - not_null
+      - name: expected_runs
+        description: >
+          The runs the schedule gives a day, 36, from the first whole day under it. Null
+          for an earlier day: nothing says what those days should have.
+      - name: is_short
+        description: >
+          True when the day has fewer runs than `expected_runs`, false when it has all of
+          them or more. Null for a day that isn't judged: one before the schedule's first
+          whole day, and the last day of `dim_date`, which is still going.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true, false]
+                quote: false

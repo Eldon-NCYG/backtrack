@@ -25,7 +25,7 @@ import shutil
 
 import duckdb
 import pytest
-from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
+from dbt_runs import RAW_TABLES, TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 from fake_union import expected_first_plays
 
 # The check that a model never asks the time or the zone is test_marts_dim_date.py's.
@@ -1104,7 +1104,7 @@ def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert crafted["raw_before"]["plays_api"][1] == 9
     assert crafted["raw_before"]["plays_export"][1] == 14
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]

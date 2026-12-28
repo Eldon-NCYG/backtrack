@@ -15,6 +15,10 @@
 #
 # raw.tracks, the track lookups' table, was declared when the catalogue's four staging
 # models began to read it (phase 3, step 8, ADR 0033).
+#
+# raw.responses_api, the table of saved responses, was declared when stg_sync_runs began
+# to read it (phase 4, ADR 0037). Its key is one column too, source_file, tested the way
+# raw.tracks' key is, and the loader fills every one of its columns.
 version: 2
 
 sources:
@@ -54,6 +58,37 @@ sources:
             description: The whole play as JSON, as Spotify sent it.
           - name: source_file
             description: The response file's path in the raw zone.
+            data_tests:
+              - not_null
+          - name: loaded_at
+            description: When `make load` built this row (UTC).
+            data_tests:
+              - not_null
+      - name: responses_api
+        description: >
+          One row per saved sync response, an empty one included: when it was fetched and
+          how many plays it held. A response with no plays has no row in `plays_api`, so
+          this is the table that says the sync ran then. `stg_sync_runs` reads it. Its key
+          is one column, `source_file`, so the two built-in tests on that column are its
+          key test (ADR 0037).
+        columns:
+          - name: user_id
+            description: Whose sync this is. 1 until there is more than one user.
+            data_tests:
+              - not_null
+          - name: fetched_at
+            description: When the sync fetched the response (UTC), from the file's name.
+            data_tests:
+              - not_null
+          - name: source_file
+            description: The response file's path in the raw zone. One row per file.
+            data_tests:
+              - unique
+              - not_null
+          - name: plays
+            description: >
+              How many plays the response held: the items in its list, readable or not.
+              0 for an empty response, and 50 at most.
             data_tests:
               - not_null
           - name: loaded_at

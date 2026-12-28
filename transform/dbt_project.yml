@@ -50,6 +50,21 @@ models:
       # work. The dashboard reads these, which is why they are stored and staging is not.
       +materialized: table
 
+# Vars: values the models read with var('name'). Each is a fact about the sync that the
+# models would otherwise repeat, written once here.
+vars:
+  # The most plays one response holds. A response with this many, none of them seen
+  # before, is a possible gap (fct_possible_gaps). It is the sync's own PAGE_SIZE, and a
+  # pytest fails when the two differ.
+  sync_page_size: 50
+  # How many times a day the sync runs: minutes 17 and 47 of 18 hours (ADR 0018).
+  sync_runs_per_day: 36
+  # The first whole New Zealand day under that schedule. It was applied in the small
+  # hours of 2026-12-15, so the day after is the first that had it from midnight.
+  # mart_sync_days judges no day before it. When the schedule next changes, these two
+  # lines become a short list of schedules, each with its first day.
+  sync_runs_per_day_from: "2026-12-16"
+
 # Global dbt switches.
 flags:
   # Don't send dbt Labs anonymous usage data. Off for every run, not only on this laptop.
