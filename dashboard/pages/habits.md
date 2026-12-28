@@ -295,7 +295,7 @@ worded as (
             when changed.percent = 0 then 'About the same as ' || period.compared_with
             else
                 case when changed.amount > changed.amount_before then '▲ ' else '▼ ' end
-                || changed.percent
+                || format('{:,}', changed.percent)
                 || '% vs '
                 || period.compared_with
         end as change,
@@ -920,7 +920,7 @@ select
         when shared.percent = 0 then 'About the same as ' || period.compared_with
         else
             case when shared.skipped > shared.skipped_before then '▲ ' else '▼ ' end
-            || shared.percent
+            || format('{:,}', shared.percent)
             || '% vs '
             || period.compared_with
     end as skipped_change,

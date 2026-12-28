@@ -1954,7 +1954,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
 # value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
-COUNT_PAGES = (OVERVIEW, CHARTS)
+COUNT_PAGES = (OVERVIEW, CHARTS, HABITS)
 FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
@@ -2039,7 +2039,7 @@ def _numbers_shown(markup, numbers):
     return shown, bare
 
 
-def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
+def test_every_number_a_page_shows_names_its_format():
     con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
     shown = {}
     for page in COUNT_PAGES:
@@ -2073,6 +2073,21 @@ def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
         "<Chart top_over_time>",
         "<Column number_ones.plays>",
     ]
+    # The Habits page: the sessions and the skipped plays, each twice over as the totals
+    # are, its two grids, the starting places' plays and share, and the lengths' sessions.
+    # Its other figures (a length, plays per session, the skips' share, a comparison) are
+    # text its queries have already put in the form they show.
+    assert shown[HABITS] == [
+        "<BigValue session_totals.sessions>",
+        "<BigValue session_totals.sessions>",
+        "<Heatmap listening_clock>",
+        "<Heatmap year_days>",
+        "<Column starts.plays>",
+        "<Column starts.share>",
+        "<BarChart session_lengths>",
+        "<BigValue skips.skipped>",
+        "<BigValue skips.skipped>",
+    ]
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -2081,6 +2096,8 @@ def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
     assert set(formats[OVERVIEW]) == {"num0"}
     assert sorted(formats[CHARTS]) == ["num0", "num0", "num0", "num0", "pct1"]
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
+    assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
+    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
 
 
 @pytest.mark.parametrize(

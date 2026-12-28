@@ -11998,15 +11998,15 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "It is still a play of its session, so it can join two runs of plays into one "
             "session, start a session on the day before, and stretch a session's length.",
         ),
-        "A count shows whole, with a comma at each thousand.": (
-            "Evidence picks a format from the values when a figure names none, and a count "
-            'from 5,000 up then gains a decimal ("13,138.0").',
-            "So every count the page draws names its format, `num0`: the Sessions and Skipped "
-            "plays figures, the plays of each starting place, the plays of each day of the "
-            "year and the sessions of each length.",
-            "The count in the skips sentence is inside text, so its query puts the commas in.",
-            "The listening clock is the Overview's line, so it has the format the Overview's "
-            "has.",
+        # The rule itself is one of the rules for every page, "Whole numbers.": this bullet
+        # says which of this page's figures it reaches.
+        "The counts are whole numbers.": (
+            'By the rule for every page ("Whole numbers", below), each count the page draws '
+            "names the format `num0`: the Sessions and Skipped plays figures, the plays of "
+            "each starting place, of each day of the year and of each cell of the clock, and "
+            "the sessions of each length.",
+            "The count in the skips sentence and a percentage in a comparison are inside text, "
+            "so their queries write the separators.",
             "A length, plays per session and a skips share are text the query has already "
             "shaped.",
         ),

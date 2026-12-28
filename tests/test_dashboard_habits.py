@@ -17,12 +17,14 @@ from pathlib import Path
 import duckdb
 import pytest
 from dashboard_pages import (
-    DASHBOARD,
     PAGES,
     QUERY_FAILED,
     ROOT,
+    THOUSANDS_FIRST_DAY,
+    THOUSANDS_LAST_DAY,
     ZONES,
     Play,
+    bare_figures,
     built_text,
     compiled,
     crafted_warehouse,
@@ -32,6 +34,7 @@ from dashboard_pages import (
     picked,
     run_page_query,
     strict_build,
+    thousands_picked,
 )
 from test_dashboard import Table, _reads
 
@@ -1843,78 +1846,39 @@ def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_
     assert _page_text(HABITS).count("<BigValue ") == 8 + 2 + 4
 
 
-# Every number the page draws, by the query and column it is read from, with its format.
-# Left with none, Evidence picks one from the values: a count from 5,000 up gets the
-# decimals of its thousands ("13,138.0"), and a table's column can turn to "6.00k". A count
-# is a whole number with a comma at each thousand, whatever its size. The other figures on
-# the page (a length, plays per session, a skips share, a comparison) are text the query
-# has already put in the form it shows.
-NUMBER_FORMATS = {
-    ("session_totals", "sessions"): "num0",
-    ("skips", "skipped"): "num0",
-    ("starts", "plays"): "num0",
-    ("starts", "share"): "pct1",
-    ("session_lengths", "sessions"): "num0",
-    ("year_days", "plays"): "num0",
-}
-# Which attribute names the column a component draws, and which one its format.
-DRAWN_BY = {
-    "BigValue": ("value", "fmt"),
-    "Value": ("column", "fmt"),
-    "Column": ("id", "fmt"),
-    "BarChart": ("y", "yFmt"),
-    "Heatmap": ("value", "valueFmt"),
-}
+# A count is a whole number with a comma at each thousand, whatever its size. That every
+# number this page's components draw names its format is held by the rule the Overview and
+# the Charts page share, `test_every_number_a_page_shows_names_its_format` in
+# tests/test_dashboard_pages.py, which lists this page's figures too. A count inside a
+# sentence is text by the time a component has it, so its query writes the commas: the two
+# tests here.
 
 
-def test_every_number_the_page_draws_carries_a_format_and_a_count_a_whole_number_one():
-    con = _starts_site("UTC")
-    text = _page_text(HABITS)
-    markup = text[text.rindex("\n```\n") :]
-    found = {}
-    table = None
-    for line in markup.splitlines():
-        match = re.match(r"\s*<([A-Z][A-Za-z]+) ", line)
-        if not match:
-            continue
-        component = match.group(1)
-        given = dict(re.findall(r'(\w+)=(\{\w+\}|"[^"]*"|[^\s/>]+)', line))
-        if component == "DataTable":
-            table = given["data"].strip("{}")
-        if component not in DRAWN_BY or line.strip() == CLOCK.strip():
-            continue
-        column_from, format_from = DRAWN_BY[component]
-        query = given["data"].strip("{}") if "data" in given else table
-        column = given[column_from]
-        # Whether the column is a number is asked of the query itself, on a site where
-        # every query has a row: a column of text needs no format.
-        values = [row[column] for row in _q(con, query, picked("all"))]
-        values = [value for value in values if value is not None]
-        assert values, (query, column)
-        if all(isinstance(value, str) for value in values):
-            assert format_from not in given, line
-            continue
-        assert all(isinstance(value, int | float) for value in values), (query, column)
-        found.setdefault((query, column), set()).add(given.get(format_from))
-    assert found == {drawn: {fmt} for drawn, fmt in NUMBER_FORMATS.items()}
-    # The one line left out above is the clock: it is the Overview's line, word for word
-    # (the test of the busiest hour and day holds the two equal), so it has the format
-    # the Overview's has and gains one when the Overview's does.
-    assert CLOCK in markup
-    # `num0` is the format's name in the pinned Evidence: a comma at each thousand and no
-    # decimal.
-    formats = (
-        DASHBOARD
-        / "node_modules"
-        / "@evidence-dev"
-        / "component-utilities"
-        / "src"
-        / "builtInFormats.js"
+def test_a_figure_in_one_of_the_pages_sentences_has_its_thousands_separated():
+    # A custom period of 1,201 days with as many days before it (tests/dashboard_pages.py).
+    # 1,500 sessions of one play and 1,200 skipped plays in it, after 1 session and 1 skip,
+    # and every play says whether it was skipped. One zone: the warehouse takes seconds to
+    # make, and the tests of the period hold its days under all three.
+    plays = [
+        Play("2023-07-01", session="before", skipped=False),
+        Play("2023-07-01", session="before", counted=False, skipped=True),
+    ]
+    plays += [Play("2026-11-01", session=f"now-{number}", skipped=False) for number in range(1500)]
+    plays += [Play("2026-11-01", session="now-0", counted=False, skipped=True)] * 1200
+    con = _site(plays, THOUSANDS_LAST_DAY, "UTC", first_day=THOUSANDS_FIRST_DAY)
+    inputs = thousands_picked()
+    before = "the 1,201 days before"
+    assert _one(con, "period", inputs)["compared_with"] == before
+    # 1,499 more sessions than 1 is 149,900% of it, and 1,199 more skips is 119,900%.
+    totals = _one(con, "session_totals", inputs)
+    assert (totals["sessions"], totals["sessions_change"]) == (1500, f"▲ 149,900% vs {before}")
+    skips = _one(con, "skips", inputs)
+    assert (skips["skipped"], skips["skipped_change"]) == (1200, f"▲ 119,900% vs {before}")
+    assert skips["out_of"] == (
+        "out of the 2,700 plays in this period that say whether they were skipped."
     )
-    if formats.is_file():
-        assert re.search(
-            r"formatTag: 'num0',\s+formatCode: '#,##0',", formats.read_text(encoding="utf-8")
-        )
+    # And no text any of the page's queries gives holds four digits in a row but a year.
+    assert bare_figures(con, HABITS, inputs) == []
 
 
 def test_a_count_in_a_sentence_has_a_comma_at_each_thousand(zone):
