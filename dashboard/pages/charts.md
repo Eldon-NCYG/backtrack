@@ -123,8 +123,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -563,9 +567,9 @@ select
         when not bounds.is_compared then ''
         when ranked_before.rank is null then 'NEW'
         when ranked_before.rank > ranked.rank then
-            '▲ ' || cast(ranked_before.rank - ranked.rank as integer)
+            '▲ ' || format('{:,}', cast(ranked_before.rank - ranked.rank as integer))
         when ranked_before.rank < ranked.rank then
-            '▼ ' || cast(ranked.rank - ranked_before.rank as integer)
+            '▼ ' || format('{:,}', cast(ranked.rank - ranked_before.rank as integer))
         else 'Same'
     end as moved
 from ranked
@@ -1028,12 +1032,12 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 <Value data={notes} column=rule />
 
 <DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
@@ -1048,7 +1052,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
 
@@ -1063,5 +1067,5 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>

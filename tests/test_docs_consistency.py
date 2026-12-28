@@ -11653,6 +11653,18 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "not yet: the stock chart colours lines in the order drawn, so a colour stays with a "
         "rank and not with an item."
     ) in rules.splitlines()
+    # A count is a whole number with separators, on every page: the Overview and the Charts
+    # page name a format for each number they show, and write the separators into a sentence.
+    assert _bullet(rules, "Whole numbers.") == (
+        "- **Whole numbers.** A count or a rank is shown whole, with separators between its "
+        "thousands and no decimal: 13,138, and not 13,138.0 or 13.1k. Evidence picks a format "
+        "from a column's values when a number names none, so every number a page shows names "
+        "its own, and a number in a sentence has its separators written by the query. A share "
+        "keeps its one decimal."
+    )
+    for name in ("index.md", "charts.md"):
+        page = _read(f"dashboard/pages/{name}")
+        assert "fmt=num0" in page and "format('{:,}', " in page, name
     # The data sources page still asks for the logo: it is the rule, and the plan says what
     # of it is built.
     assert "and show the Spotify logo" in _read("docs/data-sources.md")

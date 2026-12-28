@@ -93,6 +93,7 @@ CI builds the site from fake data in a job of its own, so a source query that fa
 ## Rules for every page
 
 - **Plays, not minutes.** Every number and ranking counts plays ([ADR 0011](../docs/adr/0011-count-plays-not-minutes.md)).
+- **Whole numbers.** A count or a rank is shown whole, with separators between its thousands and no decimal: 13,138, and not 13,138.0 or 13.1k. Evidence picks a format from a column's values when a number names none, so every number a page shows names its own, and a number in a sentence has its separators written by the query. A share keeps its one decimal.
 - **One period picker.** Last 7 days, last 30 days, a calendar month, last 12 months, all time, or a custom range. "Last" counts back from the last day of `dim_date`, not from today. Days are NZ days (`date_nz`), hours are NZ hours (`hour_nz`), and weeks start on Monday.
 - **A grain.** Charts over time can show days, weeks or months.
 - **Compared with the period before.** Totals and ranks are compared with the period of the same length just before it, or the month before for a calendar month. Only a whole period is compared with: when the warehouse does not hold every day of the period before, the page says so and compares nothing. Anything not ranked then shows as new. All time has no comparison.

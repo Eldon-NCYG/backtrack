@@ -23,8 +23,11 @@ import pytest
 from dashboard_pages import (
     PAGES,
     QUERY_FAILED,
+    THOUSANDS_FIRST_DAY,
+    THOUSANDS_LAST_DAY,
     ZONES,
     Play,
+    bare_figures,
     build_site,
     built_text,
     compiled,
@@ -36,6 +39,8 @@ from dashboard_pages import (
     run_page_query,
     source_queries,
     strict_build,
+    thousands_of_plays,
+    thousands_picked,
 )
 from test_dashboard import Table, _reads
 
@@ -870,6 +875,49 @@ def test_every_marker_is_an_arrow_or_a_word_and_never_a_colour_alone(zone):
         assert re.fullmatch(r"|NEW|Same|[▲▼] [1-9][0-9]*", marker), marker
     # The column is the marker's text as it is: nothing colours it or draws it another way.
     assert '    <Column id=moved title="Moved" />\n' in _page_text(CHARTS)
+
+
+def test_a_move_of_a_thousand_places_has_its_thousands_separated():
+    # The marker is text the query writes, so no format on the column reaches its number:
+    # the query writes the separators. tests/dashboard_pages.py says what these plays are:
+    # 1,103 songs in a period of 1,201 days, one up 1,100 places and one down 1,102. Each
+    # song is the one song of its artist and of its album, so those two tabs rank alike.
+    # One zone: the crafted warehouse takes seconds to make.
+    con = _site(
+        thousands_of_plays(), THOUSANDS_LAST_DAY, "Pacific/Auckland", first_day=THOUSANDS_FIRST_DAY
+    )
+    for tab in ("songs", "artists", "albums"):
+        inputs = thousands_picked(tab=tab)
+        ranking = _q(con, "ranking", inputs)
+        assert [(row["rank"], row["plays"], row["moved"]) for row in ranking[:3]] == [
+            (1, 1500, "NEW"),
+            (2, 3, "▲ 1,100"),
+            (3, 1, "▼ 1"),
+        ], tab
+        assert (ranking[-1]["rank"], ranking[-1]["moved"]) == (1103, "▼ 1,102"), tab
+        assert _table(con, inputs)[1][:2] == (2, "▲ 1,100"), tab
+        assert "its rank in the 1,201 days before: " in _note(con, inputs, "moves"), tab
+    # And no other text of the page's queries holds a bare run of four digits, on any tab.
+    for tab in TABS:
+        assert bare_figures(con, CHARTS, thousands_picked(tab=tab, grain="month")) == [], tab
+
+
+def test_the_counts_and_the_ranks_of_both_tables_and_the_charts_scale_are_whole_numbers():
+    # `num0` is Evidence's own format for a whole number with separators. Left alone,
+    # Evidence picks one from the column's values: a column whose middle value reaches
+    # 5,000 is cut to thousands ("9.07k"), and so is the chart's scale. The rule test in
+    # tests/test_dashboard_pages.py holds that every number the page shows names a format.
+    text = _page_text(CHARTS)
+    for line in (
+        '    <Column id=rank title="#" align=left fmt=num0 />\n',
+        '    <Column id=plays title="Plays" fmt=num0 />\n',
+        "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line ",
+    ):
+        assert line in text, line
+    assert text.count('<Column id=plays title="Plays" fmt=num0 />') == 2
+    assert text.count("=num0") == 4
+    # The line names of the chart hold a rank from 1 to 4, which needs none.
+    assert "where rank <= 4" in page_queries(CHARTS)["top_over_time"]
 
 
 # Share.
@@ -1942,12 +1990,12 @@ TOP_TABLE = (
     "<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No {inputs.tab} to rank in this period.">'
     """
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
@@ -1968,7 +2016,7 @@ CHART_OPTIONS = (
     "yAxis: {minInterval: 1}}}"
 )
 CHART = (
-    "<Chart data={top_over_time} x=label y=plays series=line sort=false legend=true "
+    "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true "
     'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per '
     f'{{inputs.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
     'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">\n'
@@ -1985,7 +2033,7 @@ ONES_TABLE = (
     <Column id=cover title="Cover" contentType=html />
     <Column id=name title="Name" wrap=true />
     <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 """
 )

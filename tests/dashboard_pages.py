@@ -428,6 +428,56 @@ def picked(
     }
 
 
+# A history whose figures reach the thousands, for the rule that a count is shown as a whole
+# number with separators. A custom period of 1,201 days ends on the last day, with 1,201 days
+# before it in the warehouse. 1,100 songs have one play in each. Two more sort after them
+# by name, which is what orders a tie: one goes from 1 play to 3 (from place 1,102 to 2, up
+# 1,100), the other from 2 plays to 1 (from the top to place 1,103, down 1,102). A new song
+# has 1,500 plays on its first day and is the period's number one. No ID or name holds a
+# digit, so a run of four digits in a sentence is a figure or a year.
+THOUSANDS_LAST_DAY = "2026-11-08"
+THOUSANDS_FIRST_DAY = "2019-01-01"
+THOUSANDS_FROM = "2023-07-27"
+THOUSANDS_NEW_DAY = "2026-10-10"
+
+
+def thousands_of_plays() -> list[Play]:
+    letters = "abcdefghijk"
+    steady = [f"song-{a}{b}{c}" for a in letters for b in letters for c in letters][:1100]
+    before, now = "2023-07-01", "2026-11-01"
+    plays = [Play(day, song) for day in (before, now) for song in steady]
+    plays += [Play(before, "zz-riser")] + [Play(now, "zz-riser")] * 3
+    plays += [Play(before, "zz-faller")] * 2 + [Play(now, "zz-faller")]
+    plays += [Play(THOUSANDS_NEW_DAY, "fresh")] * 1500
+    return plays
+
+
+def thousands_picked(**more) -> dict[str, object]:
+    """The custom period of 1,201 days that ends on the last day."""
+    return picked("custom", custom_from=THOUSANDS_FROM, custom_to=THOUSANDS_LAST_DAY, **more)
+
+
+def bare_figures(
+    con: duckdb.DuckDBPyConnection, page: str, inputs: dict[str, object]
+) -> list[str]:
+    """Every text a page's queries give with four digits in a row that are not a year.
+
+    A number a query glues into a sentence is text by the time a component has it, so no
+    format on the component reaches it: the query writes the separators itself. Markup and
+    addresses are not sentences and are passed over.
+    """
+    found = set()
+    for name in page_queries(page):
+        for row in run_page_query(con, page, name, inputs):
+            for column, value in row.items():
+                if not isinstance(value, str) or value.startswith(("<", "http")):
+                    continue
+                runs = re.findall(r"\d{4,}", value)
+                if any(not re.fullmatch(r"(19|20)\d\d", run) for run in runs):
+                    found.add(f"{name}.{column}: {value}")
+    return sorted(found)
+
+
 # The real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site

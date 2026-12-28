@@ -16,10 +16,16 @@ import duckdb
 import pytest
 from dashboard_pages import (
     PAGES,
+    QUERY_BLOCK,
     QUERY_FAILED,
+    THOUSANDS_FIRST_DAY,
+    THOUSANDS_LAST_DAY,
     ZONES,
     Play,
+    _is_a_number,
+    bare_figures,
     built_text,
+    compiled,
     crafted_warehouse,
     load_sources,
     needs_node,
@@ -28,6 +34,8 @@ from dashboard_pages import (
     run_page_query,
     source_queries,
     strict_build,
+    thousands_of_plays,
+    thousands_picked,
 )
 from test_dashboard import Table, _reads
 
@@ -1425,8 +1433,8 @@ def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
     text = (PAGES / OVERVIEW).read_text(encoding="utf-8")
     assert text.count("<BarChart ") == 1
     assert (
-        "<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false "
-        'title="Plays per {inputs.grain}" yAxisTitle="Plays" '
+        "<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false "
+        'showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" '
         "echartsOptions={{yAxis: {minInterval: 1}}} "
         'emptySet=pass emptyMessage="No days in this period." />\n'
     ) in text
@@ -1698,14 +1706,17 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     def drawn(branch):
         return [line for line in branch.splitlines() if line]
 
+    # Each is a count, shown whole (`fmt=num0`): left alone, Evidence gives a figure from
+    # 5,000 to 99,999 a decimal.
     assert drawn(all_time) == [
-        f'<BigValue data={{totals}} value={name} title="{title}" />' for name, title in FIVE_TOTALS
+        f'<BigValue data={{totals}} value={name} title="{title}" fmt=num0 />'
+        for name, title in FIVE_TOTALS
     ]
     # The words are the query's own (`comparisonDelta=false`): Evidence draws no arrow or
     # colour of its own beside them, and gives them no title.
     assert drawn(compared) == [
-        f'<BigValue data={{totals}} value={name} title="{title}" comparison={name}_change '
-        'comparisonDelta=false comparisonTitle="" />'
+        f'<BigValue data={{totals}} value={name} title="{title}" fmt=num0 '
+        f'comparison={name}_change comparisonDelta=false comparisonTitle="" />'
         for name, title in FIVE_TOTALS
     ]
     # No other big value, and each column they read is one the query gives.
@@ -1901,6 +1912,218 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
     # The covers' tags are all in the Charts page's `items` query, and only there.
     for name, sql in page_queries(CHARTS).items():
         assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
+
+
+# A count is shown as a whole number with separators, at any size. Left alone, Evidence
+# picks a format from a column's own values: a big figure from 5,000 to 99,999 gains a
+# decimal ("13,138.0"), and a table column or an axis is cut to thousands once its middle
+# value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
+# held on the pages' text: every number a component or the cards show names its format.
+# `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
+COUNT_PAGES = (OVERVIEW, CHARTS)
+FORMATS = ("num0", "pct1")
+# The components that draw numbers along an axis or in cells, and the setting that formats
+# them. Another kind of chart is a problem until it is listed here with its own.
+CHART_FORMAT = {"BarChart": "yFmt", "Chart": "yFmt", "Heatmap": "valueFmt"}
+TAG = re.compile(r"<([A-Z]\w*)\b([^>]*)>")
+WRITTEN_OUT = re.compile(r"\{([^{}#:/@][^{}]*)\}")
+
+
+def _number_columns(con, page, inputs):
+    """Each of a page's queries with the columns of it that are numbers."""
+    queries = page_queries(page)
+    numbers = {}
+    for name in queries:
+        columns = con.execute(
+            f"describe select * from (\n{compiled(queries, name, inputs)}\n)"
+        ).fetchall()
+        numbers[name] = {column for column, kind, *_ in columns if _is_a_number(kind)}
+    return numbers
+
+
+def _setting(attributes, name):
+    found = re.search(rf"\b{name}=(\S+)", attributes)
+    return found.group(1).strip("{}") if found else None
+
+
+def _numbers_shown(markup, numbers):
+    """(every number a page's markup shows, those of them with no format).
+
+    `markup` is the page without its queries and `numbers` its queries' number columns.
+    """
+    shown, bare = [], []
+
+    def figure(what, format_given):
+        shown.append(what)
+        if format_given not in FORMATS:
+            bare.append(what)
+
+    table = None
+    for component, attributes in TAG.findall(markup):
+        query = _setting(attributes, "data")
+        if component == "DataTable":
+            table = query
+        elif component == "Column":
+            column = _setting(attributes, "id")
+            if column in numbers[table]:
+                figure(f"<Column {table}.{column}>", _setting(attributes, "fmt"))
+        elif component == "Value":
+            column = _setting(attributes, "column")
+            if column in numbers[query]:
+                figure(f"<Value {query}.{column}>", _setting(attributes, "fmt"))
+        elif component == "BigValue":
+            for column, setting in (("value", "fmt"), ("comparison", "comparisonFmt")):
+                column = _setting(attributes, column)
+                if column in numbers[query]:
+                    figure(f"<BigValue {query}.{column}>", _setting(attributes, setting))
+        elif component in CHART_FORMAT:
+            figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
+        elif query and component != "Dropdown":
+            figure(f"<{component} {query}>", None)
+
+    # What the cards write out themselves: `{song.plays}` is a number as the browser has
+    # it, so Evidence's own `fmt` is called on it. A number inside a style is not shown.
+    each = {
+        variable: re.match(r"\w+", source).group()
+        for source, variable in re.findall(r"\{#each (.+?) as (\w+)\}", markup)
+    }
+    for found in WRITTEN_OUT.finditer(markup):
+        expression = found.group(1)
+        if re.search(r'style="[^"]*$', markup[: found.start()].rsplit("\n", 1)[-1]):
+            continue
+        read = [
+            (f"{variable}.{column}", each.get(variable), column)
+            for variable, column in re.findall(r"\b(\w+)\.(\w+)\b", expression)
+        ] + [
+            (f"{query}[{row}].{column}", query, column)
+            for query, row, column in re.findall(r"\b(\w+)\[(\d+)\]\??\.(\w+)\b", expression)
+        ]
+        for written, query, column in read:
+            if column in numbers.get(query, ()):
+                formatted = f"fmt({written}, 'num0')" in expression
+                figure(f"{{{written}}}", "num0" if formatted else None)
+    return shown, bare
+
+
+def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
+    con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
+    shown = {}
+    for page in COUNT_PAGES:
+        markup = QUERY_BLOCK.sub("", _page_text(page))
+        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, picked("all")))
+        assert bare == [], page
+    # What was looked at, so a rule that saw nothing does not pass: the Overview's five
+    # totals twice over (with and without a comparison), a card's rank and plays, the rank
+    # and the plays of its three tables, and its two charts. The Charts page's table, its
+    # chart, and the plays of its number ones.
+    totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
+    assert sorted(shown[OVERVIEW]) == sorted(
+        [
+            *totals,
+            *totals,
+            "{song.rank}",
+            "{song.plays}",
+            *(
+                f"<Column {table}.{column}>"
+                for table in ("top_songs", "top_artists", "top_playlists")
+                for column in ("rank", "plays")
+            ),
+            "<BarChart plays_over_time>",
+            "<Heatmap listening_clock>",
+        ]
+    )
+    assert shown[CHARTS] == [
+        "<Column top.rank>",
+        "<Column top.plays>",
+        "<Column top.share>",
+        "<Chart top_over_time>",
+        "<Column number_ones.plays>",
+    ]
+    # One format is not `num0`: the share, to one decimal.
+    formats = {
+        page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
+        for page in COUNT_PAGES
+    }
+    assert set(formats[OVERVIEW]) == {"num0"}
+    assert sorted(formats[CHARTS]) == ["num0", "num0", "num0", "num0", "pct1"]
+    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
+
+
+@pytest.mark.parametrize(
+    ("markup", "bare"),
+    [
+        ('<BigValue data={top} value=plays title="Plays" />', ["<BigValue top.plays>"]),
+        ("<BigValue data={top} value=plays fmt=num0 comparison=rank />", ["<BigValue top.rank>"]),
+        ("<Value data={top} column=plays />", ["<Value top.plays>"]),
+        ("<DataTable data={top}>\n<Column id=plays />\n</DataTable>", ["<Column top.plays>"]),
+        # A format that keeps a decimal, or cuts to thousands, is not one of the two.
+        ("<DataTable data={top}>\n<Column id=plays fmt=num1 />\n", ["<Column top.plays>"]),
+        ("<DataTable data={top}>\n<Column id=plays fmt=num0k />\n", ["<Column top.plays>"]),
+        ("<BarChart data={top} x=name y=plays />", ["<BarChart top>"]),
+        ("<Chart data={top} x=name y=plays>", ["<Chart top>"]),
+        ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
+        # A chart the rule has no setting for is refused, format or not.
+        ("<AreaChart data={top} x=name y=plays yFmt=num0 />", ["<AreaChart top>"]),
+        ("{#each top as row}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
+        ("{#each top as row}\n<b title={row.plays}></b>\n{/each}", ["{row.plays}"]),
+        ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
+        ("{#each top.filter((row) => row.rank < 3) as row}\n#{row.rank}\n{/each}", ["{row.rank}"]),
+        ("<b>{top[0].plays}</b>", ["{top[0].plays}"]),
+    ],
+)
+def test_a_number_shown_with_no_format_is_caught(markup, bare):
+    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == bare
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<BigValue data={top} value=plays title="Plays" fmt=num0 comparison=name />',
+        "<Value data={top} column=name />",
+        "<DataTable data={top}>\n<Column id=name />\n<Column id=plays fmt=num0 />\n</DataTable>",
+        "<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n</DataTable>",
+        "<BarChart data={top} x=name y=plays yFmt=num0 />",
+        "<Heatmap data={top} x=name y=name value=plays valueFmt=num0 />",
+        "<Dropdown data={top} name=month value=name />",
+        "{#each top as row}\n<b>{fmt(row.plays, 'num0')}</b> {row.name}\n{/each}",
+        # A number in a style is a size, and one in a condition is not written out.
+        '{#each top as row}\n<div style="height: {row.plays}%" title={row.name}></div>\n{/each}',
+        "{#each top as row}\n{#if row.plays === null}\nNone\n{/if}\n{/each}",
+    ],
+)
+def test_a_number_shown_with_its_format_and_a_text_are_let_through(markup):
+    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == []
+
+
+def test_a_change_of_a_thousand_percent_has_its_thousands_separated(zone):
+    # One play in the 7 days before and 15 in the last 7: 14 more, which is 1,400% of one.
+    plays = [Play("2026-10-31"), *[Play(LAST_DAY)] * 15]
+    totals = _one(_site(plays, LAST_DAY, zone, first_day="2026-10-01"), "totals", picked("7d"))
+    assert (totals["plays"], totals["plays_change"]) == (15, "▲ 1,400% vs the 7 days before")
+
+
+def test_a_figure_in_one_of_the_overviews_sentences_has_its_thousands_separated():
+    # A number a query glues into a sentence is text when the page has it, so the query
+    # writes the separators: DuckDB's `format('{:,}', ...)`. tests/dashboard_pages.py says
+    # what these plays are: a period of 1,201 days, 2,604 plays against 1,103 before, and
+    # a new song with 1,500 plays on its first day. One zone: the crafted warehouse takes
+    # seconds to make, and the tests of the period hold its days under all three.
+    con = _site(thousands_of_plays(), THOUSANDS_LAST_DAY, "UTC", first_day=THOUSANDS_FIRST_DAY)
+    inputs = thousands_picked()
+    assert _one(con, "period", inputs)["compared_with"] == "the 1,201 days before"
+    totals = _one(con, "totals", inputs)
+    assert (totals["plays"], totals["plays_change"]) == (
+        2604,
+        "▲ 136% vs the 1,201 days before",
+    )
+    card = _one(con, "new_favourites", inputs)
+    assert (card["song"], card["rank"], card["plays"]) == ("Fresh", 1, 1500)
+    first_day, *rest = run_page_query(con, OVERVIEW, "new_favourite_days", inputs)
+    assert first_day["title"] == "Day 1: 1,500 plays"
+    assert len(rest) == 13
+    # And no other text of the page's queries holds a bare run of four digits.
+    assert bare_figures(con, OVERVIEW, inputs) == []
+    assert bare_figures(con, OVERVIEW, thousands_picked(grain="month")) == []
 
 
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
