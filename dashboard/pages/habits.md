@@ -399,6 +399,8 @@ shared as (
     cross join total
 )
 
+-- The page shows the hour, the day and the day's share. `hour_plays` and `day_plays` are
+-- not shown: the tests read them, to see that each is the one with the most plays.
 select
     cast(total.plays as integer) as plays,
     lpad(cast(top_hour.hour_nz as varchar), 2, '0') || ':00' as hour,

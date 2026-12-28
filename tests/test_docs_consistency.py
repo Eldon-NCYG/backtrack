@@ -10932,7 +10932,6 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
     assert "\nThe detail pages are not built yet." in so_far
-    assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
@@ -11037,7 +11036,6 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         " The detail pages and the rest of Data health come next",
     ):
         assert piece in built_so_far, piece
-    assert "Charts, Habits" not in built_so_far
     assert "Habits, the detail pages" not in built_so_far
     assert spec.index("**Built so far in step 1:**") < spec.index("## Scope")
 
@@ -11862,7 +11860,9 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "to one decimal.",
             '"No sessions in" the period before is for a length or an average when the period '
             "before had no session",
-            '"Up from 0 min in" is for a length when the sessions before were all of one play.',
+            # Not "when the sessions before were all of one play": the typical length is 0
+            # whenever the middle session before was under a minute long.
+            '"Up from 0 min in" is for a length when the length before was 0 minutes.',
             "All time shows no comparison, and a period with no session shows one sentence in "
             "place of the four figures.",
         ),

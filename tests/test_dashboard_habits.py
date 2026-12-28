@@ -137,10 +137,24 @@ def test_the_calendar_has_every_day_from_a_year_before_the_first_day_to_the_last
     # before the warehouse does, so the calendar reaches a year further back.
     con = _site([Play("2026-03-01")], "2026-03-10", zone)
 
-    rows = con.execute(
-        "select day, day_label, day_number, day_of_week, weekday, week_start_number, "
-        "week_label, held from backtrack.calendar order by day_number"
-    ).fetchall()
+    # Every column is one the page reads. A weekday's name is not among them: the page
+    # names the seven itself, as the listening clock does.
+    described = con.execute("select * from backtrack.calendar limit 0").description
+    assert [column[0] for column in described] == [
+        "day",
+        "day_label",
+        "day_number",
+        "day_of_week",
+        "week_start_number",
+        "week_label",
+        "held",
+    ]
+    page = _page_text(HABITS)
+    for name in ("day", "day_number", "day_of_week", "week_start_number", "week_label", "held"):
+        assert f"calendar.{name}" in page, name
+    # The year's note reads the label, of the first and last days it names.
+    assert "first_days.day_label" in page and "calendar.weekday" not in page
+    rows = con.execute("select * from backtrack.calendar order by day_number").fetchall()
     days = [row[0] for row in rows]
     assert (days[0], days[-1]) == ("2025-03-01", "2026-03-10")
     # 365 days back to the same date a year before, and the 10 the warehouse holds, each
@@ -148,7 +162,7 @@ def test_the_calendar_has_every_day_from_a_year_before_the_first_day_to_the_last
     assert len(rows) == 365 + 10 == len(set(days))
     numbers = [int(row[2]) for row in rows]
     assert numbers == list(range(numbers[0], numbers[0] + len(rows)))
-    assert [row[0] for row in rows if row[7]] == [f"2026-03-{day:02d}" for day in range(1, 11)]
+    assert [row[0] for row in rows if row[6]] == [f"2026-03-{day:02d}" for day in range(1, 11)]
 
     by_day = {row[0]: row for row in rows}
     # 1 March 2026 is a Sunday, the last day of the week that starts on Monday 23 February.
@@ -156,21 +170,22 @@ def test_the_calendar_has_every_day_from_a_year_before_the_first_day_to_the_last
         "1 Mar 2026",
         by_day["2026-03-02"][2] - 1,
         7,
-        "Sun",
         by_day["2026-02-23"][2],
         "Week of 23 Feb 2026",
         True,
     )
-    assert by_day["2026-03-02"][3:7] == (1, "Mon", by_day["2026-03-02"][2], "Week of 2 Mar 2026")
-    assert by_day["2025-03-01"][7] is False
+    assert by_day["2026-03-02"][3:6] == (1, by_day["2026-03-02"][2], "Week of 2 Mar 2026")
+    assert by_day["2025-03-01"][6] is False
     # Every day's number is the days query's own, so a page can match the two.
     held = con.execute("select day, day_number from backtrack.days order by day").fetchall()
-    assert held == [(row[0], row[2]) for row in rows if row[7]]
-    # A weekday's short name goes with its number, Monday first.
-    assert sorted({(row[3], row[4]) for row in rows}) == list(enumerate(WEEKDAYS, start=1))
+    assert held == [(row[0], row[2]) for row in rows if row[6]]
+    # A day's number in the week is its own, Monday first.
+    assert all(
+        row[3] == datetime.date.fromisoformat(row[0]).isoweekday() for row in rows
+    )
     # A week is seven days from a Monday: each day's week starts 0 to 6 days before it.
-    assert {row[2] - row[5] for row in rows} == set(range(7))
-    assert all(row[2] - row[5] == row[3] - 1 for row in rows)
+    assert {row[2] - row[4] for row in rows} == set(range(7))
+    assert all(row[2] - row[4] == row[3] - 1 for row in rows)
 
 
 def test_the_calendar_goes_back_to_the_28th_when_the_first_day_is_a_29_february(zone):

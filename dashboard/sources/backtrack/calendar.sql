@@ -13,7 +13,7 @@
 -- Each day is text, as in days.sql, and so is its week's label. day_number is the same
 -- count of days as in days.sql, so a page can match the two. week_start_number is the
 -- day_number of the Monday the day's week starts on, which puts the weeks in order.
--- day_of_week is 1 for Monday to 7 for Sunday.
+-- day_of_week is 1 for Monday to 7 for Sunday. The page names the seven itself.
 with bounds as (
     select
         min(date_day) as first_day,
@@ -35,7 +35,6 @@ select
     strftime(date_day, '%-d %b %Y') as day_label,
     cast(date_day - date '1970-01-01' as integer) as day_number,
     cast(isodow(date_day) as integer) as day_of_week,
-    strftime(date_day, '%a') as weekday,
     cast(cast(date_trunc('week', date_day) as date) - date '1970-01-01' as integer)
         as week_start_number,
     'Week of ' || strftime(date_trunc('week', date_day), '%-d %b %Y') as week_label,
