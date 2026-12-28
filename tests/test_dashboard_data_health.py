@@ -1119,6 +1119,257 @@ def test_every_query_is_read_by_a_component_outside_any_if():
         assert not line.startswith("<Value"), line
 
 
+# What draws each query. The queries are held above, and the built page can't hold what
+# a table or the chart shows of them: their rows are not in its text. So every tile,
+# every line with a <Value>, every table with its columns, and the chart are held here as
+# the page writes them, and each column one of them names is a column its query gives.
+WORDS = 'comparisonDelta=false comparisonTitle=""'
+TILES = [
+    f'<BigValue data={{sync}} value=word title="Sync, as of the last load" comparison=last_run '
+    f"{WORDS} />",
+    f'<BigValue data={{sync}} value=expected_runs title="Runs in the last 30 days" '
+    f"comparison=expected_note {WORDS} />",
+    f'<BigValue data={{build}} value=word title="Last build" comparison=finished {WORDS} />',
+    f'<BigValue data={{gap_totals}} value=open_gaps fmt=num0 title="Possible gaps still open" '
+    f"comparison=note {WORDS} />",
+    f'<BigValue data={{nameless}} value=no_name fmt=num0 title="Playlists with no name" '
+    f"comparison=note {WORDS} />",
+    f'<BigValue data={{answers}} value=word title="Playlist answers" comparison=last_saved '
+    f"{WORDS} />",
+]
+VALUE_LINES = [
+    "Data as of <Value data={freshness} column=last_day_long />",
+    "Sync status: <Value data={sync} column=sentence />",
+    "What the bars are: <Value data={runs_note} column=bars />",
+    "What a verdict is: <Value data={runs_note} column=verdicts />",
+    "Short days: <Value data={runs_note} column=short />",
+    "Playlists with no name: <Value data={nameless} column=sentence />",
+    "Playlist answers: <Value data={answers} column=sentence />",
+    "Last build: <Value data={build} column=sentence />",
+]
+CHART = (
+    "<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false "
+    'labels=true labelFmt=num0 title="Runs saved on each of the last 30 days" '
+    'yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass '
+    'emptyMessage="No run is saved yet.">'
+)
+# Each table: what it says when there is nothing to list, and its columns in order. Each
+# column is the query's column of that name, under the heading that says what it is.
+TABLES = {
+    "short_days": (
+        "No short day to list.",
+        [
+            '<Column id=day title="Short day" />',
+            '<Column id=runs fmt=num0 title="Runs saved" />',
+            '<Column id=expected fmt=num0 title="Expected" />',
+            '<Column id=missing fmt=num0 title="Missing" />',
+        ],
+    ),
+    "gap_rows": (
+        "No possible gap: no run brought back 50 plays it had not seen before.",
+        [
+            '<Column id=run_before title="Run before" />',
+            '<Column id=found_at title="Run that found it" />',
+            '<Column id=what title="What happened" wrap=true />',
+            '<Column id=status title="Status" />',
+        ],
+    ),
+    "result_counts": (
+        "The build gave no results.",
+        [
+            '<Column id=result title="Result" />',
+            '<Column id=models_and_tests fmt=num0 title="Models and tests" />',
+        ],
+    ),
+    "not_passed": (
+        "Every model and test passed.",
+        [
+            '<Column id=name title="Name" />',
+            '<Column id=kind title="Kind" />',
+            '<Column id=result title="Result" />',
+        ],
+    ),
+    "checks": (
+        "Nothing to check: the warehouse gave no figures.",
+        [
+            '<Column id=figure title="Figure" />',
+            '<Column id=from_the_sites_rows fmt=num0 title="From the site\'s rows" />',
+            '<Column id=in_the_marts fmt=num0 title="Counted again from the marts" />',
+            '<Column id=result title="Check" />',
+        ],
+    ),
+}
+
+
+def _table(name):
+    empty, columns = TABLES[name]
+    return "\n".join(
+        [
+            f"<DataTable data={{{name}}} rows=all downloadable=false sortable=false emptySet=pass "
+            f'emptyMessage="{empty}">',
+            *(f"    {column}" for column in columns),
+            "</DataTable>",
+        ]
+    )
+
+
+AS_WRITTEN = {
+    "tiles": TILES,
+    "values": VALUE_LINES,
+    "charts": [CHART],
+    "tables": [_table(name) for name in TABLES],
+}
+
+
+def drawn(text):
+    """What a page's text draws: its tiles, its lines with a <Value>, its charts, its tables."""
+    return {
+        "tiles": re.findall(r"^<BigValue .*$", text, re.MULTILINE),
+        "values": [line for line in text.splitlines() if "<Value " in line],
+        "charts": re.findall(r"^<BarChart .*$", text, re.MULTILINE),
+        "tables": re.findall(r"^<DataTable .*?^</DataTable>$", text, re.MULTILINE | re.DOTALL),
+    }
+
+
+def columns_of(con, name):
+    """The columns one of the page's queries gives, in order, whether or not it gives a row."""
+    return [column[0] for column in con.execute(compiled(page_queries(PAGE), name, {})).description]
+
+
+def test_every_tile_line_table_and_the_chart_is_drawn_as_written():
+    text = page_text()
+
+    assert drawn(text) == AS_WRITTEN
+    # Nothing else on the page shows a query: these are all of its components but the
+    # line at the expected runs, which the chart's own test holds.
+    components = re.findall(r"<([A-Z]\w+)[ >]", text)
+    assert sorted(set(components)) == [
+        "BarChart",
+        "BigValue",
+        "Column",
+        "DataTable",
+        "ReferenceLine",
+        "Value",
+    ]
+    assert components.count("Column") == sum(len(columns) for _, columns in TABLES.values())
+    assert components.count("ReferenceLine") == 1
+
+
+def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
+    con = busy(zone, tmp_path)
+    gives = {name: columns_of(con, name) for name in page_queries(PAGE)}
+
+    for tile in TILES:
+        (query,) = re.findall(r"data=\{(\w+)\}", tile)
+        (value,) = re.findall(r" value=(\w+) ", tile)
+        (comparison,) = re.findall(r" comparison=(\w+) ", tile)
+        assert {value, comparison} <= set(gives[query]) and value != comparison, tile
+    for line in VALUE_LINES:
+        ((query, column),) = re.findall(r"<Value data=\{(\w+)\} column=(\w+) />", line)
+        assert column in gives[query], line
+    # A table shows every column its query gives, in the query's order, each once.
+    for name, (_, columns) in TABLES.items():
+        shown = [re.match(r"<Column id=(\w+) ", column).group(1) for column in columns]
+        assert shown == gives[name], name
+    # The chart: the day's label along the bottom, the runs up the side, a colour for
+    # each verdict.
+    assert {"day_label", "runs", "verdict"} <= set(gives["run_days"])
+    assert gives["expected_line"] == ["runs", "label"]
+    # Each tile and each line shows one thing: no two read the same column of a query.
+    read = [tuple(re.findall(r"data=\{(\w+)\} (?:value|column)=(\w+)", line)[0]) for line in TILES]
+    read += [tuple(re.findall(r"data=\{(\w+)\} column=(\w+)", line)[0]) for line in VALUE_LINES]
+    assert len(read) == len(set(read)) == 14
+
+
+# Faults a review planted, one at a time, that every test passed, with more of the same
+# kind: each is one change to what draws a query, and each must now fail the test above.
+FAULTS = {
+    "the gap table loses its Status column": (
+        '    <Column id=status title="Status" />\n',
+        "",
+    ),
+    "the gap table shows the run before as the run that found it": (
+        '<Column id=found_at title="Run that found it" />',
+        '<Column id=run_before title="Run that found it" />',
+    ),
+    "the short days show the expected runs as the runs saved": (
+        '<Column id=runs fmt=num0 title="Runs saved" />',
+        '<Column id=expected fmt=num0 title="Runs saved" />',
+    ),
+    "the table of what did not pass loses its Result column": (
+        '    <Column id=kind title="Kind" />\n    <Column id=result title="Result" />\n',
+        '    <Column id=kind title="Kind" />\n',
+    ),
+    "the counts of the build's results lose their count": (
+        '    <Column id=models_and_tests fmt=num0 title="Models and tests" />\n',
+        "",
+    ),
+    "the check shows the site's count twice": (
+        '<Column id=in_the_marts fmt=num0 title="Counted again from the marts" />',
+        '<Column id=from_the_sites_rows fmt=num0 title="Counted again from the marts" />',
+    ),
+    "a table lists ten rows and no more": (
+        "<DataTable data={gap_rows} rows=all ",
+        "<DataTable data={gap_rows} rows=10 ",
+    ),
+    "the open-gaps tile shows its note": (
+        "<BigValue data={gap_totals} value=open_gaps ",
+        "<BigValue data={gap_totals} value=note ",
+    ),
+    "the Last build tile shows when and not how": (
+        '<BigValue data={build} value=word title="Last build" comparison=finished ',
+        '<BigValue data={build} value=finished title="Last build" comparison=finished ',
+    ),
+    "the playlist tile reads the sync's word": (
+        "<BigValue data={answers} value=word ",
+        "<BigValue data={sync} value=word ",
+    ),
+    "a tile is gone": (
+        f'<BigValue data={{nameless}} value=no_name fmt=num0 title="Playlists with no name" '
+        f"comparison=note {WORDS} />\n",
+        "",
+    ),
+    "the sync's sentence is gone": (
+        "Sync status: <Value data={sync} column=sentence />\n",
+        "",
+    ),
+    "the build's sentence is gone": (
+        "Last build: <Value data={build} column=sentence />\n",
+        "",
+    ),
+    "the playlist line shows the tile's word": (
+        "Playlist answers: <Value data={answers} column=sentence />",
+        "Playlist answers: <Value data={answers} column=word />",
+    ),
+    "the chart has no tooltip": (
+        "series=verdict sort=false labels=true ",
+        "series=verdict sort=false labels=true tooltip=false ",
+    ),
+    "the chart sorts its days by their runs": (
+        "series=verdict sort=false labels=true ",
+        "series=verdict labels=true ",
+    ),
+    "the chart's bars have no number": (
+        "series=verdict sort=false labels=true ",
+        "series=verdict sort=false ",
+    ),
+    "the chart is one colour": (
+        "y=runs yFmt=num0 series=verdict ",
+        "y=runs yFmt=num0 ",
+    ),
+}
+
+
+@pytest.mark.parametrize("fault", sorted(FAULTS))
+def test_a_fault_planted_in_what_draws_a_query_is_caught(fault):
+    good, bad = FAULTS[fault]
+    text = page_text()
+    assert text.count(good) == 1, good
+    assert drawn(text) == AS_WRITTEN
+
+    assert drawn(text.replace(good, bad)) != AS_WRITTEN
+
+
 # Counts show as whole numbers at any size. When a component names no format, Evidence
 # picks one from the column's values: a tile showed 13,138 as "13,138.0" and a table showed
 # 5,996 as "6.00k". So every number a component shows names the format `num0`, a whole
@@ -2186,7 +2437,7 @@ def test_a_bad_column_in_any_query_no_value_reads_is_named_by_the_build(tmp_path
 
 
 @needs_node
-@pytest.mark.parametrize("name", ["sync", "build"])
+@pytest.mark.parametrize("name", sorted(VALUES - {"freshness"}))
 def test_a_bad_column_in_a_query_a_value_reads_stops_the_strict_build(tmp_path, name):
     result, _ = strict_build(
         tmp_path,
