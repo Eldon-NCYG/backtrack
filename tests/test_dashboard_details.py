@@ -11,6 +11,7 @@ None of this needs Node. The real builds at the end do, and are skipped without 
 import json
 import os
 import re
+import shutil
 import time
 from html import escape
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -40,7 +41,7 @@ from dashboard_pages import (
     strict_build,
 )
 from test_dashboard import COVER_LINK, Table, _reads
-from test_dashboard_charts import LONG_PLAYS, long_history
+from test_dashboard_charts import LONG_PLAYS, PERIODS, long_history
 
 ARTIST = "artist.md"
 SONG = "song.md"
@@ -2364,6 +2365,156 @@ def test_an_empty_name_has_one_place_on_the_overview_the_charts_page_and_its_own
         assert _listed(con, CHARTS, "top", "name", "name_link", tab=tab) == order, kind
         own = [row["link"] for row in _q(con, page, PICKER[page])]
         assert own == [link for _, link in order], kind
+
+
+# A history with every kind of hole a link could fall into. `comp` is a compilation, whose
+# artist "Various" is the primary artist of no song. `quiet-album` is by Quiet, whose own
+# song was only ever skipped. `guest-album` is by Guest, who is on a played song but never
+# its primary artist. None of the three has a page. `s-solo` has no artist, `s-loose` no
+# album, `s-empty` an empty name and `s-none` none. `blank` is a playlist with an empty
+# name, `made` one Spotify made, and `gone` one the warehouse has no row for.
+HOLES_PLAYS = [
+    *[Play("2026-03-01", "s-comp", playlist="blank")] * 9,
+    *[Play("2026-03-02", "s-quiet", playlist="made")] * 8,
+    *[Play("2026-03-03", "s-guest", playlist="gone")] * 8,
+    *[Play("2026-03-04", "s-solo")] * 8,
+    Play("2026-03-05", "s-loose", context="album"),
+    Play("2026-03-05", "s-empty", context="artist"),
+    Play("2026-03-05", "s-none"),
+    Play("2026-03-05", "quiet-own", counted=False),
+    Play("2026-02-10", "s-comp"),
+]
+HOLES = {
+    "artists": {
+        "s-comp": ["ada"],
+        "s-quiet": ["ada"],
+        "s-guest": ["bob", "guest"],
+        "s-solo": [],
+        "s-loose": ["bob"],
+        "s-empty": ["nameless"],
+        "s-none": ["bob"],
+        "quiet-own": ["quiet"],
+    },
+    "artist_names": {"nameless": ""},
+    "track_names": {"s-empty": "", "s-none": None},
+    "albums": {
+        "s-comp": "comp",
+        "s-quiet": "quiet-album",
+        "s-guest": "guest-album",
+        "s-solo": "solo-album",
+        "s-loose": None,
+        "quiet-own": "quiet-album",
+    },
+    "album_artists": {
+        "comp": ["various"],
+        "quiet-album": ["quiet"],
+        "guest-album": ["guest"],
+        "solo-album": [],
+    },
+    "playlists": {"blank": "", "made": None},
+}
+LINK_QUERIES = [
+    (OVERVIEW, "new_favourites"),
+    (OVERVIEW, "top_songs"),
+    (OVERVIEW, "top_artists"),
+    (OVERVIEW, "top_playlists"),
+    (CHARTS, "ranking"),
+    (CHARTS, "top"),
+    (CHARTS, "number_ones"),
+]
+
+
+def _dead_links(con, first_day, last_day):
+    """(every link a list of the Overview or the Charts page gives, those with no page).
+
+    Each link is (kind, ID) as the browser reads the address. An item has a page when the
+    list on that kind's own page holds it: the rule that decides who gets one. Every query
+    that gives an address is run for every period, and the Charts page's behind every tab.
+    A detail page's own links are checked the same way, for every item its list holds.
+    """
+    listed = {
+        SLUGS[page]: {row[ID_COLUMN[page]] for row in _q(con, page, PICKER[page])}
+        for page in DETAILS
+    }
+    links, dead = set(), set()
+
+    def read(rows, where):
+        for row in rows:
+            for column, address in row.items():
+                if not (column == "link" or column.endswith("_link")) or address is None:
+                    continue
+                found = re.fullmatch(r"/(artist|song|playlist)/\?id=(.*)", address)
+                assert found, (where, column, address)
+                link = (found.group(1), unquote(found.group(2)))
+                links.add(link)
+                if link[1] not in listed[link[0]]:
+                    dead.add((*where, column, *link))
+
+    for period in PERIODS:
+        for page, name in LINK_QUERIES:
+            for tab in TABS if page == CHARTS else TABS[:1]:
+                inputs = picked(
+                    period,
+                    month=last_day[:7],
+                    custom_from=first_day,
+                    custom_to=last_day,
+                    tab=tab,
+                )
+                read(run_page_query(con, page, name, inputs), (page, name, tab, period))
+    for page in DETAILS:
+        for name in page_queries(page):
+            for item in sorted(listed[SLUGS[page]]):
+                read(_q(con, page, name, item), (page, name, item))
+    return links, dead, listed
+
+
+def test_every_link_names_an_item_that_has_a_page_on_a_history_with_holes(zone):
+    con = load_sources(crafted_warehouse(HOLES_PLAYS, "2026-03-05", time_zone=zone, **HOLES))
+    links, dead, listed = _dead_links(con, "2026-02-10", "2026-03-05")
+    assert sorted(dead) == []
+    # Who has a page: Ada, Bob and the artist with no name. Not Various, Quiet or Guest.
+    assert listed["artist"] == {"ada", "bob", "nameless"}
+    assert listed["song"] == {
+        "s-comp",
+        "s-quiet",
+        "s-guest",
+        "s-solo",
+        "s-loose",
+        "s-empty",
+        "s-none",
+    }
+    assert listed["playlist"] == {"blank", "made", "gone"}
+    # And every one of them is linked to from somewhere, so the check above saw each kind.
+    assert links == {(kind, item) for kind, items in listed.items() for item in items}
+    # The three albums whose artist has no page are on the Albums tab with that artist's
+    # name beside them and no address.
+    albums = _listed(con, CHARTS, "top", "name", "detail", "detail_link", tab="albums")
+    assert [row for row in albums if row[2] is None] == [
+        ("Comp", "Various", None),
+        ("Guest Album", "Guest", None),
+        ("Quiet Album", "Quiet", None),
+        ("Solo Album", "", None),
+    ]
+    # An album by an artist with a page keeps its link, a missing name included.
+    assert ("S Empty Album", NO_NAME, _to("artist", "nameless")) in albums
+
+
+def test_every_link_names_an_item_that_has_a_page_on_the_fake_warehouse(built, tmp_path):
+    copy = tmp_path / "listening.duckdb"
+    shutil.copy(built["warehouse"], copy)
+    con = load_sources(duckdb.connect(str(copy)))
+    first, last = con.execute(
+        "select min(date_nz), max(date_nz) from backtrack.plays"
+    ).fetchall()[0]
+    links, dead, listed = _dead_links(con, str(first), str(last))
+    assert sorted(dead) == []
+    assert links == {(kind, item) for kind, items in listed.items() for item in items}
+    assert all(len(items) >= 3 for items in listed.values())
+    # The fake catalogue has a compilation: an album whose artist is the primary artist of
+    # no song. It is on the Albums tab with that name beside it and no address.
+    albums = _listed(con, CHARTS, "top", "name", "detail", "detail_link", tab="albums")
+    unlinked = [(name, detail) for name, detail, link in albums if detail and link is None]
+    assert unlinked, albums
 
 
 def test_no_link_of_the_overview_or_the_charts_page_is_without_text(zone):
