@@ -238,13 +238,16 @@ def test_make_fake_then_make_load_with_no_env_file_builds_the_three_tables_in_th
         "select table_schema, table_name from information_schema.tables order by all",
     )
     # The export's table is the third: `make fake` lands a fake export, and it is loaded.
-    # The track lookups' is the fourth: `make fake` writes fake answers too.
+    # The table of responses is the API's own third, built from the plays' files. The
+    # track lookups' is the last: `make fake` writes fake answers too.
     assert tables == [
         ("raw", "playlists_api"),
         ("raw", "plays_api"),
         ("raw", "plays_export"),
+        ("raw", "responses_api"),
         ("raw", "tracks"),
     ]
+    assert query(warehouse, "select count(*) from raw.responses_api") == [(len(WEEK),)]
     assert query(warehouse, "select count(*) from raw.plays_api") == [(len(items_of(WEEK)),)]
     assert query(warehouse, "select count(*) from raw.playlists_api") == [(len(ANSWERS),)]
     records = sum(len(records) for _, records in fake_export.build_export(1, WEEK))
@@ -275,11 +278,11 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_
     code, without_it, err = load(capsys)
 
     assert (code, err) == (0, "")
-    # The API's report is its ten lines, the same both times. Only what follows differs:
+    # The API's report is its twelve lines, the same both times. Only what follows differs:
     # the export's lines, then the one line about the fake answers to the track lookups.
-    assert with_the_export.splitlines()[:10] == without_it.splitlines()[:10]
-    assert without_it.splitlines()[10:] == [NO_EXPORT, FAKE_TRACKS]
-    assert with_the_export.splitlines()[10].startswith("Export files read: ")
+    assert with_the_export.splitlines()[:12] == without_it.splitlines()[:12]
+    assert without_it.splitlines()[12:] == [NO_EXPORT, FAKE_TRACKS]
+    assert with_the_export.splitlines()[12].startswith("Export files read: ")
     assert with_the_export.splitlines()[-1] == FAKE_TRACKS
     assert (plays_rows(), playlist_rows()) == rows
     # The counts are the API week's own, as before the export was there.
@@ -291,7 +294,13 @@ def test_the_cleaned_export_in_the_fake_raw_zone_changes_nothing_about_the_apis_
     )
     # With the export gone from the zone, its table is still there, and empty. The track
     # lookups' table is the fourth.
-    assert tables == [("playlists_api",), ("plays_api",), ("plays_export",), ("tracks",)]
+    assert tables == [
+        ("playlists_api",),
+        ("plays_api",),
+        ("plays_export",),
+        ("responses_api",),
+        ("tracks",),
+    ]
     assert query(FAKE_WAREHOUSE, "select count(*) from raw.plays_export") == [(0,)]
 
 
@@ -404,6 +413,127 @@ def test_plays_api_columns_and_types(fake_week, capsys):
         ("source_file", "VARCHAR"),
         ("loaded_at", "TIMESTAMP WITH TIME ZONE"),
     ]
+
+
+# raw.responses_api: one row for every saved response, an empty one included.
+
+
+def response_rows(warehouse: Path = FAKE_WAREHOUSE) -> list[tuple]:
+    return query(
+        warehouse,
+        "select * exclude (loaded_at) from raw.responses_api order by source_file",
+    )
+
+
+def test_responses_api_has_one_row_for_every_saved_response_an_empty_one_included(
+    fake_week, capsys
+):
+    assert load(capsys)[0] == 0
+
+    expected = sorted(
+        (1, fetched_at.isoformat(), source_file(fetched_at), len(response["items"]))
+        for fetched_at, response in WEEK
+    )
+    got = query(
+        FAKE_WAREHOUSE,
+        """
+        select
+            user_id,
+            strftime(fetched_at, '%Y-%m-%dT%H:%M:%S+00:00'),
+            source_file,
+            plays
+        from raw.responses_api
+        """,
+    )
+    assert sorted(got) == expected
+    assert len(got) == len(WEEK)
+    # The fake week has empty responses, and each has its row here and none in raw.plays_api.
+    empty = {source_file(fetched_at) for fetched_at, response in WEEK if not response["items"]}
+    assert empty
+    assert {file for _, _, file, plays in got if plays == 0} == empty
+    with_plays = {
+        file for (file,) in query(FAKE_WAREHOUSE, "select source_file from raw.plays_api")
+    }
+    assert not with_plays & empty
+    assert with_plays | empty == {file for _, _, file, _ in got}
+
+
+def test_responses_api_counts_every_item_a_response_holds_readable_or_not(folder, capsys):
+    """`plays` is how many items the response held, not how many could be read."""
+    fetched_at, response = next(pair for pair in WEEK if len(pair[1]["items"]) >= 3)
+    items = copy.deepcopy(response["items"][:3])
+    items[0]["played_at"] = "not a time"
+    items[1]["track"]["id"] = None
+    write_plays(zones.FAKE_RAW_ROOT, fetched_at, items)
+
+    assert load(capsys)[0] == 0
+
+    assert response_rows() == [(1, fetched_at, source_file(fetched_at), 3)]
+
+
+def test_responses_api_columns_and_types(fake_week, capsys):
+    assert load(capsys)[0] == 0
+
+    columns = query(
+        FAKE_WAREHOUSE,
+        "select column_name, data_type from information_schema.columns "
+        "where table_schema = 'raw' and table_name = 'responses_api' order by ordinal_position",
+    )
+    assert columns == [
+        ("user_id", "INTEGER"),
+        ("fetched_at", "TIMESTAMP WITH TIME ZONE"),
+        ("source_file", "VARCHAR"),
+        ("plays", "INTEGER"),
+        ("loaded_at", "TIMESTAMP WITH TIME ZONE"),
+    ]
+
+
+def test_a_second_run_gives_the_same_responses_apart_from_loaded_at(fake_week, capsys):
+    assert load(capsys)[0] == 0
+    responses = response_rows()
+    first = loaded_at("responses_api")
+    # One load, one moment: the plays' table carries the same one.
+    assert len(first) == 1
+    assert loaded_at("plays_api") == first
+
+    assert load(capsys)[0] == 0
+
+    assert response_rows() == responses
+    second = loaded_at("responses_api")
+    assert len(second) == 1
+    assert second[0][0] > first[0][0]
+
+
+def test_a_run_that_fails_part_way_leaves_the_responses_as_they_were(fake_week, capsys):
+    assert load(capsys)[0] == 0
+    responses, stamps = response_rows(), loaded_at("responses_api")
+
+    # A new plays file, which the table would take, then a broken playlist answer, which
+    # stops the load after the table is replaced.
+    later = WEEK[-1][0] + timedelta(hours=1)
+    write_plays(zones.FAKE_RAW_ROOT, later, WEEK[-1][1]["items"])
+    broken = playlist_path(zones.FAKE_RAW_ROOT, later, PLAYLISTS[0]["id"])
+    broken.write_text("{not json", encoding="utf-8")
+
+    a_load_failure(*load(capsys))
+
+    assert response_rows() == responses
+    assert loaded_at("responses_api") == stamps
+
+
+def test_a_load_changes_no_file_of_the_raw_zone(fake_week, capsys):
+    def listing() -> dict:
+        return {
+            path: (path.stat().st_size, path.stat().st_mtime_ns, path.read_bytes())
+            for path in sorted(zones.FAKE_RAW_ROOT.rglob("*"))
+            if path.is_file()
+        }
+
+    before = listing()
+
+    assert load(capsys)[0] == 0
+
+    assert listing() == before
 
 
 def test_the_different_plays_equal_what_the_generator_made(fake_week, capsys):
@@ -968,6 +1098,9 @@ def test_the_output_has_the_zone_the_counts_the_range_and_the_checks(fake_week, 
     assert out.splitlines() == [
         "Loaded the fake raw zone into data/fake/listening.duckdb",
         f"Plays files read: {len(WEEK)} ({empty} empty)",
+        # The table of responses: its row count, and the fetches it runs from and to.
+        f"Rows in raw.responses_api: {len(WEEK)}",
+        f"Fetched (UTC): {stamp(WEEK[0][0])} to {stamp(WEEK[-1][0])}",
         f"Rows in raw.plays_api: {len(items)}",
         f"Different plays: {len(plays_in({'items': items}))}",
         f"Date range (UTC): {played[0]} to {played[-1]}",
@@ -1429,7 +1562,7 @@ def test_the_line_before_the_report_counts_the_buckets_files_those_here_and_thos
     assert lines[3].startswith("Plays files read: 32 (")
     assert lines[-3] == "Key check, responses with the same played_at and track ID twice: 0"
     assert lines[-2:] == [NO_EXPORT, NO_TRACKS]
-    assert len(lines) == 14
+    assert len(lines) == 16
 
 
 def test_a_bucket_with_no_files_yet_fetches_nothing_and_the_local_copy_loads(bucket, capsys):
@@ -2188,7 +2321,7 @@ def test_a_fake_load_makes_no_aws_client_even_with_the_buckets_settings(
     # it. The report is the API's ten lines, then the export's one and the track
     # lookups' one: no export is here, and no answers.
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert out.splitlines()[10:] == [NO_EXPORT, NO_TRACKS]
+    assert out.splitlines()[12:] == [NO_EXPORT, NO_TRACKS]
     assert BUCKET not in out
 
 
@@ -2209,7 +2342,7 @@ def test_a_real_load_with_no_bucket_set_says_so_and_makes_no_aws_client(
     assert lines[0] == "No RAW_BUCKET set: loading the local copy only."
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
     # One line before the report, the API's ten, then the export's one and the lookups'.
-    assert lines[11:] == [NO_EXPORT, NO_TRACKS]
+    assert lines[13:] == [NO_EXPORT, NO_TRACKS]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
 
 
@@ -2230,7 +2363,7 @@ def test_offline_1_skips_the_top_up_says_so_and_makes_no_aws_client(
     assert lines[1] == "Loaded the real raw zone into data/listening.duckdb"
     # One line for both top-ups, the API's ten lines, then the export's one and the
     # lookups'.
-    assert lines[11:] == [NO_EXPORT, NO_TRACKS]
+    assert lines[13:] == [NO_EXPORT, NO_TRACKS]
     assert len(plays_rows(REAL_WAREHOUSE)) == len(items_of(WEEK[:30]))
     assert BUCKET not in out
 
@@ -2261,7 +2394,7 @@ def test_offline_changes_nothing_about_a_fake_load(fake_week, monkeypatch, capsy
 
     assert (code, err) == (0, "")
     assert out.splitlines()[0] == "Loaded the fake raw zone into data/fake/listening.duckdb"
-    assert out.splitlines()[10:] == [NO_EXPORT, NO_TRACKS]
+    assert out.splitlines()[12:] == [NO_EXPORT, NO_TRACKS]
 
 
 # Top-up AC8: files only on the laptop are never deleted or changed, and they load.

@@ -1,7 +1,8 @@
-"""The API's part of the load: `make load` builds raw.plays_api and raw.playlists_api.
+"""The API's part of the load: `make load` builds raw.plays_api, raw.responses_api and
+raw.playlists_api.
 
 It has no entry point of its own. `make load` runs ingestion/load.py, which finds and
-reads the API's files and calls this file for the two tables and the numbers of the
+reads the API's files and calls this file for the three tables and the numbers of the
 report, as it calls the export's loader and the lookups'.
 
 The tables:
@@ -9,6 +10,10 @@ The tables:
 - raw.plays_api: one row for every play in every saved response. The sync keeps no cursor
   (ADR 0006), so a play is in each response until 50 newer plays push it out. Every copy
   is kept here, with the file it came from, and stg_plays removes the repeats (ADR 0021).
+- raw.responses_api: one row for every saved response, with how many plays it held. A
+  response with no plays has no row in raw.plays_api, so that table can't say the sync
+  ran then. This one can: it is what the dashboard's Data health page counts the sync's
+  runs from (ADR 0037). It is a second table from the same files, not a new kind of file.
 - raw.playlists_api: one row for every saved playlist answer (ADR 0008).
 
 It also says what the API's files are named, and which part of the bucket is the API's
@@ -57,6 +62,9 @@ TOO_BIG = f"A file in the bucket is over {MAX_BYTES // (1024 * 1024)} MB. Nothin
 class Summary:
     files: int
     empty: int
+    responses: int
+    first_fetched: str | None
+    last_fetched: str | None
     rows: int
     different: int
     first_played: str | None
@@ -159,6 +167,30 @@ def build_plays(con: duckdb.DuckDBPyConnection, user_id: int) -> None:
     )
 
 
+def build_responses(con: duckdb.DuckDBPyConnection, user_id: int) -> None:
+    """One row for every saved response: when it was fetched and how many plays it held.
+
+    `plays` counts the items the response held, readable or not, and is 0 for an empty
+    response. The files are the ones raw.plays_api is built from, read once.
+    """
+    con.execute(
+        """
+        create or replace table raw.responses_api as
+        select
+            cast(? as integer) as user_id,
+            fetched_at,
+            source_file,
+            cast(json_array_length(content, '$.items') as integer) as plays,
+            now() as loaded_at
+        from plays_files
+        order by
+            fetched_at,
+            source_file
+        """,
+        [user_id],
+    )
+
+
 def build_playlists(con: duckdb.DuckDBPyConnection, user_id: int) -> None:
     con.execute(
         """
@@ -230,6 +262,15 @@ def summarise(con: duckdb.DuckDBPyConnection, files: int) -> Summary:
     (empty,) = con.execute(
         "select count(*) from plays_files where json_array_length(content, '$.items') = 0"
     ).fetchone()
+    responses, first_fetched, last_fetched = con.execute(
+        f"""
+        select
+            count(*),
+            strftime(min(fetched_at), '{FETCHED}'),
+            strftime(max(fetched_at), '{FETCHED}')
+        from raw.responses_api
+        """
+    ).fetchone()
     rows, different, first, last, no_played_at, no_track_id = con.execute(
         f"""
         with different as (
@@ -293,6 +334,9 @@ def summarise(con: duckdb.DuckDBPyConnection, files: int) -> Summary:
     return Summary(
         files=files,
         empty=empty,
+        responses=responses,
+        first_fetched=first_fetched,
+        last_fetched=last_fetched,
         rows=rows,
         different=different,
         first_played=first,

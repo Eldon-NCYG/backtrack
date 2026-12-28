@@ -343,6 +343,7 @@ def test_make_fake_then_make_load_builds_plays_export_from_the_fake_export(fake_
         ("raw", "playlists_api"),
         ("raw", "plays_api"),
         ("raw", "plays_export"),
+        ("raw", "responses_api"),
         ("raw", "tracks"),
     ]
     assert export_rows() == expected_rows(fake_export.FAKE_DELIVERED, FILES)

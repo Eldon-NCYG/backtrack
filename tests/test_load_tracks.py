@@ -713,6 +713,7 @@ def test_make_fake_then_make_load_builds_raw_tracks_from_the_fake_answers(fake_z
         ("raw", "playlists_api"),
         ("raw", "plays_api"),
         ("raw", "plays_export"),
+        ("raw", "responses_api"),
         ("raw", "tracks"),
     ]
     rows = track_rows(FAKE_WAREHOUSE)
