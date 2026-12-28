@@ -928,50 +928,115 @@ def test_the_trend_cuts_the_period_into_12_parts_as_equal_as_whole_days_allow(zo
     assert trends["Anthem"] == [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
     assert trends["Drone"] == [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 1]
 
-    # Whatever the period and the tab, a row's parts add up to its plays. On the Playlists
-    # tab a part before the first sync day has no figure, and no play either.
+    # Whatever the period and the tab, a row's parts add up to its plays, and every part
+    # has a figure.
     for tab in TABS:
         for period in ("7d", "30d", "all"):
             for *_, plays, trend in _table(con, picked(period, tab=tab)):
-                assert sum(part for part in trend if part is not None) == plays, (tab, period)
-                assert tab == "playlists" or None not in trend, (tab, period)
+                assert None not in trend, (tab, period)
+                assert sum(trend) == plays, (tab, period)
 
 
-def test_on_the_playlists_tab_a_part_of_the_trend_before_the_first_sync_has_no_figure(zone):
+def test_a_playlists_trend_covers_the_period_from_the_first_sync_day_on(zone):
     con = _chart_site(zone)
-    # 1 October to 8 November is 39 days: parts of 4 days and 3 days. The first five end on
-    # the 17th or before, before the first sync day (the 20th): no figure, as on the chart,
-    # and not a 0, which would say the playlist was not played. The sixth is the 18th to the
-    # 20th and holds the first sync day: a figure, which is 0.
-    inputs = picked("custom", custom_from="2026-10-01", custom_to="2026-11-08", tab="playlists")
-    nothing = [None] * 5
-    assert _table(con, inputs) == [
-        (1, "", "Road Trip", "Fake Listener", 4, [*nothing, 0, 0, 0, 1, 1, 2, 0]),
-        (2, "", "Spotify-made playlist", "", 2, [*nothing, 0, 0, 0, 0, 0, 2, 0]),
+    # The first sync day is 20 October, and no playlist figure counts a day before it. So a
+    # period that starts before it has its 12 parts cut from the 20th on: 20 October to
+    # 8 November is 20 days, parts of 2 days and 1 day in turn. No part lies before the
+    # first sync, and each has a figure.
+    since = [
+        (1, "", "Road Trip", "Fake Listener", 4, [0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 0]),
+        (2, "", "Spotify-made playlist", "", 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0]),
     ]
-    # A part with no figure still has its place in the trend's order.
+    inputs = picked("custom", custom_from="2026-10-01", custom_to="2026-11-08", tab="playlists")
+    assert _table(con, inputs) == since
     for row in _q(con, "top", inputs):
         assert [point["part"] for point in row["trend"]] == [
             datetime.date(2000, 1, day) for day in range(1, 13)
         ]
-    # Every other tab has a figure for every part of the same period.
+    # All time starts on 1 October here: the same parts.
+    assert _table(con, picked("all", tab="playlists")) == since
+    # A period that starts on the first sync day is cut as it always was.
+    from_the_sync = picked(
+        "custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="playlists"
+    )
+    assert _table(con, from_the_sync) == since
+    # The other tabs cut the whole period, 1 October to 8 November: 39 days, parts of 4 days
+    # and 3 days. Anthem's five plays are in the last four parts.
+    songs = {name: trend for _, _, name, _, _, trend in _table(con, {**inputs, "tab": "songs"})}
+    assert songs["Anthem"] == [0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 1]
     for tab in ("songs", "artists", "albums"):
-        rows = _table(con, {**inputs, "tab": tab})
-        assert rows, tab
-        for *_, trend in rows:
-            assert len(trend) == 12, tab
-            assert None not in trend, tab
-    # A period that starts on the first sync day has a figure in every part, and one that
-    # starts the day before has none in its first part: a period of 12 days has a part a day.
-    since = picked("custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="playlists")
-    assert [trend for *_, trend in _table(con, since)] == [
-        [0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+        assert {len(trend) for *_, trend in _table(con, {**inputs, "tab": tab})} == {12}, tab
+
+    # Fewer than 12 days since the first sync day are one part a day, as a short period is on
+    # every tab: 19 to 30 October holds 11 of them.
+    short = picked("custom", custom_from="2026-10-19", custom_to="2026-10-30", tab="playlists")
+    assert [trend for *_, trend in _table(con, short)] == [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]
+    # A period that ends on the first sync day holds one day of figures: one part.
+    con = _chart_site(
+        zone, plays=[Play("2026-10-20", "ballad", playlist="road-trip"), *CHART_PLAYS]
+    )
+    one_day = picked("custom", custom_from="2026-10-05", custom_to="2026-10-20", tab="playlists")
+    assert [(name, plays, trend) for _, _, name, _, plays, trend in _table(con, one_day)] == [
+        ("Road Trip", 1, [1])
     ]
-    day_before = picked("custom", custom_from="2026-10-19", custom_to="2026-10-30", tab="playlists")
-    assert [trend for *_, trend in _table(con, day_before)] == [
-        [None, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+
+
+def test_a_sync_of_two_weeks_after_two_years_of_plays_still_has_a_playlists_trend(zone):
+    # Two years of plays that say nothing of where they were started from, one a month, and
+    # then a sync whose first day is 25 October 2026.
+    months = [(2024, 11), (2024, 12)] + [
+        (year, month)
+        for year in (2025, 2026)
+        for month in range(1, 13)
+        if (year, month) < (2026, 10)
     ]
+    plays = [Play(f"{year}-{month:02d}-15", "song-a") for year, month in months] + [
+        Play("2026-10-25", "song-a", playlist="mix-a"),
+        Play("2026-10-30", "song-b", playlist="mix-b"),
+        Play("2026-10-30", "song-b", playlist="mix-b"),
+        Play("2026-11-01", "song-a", playlist="mix-a"),
+        Play("2026-11-08", "song-a", playlist="mix-a"),
+    ]
+    assert len(months) == 23
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        first_day="2024-11-01",
+        playlists={"mix-a": "Mix A", "mix-b": "Mix B"},
+    )
+
+    def trends(period, tab="playlists", **more):
+        return [
+            (name, plays, trend)
+            for _, _, name, _, plays, trend in _table(con, picked(period, tab=tab, **more))
+        ]
+
+    # 25 October to 8 November is 15 days: 12 parts of 1 day and 2 days. Whichever period
+    # holds all 15, of two years, of 12 months or of 30 days, a playlist's trend is those 12
+    # figures, and they add up to its plays in the period. Cut over the whole of the two
+    # years, all of them would be in the last part, and a line of one figure is not drawn.
+    for period in ("all", "12m", "30d"):
+        assert trends(period) == [
+            ("Mix A", 3, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]),
+            ("Mix B", 2, [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]),
+        ], period
+    # The last 7 days are all since the first sync day: a part a day, as on every tab.
+    assert trends("7d") == [("Mix A", 1, [0, 0, 0, 0, 0, 0, 1])]
+    assert trends("7d", tab="songs") == [("Song A", 1, [0, 0, 0, 0, 0, 0, 1])]
+
+    # The songs are cut over the whole period. All time is 738 days, parts of 61 or 62 days:
+    # the first holds the plays of November and December 2024.
+    (song_a, song_b) = trends("all", tab="songs")
+    assert song_a[:2] == ("Song A", 26)
+    assert len(song_a[2]) == 12 and sum(song_a[2]) == 26 and song_a[2][0] == 2
+    assert song_b == ("Song B", 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+
+    # A period that ends before the first sync day has the tab's sentence and no row.
+    before = picked("custom", custom_from="2025-01-01", custom_to="2025-12-31", tab="playlists")
+    (state,) = _q(con, "playlist_state", before)
+    assert state["state"] == "before"
+    assert _q(con, "top", before) == []
 
 
 def test_a_period_shorter_than_12_days_has_one_part_per_day(zone):

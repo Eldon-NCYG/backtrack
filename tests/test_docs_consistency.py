@@ -11459,10 +11459,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "Each row has a small line of its counted plays across the period cut into 12 "
             "parts, as equal as whole days allow, or one part per day when the period is "
             "shorter than 12 days, with 0 where it had none.",
-            "On the Playlists tab a part that ends before the first sync day has no figure, "
-            "so the line starts where the figures do.",
-            "A period of one day leaves the Trend cell blank: the trend is then one point, "
-            "and Evidence's small line draws a line between points and no point.",
+            "On the Playlists tab the trend covers the period from the first sync day on: when "
+            "the period starts before that day, the parts are cut by the same rule from the "
+            "days since it, so no part lies before the first sync and each has a figure.",
+            "A period of one day leaves the Trend cell blank, and so does a Playlists period "
+            "with one day since the first sync: the trend is then one point, and Evidence's "
+            "small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
             "order and is never shown or read.",
             'Evidence warns at each build that it does not support one ("Evidence does not '

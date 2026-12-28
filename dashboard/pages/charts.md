@@ -581,6 +581,11 @@ with top as (
 -- per day when the period is shorter than 12 days. Evidence's table draws a small line
 -- only along dates, so each part is handed a made-up one. Nothing is read from these 12
 -- dates and none is shown: they put the parts in order and nothing else.
+--
+-- On the Playlists tab the parts are cut from the first sync day on when the period starts
+-- before it, since no playlist figure counts an earlier day. Cut over the whole period, a
+-- history of years with a sync of weeks would have every figure in its last part, and a
+-- line of one figure is not drawn.
 parts as (
     select
         part,
@@ -601,7 +606,10 @@ period_days as (
         count(*) over () as days_in_period
     from backtrack.days as days
     cross join ${period} as period
-    where days.day between period.start_day and period.end_day
+    cross join ${first_sync} as first_sync
+    where
+        days.day between period.start_day and period.end_day
+        and ('${inputs.tab}' != 'playlists' or days.day >= first_sync.first_day)
 ),
 
 day_parts as (
@@ -611,13 +619,9 @@ day_parts as (
     from period_days
 ),
 
--- The parts the period has, each with its last day: 12, or one per day of a shorter period.
-part_ends as (
-    select
-        part,
-        max(day) as last_day
+part_count as (
+    select max(part) as parts
     from day_parts
-    group by part
 ),
 
 part_plays as (
@@ -635,34 +639,21 @@ part_plays as (
         day_parts.part
 ),
 
--- Every part is in every row's trend, with 0 where the item had no play. On the Playlists
--- tab a part that ends before the first sync day has no figure at all, as on the chart
--- below: not a 0, which would say the playlist was not played. The small line has a gap
--- there.
+-- Every part is in every row's trend, with 0 where the item had no play.
 trends as (
     select
         top.item_id,
         list(
-            {
-                'part': parts.made_up_day,
-                'plays': case
-                    when
-                        '${inputs.tab}' = 'playlists'
-                        and part_ends.last_day < first_sync.first_day
-                        then null
-                    else cast(coalesce(part_plays.plays, 0) as integer)
-                end
-            }
+            {'part': parts.made_up_day, 'plays': cast(coalesce(part_plays.plays, 0) as integer)}
             order by parts.part
         ) as trend
     from top
     cross join parts
-    inner join part_ends
-        on parts.part = part_ends.part
-    cross join ${first_sync} as first_sync
+    cross join part_count
     left join part_plays
         on top.item_id = part_plays.item_id
         and parts.part = part_plays.part
+    where parts.part <= part_count.parts
     group by top.item_id
 )
 
