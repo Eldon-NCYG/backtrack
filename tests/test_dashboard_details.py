@@ -1545,22 +1545,36 @@ def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with
 # a state does. Evidence exits 0 with one of those failed, and prints the line that
 # `make dashboard-build` looks for, which then fails and removes the site
 # (tests/test_dashboard_make.py).
-MATCHES = ("    everything.plays,\n", "    everything.playss,\n")
+# A query that only a table shows: where its text is right, and a column no table has to put
+# there. Each wrong name says which page it is on, so a line the build prints is that
+# page's.
 BEHIND_A_TABLE = {
     ARTIST: {
-        "songs": ("    cast(ranked.plays as integer)", "    cast(ranked.playss as integer)"),
-        "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
-        "places": ("    listed.kind,", "    listed.kindd,"),
-        "matches": MATCHES,
+        "songs": ("    cast(ranked.plays as integer)", "ranked.plays", "ranked.plays_of_artist"),
+        "place_state": (
+            "when own_days.first_day < ",
+            "own_days.first_day",
+            "own_days.first_day_of_artist",
+        ),
+        "places": ("    listed.kind,", "listed.kind", "listed.kind_of_artist"),
+        "matches": ("    everything.plays,\n", "everything.plays", "everything.plays_of_artist"),
     },
     SONG: {
-        "place_state": ("when own_days.first_day < ", "when own_days.first_dayy < "),
-        "places": ("    listed.kind,", "    listed.kindd,"),
-        "matches": MATCHES,
+        "place_state": (
+            "when own_days.first_day < ",
+            "own_days.first_day",
+            "own_days.first_day_of_song",
+        ),
+        "places": ("    listed.kind,", "listed.kind", "listed.kind_of_song"),
+        "matches": ("    everything.plays,\n", "everything.plays", "everything.plays_of_song"),
     },
     PLAYLIST: {
-        "songs": ("    ranked.artist,\n    cast(", "    ranked.artistt,\n    cast("),
-        "matches": MATCHES,
+        "songs": ("    ranked.artist,\n    cast(", "ranked.artist", "ranked.artist_of_playlist"),
+        "matches": (
+            "    everything.plays,\n",
+            "everything.plays",
+            "everything.plays_of_playlist",
+        ),
     },
 }
 # What a Value shows, on each page: the item's name or the sentence, and the header.
@@ -1598,13 +1612,36 @@ def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
         assert "Data as of <Value data={freshness} column=last_day_long />" in text
 
 
+# One query of each page at a time: four builds plant every query a table shows. When
+# several queries of one page fail in the same build, Evidence prints the line for the
+# first of them only, so each is planted with no other of its page.
+ROUNDS = [
+    {page: list(BEHIND_A_TABLE[page])[turn] for page in DETAILS if turn < len(BEHIND_A_TABLE[page])}
+    for turn in range(max(len(queries) for queries in BEHIND_A_TABLE.values()))
+]
+
+
+def test_the_rounds_plant_every_query_a_table_shows_once():
+    planted = [(page, name) for planted_in in ROUNDS for page, name in planted_in.items()]
+    assert sorted(planted) == sorted(
+        (page, name) for page, queries in BEHIND_A_TABLE.items() for name in queries
+    )
+    assert len(ROUNDS) == 4 and ROUNDS[0] == {
+        ARTIST: "songs",
+        SONG: "place_state",
+        PLAYLIST: "songs",
+    }
+
+
 @needs_node
-def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_path):
+@pytest.mark.parametrize("planted_in", ROUNDS, ids=lambda planted_in: "-".join(planted_in.values()))
+def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_path, planted_in):
     def plant(text, page):
-        for good, bad in BEHIND_A_TABLE[page].values():
-            assert text.count(good) == 1, (page, good)
-            text = text.replace(good, bad)
-        return text
+        if page not in planted_in:
+            return text
+        where, good, bad = BEHIND_A_TABLE[page][planted_in[page]]
+        assert text.count(where) == 1 and where.count(good) == 1, (page, where)
+        return text.replace(where, where.replace(good, bad))
 
     def plant_in_all_three(artist_page):
         pages = tmp_path / "dashboard" / "pages"
@@ -1617,14 +1654,16 @@ def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_
         tmp_path, PLAYS, LAST_DAY, change_page=plant_in_all_three, page=ARTIST, **CATALOGUE
     )
 
-    # Evidence prints the line `make dashboard-build` looks for, naming the query, once for
-    # each page's each planted query at least.
+    # Evidence prints the line `make dashboard-build` looks for, naming each page's planted
+    # query and its wrong column, and names no other query.
     printed = (result.stdout + result.stderr).splitlines()
-    named = [line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line]
-    assert set(named) == {"songs", "place_state", "places", "matches"}, printed[-40:]
-    for name, pages in {"songs": 2, "place_state": 2, "places": 2, "matches": 3}.items():
-        planted_on = sum(name in BEHIND_A_TABLE[page] for page in DETAILS)
-        assert named.count(name) >= planted_on == pages, (name, named)
+    failed = [line.strip() for line in printed if QUERY_FAILED in line]
+    for page, name in planted_in.items():
+        wrong = BEHIND_A_TABLE[page][name][2].split(".")[1]
+        assert any(
+            line.startswith(f"{name} |") and f'"{wrong}"' in line for line in failed
+        ), (page, name, failed)
+    assert {line.split(" |")[0] for line in failed} == set(planted_in.values()), failed
 
 
 @needs_node
