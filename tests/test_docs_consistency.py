@@ -12150,8 +12150,10 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "primary artist of a song with one.",
             "Two with the same name are two, told apart by ID.",
             "Where a name is missing or empty the page shows a word, never a blank: "
-            '"(no name)" for a song, an artist or a playlist, "(no artist yet)" and '
-            '"(no album yet)", the first two being the Charts page\'s words.',
+            '"(no name)" for a song, an artist, an album or a playlist, as on the Charts '
+            "page.",
+            '"(no artist yet)" is said only of a song with no artist, and "(no album yet)" '
+            "only of a song with no album.",
             'A playlist Spotify made stays "Spotify-made playlist".',
         ),
         "One page for each kind, with a list to pick from.": (

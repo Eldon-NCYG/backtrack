@@ -966,7 +966,7 @@ def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
     assert shown == [
         (1, NO_NAME, "One", 4, "/song/?id=s-empty"),
         (2, NO_NAME, "One", 3, "/song/?id=s-none"),
-        (3, "Named", NO_ALBUM, 2, "/song/?id=s-album"),
+        (3, "Named", NO_NAME, 2, "/song/?id=s-album"),
         (4, "Bare", NO_ALBUM, 1, "/song/?id=s-bare"),
     ]
     assert not blanks(songs, ["name", "album", "cover", "first_day_label", "link"])
@@ -984,7 +984,7 @@ def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
     assert not blanks(songs, ["name", "artist", "cover", "link"])
 
     # A song's header: its album and its artist are words, and its own name too.
-    assert _one(con, SONG, "figures", "s-album")["album"] == NO_ALBUM
+    assert _one(con, SONG, "figures", "s-album")["album"] == NO_NAME
     assert _one(con, SONG, "figures", "s-bare")["album"] == NO_ALBUM
     assert _one(con, SONG, "figures", "s-other")["artist"] == NO_NAME
     assert _one(con, SONG, "figures", "s-other")["artist_link"] == "/artist/?id=nobody"
@@ -2365,6 +2365,54 @@ def test_an_empty_name_has_one_place_on_the_overview_the_charts_page_and_its_own
         assert _listed(con, CHARTS, "top", "name", "name_link", tab=tab) == order, kind
         own = [row["link"] for row in _q(con, page, PICKER[page])]
         assert own == [link for _, link in order], kind
+
+
+def test_an_album_with_no_name_is_no_name_and_no_album_yet_is_only_a_song_with_no_album(zone):
+    # Four songs by Ada, on an album with an empty name, on one whose name is missing, on a
+    # named one, and on no album. "Yet" is true only of the last: the others have an album,
+    # whose name is what is missing, so they say "(no name)", as the Charts page's Albums
+    # tab does for the same albums.
+    con = load_sources(
+        crafted_warehouse(
+            [
+                *[Play("2026-03-01", "s-empty")] * 4,
+                *[Play("2026-03-01", "s-none")] * 3,
+                *[Play("2026-03-01", "s-named")] * 2,
+                Play("2026-03-01", "s-loose", playlist="mix"),
+                Play("2026-03-01", "s-empty", playlist="mix"),
+            ],
+            "2026-03-02",
+            time_zone=zone,
+            artists={song: ["ada"] for song in ("s-empty", "s-none", "s-named", "s-loose")},
+            albums={
+                "s-empty": "al-empty",
+                "s-none": "al-none",
+                "s-named": "al-named",
+                "s-loose": None,
+            },
+            album_names={"al-empty": "", "al-none": None, "al-named": "Named"},
+        )
+    )
+    wanted = {"s-empty": NO_NAME, "s-none": NO_NAME, "s-named": "Named", "s-loose": NO_ALBUM}
+    # The artist's page, in its table of songs.
+    songs = _q(con, ARTIST, "songs", "ada")
+    assert {row["link"].split("?id=")[1]: row["album"] for row in songs} == wanted
+    # Each song's own page, in its header.
+    assert {song: _one(con, SONG, "figures", song)["album"] for song in wanted} == wanted
+    # The Charts page: the two albums with no name are "(no name)" on the Albums tab, and a
+    # song with no album is in no row of it.
+    albums = _listed(con, CHARTS, "top", "name", "plays", tab="albums")
+    assert albums == [(NO_NAME, 5), (NO_NAME, 3), ("Named", 2)]
+    # The playlist's page names no album: its songs have their artist beside them.
+    for row in _q(con, PLAYLIST, "songs", "mix"):
+        assert "album" not in row and NO_ALBUM not in row.values()
+    # And "(no album yet)" is written once on each of the two pages that show an album,
+    # behind the one test of whether the song has one.
+    for page in (ARTIST, SONG):
+        text = (PAGES / page).read_text()
+        assert text.count(NO_ALBUM) == 1, page
+        assert f"album_id is null then '{NO_ALBUM}'" in text, page
+    assert NO_ALBUM not in (PAGES / PLAYLIST).read_text()
 
 
 def test_a_missing_name_in_a_tie_has_one_place_on_the_overview_the_charts_page_and_its_own_page(
