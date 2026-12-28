@@ -2422,7 +2422,7 @@ def test_a_missing_name_in_a_tie_has_one_place_on_the_overview_the_charts_page_a
 # song was only ever skipped. `guest-album` is by Guest, who is on a played song but never
 # its primary artist. None of the three has a page. `s-solo` has no artist, `s-loose` no
 # album, `s-empty` an empty name and `s-none` none. `blank` is a playlist with an empty
-# name, `made` one Spotify made, and `gone` one the warehouse has no row for.
+# name, `made` one Spotify made, and `gone` one with a name like any other.
 HOLES_PLAYS = [
     *[Play("2026-03-01", "s-comp", playlist="blank")] * 9,
     *[Play("2026-03-02", "s-quiet", playlist="made")] * 8,
