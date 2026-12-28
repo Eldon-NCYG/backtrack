@@ -144,7 +144,10 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    transform/target/run_results.json, which one source query reads (ADR 0037). When it
 #    is missing, empty, half written or not a whole `dbt build`'s, the script says to run
 #    `make build` and the target stops here, with the last build's site removed: a site
-#    must never say a build passed when nothing knows that
+#    must never say a build passed when nothing knows that. A build stopped with Ctrl-C
+#    is caught too: it leaves a result for what had finished and none for the rest, and
+#    the script wants one for every model and test in transform/target/manifest.json,
+#    the list dbt wrote in the same run
 # 3. the Node packages, if they aren't installed yet
 # 4. the last build's site and the rows Evidence saved for it are removed, so a site only
 #    ever holds the rows of the warehouse it was built from

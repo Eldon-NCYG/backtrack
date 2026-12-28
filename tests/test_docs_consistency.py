@@ -11941,6 +11941,11 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "that one query, by its file name, reading that one path with that one function and "
         "those fields, once.",
         "the build stops, says to run `make build`, and leaves no site.",
+        "It stops the same way when the build was stopped part way.",
+        "dbt stopped with Ctrl-C still writes the file, with a result for each model and test "
+        "that had finished and nothing for the rest: every result in it a pass.",
+        "The two must be of one run, and every model and test the manifest lists must have a "
+        "result.",
         "A file from a build that failed is a whole file: the site is built and says the build "
         "failed.",
         "(`last_fetched_at_nz`, one new column on `stg_playlists` and `dim_playlist`, with "
@@ -12078,6 +12083,9 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         ),
         "The last build's results must be there.": (
             "it stops, says to run `make build`, and leaves no site",
+            "A build stopped part way, with Ctrl-C, leaves a file of passes with nothing for "
+            "the models and tests it never reached.",
+            "every model and test that lists must have a result, or the build stops the same way.",
             "A build that failed leaves a whole file, so the site is built and says so.",
         ),
     }.items():

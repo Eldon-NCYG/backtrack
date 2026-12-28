@@ -53,18 +53,26 @@ QUERY_STOPPED_THE_BUILD = (
 
 
 # The script `make dashboard-build` runs to look at dbt's results file before it builds,
-# and a file it accepts: the results of a whole `dbt build`.
+# and the two files it accepts: the results of a whole `dbt build`, and the manifest dbt
+# wrote in the same run, which lists every model and test that build was to run.
 RESULTS_CHECK = ROOT / "dashboard" / "build_results_check.py"
 WHOLE_RESULTS = json.dumps(
     {
         "metadata": {
             "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
             "generated_at": "2027-01-09T19:45:00.000000Z",
+            "invocation_id": "the-run",
         },
         "results": [{"unique_id": "model.backtrack.fct_plays", "status": "success"}],
         "args": {"which": "build", "select": [], "exclude": []},
     }
 )
+A_MODEL = '"model.backtrack.fct_plays": {"resource_type": "model", "config": {"enabled": true}}'
+WHOLE_MANIFEST = (
+    '{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json", '
+    '"invocation_id": "the-run"}, "nodes": {' + A_MODEL + "}}"
+)
+assert json.loads(WHOLE_MANIFEST)["nodes"].keys() == {"model.backtrack.fct_plays"}
 
 
 def _project(
@@ -82,6 +90,7 @@ def _project(
     build_waits: bool = False,
     network: bool = True,
     results: str | None = WHOLE_RESULTS,
+    manifest: str | None = WHOLE_MANIFEST,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
 
@@ -93,17 +102,20 @@ def _project(
     is still running when it is interrupted.
 
     `results` is what dbt's results file holds, transform/target/run_results.json, and a
-    whole build's results when none is given. With None there is no such file. The look at
-    it is the real script, copied in beside the stand-ins and run by the real Python, so
-    it reads this folder's file: it finds the file from its own place.
+    whole build's results when none is given. With None there is no such file. `manifest`
+    is the same for transform/target/manifest.json. The look at them is the real script,
+    copied in beside the stand-ins and run by the real Python, so it reads this folder's
+    files: it finds them from its own place.
     """
     (folder / "Makefile").write_text(MAKEFILE)
     (folder / "dashboard").mkdir()
     (folder / "dashboard" / RESULTS_CHECK.name).write_text(RESULTS_CHECK.read_text())
+    target = folder / "transform" / "target"
+    target.mkdir(parents=True)
     if results is not None:
-        target = folder / "transform" / "target"
-        target.mkdir(parents=True)
         (target / "run_results.json").write_text(results)
+    if manifest is not None:
+        (target / "manifest.json").write_text(manifest)
     source = folder / "dashboard" / "sources" / "backtrack"
     source.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
@@ -283,29 +295,56 @@ def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(t
 
 
 NOT_WHOLE = "is not dbt's results file, or not a whole one"
+NOT_A_BUILD = "holds the results of another dbt command, or of part of the project"
+NO_MANIFEST = (
+    "nothing says the build behind transform/target/run_results.json ran every model and "
+    "test: transform/target/manifest.json is missing, unreadable or another dbt run's."
+)
+STOPPED = (
+    "has no result for one or more of the project's models and tests: the last dbt build "
+    "was stopped before it finished."
+)
+# The manifest of a project with a test too. The results above have no result for it, as
+# when the build was stopped with Ctrl-C before the test ran.
+A_TEST = '"test.backtrack.unique_fct_plays_play_id.1a2b": {"resource_type": "test"}'
+TWO_NODES = WHOLE_MANIFEST.replace(A_MODEL, f"{A_MODEL}, {A_TEST}")
+assert len(json.loads(TWO_NODES)["nodes"]) == 2
 
 
 @pytest.mark.parametrize(
-    ("results", "said"),
+    ("results", "manifest", "said"),
     [
         # Missing, empty, half written, some other file, and another dbt command's.
-        (None, "there is no transform/target/run_results.json"),
-        ("", NOT_WHOLE),
-        (WHOLE_RESULTS[: len(WHOLE_RESULTS) // 2], NOT_WHOLE),
-        ('{"some": "other file"}', NOT_WHOLE),
-        (WHOLE_RESULTS.replace('"results": [{', '"results": [], "was": [{'), NOT_WHOLE),
-        (WHOLE_RESULTS.replace('"build"', '"test"'), "holds the results of another dbt command"),
+        (None, WHOLE_MANIFEST, "there is no transform/target/run_results.json"),
+        ("", WHOLE_MANIFEST, NOT_WHOLE),
+        (WHOLE_RESULTS[: len(WHOLE_RESULTS) // 2], WHOLE_MANIFEST, NOT_WHOLE),
+        ('{"some": "other file"}', WHOLE_MANIFEST, NOT_WHOLE),
+        (
+            WHOLE_RESULTS.replace('"results": [{', '"results": [], "was": [{'),
+            WHOLE_MANIFEST,
+            NOT_WHOLE,
+        ),
+        (WHOLE_RESULTS.replace('"build"', '"test"'), WHOLE_MANIFEST, NOT_A_BUILD),
         (
             WHOLE_RESULTS.replace('"select": []', '"select": ["fct_plays"]'),
-            "holds the results of another dbt command, or of part of the project",
+            WHOLE_MANIFEST,
+            NOT_A_BUILD,
         ),
+        # A build of no rows: `dbt build --empty`.
+        (WHOLE_RESULTS.replace('"select": []', '"empty": true'), WHOLE_MANIFEST, NOT_A_BUILD),
+        # A whole results file with no manifest, half of one, or another run's.
+        (WHOLE_RESULTS, None, NO_MANIFEST),
+        (WHOLE_RESULTS, WHOLE_MANIFEST[: len(WHOLE_MANIFEST) // 2], NO_MANIFEST),
+        (WHOLE_RESULTS, WHOLE_MANIFEST.replace("the-run", "another-run"), NO_MANIFEST),
+        # A build that was stopped: every result it has passed, and a test has none.
+        (WHOLE_RESULTS, TWO_NODES, STOPPED),
     ],
 )
 def test_without_a_whole_builds_results_the_build_stops_says_to_run_make_build_and_leaves_no_site(
-    tmp_path, results, said
+    tmp_path, results, manifest, said
 ):
     # The site can't say how the last dbt build went, so none is built (ADR 0037).
-    log = _project(tmp_path, installed=False, results=results)
+    log = _project(tmp_path, installed=False, results=results, manifest=manifest)
     old_site = tmp_path / "dashboard" / "build"
     old_site.mkdir()
     (old_site / "index.html").write_text("the site of an earlier build")
@@ -324,14 +363,25 @@ def test_without_a_whole_builds_results_the_build_stops_says_to_run_make_build_a
     assert _lines(log) == ["printer FAKE=unset"]
     assert not old_site.exists()
     assert not (tmp_path / "dashboard" / "node_modules").exists()
-    # The file is left as it was: the look reads it and writes nothing.
-    file = tmp_path / "transform" / "target" / "run_results.json"
-    assert (file.read_text() if file.exists() else None) == results
+    # The two files are left as they were: the look reads them and writes nothing.
+    target = tmp_path / "transform" / "target"
+    for name, written in (("run_results.json", results), ("manifest.json", manifest)):
+        file = target / name
+        assert (file.read_text() if file.exists() else None) == written
+    assert sorted(path.name for path in target.iterdir()) == sorted(
+        name
+        for name, written in (("manifest.json", manifest), ("run_results.json", results))
+        if written is not None
+    )
 
 
 def test_the_results_of_a_build_that_failed_are_still_a_whole_file_and_the_site_is_built(tmp_path):
-    # A failed build is something the site can say: the Data health page shows it.
-    log = _project(tmp_path, results=WHOLE_RESULTS.replace('"success"', '"error"'))
+    # A failed build is something the site can say: the Data health page shows it. So is
+    # one whose test was skipped because its model failed: the test has a result.
+    skipped = '{"unique_id": "test.backtrack.unique_fct_plays_play_id.1a2b", "status": "skipped"}'
+    failed = WHOLE_RESULTS.replace('"success"}', f'"error"}}, {skipped}')
+    assert len(json.loads(failed)["results"]) == 2
+    log = _project(tmp_path, results=failed, manifest=TWO_NODES)
 
     result = _make(tmp_path, "dashboard-build")
 

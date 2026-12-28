@@ -21,6 +21,9 @@ import importlib.util
 import json
 import re
 import shutil
+import signal
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 
 import duckdb
@@ -49,6 +52,7 @@ from dashboard_pages import (
     strict_build,
     write_results,
 )
+from dbt_runs import DBT, project_copy, python_module, run_make
 
 PAGE = "data-health.md"
 SCRIPT = DASHBOARD / "build_results_check.py"
@@ -1414,7 +1418,8 @@ def test_every_source_query_gives_the_same_rows_under_any_session_zone(tmp_path)
     assert found["UTC"]["sync_status"] and found["UTC"]["build_results"]
 
 
-# The look at dbt's results file before a build: dashboard/build_results_check.py.
+# The look before a build: dashboard/build_results_check.py. It reads dbt's results file
+# and the manifest dbt wrote in the same run.
 
 
 def load_script():
@@ -1425,23 +1430,67 @@ def load_script():
 
 
 check = load_script()
+RESULTS_SCHEMA = "https://schemas.getdbt.com/dbt/run-results/v6.json"
+MANIFEST_SCHEMA = "https://schemas.getdbt.com/dbt/manifest/v12.json"
+
+
+def manifest_for(results, change=None):
+    """The manifest dbt wrote in the same run as this results file, as far as the look reads it.
+
+    dbt writes transform/target/manifest.json at the start of every run: the run's ID, and
+    every model and test of the project under `nodes`, each with its kind and whether it
+    is enabled. This one names the results file's run and has a node for each result.
+    `change` is handed the content before it is written.
+    """
+    content = json.loads(results.read_text(encoding="utf-8"))
+    manifest = {
+        "metadata": {
+            "dbt_schema_version": MANIFEST_SCHEMA,
+            "invocation_id": content["metadata"]["invocation_id"],
+        },
+        "nodes": {
+            result["unique_id"]: {
+                "unique_id": result["unique_id"],
+                "resource_type": result["unique_id"].split(".")[0],
+                "config": {"enabled": True},
+            }
+            for result in content["results"]
+        },
+        "sources": {},
+        "disabled": {},
+        "unit_tests": {},
+    }
+    if change:
+        change(manifest)
+    path = results.with_name("manifest.json")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return path
+
+
+def a_build(folder, outcomes=None, **more):
+    """What a whole build leaves, in one folder: its results file and its manifest."""
+    folder.mkdir(exist_ok=True)
+    results = write_results(folder / "run_results.json", outcomes, finished_at=FINISHED, **more)
+    return results, manifest_for(results)
 
 
 def test_a_whole_builds_results_file_will_do(tmp_path):
-    assert check.problem(write_results(tmp_path / "run_results.json")) == ""
-    assert check.problem(write_results(tmp_path / "failed.json", OUTCOMES)) == ""
-    # The script looks at the file `make build` writes, found from its own place.
+    assert check.problem(*a_build(tmp_path / "passed")) == ""
+    assert check.problem(*a_build(tmp_path / "failed", OUTCOMES)) == ""
+    # The script looks at the two files `make build` writes, found from its own place.
     assert check.RESULTS_FILE == ROOT / "transform" / "target" / "run_results.json"
+    assert check.MANIFEST_FILE == ROOT / "transform" / "target" / "manifest.json"
     assert check.NAMED == "transform/target/run_results.json"
+    assert check.MANIFEST_NAMED == "transform/target/manifest.json"
     assert (DASHBOARD / RESULTS_PATH).resolve() == check.RESULTS_FILE
 
 
 def _changed(tmp_path, change):
-    path = write_results(tmp_path / "run_results.json")
+    path, manifest = a_build(tmp_path)
     content = json.loads(path.read_text(encoding="utf-8"))
     change(content)
     path.write_text(json.dumps(content), encoding="utf-8")
-    return path
+    return path, manifest
 
 
 @pytest.mark.parametrize(
@@ -1457,18 +1506,19 @@ def _changed(tmp_path, change):
     ],
 )
 def test_a_file_that_is_empty_half_written_or_not_json_will_not_do(tmp_path, written, problem):
-    path = tmp_path / "run_results.json"
+    path, manifest = a_build(tmp_path)
     path.write_text(written, encoding="utf-8")
 
-    assert check.problem(path) == getattr(check, problem)
+    assert check.problem(path, manifest) == getattr(check, problem)
 
 
 def test_a_half_written_copy_of_a_real_file_will_not_do(tmp_path):
-    whole = write_results(tmp_path / "whole.json", OUTCOMES).read_text(encoding="utf-8")
+    path, manifest = a_build(tmp_path, OUTCOMES)
+    whole = path.read_text(encoding="utf-8")
+    assert check.problem(path, manifest) == ""
     for kept in (1, len(whole) // 3, len(whole) - 1):
-        path = tmp_path / "run_results.json"
         path.write_text(whole[:kept], encoding="utf-8")
-        assert check.problem(path) == check.NOT_WHOLE, kept
+        assert check.problem(path, manifest) == check.NOT_WHOLE, kept
 
 
 def _manifest(content):
@@ -1505,38 +1555,261 @@ def _manifest(content):
         (lambda content: content["args"].update(selector="nightly"), "NOT_A_BUILD"),
         (lambda content: content["args"].update(resource_types=["model"]), "NOT_A_BUILD"),
         (lambda content: content["args"].update(exclude_resource_types=["test"]), "NOT_A_BUILD"),
+        # `dbt build --empty` builds every model on no rows, so every test passes.
+        (lambda content: content["args"].update(empty=True), "NOT_A_BUILD"),
     ],
 )
 def test_a_file_that_is_not_a_whole_builds_results_will_not_do(tmp_path, change, problem):
-    assert check.problem(_changed(tmp_path, change)) == getattr(check, problem)
+    assert check.problem(*_changed(tmp_path, change)) == getattr(check, problem)
 
 
 def test_a_missing_file_or_a_folder_in_its_place_will_not_do(tmp_path):
-    assert check.problem(tmp_path / "run_results.json") == check.MISSING
+    _, manifest = a_build(tmp_path)
+    assert check.problem(tmp_path / "no_such_file.json", manifest) == check.MISSING
     (tmp_path / "a-folder.json").mkdir()
-    assert check.problem(tmp_path / "a-folder.json") == check.MISSING
+    assert check.problem(tmp_path / "a-folder.json", manifest) == check.MISSING
+
+
+def dbts_own(built, folder):
+    """A copy of the two files dbt's clean build of the fake week wrote, and the results."""
+    folder.mkdir(exist_ok=True)
+    for name in ("run_results.json", "manifest.json"):
+        shutil.copy(built["target"] / name, folder / name)
+    results, manifest = folder / "run_results.json", folder / "manifest.json"
+    return results, manifest, json.loads(results.read_text(encoding="utf-8"))
 
 
 def test_dbts_own_results_file_will_do_and_a_dbt_test_runs_will_not(built, tmp_path):
-    assert check.problem(built["target"] / "run_results.json") == ""
+    target = built["target"]
+    assert check.problem(target / "run_results.json", target / "manifest.json") == ""
     # The same file, as `dbt test` would leave it: the models' rows are not in it.
-    content = json.loads((built["target"] / "run_results.json").read_text(encoding="utf-8"))
+    path, manifest, content = dbts_own(built, tmp_path)
     assert content["args"]["which"] == "build"
     assert not any(content["args"].get(setting) for setting in check.NARROWED_BY)
+    assert content["args"]["empty"] is False
     content["args"]["which"] = "test"
-    path = tmp_path / "run_results.json"
     path.write_text(json.dumps(content), encoding="utf-8")
-    assert check.problem(path) == check.NOT_A_BUILD
+    assert check.problem(path, manifest) == check.NOT_A_BUILD
+
+
+# A build that was stopped. dbt stopped with Ctrl-C still writes its results file, with
+# the models and tests that had finished and nothing for the rest: a file of passes that
+# says nothing about most of the project. The manifest of the same run lists every model
+# and test the build was to run, so the look wants a result for each of them.
+
+
+def test_a_build_stopped_part_way_will_not_do_though_every_result_passed(built, tmp_path):
+    path, manifest, content = dbts_own(built, tmp_path)
+    assert check.problem(path, manifest) == ""
+    whole = len(content["results"])
+    assert whole > 200
+
+    # The first 69 results of dbt's own file: every one a pass, as a stopped build leaves.
+    content["results"] = content["results"][:69]
+    assert {result["status"] for result in content["results"]} <= {"success", "pass"}
+    path.write_text(json.dumps(content), encoding="utf-8")
+    assert check.problem(path, manifest) == check.STOPPED
+
+    # One result short is stopped too, whichever one it is.
+    for missing in (0, whole // 2, whole - 1):
+        _, _, content = dbts_own(built, tmp_path)
+        del content["results"][missing]
+        path.write_text(json.dumps(content), encoding="utf-8")
+        assert check.problem(path, manifest) == check.STOPPED, missing
+
+
+def test_dbts_own_manifest_lists_the_models_and_the_tests_on_sources_too(built):
+    # What the rule rests on, read from dbt's own two files: every model and every test is
+    # under `nodes`, a test on a raw table included, and a whole build has a result for each.
+    manifest = json.loads((built["target"] / "manifest.json").read_text(encoding="utf-8"))
+    results = json.loads((built["target"] / "run_results.json").read_text(encoding="utf-8"))
+    nodes = manifest["nodes"]
+
+    assert manifest["metadata"]["dbt_schema_version"] == MANIFEST_SCHEMA
+    assert results["metadata"]["dbt_schema_version"] == RESULTS_SCHEMA
+    assert manifest["metadata"]["invocation_id"] == results["metadata"]["invocation_id"]
+    assert {node["resource_type"] for node in nodes.values()} == {"model", "test"}
+    assert {node["config"]["enabled"] for node in nodes.values()} == {True}
+    on_sources = [name for name in nodes if name.startswith("test.backtrack.source_")]
+    assert len(on_sources) > 20
+    assert set(nodes) == {result["unique_id"] for result in results["results"]}
+    assert manifest["disabled"] == {} and manifest["unit_tests"] == {}
+
+
+def _one_more(kind, enabled=True, under="nodes"):
+    """A change to a manifest: one more node, of this kind, that the results file lacks."""
+
+    def change(manifest):
+        name = f"{kind}.backtrack.one_more"
+        node = {"unique_id": name, "resource_type": kind, "config": {"enabled": enabled}}
+        manifest[under][name] = node
+
+    return change
+
+
+def _metadata(**changed):
+    return lambda manifest: manifest["metadata"].update(changed)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        # A model, a test, a seed, a snapshot or a unit test with no result: the build was
+        # to run it and did not.
+        (_one_more("model"), "STOPPED"),
+        (_one_more("test"), "STOPPED"),
+        (_one_more("seed"), "STOPPED"),
+        (_one_more("snapshot"), "STOPPED"),
+        (_one_more("unit_test", under="unit_tests"), "STOPPED"),
+        # A node that doesn't say it is disabled counts as one to run.
+        (_one_more("model", enabled=None), "STOPPED"),
+        (lambda manifest: manifest["nodes"].update({"model.backtrack.bare": {}}), "STOPPED"),
+        (lambda manifest: manifest["nodes"].update({"model.backtrack.bare": "node"}), "STOPPED"),
+        # What a build never runs has no result and needs none. dbt 1.12 keeps the tests
+        # of a disabled model under `nodes`, each marked as not enabled, and moves the
+        # model itself to `disabled`.
+        (_one_more("test", enabled=False), ""),
+        (_one_more("model", under="disabled"), ""),
+        (_one_more("source", under="sources"), ""),
+        (_one_more("analysis"), ""),
+        (_one_more("operation"), ""),
+        # Not this run's manifest: another run's ID, or none.
+        (_metadata(invocation_id="another-run"), "NO_MANIFEST"),
+        (_metadata(invocation_id=""), "NO_MANIFEST"),
+        (_metadata(invocation_id=None), "NO_MANIFEST"),
+        (lambda manifest: manifest["metadata"].pop("invocation_id"), "NO_MANIFEST"),
+        # Not a manifest: another of dbt's files, or one with no list of nodes.
+        (_metadata(dbt_schema_version=RESULTS_SCHEMA), "NO_MANIFEST"),
+        (lambda manifest: manifest["metadata"].pop("dbt_schema_version"), "NO_MANIFEST"),
+        (lambda manifest: manifest.update(metadata=[]), "NO_MANIFEST"),
+        (lambda manifest: manifest.pop("nodes"), "NO_MANIFEST"),
+        (lambda manifest: manifest.update(nodes=[]), "NO_MANIFEST"),
+        (lambda manifest: manifest.update(nodes={}), "NO_MANIFEST"),
+        (lambda manifest: manifest.update(unit_tests=[]), "NO_MANIFEST"),
+    ],
+)
+def test_the_manifest_of_the_same_run_lists_nothing_the_results_lack(tmp_path, change, problem):
+    results, _ = a_build(tmp_path, OUTCOMES)
+
+    found = check.problem(results, manifest_for(results, change))
+
+    assert found == (getattr(check, problem) if problem else "")
+
+
+@pytest.mark.parametrize("written", [None, "", "not json", "[]", "null", '{"metadata": {"dbt_'])
+def test_a_manifest_that_is_missing_or_cannot_be_read_will_not_do(tmp_path, written):
+    results, manifest = a_build(tmp_path)
+    assert check.problem(results, manifest) == ""
+
+    manifest.unlink()
+    if written is not None:
+        manifest.write_text(written, encoding="utf-8")
+
+    assert check.problem(results, manifest) == check.NO_MANIFEST
+
+
+def test_a_folder_in_the_manifests_place_or_the_results_file_itself_will_not_do(tmp_path):
+    results, manifest = a_build(tmp_path)
+    manifest.unlink()
+    manifest.mkdir()
+    assert check.problem(results, manifest) == check.NO_MANIFEST
+    assert check.problem(results, results) == check.NO_MANIFEST
+
+
+def test_two_files_that_both_lack_a_run_id_are_not_of_one_run(tmp_path):
+    results, manifest = a_build(tmp_path)
+    for path in (results, manifest):
+        content = json.loads(path.read_text(encoding="utf-8"))
+        del content["metadata"]["invocation_id"]
+        path.write_text(json.dumps(content), encoding="utf-8")
+
+    assert check.problem(results, manifest) == check.NO_MANIFEST
+
+
+def _dbt_build(folder, warehouse, stop_after=None):
+    """`dbt build` as `make build` runs it in a copy of the project, stopped part way or not.
+
+    With `stop_after`, dbt gets Ctrl-C's signal once it has printed that many finished
+    models and tests. Returns dbt's exit status.
+    """
+    home = folder / "home"
+    home.mkdir(exist_ok=True)
+    process = subprocess.Popen(
+        [str(DBT), "build", "--project-dir", "transform", "--profiles-dir", "transform"],
+        cwd=folder,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home), "DBT_DUCKDB_PATH": str(warehouse)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    finished = 0
+    for line in process.stdout:
+        finished += " OK " in line or " PASS " in line
+        if finished == stop_after:
+            process.send_signal(signal.SIGINT)
+            stop_after = None
+    return process.wait()
+
+
+def _look(folder):
+    """The look itself, run as `make dashboard-build` runs it, on the copy's own files."""
+    return subprocess.run(
+        [sys.executable, str(folder / "dashboard" / SCRIPT.name)],
+        cwd=folder,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_a_real_build_stopped_with_ctrl_c_is_refused_and_the_next_whole_build_is_not(tmp_path):
+    # The real thing, in a copy of the project: fake data, the real loader, dbt itself.
+    project_copy(tmp_path)
+    (tmp_path / "dashboard").mkdir()
+    shutil.copy(SCRIPT, tmp_path / "dashboard" / SCRIPT.name)
+    python_module("ingestion.fake", tmp_path)
+    warehouse = tmp_path / "data" / "fake" / "listening.duckdb"
+    target = tmp_path / "transform" / "target"
+
+    # `make all`: a load, then a whole build. The look has nothing to say.
+    made = run_make(tmp_path, "all")
+    assert made.returncode == 0, made.stdout + made.stderr
+    whole = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
+    assert len(whole["results"]) > 200
+    looked = _look(tmp_path)
+    assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
+
+    # The same build, stopped with Ctrl-C after 60 models and tests. dbt still writes its
+    # results file: fewer results, every one a pass, under the same settings.
+    assert _dbt_build(tmp_path, warehouse, stop_after=60) != 0
+    stopped = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
+    assert 0 < len(stopped["results"]) < len(whole["results"])
+    assert {result["status"] for result in stopped["results"]} <= {"success", "pass"}
+    assert stopped["args"]["which"] == "build" and not stopped["args"]["select"]
+    assert stopped["metadata"]["invocation_id"] != whole["metadata"]["invocation_id"]
+    looked = _look(tmp_path)
+    assert looked.returncode == 1
+    assert looked.stdout == ""
+    assert looked.stderr == f"{check.STOPPED} {check.WHAT_TO_DO}\n"
+
+    # A whole build again, and the look has nothing to say again.
+    assert _dbt_build(tmp_path, warehouse) == 0
+    looked = _look(tmp_path)
+    assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
 
 
 def test_each_message_says_to_run_make_build_and_quotes_nothing_from_the_file():
-    for message in (check.MISSING, check.NOT_WHOLE, check.NOT_A_BUILD):
+    messages = (check.MISSING, check.NOT_WHOLE, check.NOT_A_BUILD, check.NO_MANIFEST, check.STOPPED)
+    assert len(set(messages)) == 5
+    for message in messages:
         assert message.startswith("Build stopped: ")
         assert "transform/target/run_results.json" in message
+    assert "transform/target/manifest.json" in check.NO_MANIFEST
+    assert "stopped before it finished" in check.STOPPED
     assert check.WHAT_TO_DO == (
         "Run `make build`, then build the dashboard again. No site was written."
     )
-    # The script prints one of three fixed lines and reads no value out of the file to
+    # The script prints one of its fixed lines and reads no value out of either file to
     # print: it has one `print`, of a constant and what to do.
     code = SCRIPT.read_text(encoding="utf-8")
     assert code.count("print(") == 1
