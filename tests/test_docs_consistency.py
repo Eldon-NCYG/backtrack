@@ -44,6 +44,7 @@ ADR_0032 = "0032-one-row-per-play-from-the-api-and-the-export.md"
 ADR_0033 = "0033-the-catalogue-reads-the-track-lookups.md"
 ADR_0034 = "0034-ingestion-has-one-folder-per-source.md"
 ADR_0035 = "0035-a-songs-first-play-is-its-first-counted-play.md"
+ADR_0037 = "0037-data-health-from-dbt-models-and-dbts-results-file.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -5021,16 +5022,18 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
     steps = [line for line in loading if re.match(r"\d\. ", line)]
     # Five steps since ADR 0022, which put the top-up second. The last saved two tables
     # until the export's part of the load was built (phase 3, step 5), three until the
-    # track lookups' part was (phase 3, step 7), and saves four now.
+    # track lookups' part was (phase 3, step 7), four until the table of saved responses
+    # was built (phase 4, ADR 0037), and saves five now.
     assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
         "Signs in",
         "Tops up the local copy.",
         "Reads the files",
         "Turns them into rows.",
-        "Saves four tables.",
+        "Saves five tables.",
     ]
     assert "Saves two tables." not in architecture
     assert "Saves three tables." not in architecture
+    assert "Saves four tables." not in architecture
     assert "all three tables" not in architecture
     for table in ("`raw.plays_api`", "`raw.playlists_api`", "`raw.plays_export`", "`raw.tracks`"):
         assert table in steps[4], table
@@ -5353,6 +5356,12 @@ LISTENING_TABLES = [
     "mart_monthly_top",
     # Phase 4's mart: one row per user and track, so it is about my listening (ADR 0035).
     "mart_track_first_play",
+    # The sync's runs, gaps and days: what one user's sync did (ADR 0037).
+    "stg_sync_runs",
+    "stg_response_plays",
+    "fct_sync_runs",
+    "fct_possible_gaps",
+    "mart_sync_days",
 ]
 TABLES_WITHOUT_USER_ID = [
     *CATALOGUE_STAGING,
@@ -5747,9 +5756,10 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert _names_in(LAST_THREE_NAMED) == LAST_THREE
     assert STILL_TO_COME == []
     assert (
-        "eighteen models: six staging views, `int_sessions`, the catalogue's five marts, "
-        "`dim_date`, `dim_playlist`, the two facts, `mart_monthly_top` and "
-        "`mart_track_first_play`" in run_it
+        "twenty-three models: eight staging views, `int_sessions`, the catalogue's five "
+        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
+        "`mart_track_first_play`, and the sync's own three, `fct_sync_runs`, "
+        "`fct_possible_gaps` and `mart_sync_days`" in run_it
     )
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
@@ -5992,9 +6002,11 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
     # since dim_date (the test after that) a sixth, since the sessions and the two facts
     # (the test after that one) a sixth view and two more tables, and since the last three
     # models (the last of these tests) a seventh view and two more tables again. Seventeen
-    # until phase 4 added one more table, `mart_track_first_play` (the ADR 0035 test).
+    # until phase 4 added one more table, `mart_track_first_play` (the ADR 0035 test), and
+    # eighteen until it added the sync's two views and three tables (ADR 0037).
     assert (
-        "`make build` runs the raw tables' tests, then builds and tests the eighteen." in transform
+        "`make build` runs the raw tables' tests, then builds and tests the twenty-three."
+        in transform
     )
 
 
@@ -6215,11 +6227,12 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         to_come = place.partition("Still to come: ")[2].partition(".")[0]
         assert _names_in(to_come) == STILL_TO_COME
     assert (
-        "eighteen models: six staging views, `int_sessions`, the catalogue's five marts, "
-        "`dim_date`, `dim_playlist`, the two facts, `mart_monthly_top` and "
-        "`mart_track_first_play`" in run_it
+        "twenty-three models: eight staging views, `int_sessions`, the catalogue's five "
+        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
+        "`mart_track_first_play`, and the sync's own three, `fct_sync_runs`, "
+        "`fct_possible_gaps` and `mart_sync_days`" in run_it
     )
-    assert "then builds and tests the eighteen." in transform
+    assert "then builds and tests the twenty-three." in transform
 
     # The ADR the docs point at is there, and says what a gap is.
     adr_0006 = _read("docs/adr/0006-sync-keeps-no-cursor.md")
@@ -6665,11 +6678,12 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     assert "`stg_playlists` is a view in the `staging` schema" in run_it
     assert "`stg_playlists` is a sixth staging view" in transform
     assert (
-        "eighteen models: six staging views, `int_sessions`, the catalogue's five marts, "
-        "`dim_date`, `dim_playlist`, the two facts, `mart_monthly_top` and "
-        "`mart_track_first_play`" in run_it
+        "twenty-three models: eight staging views, `int_sessions`, the catalogue's five "
+        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
+        "`mart_track_first_play`, and the sync's own three, `fct_sync_runs`, "
+        "`fct_possible_gaps` and `mart_sync_days`" in run_it
     )
-    assert "then builds and tests the eighteen." in transform
+    assert "then builds and tests the twenty-three." in transform
 
     # No doc that describes the plan, and no .yml, still lists a model as to come, says the
     # foreign key waits, or counts fourteen models.
@@ -8979,7 +8993,7 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
             one(flow, "5. **Transform.**"),
             [
                 *("5", "2", "2"),  # the step's own number, "from phase 2", "of phase 2"
-                "4",  # "The eighteenth is phase 4's"
+                *("4", "4"),  # "The eighteenth is phase 4's", "The last five are phase 4's too"
                 "0",  # "position-0 artist"
                 *("50", "50", "30"),  # "the last 50 plays", "more than 50", "30 minutes"
                 *("3", "6", "30"),  # "phase 3, step 6", "30 seconds or more"
@@ -9180,13 +9194,13 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # the end now. ADR 0032's test reads the line after it, ADR 0033's the next, ADR
     # 0034's the one after that and ADR 0035's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-2].startswith(f"- [0034]({ADR_0034}): ")
-    assert index[-3].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-4].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-5].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-3].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-4].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-5].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-6].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-5], piece
+        assert piece in index[-6], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9750,7 +9764,7 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # written, which follows it, then ADR 0034 and ADR 0035 after that, whose test reads
     # the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-4] == (
+    assert index[-5] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -9954,11 +9968,13 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # brought six tests of its own (ADR 0033), and it is named with the other three. 135
     # checks and 118 tests until `hour_nz` brought four tests of its own (phase 4). 139
     # checks, 122 tests and 17 models until `mart_track_first_play` came with eight tests
-    # of its own (phase 4, ADR 0035).
+    # of its own (phase 4, ADR 0035). 148 checks, 130 tests and 18 models until the sync's
+    # five models and their raw table came with 47 tests of their own (phase 4, ADR 0037).
+    assert "Since the union, each of them covers both sources." in run_it
     assert (
-        "Since the union, each of them covers both sources, and `make build` passes 148 "
-        "checks on the fake data: 130 tests and the 18 models."
+        "`make build` passes 200 checks on the fake data: 177 tests and the 23 models."
     ) in run_it
+    assert "passes 148 checks" not in run_it
     assert "passes 129 checks" not in run_it
     assert "passes 135 checks" not in run_it
     assert "passes 139 checks" not in run_it
@@ -10193,7 +10209,7 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # The index lists it. It was the last line until ADR 0034 was written, which follows
     # it, and ADR 0035 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-3] == (
+    assert index[-4] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10796,8 +10812,8 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     # The index lists it, and the three docs that draw the repo's folders say the same. It
     # was the last line until ADR 0035 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-2] == (
+    assert index[-2].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-3] == (
         f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
         "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
         "stays in the root. A move only: "
@@ -10872,8 +10888,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page, the Habits page and the start of the Data "
-        "health page.",
+        "with the Overview page, the Charts page, the Habits page and the Data health page.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -10890,7 +10905,9 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`make dashboard PHONE=1` serves it to the home network and prints the address to "
         "open on a phone: the site has no login, so anyone on that network can open it.",
         "[dashboard/README.md](dashboard/README.md)",
-        " Data health checks that the rows the site was built with match the marts.",
+        " Data health shows whether the sync kept up, the possible gaps, the playlists with "
+        "no name, whether playlist answers are still being saved and how the last dbt build "
+        "went, and checks that the rows the site was built with match the marts.",
     ):
         assert piece in built, piece
     # What the Data health page checks is the site's rows against the marts. No doc says
@@ -10977,8 +10994,12 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
         "The Evidence project in `dashboard/` exists, with four pages so far: the Overview, "
-        "the Charts page, the Habits page, and a Data health page that checks that the rows "
-        "the site was built with match the marts.",
+        "the Charts page, the Habits page, and a Data health page that shows the sync's runs, "
+        "the possible gaps, the playlists and the last dbt build's results, and checks that "
+        "the rows the site was built with match the marts.",
+        "The build's results come from the file dbt writes, "
+        "`transform/target/run_results.json`: the one thing a source query reads that is not "
+        f"in `marts` ([ADR 0037](adr/{ADR_0037})).",
         "Another hands them each session with its length in whole minutes, so no page reads "
         "an instant.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
@@ -11007,13 +11028,15 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
         "top 15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
-        "where plays start, how long sessions last and skips) and the start of the Data health "
-        "page (a check that the rows the site was built with match the marts).",
+        "where plays start, how long sessions last and skips) and the Data health page (the "
+        "sync's status and its runs per day, possible gaps, playlists with no name, the "
+        "playlist answers, the last dbt build's results, and a check that the rows the site "
+        "was built with match the marts).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        " The detail pages and the rest of Data health come next",
+        " The detail pages come next",
     ):
         assert piece in built_so_far, piece
     assert "Charts, Habits" not in built_so_far
@@ -11110,7 +11133,7 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
 
     # The index lists it, last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1] == (
+    assert index[-2] == (
         f"- [0035]({ADR_0035}): a song's first play is its first counted play, not its first "
         "row of any kind, which could be a two-second skip. It is worked out in a mart of its "
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
@@ -11128,7 +11151,13 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         "One track per user, with the user's first counted play of it",
         "Phase 4, step 1",
     ]
-    assert re.findall(r"^\| `([\w.]+)` \|", models, re.MULTILINE) == [FIRST_PLAY_MART]
+    # The mart was the section's one model until the Data health page's raw table and
+    # five models were built (ADR 0037), which are listed after it.
+    assert re.findall(r"^\| `([\w.]+)` \|", models, re.MULTILINE) == [
+        FIRST_PLAY_MART,
+        "raw.responses_api",
+        *LISTENING_TABLES[7:],
+    ]
     (built,) = [line for line in models.splitlines() if line.startswith(f"`{FIRST_PLAY_MART}`")]
     assert _said_to_be_built(built, FIRST_PLAY_MART)
     assert built.startswith(
@@ -11168,18 +11197,32 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
     # It carries user_id, so it is on ADR 0025's side of the tables about my listening,
     # in CLAUDE.md, in the data model and in ADR 0025 itself, each with the others it
     # listed before (the ADR 0025 test holds each list whole).
-    assert LISTENING_TABLES[-1] == FIRST_PLAY_MART
-    assert len(LISTENING_TABLES) == 7
+    # It was the list's last until the sync's five models were built (ADR 0037), which
+    # follow it.
+    assert LISTENING_TABLES[6] == FIRST_PLAY_MART
+    assert len(LISTENING_TABLES) == 12
+    the_syncs = "`stg_sync_runs`, `stg_response_plays`, `fct_sync_runs`, `fct_possible_gaps`"
     for text in (_read("CLAUDE.md"), data_model):
         (rule,) = [
             line for line in _section(text, "## Conventions").splitlines() if "`user_id`" in line
         ]
-        assert f"`mart_monthly_top` and `{FIRST_PLAY_MART}`." in rule
+        assert (
+            f"`mart_monthly_top` and `{FIRST_PLAY_MART}`, and on the tables about my sync's "
+            f"runs: {the_syncs} and `mart_sync_days`." in rule
+        )
     carries = _bullet(_section(_read(f"docs/adr/{ADR_0025}"), "## Decision"), "With `user_id`:")
-    assert f"`mart_monthly_top` and `{FIRST_PLAY_MART}`." in carries
-    # ADR 0025 is a dated record: it says when the table joined its list, and why.
+    assert (
+        f"`mart_monthly_top` and `{FIRST_PLAY_MART}`, and on the tables about my sync's "
+        f"runs: {the_syncs} and `mart_sync_days`." in carries
+    )
+    # ADR 0025 is a dated record: it says when each table joined its list, and why.
+    assert (
+        f"`{FIRST_PLAY_MART}` joined the list on 2026-12-26, when it was built "
+        f"([ADR 0035]({ADR_0035}))." in carries
+    )
     assert carries.endswith(
-        f"The last one joined the list on 2026-12-26, when it was built ([ADR 0035]({ADR_0035}))."
+        "The five about the sync's runs joined it on 2026-12-28, when they were built "
+        f"([ADR 0037]({ADR_0037}))."
     )
 
     # The star schema doesn't draw it: it is a summary, like mart_monthly_top.
@@ -11231,11 +11274,11 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         f"play ([ADR 0035](docs/adr/{ADR_0035})). Since the union,"
     ) in run_it
     assert (
-        "then builds and tests the eighteen. That is every model of phase 2. The eighteenth is "
+        "then builds and tests the twenty-three. That is every model of phase 2. The eighteenth is "
         f"phase 4's: `{FIRST_PLAY_MART}`, a table in `marts` with one row per track per user, "
         "the user's first counted play of the track and its New Zealand day, read from "
         "`fct_plays` alone, and a test holds each row to that play "
-        f"([ADR 0035](adr/{ADR_0035})). Since phase 3, step 6,"
+        f"([ADR 0035](adr/{ADR_0035})). The last five are phase 4's too,"
     ) in transform
     # The .yml's header counts the marts and the tests in transform/tests/ too.
     marts_header = marts_yml.partition("version: 2")[0]
@@ -11276,10 +11319,13 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
-        "One check, that the rows the site was built with match the marts: three all-time "
-        "figures counted in the browser from those rows, the way the pages count, beside the "
-        "same figures counted by the warehouse from the marts. It does not check each page's "
-        "own queries. It has no picker. The rest of the page is not built."
+        "Whether the sync was on schedule as of the last load, its runs on each of the last 30 "
+        "days, the possible gaps, the playlists with no name, whether playlist answers have "
+        "kept up, and the last dbt build's results. Then one check, that the rows the site was "
+        "built with match the marts: three all-time figures counted in the browser from those "
+        "rows, the way the pages count, beside the same figures counted by the warehouse from "
+        "the marts. It does not check each page's own queries. It has no picker. Dagster's "
+        "runs, genre coverage and where the plays come from are not built."
     )
 
     # The rules this step settled, each in a bullet of its own.
@@ -11840,3 +11886,221 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "year, where plays start, how long sessions last, and skips. Skips come from the "
         "export, so they stop on the day it was requested."
     )
+
+
+def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0037}")
+    assert adr.startswith(
+        "# 0037: The sync's runs and gaps are dbt models, and the dashboard reads dbt's results "
+        "file\n"
+    )
+    header = _header(ADR_0037)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-28" in header
+    # It changes no older ADR's decision, so it has no pointer and no ADR points to it.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    for path in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
+        pointers = [line for line in _header(path.name) if line.startswith("- **Changed by:**")]
+        assert not [line for line in pointers if ADR_0037 in line], path.name
+    for heading in (
+        "## Context",
+        "## Decision",
+        "## Why",
+        "## Alternatives considered",
+        "## Consequences",
+    ):
+        assert f"\n{heading}\n" in adr, heading
+
+    # The six decisions, each under its own lead.
+    decision = _section(adr, "## Decision")
+    leads = re.findall(r"^\*\*(\d)\. ([^*]+)\*\*", decision, re.MULTILINE)
+    assert leads == [
+        ("1", "A new raw table, `raw.responses_api`, with one row per saved plays response."),
+        ("2", "The runs, the gaps and the days are dbt models."),
+        ("3", "The schedule's numbers are dbt vars, in `transform/dbt_project.yml`."),
+        (
+            "4",
+            "One source query reads dbt's results file, and it is the only one that reads "
+            "anything but `marts`.",
+        ),
+        ("5", "The site never says a build passed when it can't know."),
+        ("6", "New Zealand text is made in dbt staging, with one exception."),
+    ]
+    for piece in (
+        "An empty response is a row with zero plays.",
+        "`raw.plays_api` is not changed: its rows, its key and its columns are as they were.",
+        "The gap rule in `fct_possible_gaps` is the loader's rule, written again in SQL",
+        "A test runs both on the same crafted syncs and on the fake warehouse and fails when "
+        "they differ.",
+        f"All five carry `user_id`, as the tables about my listening do ([ADR 0025]({ADR_0025}))",
+        "A whole day has 36 runs ([ADR 0018](0018-sync-pauses-from-2-to-8-am.md)), counted "
+        "from 2026-12-16, the first whole day under that schedule.",
+        "`dashboard/sources/backtrack/build_results.sql` reads "
+        "`transform/target/run_results.json` with DuckDB's own JSON reader, `read_json`.",
+        "dbt's messages, the SQL it ran and its paths never reach the site.",
+        "that one query, by its file name, reading that one path with that one function and "
+        "those fields, once.",
+        "the build stops, says to run `make build`, and leaves no site.",
+        "A file from a build that failed is a whole file: the site is built and says the build "
+        "failed.",
+        "(`last_fetched_at_nz`, one new column on `stg_playlists` and `dim_playlist`, with "
+        "their rows and keys unchanged)",
+        "It is the single exception, and a test fails if any other source query names a time "
+        "zone.",
+    ):
+        assert piece in decision, piece
+    # The five models it lists are the ones built, each in the layer it names, and they are
+    # the five that joined the tables with `user_id`.
+    listed = re.findall(r"^- `(\w+)` \((staging|marts)\): ", decision, re.MULTILINE)
+    assert [name for name, _ in listed] == LISTENING_TABLES[7:]
+    for name, layer in listed:
+        assert (ROOT / "transform" / "models" / layer / f"{name}.sql").is_file(), name
+        columns = _staging_columns(name) if layer == "staging" else _marts_columns(name)
+        assert columns[0] == "user_id", name
+    # The numbers it gives are the project's own.
+    project = _read("transform/dbt_project.yml")
+    for setting in (
+        "  sync_page_size: 50\n",
+        "  sync_runs_per_day: 36\n",
+        '  sync_runs_per_day_from: "2026-12-16"\n',
+    ):
+        assert setting in project, setting
+    # The options not picked, each with its lead.
+    alternatives = _section(adr, "## Alternatives considered")
+    for lead in (
+        "Count runs from `raw.plays_api`.",
+        "A row of nulls in `raw.plays_api` for an empty response.",
+        "Ask AWS how often the function ran.",
+        "The loader writes a table of gaps.",
+        "An intermediate model for the gap rule.",
+        "A seed for the schedule's numbers.",
+        "Evidence's JavaScript source for the results file.",
+        "Load the results into a raw table after `make build`.",
+        "A dbt `on-run-end` hook that writes the results to a table.",
+        "Convert the results file's time on the page.",
+        "A results file for each warehouse.",
+    ):
+        assert f"- **{lead}**" in alternatives, lead
+    consequences = _section(adr, "## Consequences")
+    for piece in (
+        "The build is 23 models and 177 tests: `PASS=200`. It was 18 models and 130 tests.",
+        "on a fake build the sync reads as late.",
+        "Fake and real builds share one results file.",
+        "The playlist check compares by the hour, on a New Zealand clock",
+        "If dbt renames a status, the query counts the new word as a failure, never as a pass.",
+    ):
+        assert piece in consequences, piece
+    # Nothing real and nothing private in it.
+    for banned in ("arn:aws", "backtrack-raw-", "s3://", "spotify:track:", "\u2014", "notion"):
+        assert banned not in adr.lower(), banned
+    assert not re.search(r"\d{12}", adr)
+
+    # The index lists it last, and says what it decided.
+    index = _read("docs/adr/README.md").strip().splitlines()
+    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
+    for piece in (
+        "`raw.responses_api`",
+        "`transform/target/run_results.json`, the only thing read outside `marts`",
+        "the single exception to staging",
+        "`make dashboard-build` stops when that file can't say how the last build went.",
+    ):
+        assert piece in index[-1], piece
+
+    # The data model says what each of the six is, with the columns built.
+    data_model = _read("docs/data-model.md")
+    for name in LISTENING_TABLES[7:]:
+        (built,) = [
+            line for line in data_model.splitlines() if line.startswith(f"`{name}` is built")
+        ]
+        layer = "staging" if name.startswith("stg_") else "marts"
+        columns = _staging_columns(name) if layer == "staging" else _marts_columns(name)
+        named = built.partition("Its columns: ")[2].partition(".")[0]
+        assert _names_in(named) == columns, name
+        assert f"in `{layer}`" in built, name
+        assert f"It carries `user_id` ([ADR 0025](adr/{ADR_0025}))." in built, name
+    (raw,) = [
+        line for line in data_model.splitlines() if line.startswith("`raw.responses_api` is built")
+    ]
+    assert _names_in(raw.partition("Its columns: ")[2].partition(".")[0]) == [
+        "user_id",
+        "fetched_at",
+        "source_file",
+        "plays",
+        "loaded_at",
+    ]
+    assert f"([ADR 0037](adr/{ADR_0037}))" in raw
+    sources = _read("transform/models/staging/_sources.yml")
+    assert "      - name: responses_api\n" in sources
+
+    # The dashboard plan says how the page reads the pipeline, each rule in its own bullet.
+    plan = _read("dashboard/README.md")
+    for lead, pieces in {
+        "No picker.": ("every time on it is New Zealand time, made text by dbt.",),
+        "The sync is judged as of the last load.": (
+            '"✓ On schedule" means the last run was no more than 8 hours before that load, and '
+            '"✗ Late" that it was more',
+            "Exactly 8 hours is not late.",
+            "a fake build always reads as late.",
+        ),
+        "Runs per day.": (
+            "A run that failed saved nothing, so it is not counted.",
+            '"▲ Short day" is a day with fewer',
+            '"No verdict" is a day before 2026-12-16',
+        ),
+        "N of M expected runs.": ("A day with more than 36 counts as 36.",),
+        "Possible gaps.": (
+            '"⚠ Open" is a gap nothing fills.',
+            '"✓ Filled by the export" is one the export covers',
+        ),
+        "Playlists with no name": ("are counted as information, not as a fault",),
+        "Playlist answers.": (
+            "Only playlists that have had an answer are judged.",
+            '"✓ Kept up" means each has an answer saved in the hour of its own last play or '
+            "later.",
+            "because no source query reads a play's own instant.",
+        ),
+        "The last dbt build.": (
+            "A warning alone is not a failure",
+            "No message, SQL or path from dbt reaches the site.",
+            '"⚠ Not of this load" means the results are older than the last load',
+        ),
+        "One results file for fake and real builds.": (
+            "So after a fake build, run `make build` again before building the real site.",
+            f"([ADR 0037](../docs/adr/{ADR_0037}))",
+        ),
+        "The last build's results must be there.": (
+            "it stops, says to run `make build`, and leaves no site",
+            "A build that failed leaves a whole file, so the site is built and says so.",
+        ),
+    }.items():
+        bullet = _bullet(plan, lead)
+        for piece in pieces:
+            assert piece in bullet, f"{lead} {piece}"
+    assert (
+        "| `sources/backtrack/*.sql` | The source queries. Each reads the `marts` schema and "
+        "nothing else, but one: `build_results.sql` also reads dbt's results file "
+        f"([ADR 0037](../docs/adr/{ADR_0037})) |"
+    ) in plan
+    assert "| `build_results_check.py` | " in plan
+    assert (ROOT / "dashboard" / "build_results_check.py").is_file()
+
+    # No doc that describes the plan still gives the build's count from before the sync's
+    # models as today's, or says the Data health page is only a start.
+    for path in _non_adr_docs():
+        text = path.read_text(encoding="utf-8")
+        for stale in (
+            "passes 148 checks",
+            "passes 148 dbt checks",
+            "130 tests and the 18 models",
+            "the 18 models",
+            "`PASS=148`",
+            "PASS=148 ",
+            "eighteen models",
+            "builds and tests the eighteen",
+            "eleven tables",
+            "Saves four tables",
+            "the start of the Data health page",
+            "the rest of Data health",
+            "The rest of the page is not built.",
+        ):
+            assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"

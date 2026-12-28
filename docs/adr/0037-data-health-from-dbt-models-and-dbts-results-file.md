@@ -1,0 +1,78 @@
+# 0037: The sync's runs and gaps are dbt models, and the dashboard reads dbt's results file
+
+- **Status:** accepted
+- **Date:** 2026-12-28
+
+## Context
+
+The Data health page has to answer four questions ([dashboard plan](../../dashboard/README.md)): did the sync keep up, could plays have been lost, are playlist answers still being saved, and did the last dbt build pass. Until now the page held one check, of the site's rows against the marts.
+
+Nothing in the warehouse could answer the first two:
+
+- **The sync's runs were not counted anywhere.** `raw.plays_api` has one row per play in a response, so a response that came back empty has no row there. Most runs in a quiet evening are empty, so runs counted from that table would make a good day look short.
+- **The possible gaps were only printed.** `make load` works them out in Python (`possible_gaps` in `ingestion/api/load_api.py`) and prints them. No table holds them, so no page could list them.
+
+The fourth had a different problem. dbt writes how each model and test ended into a file, `transform/target/run_results.json`, when a run finishes. It writes them into no table. And every source query of the dashboard reads the `marts` schema and nothing else: a test holds them to it.
+
+Two rules were in the way of the times the page shows. Timestamps become New Zealand time in dbt staging only, and a page never works a day or an hour out of an instant: a browser in another time zone would get it wrong.
+
+## Decision
+
+**1. A new raw table, `raw.responses_api`, with one row per saved plays response.** `make load` builds it beside `raw.plays_api`, from the same files, in the same run: the user, the fetch time, the file, how many plays the response held, and the load time. An empty response is a row with zero plays. Like the other raw tables it is rebuilt whole on every load, and it carries `user_id`. `raw.plays_api` is not changed: its rows, its key and its columns are as they were.
+
+**2. The runs, the gaps and the days are dbt models.**
+
+- `stg_sync_runs` (staging): one row per saved response, with its New Zealand day and its times as New Zealand text.
+- `stg_response_plays` (staging): one row per play in a response, every copy, for the gap rule to read.
+- `fct_sync_runs` (marts): one row per run.
+- `fct_possible_gaps` (marts): one row per possible gap, with the run before it, the run that found it, and whether the export fills it.
+- `mart_sync_days` (marts): one row per user per day of `dim_date`, with the runs that day, the runs expected and whether the day is short.
+
+The gap rule in `fct_possible_gaps` is the loader's rule, written again in SQL: a run that is not the first, brought back a full page of plays, and had seen none of them before. A test runs both on the same crafted syncs and on the fake warehouse and fails when they differ. `make load` still prints its lines. A gap is filled by the export when the export's last play is at or after the run that found it.
+
+All five carry `user_id`, as the tables about my listening do ([ADR 0025](0025-listening-tables-carry-user-id.md)): a run is something one user's sync did.
+
+**3. The schedule's numbers are dbt vars, in `transform/dbt_project.yml`.** A whole day has 36 runs ([ADR 0018](0018-sync-pauses-from-2-to-8-am.md)), counted from 2026-12-16, the first whole day under that schedule. A day before it shows its count and gets no verdict. The last day of `dim_date` gets none either: it may not be over. The page size the gap rule needs, 50, is a var too, and a test holds it equal to the loader's.
+
+**4. One source query reads dbt's results file, and it is the only one that reads anything but `marts`.** `dashboard/sources/backtrack/build_results.sql` reads `transform/target/run_results.json` with DuckDB's own JSON reader, `read_json`. It names the three fields it takes: when the file was written, and each result's ID and status. The reader leaves the rest unread, so dbt's messages, the SQL it ran and its paths never reach the site. A message can quote a value from a row.
+
+The test that holds source queries to `marts` allows exactly this: that one query, by its file name, reading that one path with that one function and those fields, once. Another file, a pattern, a list, another reader, the same read in another query, or any file read on a page still fails it.
+
+**5. The site never says a build passed when it can't know.** Before it builds, `make dashboard-build` looks at the file (`dashboard/build_results_check.py`). When it is missing, empty, half written, not dbt's, or the results of anything but a whole `dbt build`, the build stops, says to run `make build`, and leaves no site. A file from a build that failed is a whole file: the site is built and says the build failed. A file older than the last load is shown as that: its results are not of the rows the site shows.
+
+**6. New Zealand text is made in dbt staging, with one exception.** A macro, `nz_text`, writes an instant as text on a New Zealand clock, such as `5 December 2026, 08:17`. Staging uses it for a run's fetch time, the load time, and a playlist's last answer (`last_fetched_at_nz`, one new column on `stg_playlists` and `dim_playlist`, with their rows and keys unchanged). The results file's time is in no table, so staging can't reach it. Its source query makes the text itself, the same way, with the zone named. It is the single exception, and a test fails if any other source query names a time zone.
+
+## Why
+
+- **The warehouse should be able to say what the sync did.** An empty response records that the sync ran and found nothing ([ADR 0006](0006-sync-keeps-no-cursor.md) keeps it for that reason). A table of responses makes that countable without changing what a row of `raw.plays_api` is.
+- **Logic belongs in dbt, where it is tested and where the time zone is handled once.** The gap rule compares each run with the one before it and with every earlier copy of a play. That is logic across rows, so it is a mart and not a page's query, and its times are made text in staging like every other.
+- **dbt's results can't be in a table that the same build made.** dbt finishes writing the file after its last test. Whatever puts the results in the warehouse has to run after dbt, outside it. Reading the file where the site is built is the shortest way, and it needs no new package: the DuckDB that Evidence already uses reads JSON.
+- **A narrow exception is safer than a loose rule.** The marts-only rule is what keeps raw rows off the site. So the exception is one file, one function and three fields, held by the same test.
+- **A missing answer should stop the build, not read as good news.** With no file the page would have nothing to show, and "no failed test" would look like a pass.
+
+## Alternatives considered
+
+- **Count runs from `raw.plays_api`.** No new table. But an empty response has no row there, so the count would be wrong on exactly the quiet days.
+- **A row of nulls in `raw.plays_api` for an empty response.** It would change what one row of that table is, and its key. Every model that reads it would have to filter the row out.
+- **Ask AWS how often the function ran.** It would count failed runs too. But the build would need cloud credentials, and the warehouse would no longer be built from the raw zone alone.
+- **The loader writes a table of gaps.** The rule would stay in one place, in Python. But a raw table should hold what was delivered, not a judgement about it, and the run times would still need dbt to become New Zealand text.
+- **An intermediate model for the gap rule.** Only one mart reads it, so it would be a second name for the same rows.
+- **A seed for the schedule's numbers.** A seed is a table for values a query joins to. Three numbers that models and a test read fit a var better.
+- **Evidence's JavaScript source for the results file.** A fourth package at an exact version, for what one function of the installed DuckDB already does.
+- **Load the results into a raw table after `make build`.** The marts would have to be built again to model them, and that build would write new results.
+- **A dbt `on-run-end` hook that writes the results to a table.** dbt would stay the only writer. But a build that stops before the hook leaves the last build's rows, with nothing to say they are stale, and the hook is more to maintain than one source query.
+- **Convert the results file's time on the page.** The browser would do it in its own time zone.
+- **A results file for each warehouse.** Fake and real builds share `transform/target/`. Keeping two would change where dbt writes, for a limit one sentence covers: after a fake build, run `make build` again before building the real site.
+
+## Consequences
+
+- `make load` prints two more lines: the new table's row count and its fetch-time range. It prints nothing more about plays.
+- The build is 23 models and 177 tests: `PASS=200`. It was 18 models and 130 tests.
+- `stg_playlists` and `dim_playlist` each have one more column, `last_fetched_at_nz`.
+- The playlist check compares by the hour, on a New Zealand clock: the play's `date_nz` and `hour_nz` with the answer's text. No source query reads a play's own instant, and that rule stands. So an answer saved in the same hour as the play, before it, is not told apart from one saved after it.
+- The lists of tables that carry `user_id`, in `CLAUDE.md`, the data model and ADR 0025, gain the five new models.
+- The sync is judged "as of the last load": nothing on a static site knows the time now. The fake data is weeks old when it is loaded, so on a fake build the sync reads as late. That is the rule working, not a fault.
+- A run that failed saved nothing, so it is not counted. A short day says a run is missing, not why.
+- Fake and real builds share one results file. The page says when the file is older than the last load, which is what a build of the other warehouse leaves behind once the warehouse is loaded again.
+- `dbt compile`, `dbt test` and a build of part of the project write the same file. After any of them `make dashboard-build` stops until `make build` has run.
+- If dbt renames a status, the query counts the new word as a failure, never as a pass.
