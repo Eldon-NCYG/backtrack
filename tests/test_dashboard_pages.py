@@ -967,6 +967,8 @@ def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
         "track_id": "song-hit",
         "song": "Song Hit",
         "artist": "Song Hit Artist",
+        "song_link": "/song/?id=song-hit",
+        "artist_link": "/artist/?id=song-hit-artist",
         "plays": 8,
         "plays_label": "plays in its first two weeks",
         "first_day_label": "1 Oct 2026",
@@ -1153,15 +1155,27 @@ def _top(zone, name, inputs):
     return run_page_query(con, OVERVIEW, name, inputs)
 
 
+def _unlinked(rows):
+    """A list's rows without their links, each of which is made from the row's ID."""
+    for row in rows:
+        assert [column for column in row if column.endswith("_link")], row
+    return [
+        {column: value for column, value in row.items() if not column.endswith("_link")}
+        for row in rows
+    ]
+
+
 def test_top_songs_rank_the_periods_counted_plays(zone):
     # Three songs tie on 3: the name decides. song-d has no name and no artist.
-    assert _top(zone, "top_songs", picked("7d")) == [
+    # Each row links its song and its artist to their pages by ID: tests/
+    # test_dashboard_details.py holds the links, so they are left out of the rows here.
+    assert _unlinked(_top(zone, "top_songs", picked("7d"))) == [
         {"rank": 1, "song": "Song A", "artist": "X", "plays": 3},
         {"rank": 2, "song": "Song B", "artist": "Y", "plays": 3},
         {"rank": 3, "song": "Song C", "artist": "X", "plays": 3},
         {"rank": 4, "song": "(no name)", "artist": "(no artist yet)", "plays": 1},
     ]
-    assert _top(zone, "top_songs", picked("all"))[0] == {
+    assert _unlinked(_top(zone, "top_songs", picked("all")))[0] == {
         "rank": 1,
         "song": "Song Old",
         "artist": "Song Old Artist",
@@ -1171,7 +1185,7 @@ def test_top_songs_rank_the_periods_counted_plays(zone):
 
 def test_top_artists_count_a_play_under_its_primary_artist_only(zone):
     # song-a's guest gets nothing, and song-d's play has no artist to go under.
-    assert _top(zone, "top_artists", picked("7d")) == [
+    assert _unlinked(_top(zone, "top_artists", picked("7d"))) == [
         {"rank": 1, "artist": "X", "plays": 6},
         {"rank": 2, "artist": "Y", "plays": 3},
     ]
@@ -1194,7 +1208,7 @@ def test_top_artists_rank_by_plays_first_and_a_tie_goes_to_the_name_that_sorts_f
         artist_names={"a": "Alpha", "b": "Zulu", "c": "November", "d": "Mike"},
     )
 
-    assert run_page_query(con, OVERVIEW, "top_artists", picked("7d")) == [
+    assert _unlinked(run_page_query(con, OVERVIEW, "top_artists", picked("7d"))) == [
         {"rank": 1, "artist": "Zulu", "plays": 5},
         {"rank": 2, "artist": "Mike", "plays": 3},
         {"rank": 3, "artist": "November", "plays": 3},
@@ -1217,13 +1231,12 @@ def test_a_tie_in_the_top_songs_goes_to_the_name_that_sorts_first_and_not_to_the
 
 def test_top_playlists_count_the_plays_started_from_a_playlist(zone):
     # The 9 skips from the road trip playlist don't count, nor do plays from an album.
-    assert _top(zone, "top_playlists", picked("7d")) == [
+    assert _unlinked(_top(zone, "top_playlists", picked("7d"))) == [
         {"rank": 1, "playlist": "Road trip", "plays": 3},
         {"rank": 2, "playlist": "Spotify-made playlist", "plays": 3},
     ]
-    assert _top(
-        zone, "top_playlists", picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
-    ) == [
+    one_day = picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
+    assert _unlinked(_top(zone, "top_playlists", one_day)) == [
         {"rank": 1, "playlist": "Road trip", "plays": 1},
     ]
 

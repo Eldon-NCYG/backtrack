@@ -68,7 +68,10 @@ total as (
 select
     counted.track_id,
     coalesce(nullif(described.track_name, ''), '(no name)') as name,
-    coalesce(nullif(described.artist_name, ''), '(no artist yet)') as artist,
+    case
+        when described.artist_id is null then '(no artist yet)'
+        else coalesce(nullif(described.artist_name, ''), '(no name)')
+    end as artist,
     described.artist_id,
     described.album_id,
     cast(

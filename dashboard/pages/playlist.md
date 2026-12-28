@@ -438,7 +438,10 @@ described as (
     select distinct
         plays.track_id,
         coalesce(nullif(plays.track_name, ''), '(no name)') as name,
-        coalesce(nullif(plays.artist_name, ''), '(no artist yet)') as artist,
+        case
+            when plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(plays.artist_name, ''), '(no name)')
+        end as artist,
         plays.album_id
     from backtrack.plays as plays
     inner join chosen

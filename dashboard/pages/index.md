@@ -332,6 +332,11 @@ with last_day as (
     from backtrack.days
 ),
 
+-- A card's song and its artist each open their own page: the link is made from the ID,
+-- written so that an address can hold it, and never from a name. A song with no artist
+-- yet has no artist link. A name that is missing or empty shows as "(no name)", so a link
+-- always has a word to click.
+--
 -- A song first played less than 14 days before the last day is still counting: the last
 -- day may not be over, so the 14th day is not counted as done until the day after it.
 found as (
@@ -378,6 +383,7 @@ songs as (
     select distinct
         track_id,
         track_name,
+        artist_id,
         artist_name
     from backtrack.plays
 ),
@@ -391,8 +397,13 @@ ranked as (
                 found.track_id
         ) as rank,
         found.track_id,
-        coalesce(songs.track_name, '(no name)') as song,
-        coalesce(songs.artist_name, '(no artist yet)') as artist,
+        coalesce(nullif(songs.track_name, ''), '(no name)') as song,
+        case
+            when songs.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(songs.artist_name, ''), '(no name)')
+        end as artist,
+        '/song/?id=' || url_encode(found.track_id) as song_link,
+        '/artist/?id=' || url_encode(songs.artist_id) as artist_link,
         first_14_days.plays,
         case
             when not found.still_counting then 'plays in its first two weeks'
@@ -415,6 +426,8 @@ select
     track_id,
     song,
     artist,
+    song_link,
+    artist_link,
     cast(plays as integer) as plays,
     plays_label,
     first_day_label,
@@ -482,11 +495,20 @@ order by
 ```
 
 ```sql top_songs
+-- A name that is missing or empty shows as "(no name)". The rows are put in order by the
+-- name as the warehouse has it, as the Charts page and the song's own page do, so a song
+-- has one rank on all three. The song and its artist each link to their own page by ID: a
+-- song with no artist yet has no artist link.
 with counted as (
     select
         plays.track_id,
-        coalesce(plays.track_name, '(no name)') as song,
-        coalesce(plays.artist_name, '(no artist yet)') as artist,
+        plays.artist_id,
+        coalesce(plays.track_name, '(no name)') as sorts_as,
+        coalesce(nullif(plays.track_name, ''), '(no name)') as song,
+        case
+            when plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(plays.artist_name, ''), '(no name)')
+        end as artist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -496,6 +518,7 @@ with counted as (
     group by
         plays.track_id,
         plays.track_name,
+        plays.artist_id,
         plays.artist_name
 )
 
@@ -503,11 +526,13 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            song,
+            sorts_as,
             track_id
     ) as integer) as rank,
     song,
     artist,
+    '/song/?id=' || url_encode(track_id) as song_link,
+    '/artist/?id=' || url_encode(artist_id) as artist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
@@ -515,10 +540,13 @@ limit 10
 ```
 
 ```sql top_artists
+-- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
+-- is missing or empty, and it links to the artist's page by ID.
 with counted as (
     select
         plays.artist_id,
-        plays.artist_name as artist,
+        plays.artist_name as sorts_as,
+        coalesce(nullif(plays.artist_name, ''), '(no name)') as artist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -535,10 +563,11 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            artist,
+            sorts_as,
             artist_id
     ) as integer) as rank,
     artist,
+    '/artist/?id=' || url_encode(artist_id) as artist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
@@ -598,10 +627,14 @@ from states
 ```
 
 ```sql top_playlists
+-- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
+-- is missing or empty, and it links to the playlist's page by ID. A playlist Spotify made
+-- keeps the words the source query gives it.
 with counted as (
     select
         plays.playlist_id,
-        playlists.playlist_name as playlist,
+        playlists.playlist_name as sorts_as,
+        coalesce(nullif(playlists.playlist_name, ''), '(no name)') as playlist,
         count(*) as plays
     from backtrack.plays as plays
     cross join ${period} as period
@@ -620,10 +653,11 @@ select
     cast(row_number() over (
         order by
             plays desc,
-            playlist,
+            sorts_as,
             playlist_id
     ) as integer) as rank,
     playlist,
+    '/playlist/?id=' || url_encode(playlist_id) as playlist_link,
     cast(plays as integer) as plays
 from counted
 order by rank
