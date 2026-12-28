@@ -12127,6 +12127,11 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "one exception is the dashboard's `build_results.sql`, which converts the time in dbt's "
         f"results file, a time no model can reach ([ADR 0037](docs/adr/{ADR_0037}))."
     )
+    # The README says when `make dashboard-build` stops for want of a build.
+    assert (
+        "It stops, too, when `make load` ran after the last `make build`, or that build was "
+        "stopped part way: run `make build` first."
+    ) in _read("README.md")
     # The README says why a site built from fake data reads as late.
     assert (
         "On a site built from the fake data it says the sync is late: the status is as of the "
