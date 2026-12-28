@@ -11807,6 +11807,16 @@ def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_doc
     ) in _read(PHASE_4)
     data_model = _read("docs/data-model.md")
     assert "It has no length in minutes" not in data_model
+    # The table's own description in dbt says the same: no column, and where the length is
+    # worked out.
+    marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
+    assert "It has no length in minutes" not in marts_yml
+    assert (
+        "It has no length column: `played_at` is the end of a play (ADR 0032), and only the "
+        "export says how long a play ran, so the table says when the first and the last play "
+        "ended. The dashboard works a session's length out from those two, the time from its "
+        "first play to its last (ADR 0036)."
+    ) in marts_yml
     assert f"([ADR 0036](adr/{ADR_0036}))" in data_model
 
 
