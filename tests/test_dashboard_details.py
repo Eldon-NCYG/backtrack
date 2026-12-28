@@ -296,29 +296,29 @@ def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
         ARTIST: (
             '<DataTable data={matches} rows=10 downloadable=false sortable=false '
             'emptySet=pass emptyMessage="No artist to list.">\n'
-            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=place title="#" align=left fmt=id />\n'
             '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
             'wrap=true />\n'
-            '    <Column id=plays title="Plays" />\n'
+            '    <Column id=plays title="Plays" fmt=num0 />\n'
             '</DataTable>'
         ),
         SONG: (
             '<DataTable data={matches} rows=10 downloadable=false sortable=false '
             'emptySet=pass emptyMessage="No song to list.">\n'
-            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=place title="#" align=left fmt=id />\n'
             '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
             '    <Column id=artist title="By" wrap=true />\n'
-            '    <Column id=plays title="Plays" />\n'
+            '    <Column id=plays title="Plays" fmt=num0 />\n'
             '</DataTable>'
         ),
         PLAYLIST: (
             '<DataTable data={matches} rows=10 downloadable=false sortable=false '
             'emptySet=pass emptyMessage="No playlist to list.">\n'
-            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=place title="#" align=left fmt=id />\n'
             '    <Column id=link title="Playlist" contentType=link linkLabel=name '
             'wrap=true />\n'
             '    <Column id=owner title="By" wrap=true />\n'
-            '    <Column id=plays title="Plays" />\n'
+            '    <Column id=plays title="Plays" fmt=num0 />\n'
             '</DataTable>'
         ),
     }
@@ -346,10 +346,45 @@ def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
         assert (
             '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
             'emptyMessage="No songs to show.">\n'
-            '    <Column id=place title="#" align=left />\n'
+            '    <Column id=place title="#" align=left fmt=id />\n'
             '    <Column id=cover title="Cover" contentType=html />\n'
             '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
         ) in _page_text(page), page
+
+
+def test_every_whole_number_drawn_is_drawn_in_full():
+    # With no format of its own, Evidence shortens a column of numbers to thousands once
+    # its middle value reaches 5,000: place 5,996 in a list shortened to that one row shows
+    # as "6.00k", and so would the plays of an artist with that many. So each place is
+    # drawn as its digits and each count with its thousands separated.
+    formats = {"place": "id", "plays": "num0", "songs": "num0"}
+    for page in DETAILS:
+        text = _page_text(page)
+        columns = re.findall(r"<Column id=(\w+) ([^>]*)/>", text)
+        values = re.findall(r"<BigValue data=\{figures\} value=(\w+) ([^>]*)/>", text)
+        assert {name for name, _ in columns} >= {"place", "plays"}, page
+        assert {name for name, _ in values} >= {"plays"}, page
+        for name, props in columns + values:
+            if name in formats:
+                assert f" fmt={formats[name]} " in f" {props}", f"{page}: {name}"
+            elif name == "share":
+                assert " fmt=pct1 " in f" {props}", page
+            else:
+                assert "fmt=" not in props, f"{page}: {name}"
+        # Every other thing a table or a card draws is a text as its query wrote it.
+        drawn = {name for name, _ in columns + values}
+        assert drawn - set(formats) - {"share"} <= {
+            "album",
+            "artist",
+            "cover",
+            "first_day_label",
+            "kind",
+            "link",
+            "owner",
+            "rank",
+            "started_from",
+            "top_month",
+        }, page
 
 
 def test_every_query_of_the_three_pages_is_one_this_file_runs():

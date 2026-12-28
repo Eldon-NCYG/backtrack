@@ -473,9 +473,9 @@ Data as of <Value data={freshness} column=last_day_long />
 
 <Value data={figures} column=owner_note /> <Value data={figures} column=since_note /> Every figure counts plays in New Zealand days: a skipped or a short play is not one, and a play is the playlist's when it was started from it.
 
-<BigValue data={figures} value=plays title="Plays, since the first sync" comparison=share_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={figures} value=plays title="Plays, since the first sync" fmt=num0 comparison=share_note comparisonDelta=false comparisonTitle="" />
 <BigValue data={figures} value=rank title="Rank, since the first sync" comparison=rank_note comparisonDelta=false comparisonTitle="" />
-<BigValue data={figures} value=songs title="Different songs played" />
+<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />
 <BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" />
 
 ## Plays per month
@@ -487,11 +487,11 @@ Data as of <Value data={freshness} column=last_day_long />
 The 7 most played from this playlist. A tie goes to the name that sorts first.
 
 <DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
-    <Column id=place title="#" align=left />
+    <Column id=place title="#" align=left fmt=id />
     <Column id=cover title="Cover" contentType=html />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 {:else}
@@ -511,8 +511,8 @@ Every playlist a counted play was started from, most played first. Type part of 
 <TextInput name=find title="Find a playlist" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No playlist to list.">
-    <Column id=place title="#" align=left />
+    <Column id=place title="#" align=left fmt=id />
     <Column id=link title="Playlist" contentType=link linkLabel=name wrap=true />
     <Column id=owner title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>

@@ -578,7 +578,7 @@ Data as of <Value data={freshness} column=last_day_long />
 On the album <Value data={figures} column=album />. First played on <Value data={figures} column=first_day_label /> and last played on <Value data={figures} column=last_day_label />. Every figure is for all time and counts plays in New Zealand days: a skipped or a short play is not one.
 
 <BigValue data={figures} value=artist title="Artist" link={figures[0]?.artist_link} />
-<BigValue data={figures} value=plays title="Plays, all time" comparison=share_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 comparison=share_note comparisonDelta=false comparisonTitle="" />
 <BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note comparisonDelta=false comparisonTitle="" />
 <BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" />
 
@@ -597,7 +597,7 @@ On the album <Value data={figures} column=album />. First played on <Value data=
 <DataTable data={places} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count.">
     <Column id=started_from title="Started from" wrap=true />
     <Column id=kind title="Kind" />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
 </DataTable>
 
@@ -628,8 +628,8 @@ Every song with a counted play, most played first. Type part of a song's or an a
 <TextInput name=find title="Find a song" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No song to list.">
-    <Column id=place title="#" align=left />
+    <Column id=place title="#" align=left fmt=id />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=artist title="By" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>

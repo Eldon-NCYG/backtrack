@@ -11928,6 +11928,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "The first day played is the first-play mart's",
             "A rank tie goes to the name that sorts first, then to the ID, so a rank is the "
             "Charts page's rank for all time.",
+            "Every count and every place in a list is drawn in full",
         ),
         "Plays per month.": (
             "One bar for every New Zealand month the warehouse holds, zero included, so the "

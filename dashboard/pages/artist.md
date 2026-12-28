@@ -688,9 +688,9 @@ Data as of <Value data={freshness} column=last_day_long />
 
 First played on <Value data={figures} column=first_day_label /> and last played on <Value data={figures} column=last_day_label />. Every figure is for all time and counts plays in New Zealand days: a skipped or a short play is not one, and a play is the artist's when they are the primary artist of its song.
 
-<BigValue data={figures} value=plays title="Plays, all time" comparison=share_note comparisonDelta=false comparisonTitle="" />
+<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 comparison=share_note comparisonDelta=false comparisonTitle="" />
 <BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note comparisonDelta=false comparisonTitle="" />
-<BigValue data={figures} value=songs title="Different songs played" />
+<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />
 <BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" />
 
 ## Plays per month
@@ -702,12 +702,12 @@ First played on <Value data={figures} column=first_day_label /> and last played 
 The 7 most played. A tie goes to the name that sorts first.
 
 <DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass emptyMessage="No songs to show.">
-    <Column id=place title="#" align=left />
+    <Column id=place title="#" align=left fmt=id />
     <Column id=cover title="Cover" contentType=html />
     <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
     <Column id=album title="Album" wrap=true />
     <Column id=first_day_label title="First played" />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 ## Where the plays start
@@ -721,7 +721,7 @@ The 7 most played. A tie goes to the name that sorts first.
 <DataTable data={places} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count.">
     <Column id=started_from title="Started from" wrap=true />
     <Column id=kind title="Kind" />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
 </DataTable>
 
@@ -752,7 +752,7 @@ Every artist with a counted play, most played first. Type part of a name to shor
 <TextInput name=find title="Find an artist" placeholder="Part of a name" defaultValue="" />
 
 <DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No artist to list.">
-    <Column id=place title="#" align=left />
+    <Column id=place title="#" align=left fmt=id />
     <Column id=link title="Artist" contentType=link linkLabel=artist_name wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
