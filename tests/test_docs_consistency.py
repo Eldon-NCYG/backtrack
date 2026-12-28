@@ -7407,7 +7407,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
     # and the file names the command nowhere else. `make enrich` came after it, with the
     # track lookups, and their own test reads its line. `make compare` came after that,
     # with the comparison of the two sources (phase 3, step 8). The dashboard's two
-    # targets came last (phase 4), and their own test reads their lines.
+    # targets came after it (phase 4), then `make detail-shape`, and their own tests read
+    # their lines.
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7426,6 +7427,7 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "all",
         "dashboard-build",
         "dashboard",
+        "detail-shape",
     ]
     assert (
         "make upload    # dry run of the export's upload, with `ip_addr` dropped; "
@@ -10834,10 +10836,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for switch in ("REFRESH", "PHONE"):
         assert f'if [ "$({switch})" = "1" ]; then' in makefile, switch
 
-    # CLAUDE.md's Commands block: the two lines, last, after `make all`.
+    # CLAUDE.md's Commands block: the two lines after `make all`. They were the last until
+    # `make detail-shape` came after them, and its own test reads its line.
     instructions = _read("CLAUDE.md")
     block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
-    assert block.splitlines()[-3:] == [
+    assert block.splitlines()[-4:-1] == [
         "make all       # load + build",
         "make dashboard-build  # build the dashboard's static site in dashboard/build from the "
         "warehouse `make load` fills (the first run installs the Node packages from the lock "
@@ -12007,12 +12010,22 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         assert word not in details.lower(), word
 
 
-def test_make_detail_shape_is_in_the_readmes_commands_and_is_the_way_to_run_the_script():
+def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_the_script():
     makefile = _read("Makefile")
     (target,) = [line for line in makefile.splitlines() if line.startswith("detail-shape:")]
     assert "\ndetail-shape: ## " in makefile
     assert "\t$(PY) -m dashboard.detail_pages_shape\n" in makefile
     assert "(reads the warehouse, writes nothing)" in target
+
+    # CLAUDE.md's Commands block: one line, the last, and the file names it nowhere else.
+    instructions = _read("CLAUDE.md")
+    block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    assert block.splitlines()[-1] == (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse, writes "
+        "nothing)"
+    )
+    assert instructions.count("detail-shape") == 1
 
     # The README's block: after `make compare`, which reads the same warehouse.
     commands = (
