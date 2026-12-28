@@ -107,6 +107,7 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/pages/charts.md",
         "dashboard/pages/habits.md",
         "dashboard/pages/data-health.md",
+        "dashboard/detail_pages_shape.py",
     ],
 )
 def test_git_keeps_the_dashboards_own_files_and_the_lock_file_is_committed(path):
