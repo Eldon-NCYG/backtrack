@@ -1492,6 +1492,123 @@ def test_an_artists_cover_is_the_one_on_their_charts_row(zone):
     assert items["cy"].startswith('<span title="No cover"')
 
 
+def _artists_cover(zone, plays, **catalogue):
+    """An artist's cover on their own page, after checking it is their Charts row's."""
+    con = load_sources(crafted_warehouse(plays, "2026-03-31", time_zone=zone, **catalogue))
+    (row,) = [
+        row
+        for row in run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
+        if row["item_id"] == "ada"
+    ]
+    cover = _one(con, ARTIST, "figures", "ada")["cover"]
+    assert cover == row["cover"]
+    return cover
+
+
+def test_an_artists_cover_is_their_most_played_own_album_that_has_an_image(zone):
+    # Ada has two albums of her own. Their IDs sort one way and their names the other, so
+    # each rule of the choice can be told from the next.
+    catalogue = {
+        "artists": {"x1": ["ada"], "x2": ["ada"], "x3": ["ada"]},
+        "albums": {"x1": "al-1", "x2": "al-2", "x3": "al-3"},
+        "album_names": {"al-1": "Zeta", "al-2": "Beta", "al-3": "Alpha"},
+        "album_artists": {"al-1": ["ada"], "al-2": ["ada"], "al-3": ["ada"]},
+        "covers": {
+            "al-1": "https://img.example/zeta",
+            "al-2": "https://img.example/beta",
+            "al-3": None,
+        },
+    }
+    zeta, beta = "https://open.spotify.com/album/al-1", "https://open.spotify.com/album/al-2"
+
+    # More plays win, whatever the names: Zeta's 3 to Beta's 2.
+    plays = [Play("2026-03-01", "x1")] * 3 + [Play("2026-03-02", "x2")] * 2
+    cover = _artists_cover(zone, plays, **catalogue)
+    assert zeta in cover and "https://img.example/zeta" in cover
+
+    # On a tie the album whose name sorts first wins: Beta, though its ID sorts second.
+    plays = [Play("2026-03-01", "x1")] * 2 + [Play("2026-03-02", "x2")] * 2
+    cover = _artists_cover(zone, plays, **catalogue)
+    assert beta in cover and "https://img.example/beta" in cover
+
+    # Alpha is the most played and sorts first, and has no image: the cover is the most
+    # played album that has one, never a grey square while another album has a cover.
+    plays = (
+        [Play("2026-03-01", "x1")] * 2
+        + [Play("2026-03-02", "x2")] * 3
+        + [Play("2026-03-03", "x3")] * 9
+    )
+    cover = _artists_cover(zone, plays, **catalogue)
+    assert beta in cover and "https://img.example/beta" in cover
+    assert 'title="No cover"' not in cover
+
+    # With no image on any album it is the grey square, with no link.
+    bare = {**catalogue, "covers": {"al-1": None, "al-2": None, "al-3": None}}
+    cover = _artists_cover(zone, plays, **bare)
+    assert cover.startswith('<span title="No cover"')
+    assert "open.spotify.com" not in cover
+
+
+# Shares, by hand.
+
+
+def test_a_play_on_the_first_sync_day_is_in_the_plays_a_playlists_share_is_out_of(zone):
+    # The first sync day is 2 March: a skip that says it was started from an album. The
+    # same day holds a counted play with no starting place. `mine` has one play, on the
+    # 3rd. So `mine` has 1 of the 2 counted plays since the first sync day: 50%, not the
+    # 100% it would be with the first sync day's own play left out. The play on the 1st is
+    # before it and is no part of the total.
+    plays = [
+        Play("2026-03-01", "a2"),
+        Play("2026-03-02", "e1", counted=False, context="album"),
+        Play("2026-03-02", "a2"),
+        Play("2026-03-03", "a1", playlist="mine"),
+    ]
+    con = _site(zone, plays=plays)
+
+    (listed,) = _q(con, PLAYLIST, "playlists")
+    assert (listed["playlist_id"], listed["plays"], listed["share"]) == ("mine", 1, 0.5)
+    assert _one(con, PLAYLIST, "chosen", "mine")["share"] == 0.5
+    figures = _one(con, PLAYLIST, "figures", "mine")
+    assert (figures["plays"], figures["share_note"]) == (1, "50.0% of plays since then")
+    # The Charts page's row for the same playlist, all time, has the same share.
+    (row,) = run_page_query(con, CHARTS, "ranking", picked("all", tab="playlists"))
+    assert (row["item_id"], row["plays"], row["share"]) == ("mine", 1, 0.5)
+
+
+def test_a_share_that_lands_on_a_half_rounds_up_on_each_page(zone):
+    # 16 counted plays, all since the first sync day: one of Alpha, from `mine`, and 15 of
+    # Zed. 1 in 16 is 6.25%, which is written 6.3%: a half rounds up, never down to 6.2%.
+    plays = [Play("2026-03-02", "a1", playlist="mine")]
+    plays += [Play("2026-03-03", "b1", context="album")] * 15
+    con = _site(zone, plays=plays)
+
+    assert _one(con, ARTIST, "chosen", "ada")["share"] == 1 / 16
+    assert _one(con, ARTIST, "figures", "ada")["share_note"] == "6.3% of all plays"
+    assert _one(con, SONG, "figures", "a1")["share_note"] == "6.3% of all plays"
+    assert _one(con, PLAYLIST, "figures", "mine")["share_note"] == "6.3% of plays since then"
+    # The rest: 15 in 16 is 93.75%, written 93.8%.
+    assert _one(con, ARTIST, "figures", "bob")["share_note"] == "93.8% of all plays"
+    assert _one(con, SONG, "figures", "b1")["share_note"] == "93.8% of all plays"
+
+    # A share just under a half and just over one, so the rule is rounding and not cutting
+    # off or always going up: 1 in 3 is 33.3% and 2 in 3 is 66.7%.
+    thirds = _site(
+        zone,
+        plays=[
+            Play("2026-03-02", "a1", playlist="mine"),
+            Play("2026-03-03", "b1", playlist="made"),
+            Play("2026-03-03", "b1", playlist="made"),
+        ],
+    )
+    assert _one(thirds, ARTIST, "figures", "ada")["share_note"] == "33.3% of all plays"
+    assert _one(thirds, ARTIST, "figures", "bob")["share_note"] == "66.7% of all plays"
+    assert _one(thirds, SONG, "figures", "a1")["share_note"] == "33.3% of all plays"
+    assert _one(thirds, SONG, "figures", "b1")["share_note"] == "66.7% of all plays"
+    assert _one(thirds, PLAYLIST, "figures", "mine")["share_note"] == "33.3% of plays since then"
+    assert _one(thirds, PLAYLIST, "figures", "made")["share_note"] == "66.7% of plays since then"
+
+
 # Real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
