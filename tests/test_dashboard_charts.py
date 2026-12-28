@@ -1634,15 +1634,18 @@ def test_a_cover_is_the_warehouses_image_whole_and_linked_to_its_album_or_playli
     # The image is never cropped and nothing is drawn over it: the square's 40 pixels are
     # the most it can be either way, so it is scaled down whole, and the link holds the
     # image and nothing else.
+    # Read from the rows the page's query gave, not from this file's own markup.
     tags = _Tags()
-    tags.feed(_album_cover("debut"))
+    tags.feed(covers("songs")["Anthem"])
     (_, link), (_, image) = tags.tags
     assert image["style"] == "max-width: 40px; max-height: 40px"
     # A cover that does not load falls back to the square of a row with no cover: the
     # link is that square, and the image has no width or height of its own, which is when
     # a browser draws a dead image as nothing and not as a broken-image box.
     assert link["style"] == "display: grid; place-items: center; " + SQUARE
-    assert NO_COVER == f'<span title="No cover" style="display: block; {SQUARE}"></span>'
+    assert covers("songs")["Drone"] == (
+        f'<span title="No cover" style="display: block; {SQUARE}"></span>'
+    )
     for attribute in ("width", "height"):
         assert attribute not in image
         assert not re.search(rf"(?<![-\w]){attribute}:", image["style"]), attribute
