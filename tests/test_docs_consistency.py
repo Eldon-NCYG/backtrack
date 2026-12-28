@@ -12351,7 +12351,11 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             '"⚠ Open" is a gap nothing fills.',
             '"✓ Filled by the export" is one the export covers',
         ),
-        "Playlists with no name": ("are counted as information, not as a fault",),
+        "Playlists with no name": (
+            "are counted as information, not as a fault",
+            "The page counts them and lists none by name; the other pages show each as "
+            '"Spotify-made playlist".',
+        ),
         "Playlist answers.": (
             "Only playlists that have had an answer are judged.",
             '"✓ Kept up" means each has an answer at least as new as its own last play.',
@@ -12370,10 +12374,13 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "last load is taken for this one's",
             f"([ADR 0037](../docs/adr/{ADR_0037}))",
         ),
-        "Every count is a whole number, with thousands separators.": (
-            "each number a tile, a table column or the chart shows names the format `num0`",
+        "Each count is a whole number.": (
+            'By the rule for every page ("Whole numbers", below), each number a tile, a table '
+            "column or the chart shows names the format `num0`",
             "each number in a sentence is written by `printf` with a separator",
-            "A test fails when the page shows a count without one.",
+            "The line at the expected runs shows its label and hides its value, which no "
+            "setting formats.",
+            "The test that holds the rule for every page lists this page's figures too.",
         ),
         "The last build's results must be there.": (
             "it stops, says to run `make build`, and leaves no site",

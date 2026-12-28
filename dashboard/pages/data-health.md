@@ -215,6 +215,7 @@ select
             || ' no name. This is information, not a fault:'
             || ' the sync can''t read a playlist Spotify made, so it never gets a name.'
             || ' A playlist whose lookup failed shows here too.'
+            || ' The other pages call each one "Spotify-made playlist".'
     end as sentence
 from counted
 ```

@@ -2057,7 +2057,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
 # value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
-COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, *DETAILS)
+COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, DATA_HEALTH, *DETAILS)
 FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
@@ -2115,6 +2115,11 @@ def _numbers_shown(markup, numbers):
                     figure(f"<BigValue {query}.{column}>", _setting(attributes, setting))
         elif component in CHART_FORMAT:
             figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
+        elif component == "ReferenceLine":
+            # A line across a chart writes its value beside its label, and has no setting
+            # that formats it: so it shows a number unless it hides the value.
+            if _setting(attributes, "hideValue") != "true":
+                figure(f"<ReferenceLine {query}>", None)
         elif query and component != "Dropdown":
             figure(f"<{component} {query}>", None)
 
@@ -2193,6 +2198,23 @@ def test_every_number_a_page_shows_names_its_format():
         "<BigValue skips.skipped>",
         "<BigValue skips.skipped>",
     ]
+    # The Data health page: the open gaps and the playlists with no name, the chart of
+    # the runs, and each count in its tables. The line across the chart hides its value,
+    # so it shows no number. Every other figure is text its queries have already written.
+    assert shown[DATA_HEALTH] == [
+        "<BigValue gap_totals.open_gaps>",
+        "<BigValue nameless.no_name>",
+        "<BarChart run_days>",
+        "<Column short_days.runs>",
+        "<Column short_days.expected>",
+        "<Column short_days.missing>",
+        "<Column result_counts.models_and_tests>",
+        "<Column checks.from_the_sites_rows>",
+        "<Column checks.in_the_marts>",
+    ]
+    assert "<ReferenceLine data={expected_line} y=runs label=label hideValue=true />" in (
+        _page_text(DATA_HEALTH)
+    )
     # A detail page: its plays and its different songs, the chart of its months, the place
     # and the plays of each table and of the list under it, and the share of the starting
     # places. Its rank, its share of all plays and its most played month are text its
@@ -2234,6 +2256,9 @@ def test_every_number_a_page_shows_names_its_format():
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
     assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
+    # The Data health page's chart names the format of its bars' labels too.
+    assert formats[DATA_HEALTH] == ["num0"] * 10
+    assert " yFmt=num0 " in _page_text(DATA_HEALTH) and " labelFmt=num0 " in _page_text(DATA_HEALTH)
     assert sorted(formats["artist.md"]) == [*["num0"] * 8, "pct1"]
     assert sorted(formats["song.md"]) == [*["num0"] * 5, "pct1"]
     assert set(formats["playlist.md"]) == {"num0"} and len(formats["playlist.md"]) == 7
@@ -2256,6 +2281,9 @@ def test_every_number_a_page_shows_names_its_format():
         ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
         # A chart the rule has no setting for is refused, format or not.
         ("<AreaChart data={top} x=name y=plays yFmt=num0 />", ["<AreaChart top>"]),
+        # A line across a chart shows its value unless it hides it.
+        ("<ReferenceLine data={top} y=plays label=name />", ["<ReferenceLine top>"]),
+        ("<ReferenceLine data={top} y=plays hideValue=false />", ["<ReferenceLine top>"]),
         ("{#each top as row}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
         ("{#each top as row}\n<b title={row.plays}></b>\n{/each}", ["{row.plays}"]),
         ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
@@ -2276,6 +2304,7 @@ def test_a_number_shown_with_no_format_is_caught(markup, bare):
         "<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n</DataTable>",
         "<BarChart data={top} x=name y=plays yFmt=num0 />",
         "<Heatmap data={top} x=name y=name value=plays valueFmt=num0 />",
+        "<ReferenceLine data={top} y=plays label=name hideValue=true />",
         "<Dropdown data={top} name=month value=name />",
         "{#each top as row}\n<b>{fmt(row.plays, 'num0')}</b> {row.name}\n{/each}",
         # A number in a style is a size, and one in a condition is not written out.
