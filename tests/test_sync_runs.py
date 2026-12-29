@@ -2,15 +2,18 @@
 
 Five models, all read here:
 
-- `stg_sync_runs`, a view: one row per saved response, with its New Zealand day and its
-  fetch and load times as New Zealand text.
+- `stg_sync_runs`, a view: one row per saved response, with its New Zealand day, the New
+  Zealand day of the load (`loaded_date_nz`), and its fetch and load times as New Zealand
+  text.
 - `stg_response_plays`, a view: one row per play per saved response, every copy.
 - `fct_sync_runs`, a table: the runs, as the dashboard reads them.
 - `fct_possible_gaps`, a table: one row per possible gap. Its rule is the loader's own
   (`possible_gaps` in ingestion/api/load_api.py), written again in SQL, and the two must
   give the same gaps.
 - `mart_sync_days`, a table: one row per user and New Zealand day, with how many runs the
-  day had and whether that is short of the 36 the schedule gives (ADR 0018).
+  day had and whether that is short of the 36 the schedule gives (ADR 0018). Its days end
+  on the newest `loaded_date_nz`, the day of the load, and not where `dim_date` ends. That
+  last day has no verdict.
 
 Two warehouses are read, both in temp folders and neither with a real play in it:
 
