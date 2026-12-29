@@ -112,7 +112,12 @@ order by day
 select
     cast(max(expected_runs) as integer) as runs,
     'Dashed line: the ' || printf('%,d', cast(max(expected_runs) as integer))
-        || ' runs a whole day has' as label
+        || ' runs a whole day has' as label,
+    -- Where the axis ends: the next ten above every bar and the line. Left alone it ends
+    -- at the longest bar, so after a month with no run the line would be off the chart.
+    -- It is a setting of the chart and not a count to show, so it is text. From 1,000 the
+    -- text is no number to the chart, whose own end is then well past the line.
+    printf('%,d', cast(ceil((greatest(max(runs), max(expected_runs)) + 1) / 10) * 10 as integer)) as axis_end
 from backtrack.sync_days
 where day is not null
 ```
@@ -480,7 +485,7 @@ Nothing here knows the time now. The sync is judged as of the last load: the las
 
 ### Runs per day
 
-<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} yAxisTitle="Runs" echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}} emptySet=pass emptyMessage="No run is saved yet.">
+<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} yMax={Number(expected_line[0]?.axis_end) || undefined} yAxisTitle="Runs" echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
 {#if expected_line[0]?.runs > 0}
     <ReferenceLine data={expected_line} y=runs hideValue=true />
 {/if}

@@ -315,7 +315,7 @@ def test_with_no_run_at_all_the_status_is_one_row_and_the_page_says_no_run(zone)
         "no day in the last 30 has a verdict",
     )
     assert rows(con, "run_days") == []
-    assert rows(con, "expected_line") == [(None, None)]
+    assert rows(con, "expected_line") == [(None, None, None)]
     assert rows(con, "short_days") == []
     assert one(con, "runs_note")["bars"] == "No run is saved, so there is no day to draw."
 
@@ -350,7 +350,7 @@ def test_each_of_the_busy_weeks_days_has_its_runs_and_its_verdict(zone, tmp_path
         ("2027-01-09", "9 Jan", 36, "Full day"),
         ("2027-01-10", "10 Jan", 3, "No verdict"),
     ]
-    assert rows(con, "expected_line") == [(36, "Dashed line: the 36 runs a whole day has")]
+    assert rows(con, "expected_line") == [(36, "Dashed line: the 36 runs a whole day has", "40")]
     # The short days, newest first, each with its number.
     assert rows(con, "short_days") == [
         ("▲ 8 January 2027", 0, 36, 36),
@@ -458,6 +458,8 @@ def test_a_sync_that_stopped_more_than_30_days_ago_shows_30_days_with_no_run(zon
     assert {row["runs"] for row in found} == {0}
     assert [row["is_short"] for row in found] == [True] * 29 + [None]
     assert one(con, "sync")["expected_runs"] == "0 of 1,044"
+    # No bar has a length, and the axis still reaches past the line at 36.
+    assert one(con, "expected_line")["axis_end"] == "40"
     assert one(con, "runs_note")["short"] == "▲ 29 short days in the days with a verdict."
 
 
@@ -476,7 +478,7 @@ def test_a_warehouse_from_before_the_schedule_shows_counts_and_no_verdict(zone):
     ]
     assert {row[3] for row in rows(con, "run_days")} == {"No verdict"}
     # No line at the expected runs, no short day, and nothing to judge.
-    assert rows(con, "expected_line") == [(None, None)]
+    assert rows(con, "expected_line") == [(None, None, "30")]
     assert rows(con, "short_days") == []
     note = one(con, "runs_note")
     assert note["verdicts"] == (
@@ -1164,12 +1166,15 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "labelFmt=num0",
         # One number a bar, at its end: the chart would draw a second inside it.
         "seriesLabels=false",
-        # The days are down the side, each on a line of its own and none left out, so a
-        # label is whole at a phone's width. Along the bottom 30 of them were cut to "2...".
+        # The days are down the side, each on a line of its own, so a label is whole at a
+        # phone's width. Along the bottom 30 of them were cut to "2...". The chart is tall
+        # enough for 30 lines of text, and the chart library leaves none out then.
+        "chartAreaHeight=130",
         "swapXY=true",
-        "echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}}",
+        "echartsOptions={{xAxis: {minInterval: 1}}}",
         # The line's name is under the title: on the line it sat on the bars' numbers.
         "subtitle={expected_line[0]?.label}",
+        "yMax={Number(expected_line[0]?.axis_end) || undefined}",
         "emptySet=pass",
     ):
         assert setting in chart, setting
@@ -1243,8 +1248,8 @@ CHART = (
     "<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false "
     "swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 "
     'title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} '
-    'yAxisTitle="Runs" '
-    "echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}} "
+    'yMax={Number(expected_line[0]?.axis_end) || undefined} yAxisTitle="Runs" '
+    "echartsOptions={{xAxis: {minInterval: 1}}} "
     'emptySet=pass emptyMessage="No run is saved yet.">'
 )
 # Each table: what it says when there is nothing to list, and its columns in order. Each
@@ -1372,7 +1377,7 @@ def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
     # The chart: the day's label down the side, the runs along the top, a colour for each
     # verdict.
     assert {"day_label", "runs", "verdict"} <= set(gives["run_days"])
-    assert gives["expected_line"] == ["runs", "label"]
+    assert gives["expected_line"] == ["runs", "label", "axis_end"]
     # Each tile and each line shows one thing: no two read the same column of a query. Six
     # tiles and nine lines, the first of them the warning every page holds.
     read = [tuple(re.findall(r"data=\{(\w+)\} (?:value|column)=(\w+)", line)[0]) for line in TILES]
@@ -1492,9 +1497,9 @@ def test_no_number_is_glued_into_a_sentence_without_a_thousands_separator():
     assert "::" not in code
     assert "format(" not in code
     writes = re.findall(r"printf\(([^,]+),", code)
-    assert len(writes) == 23
+    assert len(writes) == 24
     assert set(writes) == {"'%"}
-    assert code.count("printf('%,d', cast(") == 23
+    assert code.count("printf('%,d', cast(") == 24
     for written in re.findall(r"printf\('%,d', (.+)", code):
         assert written.startswith("cast(") and " as integer)" in written, written
 
