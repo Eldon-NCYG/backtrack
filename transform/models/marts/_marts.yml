@@ -607,8 +607,9 @@ models:
                 field: date_day
 
   # The sync's own record, for the dashboard's Data health page (ADR 0037): the runs, the
-  # possible gaps, and the runs of each day against the schedule. All three carry a
-  # user_id: they are about one user's sync (ADR 0025).
+  # possible gaps, the runs of each day against the schedule, and whether the playlist
+  # answers have kept up. All four carry a user_id: they are about one user's sync (ADR
+  # 0025).
   - name: fct_sync_runs
     description: >
       Grain: one row per saved response of the sync. A row is one `source_file`: a run of
