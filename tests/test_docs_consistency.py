@@ -9243,7 +9243,7 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "in the raw zone on my laptop only, one file per track "
         f"([ADR 0031](../adr/{ADR_0031})).",
         "`make load` builds `raw.tracks` from the answers (`ingestion/lookups/load_tracks.py`), "
-        "in the same transaction as the other three raw tables.",
+        "in the same transaction as the other raw tables.",
         "`make fake` writes fake answers.",
         "Tested on fake data, with Spotify stubbed.",
     ):
@@ -9429,8 +9429,8 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         "`make load` reads the answers into `raw.tracks` (`ingestion/lookups/load_tracks.py`), "
         "with no top-up",
         "With no answers yet the table is built empty.",
-        "An answer that is not one JSON object stops the load with all four tables as they "
-        "were.",
+        "An answer that is not one JSON object stops the load with every raw table as it "
+        "was.",
         "most are answered, one is not found and one is not looked up yet",
         # "No model reads `raw.tracks` yet (phase 3, step 8)." until the catalogue's
         # staging models did (ADR 0033).

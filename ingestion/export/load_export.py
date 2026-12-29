@@ -32,7 +32,7 @@ stops, and says to run `make load` again with the top-up on.
 A raw zone never holds `ip_addr`: the uploader drops it before anything lands. The loader
 checks all the same. A file that holds the text, in a field's name or in a value, in
 capitals or not, stops the load, and so does a file that is not a JSON array of objects.
-The transaction is then rolled back, so all three tables are what they were.
+The transaction is then rolled back, so every raw table is what it was.
 """
 
 import os
