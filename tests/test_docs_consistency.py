@@ -11679,8 +11679,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "laptop's address on the home network.",
         "It says nothing about the listening data, and not which page was opened.",
         "The pages need the reader, so the dashboard does not work with no internet: with "
-        "that server out of reach, the Overview, the Charts page, the Habits page and a "
-        "song's page each showed Evidence's error in place of their figures.",
+        "that server out of reach, the Overview, the Charts page and the Habits page opened "
+        "with the figures saved when the site was built and showed Evidence's error once a "
+        "period was picked, and the three detail pages showed it at once.",
         "The second is Spotify's image server: a browser that opens the Charts page or a "
         "detail page asks it for each cover.",
         "and nothing about this site is sent with a cover's request: each of those four "
@@ -11717,7 +11718,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "The browser downloads DuckDB's Parquet reader from `extensions.duckdb.org` when a "
         "page first runs a query, and that request carries the address the site was opened "
         "by.",
-        "With no internet a page shows an error in place of its figures.",
+        "With no internet the Overview, Charts and Habits open with the figures saved when "
+        "the site was built and show errors once a period is picked, and a detail page "
+        "shows an error at once.",
         "Nothing about the listening data is sent.",
     ):
         assert piece in online, piece
