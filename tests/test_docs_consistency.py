@@ -10924,7 +10924,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "a detail page each for an artist, a song and a playlist.",
         "A detail page shows one artist, song or playlist for all time: the one its address "
         "asks for, or the most played one. Each name on the Overview and the Charts page "
-        "links to its own.",
+        "links to its own, wherever it has one.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -11045,7 +11045,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "runs, the possible gaps, the playlists and the last dbt build's results, and checks "
         "that the rows the site was built with match the marts, and a detail page each for an "
         "artist, a song and a playlist, which shows the one its address asks for and which "
-        "each name on the Overview and the Charts page links to.",
+        "each name on the Overview and the Charts page links to, wherever it has one.",
         "The build's results come from the file dbt writes, "
         "`transform/target/run_results.json`: the one thing a source query reads that is not "
         f"in `marts` ([ADR 0037](adr/{ADR_0037})).",
@@ -11087,7 +11087,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
         " Each artist, song and playlist named on the Overview and the Charts page links to "
-        "its detail page. Every page warns at its top when the last dbt build had a failure. "
+        "its detail page, wherever it has one. Every page warns at its top when the last dbt build had a failure. "
         "Every page of step 1 is built",
     ):
         assert piece in built_so_far, piece
