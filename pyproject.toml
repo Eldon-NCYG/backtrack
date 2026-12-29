@@ -34,3 +34,10 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# A strict-build test writes a whole site (0.28 GB) to its temp folder, so remove each test's
+# folder as it ends, unless the test's own body failed (an error in a fixture keeps nothing).
+# Folders that fixtures share stay until the run ends, and after it if any test failed.
+# Runs in every worktree count as one list. Keeping three lets a failed run outlive a run or two
+# beside it. A killed run doesn't tidy up: pytest removes what it left after three days.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 3
