@@ -2251,7 +2251,9 @@ def _numbers_shown(markup, numbers):
         elif component == "ReferenceLine":
             # A line across a chart writes its value beside its label, and has no setting
             # that formats it: so it shows a number unless it hides the value.
-            if _setting(attributes, "hideValue") != "true":
+            # The label is written as it is too, so it must be a text column.
+            is_bare = _setting(attributes, "hideValue") != "true"
+            if is_bare or _setting(attributes, "label") in numbers.get(query, ()):
                 figure(f"<ReferenceLine {query}>", None)
         elif query and component != "Dropdown":
             figure(f"<{component} {query}>", None)
@@ -2417,6 +2419,11 @@ def test_every_number_a_page_shows_names_its_format():
         # A line across a chart shows its value unless it hides it.
         ("<ReferenceLine data={top} y=plays label=name />", ["<ReferenceLine top>"]),
         ("<ReferenceLine data={top} y=plays hideValue=false />", ["<ReferenceLine top>"]),
+        # A label that is a number column is a bare number, though the value is hidden.
+        (
+            "<ReferenceLine data={top} y=plays label=plays hideValue=true />",
+            ["<ReferenceLine top>"],
+        ),
         ("{#each top as row}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
         ("{#each top as row}\n<b title={row.plays}></b>\n{/each}", ["{row.plays}"]),
         ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
