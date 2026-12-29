@@ -212,31 +212,35 @@ def query(warehouse, sql, zone="UTC"):
     return rows
 
 
-def add_the_other_user(con) -> None:
-    """User 2's two responses, built in both raw tables the way the loader builds them."""
-    for fetched_at, items in OTHER_USER.items():
-        file = source_file(fetched_at, user_id=2)
+def add_response(con, user_id: int, fetched_at: datetime, file: str, items: list[dict]) -> None:
+    """One saved response, built in both raw tables the way the loader builds it."""
+    con.execute(
+        "insert into raw.responses_api values (?, ?, ?, ?, ?)",
+        [user_id, fetched_at, file, len(items), LOADED],
+    )
+    for position, item in enumerate(items):
+        text = json.dumps(item)
         con.execute(
-            "insert into raw.responses_api values (2, ?, ?, ?, ?)",
-            [fetched_at, file, len(items), LOADED],
+            """
+            insert into raw.plays_api
+            select
+                cast(? as integer) as user_id,
+                cast(? as timestamptz) as fetched_at,
+                cast(? as integer) as position,
+                try_cast(cast(? as json) ->> 'played_at' as timestamptz) as played_at,
+                cast(? as json) -> 'track' ->> 'id' as track_id,
+                cast(? as json) as item,
+                ? as source_file,
+                now() as loaded_at
+            """,
+            [user_id, fetched_at, position, text, text, text, file],
         )
-        for position, item in enumerate(items):
-            text = json.dumps(item)
-            con.execute(
-                """
-                insert into raw.plays_api
-                select
-                    2 as user_id,
-                    cast(? as timestamptz) as fetched_at,
-                    cast(? as integer) as position,
-                    try_cast(cast(? as json) ->> 'played_at' as timestamptz) as played_at,
-                    cast(? as json) -> 'track' ->> 'id' as track_id,
-                    cast(? as json) as item,
-                    ? as source_file,
-                    now() as loaded_at
-                """,
-                [fetched_at, position, text, text, text, file],
-            )
+
+
+def add_the_other_user(con) -> None:
+    """User 2's two responses."""
+    for fetched_at, items in OTHER_USER.items():
+        add_response(con, 2, fetched_at, source_file(fetched_at, user_id=2), items)
 
 
 def add_the_export(con) -> None:
@@ -697,6 +701,28 @@ def test_the_two_rules_agree_on_fake_responses_with_a_gap_cut_into_them(built, t
 
     assert python
     assert sqls_gaps(warehouse) == python
+
+
+def test_two_syncs_at_the_same_instant_are_put_in_order_by_their_files_names(crafted, tmp_path):
+    """Three full pages of new plays, fetched at one instant and saved in three files. The
+    fetch before the first by name is the sync before them, and the fetch before each of
+    the others is that same instant, whatever order the rows were loaded in."""
+    warehouse = tmp_path / "tied.duckdb"
+    shutil.copy(crafted["warehouse"], warehouse)
+    tied = LATE_GAP + timedelta(minutes=30)
+    con = duckdb.connect(str(warehouse))
+    for name in ("c", "a", "b"):
+        file = source_file(tied).replace(".json", f"-{name}.json")
+        add_response(con, 1, tied, file, new_plays(f"tied{name}", 50, tied))
+    con.close()
+    result, _ = run_dbt(tmp_path, warehouse, "tied", time_zone="UTC")
+    assert result.returncode == 0, result.stdout[-3000:]
+
+    before = {row[1][-6]: row[2] for row in gaps_of(warehouse) if row[4] == micros(tied)}
+
+    assert before == {"a": micros(LATE_GAP), "b": micros(tied), "c": micros(tied)}
+    # The loader's rule gives the same times.
+    assert sorted(pythons_gaps(warehouse)) == sorted(sqls_gaps(warehouse))
 
 
 @pytest.mark.parametrize(
