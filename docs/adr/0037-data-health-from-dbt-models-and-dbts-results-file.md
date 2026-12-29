@@ -29,7 +29,7 @@ Two rules were in the way of the times the page shows. Timestamps become New Zea
 - `mart_sync_days` (marts): one row per user per day, from the first day of `dim_date` to the New Zealand day of the last load, with the runs that day, the runs expected and whether the day is short.
 - `mart_playlist_answers` (marts): one row per user, with whether the playlist answers have kept up with the plays.
 
-`mart_sync_days` counts its own days, because `dim_date` ends on the day of the last sync that held a play. When the sync stops, no later day is in `dim_date`, and those are the days with no run. So this table ends on the day of the load, and the days since the last run are in it, each with a zero and each short. `dim_date` is not changed.
+`mart_sync_days` counts its own days, because `dim_date` ends on the day of the last sync that held a play. When the sync stops, no later day is in `dim_date`, and those are the days with no run. So this table ends on the day of the load, and the days since the last run are in it, each with a zero, and each but the load's is short. `dim_date` is not changed.
 
 The gap rule in `fct_possible_gaps` is the loader's rule, written again in SQL: a run that is not the first, brought back a full page of plays, and had seen none of them before. A test runs both on the same crafted syncs and on the fake warehouse and fails when they differ. `make load` still prints its lines. A gap is filled by the export when the export's last play is at or after the run that found it.
 

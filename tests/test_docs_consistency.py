@@ -12343,7 +12343,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "A whole day has 36 runs ([ADR 0018](0018-sync-pauses-from-2-to-8-am.md)), counted "
         "from 2026-12-16, the first whole day under that schedule.",
         "So this table ends on the day of the load, and the days since the last run are in it, "
-        "each with a zero and each short.",
+        "each with a zero, and each but the load's is short.",
         "Every day between is judged, the day the sync stopped included.",
         "`dashboard/sources/backtrack/build_results.sql` reads "
         "`transform/target/run_results.json` with DuckDB's own JSON reader, `read_json`.",
@@ -12497,7 +12497,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             '"No verdict" is a day before 2026-12-16',
             "the last 30 New Zealand days up to the day of the last load, zero included",
             'A day with no run has no bar, so its label says so: "▲ 8 Jan: 0".',
-            "after a sync that stopped, the day it stopped and each day since are bars, and short.",
+            "after a sync that stopped, the day it stopped is judged like any other, and each "
+            "day after it but the load's has a zero and is short.",
         ),
         "N of M expected runs.": ("A day with more than 36 counts as 36.",),
         "Possible gaps.": (
