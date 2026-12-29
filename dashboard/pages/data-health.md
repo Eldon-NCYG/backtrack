@@ -125,8 +125,8 @@ with counted as (
 select
     case
         when days = 0 then 'No run is saved, so there is no day to draw.'
-        else 'Each bar is one New Zealand day: the runs the sync saved that day, a run that'
-            || ' brought back no plays included. A run that failed saved nothing, so it is'
+        else 'Each bar is one New Zealand day, up to the day of the last load: the runs the'
+            || ' sync saved that day, a run that brought back no plays included. A run that failed saved nothing, so it is'
             || ' not counted here: a day comes up short whether a run failed or never started.'
     end as bars,
     case
@@ -136,8 +136,8 @@ select
         else 'A whole day has ' || printf('%,d', cast(expected as integer))
             || ' runs, on the two days the clocks change too. A day with fewer is short:'
             || ' it is marked ▲ and listed below with its number. More is no fault. A day'
-            || ' before the schedule began has no verdict, and neither has the last day,'
-            || ' which may not be over.'
+            || ' before the schedule began has no verdict, and neither has the day of the'
+            || ' last load, which was not over.'
     end as verdicts,
     case
         when judged = 0 then 'No day has a verdict, so there is none to call short.'

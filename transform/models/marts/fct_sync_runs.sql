@@ -6,7 +6,7 @@
 --
 -- It has the rows and the columns of stg_sync_runs, stored as a table. A staging model
 -- is a view, and the dashboard reads only the marts, so the runs are kept here for it.
--- Nothing is worked out: the New Zealand day and the two texts were made in staging.
+-- Nothing is worked out: the two New Zealand days and the two texts were made in staging.
 --
 -- A run that failed saved no response and has no row. Counting the rows of a day gives
 -- the runs that worked, which mart_sync_days does.
@@ -23,7 +23,8 @@ with runs as (
         fetched_at_nz,
         plays,
         loaded_at,
-        loaded_at_nz
+        loaded_at_nz,
+        loaded_date_nz
     from {{ ref('stg_sync_runs') }}
 
 )
@@ -36,5 +37,6 @@ select
     fetched_at_nz,
     plays,
     loaded_at,
-    loaded_at_nz
+    loaded_at_nz,
+    loaded_date_nz
 from runs

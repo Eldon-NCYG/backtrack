@@ -657,6 +657,12 @@ models:
         description: "`loaded_at` as New Zealand time, in text, in the same form as `fetched_at_nz`."
         data_tests:
           - not_null
+      - name: loaded_date_nz
+        description: >
+          The Pacific/Auckland calendar day of `loaded_at`, from `stg_sync_runs`. The
+          newest is the last day of `mart_sync_days`.
+        data_tests:
+          - not_null
 
   - name: fct_possible_gaps
     description: >
@@ -722,11 +728,14 @@ models:
   - name: mart_sync_days
     description: >
       Grain: one row per user per New Zealand calendar day. A row is one `user_id` and
-      `date_day`: every day of `dim_date`, for every user with a sync run, with how many
-      runs saved a response that day, a day with none included. From the first whole day
-      under the schedule (ADR 0018) a day also has the runs the schedule gives, and
-      every such day but the last, which is still going, says whether it is short of
-      them. Earlier days have a count and no verdict. The two numbers of the schedule
+      `date_day`: every day from the first of `dim_date` to the day the warehouse was last
+      loaded, for every user with a sync run, with how many runs saved a response that
+      day, a day with none included. So the days since a sync that stopped are here, each
+      with a zero, though `dim_date` ends at the last sync that held a play. From the
+      first whole day under the schedule (ADR 0018) a day also has the runs the schedule
+      gives, and every such day but the last, which was still going when the warehouse
+      was loaded, says whether it is short of them. Earlier days have a count and no
+      verdict. The two numbers of the schedule
       are vars in `dbt_project.yml`.
     data_tests:
       # One expression for the two-column key, as on mart_monthly_top. user_id is a number
@@ -741,13 +750,12 @@ models:
         data_tests:
           - not_null
       - name: date_day
-        description: The New Zealand calendar day. A `date_day` in `dim_date`.
+        description: >
+          The New Zealand calendar day. It is not tested against `dim_date`, as `date_nz`
+          in `fct_sync_runs` is not: a day after the last sync that held a play is here
+          and not there.
         data_tests:
           - not_null
-          - relationships:
-              arguments:
-                to: ref('dim_date')
-                field: date_day
       - name: runs
         description: >
           How many of the user's sync runs saved a response that day: the rows of
@@ -762,7 +770,8 @@ models:
         description: >
           True when the day has fewer runs than `expected_runs`, false when it has all of
           them or more. Null for a day that isn't judged: one before the schedule's first
-          whole day, and the last day of `dim_date`, which is still going.
+          whole day, and the last day, the one the warehouse was loaded on, which was still
+          going.
         data_tests:
           - accepted_values:
               arguments:

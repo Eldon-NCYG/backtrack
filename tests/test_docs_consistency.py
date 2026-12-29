@@ -9999,7 +9999,7 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # six models and their raw table came with 52 tests of their own (phase 4, ADR 0037).
     assert "Since the union, each of them covers both sources." in run_it
     assert (
-        "`make build` passes 206 checks on the fake data: 182 tests and the 24 models."
+        "`make build` passes 207 checks on the fake data: 183 tests and the 24 models."
     ) in run_it
     assert "passes 148 checks" not in run_it
     assert "passes 129 checks" not in run_it
@@ -12341,6 +12341,9 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         f"All six carry `user_id`, as the tables about my listening do ([ADR 0025]({ADR_0025}))",
         "A whole day has 36 runs ([ADR 0018](0018-sync-pauses-from-2-to-8-am.md)), counted "
         "from 2026-12-16, the first whole day under that schedule.",
+        "So this table ends on the day of the load, and the days since the last run are in it, "
+        "each with a zero and each short.",
+        "Every day between is judged, the day the sync stopped included.",
         "`dashboard/sources/backtrack/build_results.sql` reads "
         "`transform/target/run_results.json` with DuckDB's own JSON reader, `read_json`.",
         "dbt's messages, the SQL it ran and its paths never reach the site.",
@@ -12394,6 +12397,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "Compare a playlist's answer with its last play in a source query.",
         "Load the results into a raw table after `make build`.",
         "A dbt `on-run-end` hook that writes the results to a table.",
+        "End the days where `dim_date` ends.",
+        "Make `dim_date` run on to the day of the load.",
         "The page says when the results are older than the last load.",
         "Count the results, or trust dbt's exit status.",
         "Convert the results file's time on the page.",
@@ -12402,7 +12407,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         assert f"- **{lead}**" in alternatives, lead
     consequences = _section(adr, "## Consequences")
     for piece in (
-        "The build is 24 models and 182 tests: `PASS=206`. It was 18 models and 130 tests.",
+        "The build is 24 models and 183 tests: `PASS=207`. It was 18 models and 130 tests.",
         "on a fake build the sync reads as late.",
         "Fake and real builds share one results file, and nothing tells the two apart.",
         "This limit is stated, not caught.",
@@ -12469,6 +12474,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "A run that failed saved nothing, so it is not counted.",
             '"▲ Short day" is a day with fewer',
             '"No verdict" is a day before 2026-12-16',
+            "the last 30 New Zealand days up to the day of the last load, zero included",
+            "after a sync that stopped, the day it stopped and each day since are bars, and short.",
         ),
         "N of M expected runs.": ("A day with more than 36 counts as 36.",),
         "Possible gaps.": (
@@ -12566,6 +12573,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "eleven tables",
             "Saves four tables",
             "passes 200 checks",
+            "passes 206 checks",
+            "182 tests and the 24 models",
             "177 tests and the 23 models",
             "twenty-three models",
             "builds and tests the twenty-three",

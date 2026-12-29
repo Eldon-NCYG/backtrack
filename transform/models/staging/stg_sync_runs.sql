@@ -11,7 +11,7 @@
 -- This model adds the New Zealand reading of two instants, and nothing else:
 --
 -- - date_nz, the New Zealand day the response was fetched on, made the way stg_plays
---   makes a play's day.
+--   makes a play's day, and loaded_date_nz, the day of the load, made the same way.
 -- - fetched_at_nz and loaded_at_nz, the fetch and the load as text, for the dashboard to
 --   show as they are (macros/nz_text.sql). A page never turns an instant into a day or
 --   an hour itself.
@@ -43,5 +43,7 @@ select
     plays,
     -- When `make load` built the raw row: the same instant on every row of one load.
     loaded_at,
-    {{ nz_text('loaded_at') }} as loaded_at_nz
+    {{ nz_text('loaded_at') }} as loaded_at_nz,
+    -- The load's New Zealand day, which mart_sync_days ends on.
+    cast(loaded_at at time zone 'Pacific/Auckland' as date) as loaded_date_nz
 from source

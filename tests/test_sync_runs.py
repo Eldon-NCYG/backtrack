@@ -139,6 +139,10 @@ SYNCS = {
     # The last response holds one play, so dim_date ends on its day.
     LAST: new_plays("last", 1, LAST),
 }
+# When the crafted warehouse was loaded: ten minutes after its last run, the same New
+# Zealand day. The loader stamps its rows with the machine's clock, so the fixture writes
+# this over it: the days end on the day of the load, and must not move with the calendar.
+LOADED = LAST + timedelta(minutes=10)
 
 # Runs that hold no play, to fill the days whose run counts are judged.
 # 16 December: the first whole day under the schedule, with all 36 runs.
@@ -213,8 +217,8 @@ def add_the_other_user(con) -> None:
     for fetched_at, items in OTHER_USER.items():
         file = source_file(fetched_at, user_id=2)
         con.execute(
-            "insert into raw.responses_api values (2, ?, ?, ?, now())",
-            [fetched_at, file, len(items)],
+            "insert into raw.responses_api values (2, ?, ?, ?, ?)",
+            [fetched_at, file, len(items), LOADED],
         )
         for position, item in enumerate(items):
             text = json.dumps(item)
@@ -273,7 +277,8 @@ def runs_of(warehouse, model="fct_sync_runs", zone="UTC"):
             fetched_at_nz,
             plays,
             epoch_us(loaded_at),
-            loaded_at_nz
+            loaded_at_nz,
+            loaded_date_nz
         from {"staging" if model.startswith("stg_") else "marts"}.{model}
         order by user_id, source_file
         """,
@@ -344,6 +349,7 @@ def crafted(tmp_path_factory):
     assert loaded.returncode == 0, loaded.stderr
     warehouse = work / "data" / "fake" / "listening.duckdb"
     con = duckdb.connect(str(warehouse))
+    con.execute("update raw.responses_api set loaded_at = ?", [LOADED])
     (loaded_at,) = con.execute(
         "select distinct epoch_us(loaded_at) from raw.responses_api"
     ).fetchall()
@@ -374,11 +380,7 @@ def crafted(tmp_path_factory):
 
 
 def expected_runs(loaded_at: int) -> list[tuple]:
-    """Every saved response's row, worked out in Python from the crafted syncs.
-
-    The second user's rows were added after the load, so their load time is not known
-    here: it is left out of the comparison (None).
-    """
+    """Every saved response's row, worked out in Python from the crafted syncs."""
     loaded = datetime.fromtimestamp(loaded_at / 1_000_000, tz=UTC)
     rows = []
     for user_id, responses in ((1, RESPONSES), (2, OTHER_USER)):
@@ -391,31 +393,29 @@ def expected_runs(loaded_at: int) -> list[tuple]:
                     fetched_at.astimezone(NZ).date(),
                     nz_text(fetched_at),
                     len(items),
-                    loaded_at if user_id == 1 else None,
-                    nz_text(loaded) if user_id == 1 else None,
+                    loaded_at,
+                    nz_text(loaded),
+                    loaded.astimezone(NZ).date(),
                 )
             )
     return sorted(rows, key=lambda row: (row[0], row[1]))
 
 
-def without_the_other_users_load_time(rows: list[tuple]) -> list[tuple]:
-    return [row if row[0] == 1 else (*row[:6], None, None) for row in rows]
+def expected_days(loaded: datetime = LOADED, last_run: datetime = LAST) -> list[tuple]:
+    """Each user's row for every day up to the load's, worked out in Python.
 
-
-def expected_days() -> list[tuple]:
-    """Each user's row for every day of dim_date, worked out in Python.
-
-    dim_date runs from the day of the first play to the day of the last sync that held a
-    readable play. A day is judged from EXPECTED_FROM on, and never the last day.
+    The days start on the day of the first play, as dim_date's do, and end on the New
+    Zealand day of the load. A day is judged from EXPECTED_FROM on, and never the last
+    day. A run after `last_run` is not counted: the sync had stopped.
     """
     first = min(
         datetime.fromisoformat(item["played_at"].replace("Z", "+00:00")).astimezone(NZ).date()
         for item in FIRST_PLAYS
     )
-    last = LAST.astimezone(NZ).date()
+    last = loaded.astimezone(NZ).date()
     rows = []
     for user_id, responses in ((1, RESPONSES), (2, OTHER_USER)):
-        ran = [fetched_at.astimezone(NZ).date() for fetched_at in responses]
+        ran = [run.astimezone(NZ).date() for run in responses if run <= last_run]
         day = first
         while day <= last:
             runs = ran.count(day)
@@ -535,7 +535,7 @@ def test_there_is_one_run_for_every_saved_response_with_its_new_zealand_day_and_
     assert len(expected) == len(RESPONSES) + len(OTHER_USER)
 
     for rows in (crafted["builds"][zone]["staged"], crafted["builds"][zone]["runs"]):
-        assert without_the_other_users_load_time(rows) == expected
+        assert rows == expected
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -785,10 +785,11 @@ def test_the_page_size_the_sql_rule_reads_is_the_syncs_own():
 
 
 @pytest.mark.parametrize("zone", ZONES)
-def test_every_user_has_a_row_for_every_day_of_dim_date_with_its_runs_and_its_verdict(
+def test_every_user_has_a_row_for_every_day_up_to_the_loads_with_its_runs_and_its_verdict(
     crafted, zone
 ):
     expected = expected_days()
+    # Loaded on the day of the last run, which held a play: the days are dim_date's own.
     days = query(crafted["warehouse"], "select count(*) from marts.dim_date")[0][0]
     assert len(expected) == 2 * days
 
@@ -813,7 +814,7 @@ def test_every_user_has_a_row_for_every_day_of_dim_date_with_its_runs_and_its_ve
         # 36 is a full day when the clocks go back and when they go forward.
         ("2027-04-04", 38, 36, False),
         ("2027-09-26", 37, 36, False),
-        # The last day is still going: it is never called short.
+        # The last day, the load's, was still going: it is never called short.
         ("2027-09-27", 1, 36, None),
     ],
 )
@@ -841,21 +842,123 @@ def test_a_clock_change_day_with_exactly_36_runs_is_not_short(crafted, tmp_path)
     assert the_day(rows, "2027-09-26") == (36, 36, False)
 
 
-def test_a_run_after_dim_dates_last_day_is_a_run_and_has_no_day_row(crafted, tmp_path):
+# The sync stops, and the warehouse is loaded later. dim_date ends on the day of the last
+# sync that held a play, so none of the days since is in it. Each must have a row here, and
+# every one but the day of the load must be judged, the day the sync stopped included.
+# Each case: the last run, the load, then the days written out by hand as
+# (day, runs, expected, is short), from the day of the last run to the last day.
+SHORT_OF_36 = (36, True)
+STOPPED = {
+    "dead-for-51-days": (
+        LAST,
+        nz("2027-11-17", "09:00:00"),
+        [("2027-09-27", 1, *SHORT_OF_36)]
+        + [
+            ((date(2027, 9, 27) + timedelta(days=after)).isoformat(), 0, *SHORT_OF_36)
+            for after in range(1, 51)
+        ]
+        + [("2027-11-17", 0, 36, None)],
+    ),
+    "dead-for-one-day": (
+        LAST,
+        nz("2027-09-28", "09:00:00"),
+        [("2027-09-27", 1, *SHORT_OF_36), ("2027-09-28", 0, 36, None)],
+    ),
+    # The last instant of the last run's own New Zealand day, and the first of the next.
+    # In UTC both are on the 27th, and in Los Angeles too.
+    "loaded-just-before-midnight": (
+        LAST,
+        nz("2027-09-28", "00:00:00") - timedelta(microseconds=1),
+        [("2027-09-27", 1, 36, None)],
+    ),
+    "loaded-just-after-midnight": (
+        LAST,
+        nz("2027-09-28", "00:00:00"),
+        [("2027-09-27", 1, *SHORT_OF_36), ("2027-09-28", 0, 36, None)],
+    ),
+    # The clocks go back on 4 April 2027, a day of 25 hours, and forward on 26 September,
+    # one of 23. Each is one day with no run, and the load is minutes after the midnight
+    # that ends it. The last run before each held no play, so dim_date ended months before.
+    "dead-when-the-clocks-go-back": (
+        nz("2027-04-03", "23:47:00"),
+        nz("2027-04-05", "00:05:00"),
+        [
+            ("2027-04-03", 1, *SHORT_OF_36),
+            ("2027-04-04", 0, *SHORT_OF_36),
+            ("2027-04-05", 0, 36, None),
+        ],
+    ),
+    "dead-when-the-clocks-go-forward": (
+        nz("2027-09-25", "23:47:00"),
+        nz("2027-09-27", "00:05:00"),
+        [
+            ("2027-09-25", 1, *SHORT_OF_36),
+            ("2027-09-26", 0, *SHORT_OF_36),
+            ("2027-09-27", 0, 36, None),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Pacific/Auckland"])
+@pytest.mark.parametrize("case", sorted(STOPPED))
+def test_every_day_since_the_sync_stopped_has_a_row_and_a_verdict_but_the_loads(
+    crafted, tmp_path, case, zone
+):
+    last_run, loaded, by_hand = STOPPED[case]
+    warehouse = tmp_path / "stopped.duckdb"
+    shutil.copy(crafted["warehouse"], warehouse)
+    con = duckdb.connect(str(warehouse))
+    for table in ("responses_api", "plays_api"):
+        con.execute(f"delete from raw.{table} where fetched_at > ?", [last_run])
+    if last_run not in RESPONSES:
+        con.execute(
+            "insert into raw.responses_api values (1, ?, ?, 0, ?)",
+            [last_run, source_file(last_run), loaded],
+        )
+    con.execute("update raw.responses_api set loaded_at = ?", [loaded])
+    con.close()
+
+    result, target = run_dbt(tmp_path, warehouse, "stopped", time_zone=zone)
+
+    assert result.returncode == 0, result.stdout[-3000:]
+    assert not_passed(target) == {}
+    rows = days_of(warehouse)
+    ours = [(row[1].isoformat(), *row[2:]) for row in rows if row[0] == 1]
+    assert ours[-len(by_hand) :] == by_hand
+    # Both users have the same days, and no day is missing or there twice.
+    first = date.fromisoformat(ours[0][0])
+    every = [(first + timedelta(days=n)).isoformat() for n in range(len(ours))]
+    assert [row[0] for row in ours] == every
+    assert [row[1].isoformat() for row in rows if row[0] == 2] == every
+    if last_run == LAST:
+        assert rows == expected_days(loaded)
+    # dim_date is as it was: it ends on the day of the last sync that held a play.
+    held = LAST if last_run == LAST else LATE_GAP
+    ends = query(warehouse, "select max(date_day) from marts.dim_date")
+    assert ends == [(held.astimezone(NZ).date(),)]
+
+
+def test_a_run_after_dim_dates_last_day_is_a_run_and_is_counted_on_its_own_day(crafted, tmp_path):
     """An empty response after the last one with a play: dim_date ends before it."""
     warehouse = tmp_path / "after.duckdb"
     shutil.copy(crafted["warehouse"], warehouse)
     after = nz("2027-09-28", "08:17:00")
     con = duckdb.connect(str(warehouse))
     con.execute(
-        "insert into raw.responses_api values (1, ?, ?, 0, now())", [after, source_file(after)]
+        "insert into raw.responses_api values (1, ?, ?, 0, ?)",
+        [after, source_file(after), after + timedelta(minutes=10)],
     )
     con.close()
     result, _ = run_dbt(tmp_path, warehouse, "after", time_zone="UTC")
     assert result.returncode == 0, result.stdout[-3000:]
 
     assert source_file(after) in {row[1] for row in runs_of(warehouse)}
-    assert max(row[1] for row in days_of(warehouse)) == date(2027, 9, 27)
+    assert query(warehouse, "select max(date_day) from marts.dim_date") == [(date(2027, 9, 27),)]
+    rows = days_of(warehouse)
+    assert the_day(rows, "2027-09-27") == (1, 36, True)
+    assert the_day(rows, "2027-09-28") == (1, 36, None)
+    assert max(row[1] for row in rows) == date(2027, 9, 28)
 
 
 def test_the_schedules_runs_and_first_day_are_in_one_place_and_the_model_reads_them():
@@ -871,15 +974,22 @@ def test_the_schedules_runs_and_first_day_are_in_one_place_and_the_model_reads_t
         assert not re.search(r"\b36\b", code), path.name
 
 
-def test_the_fake_warehouses_days_are_counted_and_none_is_judged(built):
+def test_the_fake_warehouses_days_are_counted_and_only_the_schedules_are_judged(built):
     week = fake_api.build_responses(seed=1, days=7)
     ran = [fetched_at.astimezone(NZ).date() for fetched_at, _ in week]
     rows = days_of(built["warehouse"])
 
     assert rows
     assert [(row[1], row[2]) for row in rows] == [(row[1], ran.count(row[1])) for row in rows]
-    # The fake week is in November 2026, before the schedule's first whole day.
-    assert {(row[3], row[4]) for row in rows} == {(None, None)}
+    # The fake week is in November 2026, before the schedule's first whole day, and it is
+    # loaded today: every day since is here with no run, and is short from that first day
+    # to yesterday.
+    assert max(ran) < EXPECTED_FROM
+    (loaded,) = query(built["warehouse"], "select max(loaded_date_nz) from marts.fct_sync_runs")
+    assert rows[-1][1] == loaded[0]
+    for _, day, _, expected, is_short in rows:
+        assert expected == (EXPECTED_RUNS if day >= EXPECTED_FROM else None), day
+        assert is_short == (True if EXPECTED_FROM <= day < loaded[0] else None), day
 
 
 # AC5: each model in its layer, and no clock.
@@ -940,6 +1050,8 @@ def test_only_staging_turns_an_instant_into_new_zealand_time_and_names_the_zone(
     staged, _ = split_sql(model_text("stg_sync_runs"))
     assert "at time zone 'pacific/auckland'" in staged
     assert staged.count("nz_text(") == 2
+    # Two days, the fetch's and the load's, each with the zone named.
+    assert staged.count("at time zone 'pacific/auckland'") == 2
 
 
 def test_the_text_macro_is_what_every_new_zealand_text_is_made_with():
@@ -962,6 +1074,7 @@ TYPES = {
         ("plays", "INTEGER"),
         ("loaded_at", "TIMESTAMP WITH TIME ZONE"),
         ("loaded_at_nz", "VARCHAR"),
+        ("loaded_date_nz", "DATE"),
     ],
     "stg_response_plays": [
         ("user_id", "INTEGER"),
@@ -980,6 +1093,7 @@ TYPES = {
         ("plays", "INTEGER"),
         ("loaded_at", "TIMESTAMP WITH TIME ZONE"),
         ("loaded_at_nz", "VARCHAR"),
+        ("loaded_date_nz", "DATE"),
     ],
     "fct_possible_gaps": [
         ("user_id", "INTEGER"),
@@ -1142,7 +1256,7 @@ def test_each_models_description_states_its_grain_and_every_column_has_one(built
         assert column["description"].strip()
 
 
-def test_a_gap_points_at_a_run_and_a_day_at_dim_date(built):
+def test_a_gap_points_at_a_run_and_a_day_is_not_held_to_dim_date(built):
     names = {
         node["name"]
         for node in manifest(built["target"])["nodes"].values()
@@ -1152,4 +1266,5 @@ def test_a_gap_points_at_a_run_and_a_day_at_dim_date(built):
     assert (
         "relationships_fct_possible_gaps_source_file__source_file__ref_fct_sync_runs_" in names
     )
-    assert "relationships_mart_sync_days_date_day__date_day__ref_dim_date_" in names
+    # The days run on to the load's, past dim_date's last when the sync has stopped.
+    assert not [name for name in names if name.startswith("relationships_mart_sync_days_")]

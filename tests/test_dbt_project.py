@@ -161,8 +161,9 @@ FIRST_PLAY_TESTS = {
 }
 
 
-# The 47 tests the sync's runs added to the 130 (phase 4, ADR 0037), with five models: two
-# staging views and three marts tables, the nineteenth to the twenty-third.
+# The 53 tests the sync's runs and the playlist answers added to the 130 (phase 4, ADR
+# 0037), with six models: two staging views and four marts tables, the nineteenth to the
+# twenty-fourth.
 SYNC_TESTS = {
     # The new source, raw.responses_api: its one-column key, and what the loader always fills.
     "source_unique_raw_responses_api_source_file",
@@ -181,6 +182,7 @@ SYNC_TESTS = {
     "not_null_stg_sync_runs_plays",
     "not_null_stg_sync_runs_loaded_at",
     "not_null_stg_sync_runs_loaded_at_nz",
+    "not_null_stg_sync_runs_loaded_date_nz",
     # stg_response_plays: its two-column key, and what raw.plays_api always fills.
     "stg_response_plays_key_is_unique",
     "not_null_stg_response_plays_source_file",
@@ -197,6 +199,7 @@ SYNC_TESTS = {
     "not_null_fct_sync_runs_plays",
     "not_null_fct_sync_runs_loaded_at",
     "not_null_fct_sync_runs_loaded_at_nz",
+    "not_null_fct_sync_runs_loaded_date_nz",
     # fct_possible_gaps: its key, which is a run in fct_sync_runs, and every other column.
     "unique_fct_possible_gaps_source_file",
     "not_null_fct_possible_gaps_source_file",
@@ -209,11 +212,10 @@ SYNC_TESTS = {
     "not_null_fct_possible_gaps_plays",
     "not_null_fct_possible_gaps_is_filled_by_export",
     "accepted_values_fct_possible_gaps_is_filled_by_export__False__True__False",
-    # mart_sync_days: its two-column key, its day in dim_date, its count and its verdict.
+    # mart_sync_days: its two-column key, its count and its verdict.
     "mart_sync_days_key_is_unique",
     "not_null_mart_sync_days_user_id",
     "not_null_mart_sync_days_date_day",
-    "relationships_mart_sync_days_date_day__date_day__ref_dim_date_",
     "not_null_mart_sync_days_runs",
     "accepted_values_mart_sync_days_is_short__False__True__False",
     # stg_playlists: the New Zealand text of the last answer's fetch.
@@ -227,29 +229,29 @@ SYNC_TESTS = {
 }
 
 
-def test_clean_build_passes_all_one_hundred_and_eighty_two_tests_and_builds_the_24_models(
+def test_clean_build_passes_all_one_hundred_and_eighty_three_tests_and_builds_the_24_models(
     built,
 ):
     # 95 tests and PASS=112 until the union, which added 17 tests and no model: 112 tests
     # and PASS=129. The lookups' answers added 6 more tests and no model: 118 tests and
     # PASS=135. `hour_nz` added 4 more tests and no model: 122 tests and PASS=139.
     # `mart_track_first_play` added 8 more tests and one model, the eighteenth: 130 tests
-    # and PASS=148. The sync's runs and the playlist answers added 52 more tests and six
-    # models: 182 tests and PASS=206 now. The five lots are named above, and the five tests
+    # and PASS=148. The sync's runs and the playlist answers added 53 more tests and six
+    # models: 183 tests and PASS=207 now. The five lots are named above, and the five tests
     # after this one find them.
     assert built["result"].returncode == 0, built["result"].stdout
     found = statuses(built["target"])
-    assert len(found) == 206
+    assert len(found) == 207
     assert len(MODELS) == 24
     # dbt reports a test that passes as `pass` and a model it built as `success`.
     models = {uid: status for uid, status in found.items() if uid.startswith("model.")}
     assert models == {f"model.backtrack.{name}": "success" for name in MODELS}
     tests = [status for uid, status in found.items() if uid.startswith("test.")]
-    assert tests == ["pass"] * 182
-    # What dbt prints last says the same: 182 tests and 24 models, and nothing else.
-    finished = "Finished running 15 table models, 182 data tests, 9 view models"
+    assert tests == ["pass"] * 183
+    # What dbt prints last says the same: 183 tests and 24 models, and nothing else.
+    finished = "Finished running 15 table models, 183 data tests, 9 view models"
     assert finished in built["result"].stdout
-    assert "PASS=206 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
+    assert "PASS=207 WARN=0 ERROR=0 SKIP=0" in built["result"].stdout
 
 
 def test_the_union_added_exactly_these_seventeen_tests_and_each_one_passes(built):
@@ -337,16 +339,16 @@ def test_mart_track_first_play_added_exactly_these_eight_tests_and_each_one_pass
     assert len(names) - len(FIRST_PLAY_TESTS) - len(SYNC_TESTS) == 122
 
 
-def test_the_syncs_runs_added_exactly_these_forty_seven_tests_and_each_one_passes(built):
+def test_the_syncs_runs_added_exactly_these_fifty_three_tests_and_each_one_passes(built):
     found = statuses(built["target"])
     names = {uid.split(".")[2]: status for uid, status in found.items() if uid.startswith("test.")}
-    assert len(SYNC_TESTS) == 52
+    assert len(SYNC_TESTS) == 53
     assert set(names) >= SYNC_TESTS, sorted(SYNC_TESTS - set(names))
     for name in SYNC_TESTS:
         assert names[name] == "pass", name
     assert not SYNC_TESTS & (UNION_TESTS | LOOKUP_TESTS | HOUR_TESTS | FIRST_PLAY_TESTS)
-    # Every test that reads the new source or one of the five new models is one of the
-    # 47, and so is the one test on stg_playlists' new column: dropping one from a .yml
+    # Every test that reads the new source or one of the six new models is one of the
+    # 53, and so is the one test on stg_playlists' new column: dropping one from a .yml
     # fails here.
     new = {
         "source.backtrack.raw.responses_api",

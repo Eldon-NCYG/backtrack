@@ -250,6 +250,11 @@ models:
         description: "`loaded_at` as New Zealand time, in text, in the same form as `fetched_at_nz`."
         data_tests:
           - not_null
+      - name: loaded_date_nz
+        description: >
+          The Pacific/Auckland calendar day of `loaded_at`, made the way `date_nz` is.
+        data_tests:
+          - not_null
 
   - name: stg_response_plays
     description: >

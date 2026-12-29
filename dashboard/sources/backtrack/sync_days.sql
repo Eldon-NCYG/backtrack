@@ -1,6 +1,8 @@
 -- The sync's runs on each of the last 30 New Zealand days: mart_sync_days, one row per
--- day, up to dim_date's last day. A day with no run is a row with a zero. A warehouse
--- that holds fewer than 30 days gives the days it holds.
+-- day, up to the mart's last day, the day the warehouse was last loaded. It is not
+-- dim_date's last day, which is the last sync that held a play: if the sync stopped, the
+-- days since are here, each a row with a zero. A warehouse that holds fewer than 30 days
+-- gives the days it holds.
 --
 -- Which 30 days is worked out here, by the warehouse: a page does no date arithmetic. The
 -- day is made text, as in days.sql. day_label is the short form a chart's axis shows, and
@@ -9,7 +11,7 @@
 -- expected_runs is the runs a whole day has under the schedule (ADR 0018), and is null for
 -- a day before the schedule began: such a day shows its count and gets no verdict.
 -- is_short says the day has fewer runs than expected. It is null for a day with no
--- verdict: one before the schedule, and dim_date's last day, which may not be over yet.
+-- verdict: one before the schedule, and the day of the load, which was not over yet.
 -- Both come from dbt, where the number and its first day are kept (dbt_project.yml).
 --
 -- A source query that gives no rows breaks the build (see playlists.sql). So with no run
@@ -17,7 +19,7 @@
 -- null, and the page counts and draws only rows with a day.
 with last_day as (
     select max(date_day) as date_day
-    from marts.dim_date
+    from marts.mart_sync_days
 ),
 
 recent as (
@@ -51,3 +53,4 @@ select
     null as is_short
 from recent
 having count(*) = 0
+order by day

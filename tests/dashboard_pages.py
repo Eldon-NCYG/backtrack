@@ -155,10 +155,10 @@ def crafted_warehouse(
     01:00 UTC on `last_day` when none is given: early afternoon of that day in New
     Zealand. The warehouse was loaded at `loaded_at`, and an hour after the latest run
     when that is not given. `fct_sync_runs` has each run's New Zealand day and text, worked
-    out here in Python and not by DuckDB. `mart_sync_days` counts them for every day of
-    `dim_date` the way the dbt model does: EXPECTED_RUNS from EXPECTED_FROM on, and no
-    verdict on the last day. `gaps` are the rows of `fct_possible_gaps`, and there is none
-    when it is not given.
+    out here in Python and not by DuckDB. `mart_sync_days` counts them for every day
+    from `dim_date`'s first to the New Zealand day of the load, the way the dbt model does:
+    EXPECTED_RUNS from EXPECTED_FROM on, and no verdict on the last day.
+    `gaps` are the rows of `fct_possible_gaps`, and there is none when it is not given.
     """
     artists = artists or {}
     artist_names = artist_names or {}
@@ -402,11 +402,11 @@ def crafted_warehouse(
     con.execute(
         "create table marts.fct_sync_runs (user_id integer, source_file varchar, "
         "fetched_at timestamptz, date_nz date, fetched_at_nz varchar, plays integer, "
-        "loaded_at timestamptz, loaded_at_nz varchar)"
+        "loaded_at timestamptz, loaded_at_nz varchar, loaded_date_nz date)"
     )
     for position, fetched in enumerate(run_times):
         con.execute(
-            "insert into marts.fct_sync_runs values (1, ?, ?, ?, ?, 0, ?, ?)",
+            "insert into marts.fct_sync_runs values (1, ?, ?, ?, ?, 0, ?, ?, ?)",
             [
                 f"run-{position:05d}.json",
                 fetched,
@@ -414,6 +414,7 @@ def crafted_warehouse(
                 nz_text(fetched),
                 loaded,
                 nz_text(loaded),
+                loaded.astimezone(NZ).date(),
             ],
         )
     con.execute(
@@ -439,8 +440,19 @@ def crafted_warehouse(
         """
         create table marts.mart_sync_days as
         with last_day as (
-            select max(date_day) as date_day
-            from marts.dim_date
+            select greatest(
+                (select max(date_day) from marts.dim_date),
+                (select max(loaded_date_nz) from marts.fct_sync_runs)
+            ) as date_day
+        ),
+
+        days as (
+            select cast(unnest(range(
+                (select min(date_day) from marts.dim_date),
+                date_day + 1,
+                interval 1 day
+            )) as date) as date_day
+            from last_day
         ),
 
         runs_per_day as (
@@ -461,7 +473,7 @@ def crafted_warehouse(
                 when days.date_day >= cast(? as date) and days.date_day <> last_day.date_day
                     then coalesce(runs_per_day.runs, 0) < ?
             end as is_short
-        from marts.dim_date as days
+        from days
         cross join last_day
         left join runs_per_day
             on days.date_day = runs_per_day.date_nz

@@ -24,7 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import duckdb
 import pytest
@@ -367,7 +367,7 @@ def test_each_of_the_busy_weeks_days_has_its_runs_and_its_verdict(zone, tmp_path
     assert row["last_run"] == "last run 10 January 2027, 01:17"
 
 
-def test_the_days_are_the_last_30_up_to_dim_dates_last_and_earlier_ones_have_no_verdict(zone):
+def test_the_days_are_the_last_30_up_to_the_loads_and_earlier_ones_have_no_verdict(zone):
     # dim_date runs from 1 December 2026 to 10 January 2027: 41 days. The schedule's first
     # whole day is 16 December.
     runs = [
@@ -406,6 +406,58 @@ def test_the_days_are_the_last_30_up_to_dim_dates_last_and_earlier_ones_have_no_
     row = one(con, "sync")
     assert row["expected_runs"] == "70 of 900"
     assert row["expected_note"] == "expected runs, over 25 days with a verdict"
+
+
+def test_when_the_sync_has_stopped_each_day_since_is_on_the_page_and_short(zone):
+    # The last run is at 23:47 on 5 January, and the warehouse is loaded on the 10th, five
+    # minutes after midnight in New Zealand: still the 9th in UTC. dim_date ends on the 5th.
+    runs = [run for day in ("2027-01-03", "2027-01-04", "2027-01-05") for run in day_runs(day)]
+    con = site(
+        zone, [], "2027-01-05", runs=runs, first_day="2027-01-03", loaded_at="2027-01-09T11:05:00"
+    )
+
+    assert rows(con, "run_days") == [
+        ("2027-01-03", "3 Jan", 36, "Full day"),
+        ("2027-01-04", "4 Jan", 36, "Full day"),
+        ("2027-01-05", "5 Jan", 36, "Full day"),
+        ("2027-01-06", "▲ 6 Jan", 0, "▲ Short day"),
+        ("2027-01-07", "▲ 7 Jan", 0, "▲ Short day"),
+        ("2027-01-08", "▲ 8 Jan", 0, "▲ Short day"),
+        ("2027-01-09", "▲ 9 Jan", 0, "▲ Short day"),
+        ("2027-01-10", "10 Jan", 0, "No verdict"),
+    ]
+    assert [row[0] for row in rows(con, "short_days")] == [
+        "▲ 9 January 2027",
+        "▲ 8 January 2027",
+        "▲ 7 January 2027",
+        "▲ 6 January 2027",
+    ]
+    note = one(con, "runs_note")
+    assert note["short"] == "▲ 4 short days in the days with a verdict."
+    assert "Each bar is one New Zealand day, up to the day of the last load:" in note["bars"]
+    assert "neither has the day of the last load, which was not over." in note["verdicts"]
+    row = one(con, "sync")
+    assert row["word"] == "✗ Late"
+    assert row["expected_runs"] == "108 of 252"
+    assert row["expected_note"] == "expected runs, over 7 days with a verdict"
+
+
+def test_a_sync_that_stopped_more_than_30_days_ago_shows_30_days_with_no_run(zone):
+    con = site(
+        zone,
+        [],
+        "2027-01-05",
+        runs=day_runs("2027-01-05"),
+        first_day="2027-01-05",
+        loaded_at="2027-02-25T00:00:00",
+    )
+
+    found = source_rows(con, "sync_days")
+    assert [found[0]["day"], found[-1]["day"], len(found)] == ["2027-01-27", "2027-02-25", 30]
+    assert {row["runs"] for row in found} == {0}
+    assert [row["is_short"] for row in found] == [True] * 29 + [None]
+    assert one(con, "sync")["expected_runs"] == "0 of 1,044"
+    assert one(con, "runs_note")["short"] == "▲ 29 short days in the days with a verdict."
 
 
 def test_a_warehouse_from_before_the_schedule_shows_counts_and_no_verdict(zone):
@@ -989,9 +1041,15 @@ def test_on_the_fake_warehouse_the_counts_are_dbts_own_result_line(built, tmp_pa
     assert row["sentence"].endswith(", passed: no model or test failed.")
     # The page's other queries run on dbt's own marts too, and the fake week has no gap.
     assert rows(con, "gap_totals") == [(0, "✓ none found")]
-    assert one(con, "sync")["expected_runs"] == "No day to judge"
     assert one(con, "answers")["word"] == "✓ Kept up"
-    assert len(rows(con, "run_days")) > 0
+    # The fake sync's last run is in November 2026 and the warehouse is loaded today, so
+    # the last 30 days have no run, and each under the schedule but today's is short.
+    ((loaded,),) = con.execute("select max(loaded_date_nz) from marts.fct_sync_runs").fetchall()
+    judged = min((loaded - date.fromisoformat(EXPECTED_FROM)).days, 29)
+    assert one(con, "sync")["word"] == "✗ Late"
+    assert one(con, "sync")["expected_runs"] == f"0 of {judged * EXPECTED_RUNS:,}"
+    assert len(rows(con, "short_days")) == judged
+    assert [row[2] for row in rows(con, "run_days")] == [0] * 30
 
 
 # What the page's rules are, read from its text.
@@ -1482,7 +1540,8 @@ def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
 
     sync = one(con, "sync")
     assert "(13,138 whole hours)" in sync["sentence"]
-    assert sync["expected_runs"] == "36 of 900"
+    # Loaded a year and a half after the last run: none of the 29 whole days has a run.
+    assert sync["expected_runs"] == "0 of 1,044"
     assert one(con, "gap_totals") == {
         "open_gaps": 5996,
         "note": "⚠ of 6,000 found, 4 filled by the export",
@@ -1495,7 +1554,12 @@ def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
     assert "5,004 of the 5,004 playlists with an answer" in one(con, "answers")["sentence"]
     assert "failed: 5,996 of its 18,342 models and tests failed." in one(con, "build")["sentence"]
     # What a component shows as a number stays one, for its format to write.
-    assert max(row["runs"] for row in found["run_days"]) == BIG_RUNS
+    # The same runs, loaded on their own day, are on the chart.
+    soon = {**made, "loaded_at": made["runs"][-1]}
+    fresh = site("Pacific/Auckland", plays, LAST_DAY, results=results, **soon)
+    assert max(row["runs"] for row in run_page_query(fresh, PAGE, "run_days")) == BIG_RUNS
+    assert one(fresh, "sync")["expected_runs"] == "36 of 900"
+    assert bare_figures(fresh, PAGE, {}) == []
     assert [row["models_and_tests"] for row in found["result_counts"]] == [12346, 5996, 0, 0]
     assert [row["from_the_sites_rows"] for row in found["checks"]][0] == 10016
     # No text any of the page's queries gives holds four digits in a row but a year: the

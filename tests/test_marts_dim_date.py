@@ -1012,13 +1012,12 @@ def test_date_day_has_unique_and_not_null_and_dim_date_has_no_other_test(built):
         assert found[node["unique_id"]] == "pass", node["unique_id"]
     # The only other tests that read it are foreign keys: the two facts', each written under
     # the fact's own date_nz, and since phase 4 mart_track_first_play's, written under its
-    # first_played_date_nz, and mart_sync_days', written under its date_day. Each points at
-    # date_day.
+    # first_played_date_nz. Each points at date_day. mart_sync_days reads the table too and
+    # has no such test: its days run on to the day of the load, past this table's last.
     theirs = [node for node in reading if node.get("attached_node") != MODEL]
     assert sorted((node["attached_node"], node["column_name"]) for node in theirs) == [
         ("model.backtrack.fct_plays", "date_nz"),
         ("model.backtrack.fct_sessions", "date_nz"),
-        ("model.backtrack.mart_sync_days", "date_day"),
         ("model.backtrack.mart_track_first_play", "first_played_date_nz"),
     ]
     for node in theirs:

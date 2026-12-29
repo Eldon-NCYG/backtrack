@@ -4,15 +4,18 @@
 -- included, beside how many runs the schedule gives a day. The dashboard's Data health
 -- page draws it as a bar per day.
 --
--- The days are dim_date's, so a day with no run has a row with a zero, and the table
--- ends where dim_date does: on the day of the last sync that held a readable play. A
--- run on a later day is in fct_sync_runs and has no row here.
+-- The days start on dim_date's first and end on the New Zealand day the warehouse was
+-- last loaded. dim_date can end sooner: its last day is the day of the last sync that held
+-- a readable play. If the sync stops, every day after that has no run, and those are the
+-- days this table must show. So it counts its own days, and each one since the sync
+-- stopped has a row with a zero.
 --
 -- A day is judged against the schedule only when the schedule covered all of it:
 --
 -- - from the first whole day under the schedule the sync runs on now (ADR 0018). Earlier
 --   days have their count, no expected runs and no verdict.
--- - never the last day, which is still going when the warehouse is loaded.
+-- - never the last day, the day of the load, which was still going when the warehouse was
+--   loaded. The day the sync stopped is judged once the load is on a later day.
 --
 -- The runs a day should have, and the first day that holds for, are two vars in
 -- dbt_project.yml: sync_runs_per_day and sync_runs_per_day_from. They are written
@@ -23,21 +26,15 @@
 -- A day with more runs than the schedule gives is not short: a run can be started by
 -- hand. Only fewer is.
 --
--- There is a user_id: these are one user's sync runs (ADR 0025). dim_date has none, so
--- every user gets every day.
+-- There is a user_id: these are one user's sync runs (ADR 0025). The days are nobody's
+-- own, so every user gets every day.
 
-with days as (
-
-    select date_day
-    from {{ ref('dim_date') }}
-
-),
-
-runs as (
+with runs as (
 
     select
         user_id,
-        date_nz
+        date_nz,
+        loaded_date_nz
     from {{ ref('fct_sync_runs') }}
 
 ),
@@ -49,11 +46,43 @@ users as (
 
 ),
 
-last_day as (
+calendar as (
 
-    -- One row: the day dim_date ends on.
-    select max(date_day) as date_day
-    from days
+    -- One row: the first and the last day of dim_date.
+    select
+        min(date_day) as first_day,
+        max(date_day) as last_day
+    from {{ ref('dim_date') }}
+
+),
+
+loads as (
+
+    -- One row: the day of the newest load. Staging made each load's day.
+    select max(loaded_date_nz) as last_day
+    from runs
+
+),
+
+bounds as (
+
+    -- One row: this table's first day and its last. A load comes after every run it reads,
+    -- so the later of the two days is the load's. greatest() only matters if the machine's
+    -- clock was wrong at the load: then no day of dim_date is lost.
+    select
+        calendar.first_day,
+        greatest(calendar.last_day, loads.last_day) as last_day
+    from calendar
+    cross join loads
+
+),
+
+days as (
+
+    -- One row per day, counted as dim_date counts its own: range() stops before its second
+    -- argument, so that is the day after the last, and unnest() makes the list rows.
+    select cast(unnest(range(first_day, last_day + 1, interval 1 day)) as date) as date_day
+    from bounds
 
 ),
 
@@ -80,10 +109,10 @@ counted as (
         days.date_day,
         cast(coalesce(runs_per_day.runs, 0) as integer) as runs,
         days.date_day >= cast('{{ var('sync_runs_per_day_from') }}' as date) as is_scheduled,
-        days.date_day = last_day.date_day as is_last_day
+        days.date_day = bounds.last_day as is_last_day
     from users
     cross join days
-    cross join last_day
+    cross join bounds
     left join runs_per_day
         on users.user_id = runs_per_day.user_id
         and days.date_day = runs_per_day.date_nz
