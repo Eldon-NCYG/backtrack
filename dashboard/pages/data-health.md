@@ -138,6 +138,9 @@ select
         else 'Each bar is one New Zealand day, up to the day of the last load: the runs the'
             || ' sync saved that day, a run that brought back no plays included. A run that failed saved nothing, so it is'
             || ' not counted here: a day comes up short whether a run failed or never started.'
+            || ' A day can also be short because the load read an old local copy: make load OFFLINE=1'
+            || ' asks the bucket for no newer runs, so the days since that copy was last topped up'
+            || ' show too few runs or none. A make load with the top-up puts them right.'
     end as bars,
     case
         when expected is null

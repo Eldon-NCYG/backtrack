@@ -12490,6 +12490,9 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         ),
         "Runs per day.": (
             "A run that failed saved nothing, so it is not counted.",
+            "`make load OFFLINE=1` asks the bucket for no newer runs and still stamps the load "
+            "with the time now, so the days since that copy was last topped up show too few "
+            "runs or none, though the sync ran.",
             '"▲ Short day" is a day with fewer',
             '"No verdict" is a day before 2026-12-16',
             "the last 30 New Zealand days up to the day of the last load, zero included",

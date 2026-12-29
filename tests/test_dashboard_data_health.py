@@ -360,6 +360,12 @@ def test_each_of_the_busy_weeks_days_has_its_runs_and_its_verdict(zone, tmp_path
     assert note["short"] == "▲ 2 short days in the days with a verdict."
     assert "A whole day has 36 runs, on the two days the clocks change too." in note["verdicts"]
     assert "A run that failed saved nothing, so it is not counted here" in note["bars"]
+    # After make load OFFLINE=1 the days since the last top-up look like a sync that stopped.
+    assert (
+        "A day can also be short because the load read an old local copy: make load OFFLINE=1 "
+        "asks the bucket for no newer runs, so the days since that copy was last topped up "
+        "show too few runs or none. A make load with the top-up puts them right."
+    ) in note["bars"]
     # Six days have a verdict. 36 + 36 + 35 + 36 (the 37 counts as a whole day) + 0 + 36.
     row = one(con, "sync")
     assert row["expected_runs"] == "179 of 216"
