@@ -504,7 +504,12 @@ select
     cast(ranked.place as integer) as place,
     coalesce(covers.cover, no_cover.cover) as cover,
     ranked.name,
-    coalesce(nullif(albums.album_name, ''), '(no album yet)') as album,
+    -- "Yet" is said only of a song with no album. An album whose name is missing or empty
+    -- is "(no name)", as on the Charts page.
+    case
+        when ranked.album_id is null then '(no album yet)'
+        else coalesce(nullif(albums.album_name, ''), '(no name)')
+    end as album,
     first_days.day_label as first_day_label,
     cast(ranked.plays as integer) as plays,
     '/song/?id=' || url_encode(ranked.track_id) as link

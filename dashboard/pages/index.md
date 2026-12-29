@@ -512,8 +512,8 @@ order by
 
 ```sql top_songs
 -- A name that is missing or empty shows as "(no name)". The rows are put in order by the
--- name as the warehouse has it, as the Charts page and the song's own page do, so a song
--- has one rank on all three. The song and its artist each link to their own page by ID: a
+-- name as the warehouse has it, with a missing one ordered as "(no name)", as the Charts
+-- page and the song's own page do, so a song has one rank on all three. The song and its artist each link to their own page by ID: a
 -- song with no artist yet has no artist link.
 with counted as (
     select
@@ -556,12 +556,14 @@ limit 10
 ```
 
 ```sql top_artists
--- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
--- is missing or empty, and it links to the artist's page by ID.
+-- The order is by the name as the warehouse has it, with a missing one ordered as
+-- "(no name)", as the Charts page and the artist's own page do, so an artist has one rank
+-- on all three. What is shown is "(no name)" where it is missing or empty, and it links to
+-- the artist's page by ID.
 with counted as (
     select
         plays.artist_id,
-        plays.artist_name as sorts_as,
+        coalesce(plays.artist_name, '(no name)') as sorts_as,
         coalesce(nullif(plays.artist_name, ''), '(no name)') as artist,
         count(*) as plays
     from backtrack.plays as plays
@@ -643,13 +645,15 @@ from states
 ```
 
 ```sql top_playlists
--- The order is by the name as the warehouse has it. What is shown is "(no name)" where it
--- is missing or empty, and it links to the playlist's page by ID. A playlist Spotify made
+-- The order is by the name as the warehouse has it, with a missing one ordered as
+-- "(no name)", as the Charts page and the playlist's own page do, so a playlist has one
+-- rank on all three. What is shown is "(no name)" where it is missing or empty, and it
+-- links to the playlist's page by ID. A playlist Spotify made
 -- keeps the words the source query gives it.
 with counted as (
     select
         plays.playlist_id,
-        playlists.playlist_name as sorts_as,
+        coalesce(playlists.playlist_name, '(no name)') as sorts_as,
         coalesce(nullif(playlists.playlist_name, ''), '(no name)') as playlist,
         count(*) as plays
     from backtrack.plays as plays

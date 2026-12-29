@@ -380,7 +380,12 @@ select
     coalesce(covers.cover, no_cover.cover) as cover,
     chosen.artist,
     '/artist/?id=' || url_encode(chosen.artist_id) as artist_link,
-    coalesce(nullif(albums.album_name, ''), '(no album yet)') as album,
+    -- "Yet" is said only of a song with no album. An album whose name is missing or empty
+    -- is "(no name)", as on the Charts page.
+    case
+        when chosen.album_id is null then '(no album yet)'
+        else coalesce(nullif(albums.album_name, ''), '(no name)')
+    end as album,
     first_days.day_label as first_day_label,
     last_days.day_label as last_day_label,
     chosen.plays,
