@@ -59,6 +59,17 @@ def answers_rows(warehouse, zone="UTC"):
 # which is 00:30 on 2 March in New Zealand: the day after, in the day's first hour.
 LAST_PLAY = "2027-03-01T11:30:00.000Z"
 AFTER, BEFORE, SAME, UNANSWERED, MIXED, NO_PLAYLIST, ANSWER_ONLY = 1, 2, 3, 4, 5, 6, 7
+# Two plays from one playlist ten minutes apart, in one clock hour of an ordinary evening,
+# and the answer between them: behind.
+ONE_HOUR = 8
+# Each of the next four has the change of a clock between two of its moments. New Zealand's
+# clocks go back at 14:00 UTC on 3 April 2027, from 03:00 to 02:00, and forward at 14:00
+# UTC on 25 September, from 02:00 to 03:00. So when they go back, 13:50 UTC reads 02:50 and
+# 14:10 UTC, twenty minutes later, reads 02:10: by the clock on the wall the later moment is
+# the earlier one.
+BACK_BEHIND, BACK_KEPT_UP, BACK_TWO_PLAYS, FORWARD_BEHIND, FORWARD_KEPT_UP = 9, 10, 11, 12, 13
+# Two judged playlists. The older answer's New Zealand text sorts after the newer one's.
+TEXT_ORDER = 14
 
 # Each play as (user_id, played_at, track_id, the playlist it was started from or None).
 CRAFTED_PLAYS = [
@@ -83,11 +94,25 @@ CRAFTED_PLAYS = [
     (MIXED, "2027-03-01T00:00:00.000Z", "track_d", "mixed_old"),
     (MIXED, "2027-03-04T01:00:00.000Z", "track_e", "after"),
     (MIXED, "2027-03-04T02:00:00.000Z", "track_f", "never_answered"),
+    (ONE_HOUR, "2027-03-02T07:20:00.000Z", "track_a", "one_hour"),
+    (ONE_HOUR, "2027-03-02T07:30:00.000Z", "track_b", "one_hour"),
+    # The clocks go back between the answer and the play, either way round.
+    (BACK_BEHIND, "2027-04-03T14:10:00.000Z", "track_a", "back_behind"),
+    (BACK_KEPT_UP, "2027-04-03T13:50:00.000Z", "track_a", "back_kept_up"),
+    # And between two plays, with the answer after the first: by the clock on the wall the
+    # first is the later one.
+    (BACK_TWO_PLAYS, "2027-04-03T13:50:00.000Z", "track_a", "back_two_plays"),
+    (BACK_TWO_PLAYS, "2027-04-03T14:10:00.000Z", "track_b", "back_two_plays"),
+    # The clocks go forward between the answer and the play, either way round.
+    (FORWARD_BEHIND, "2027-09-25T14:10:00.000Z", "track_a", "forward_behind"),
+    (FORWARD_KEPT_UP, "2027-09-25T13:50:00.000Z", "track_a", "forward_kept_up"),
+    (TEXT_ORDER, "2027-02-08T11:00:00.000Z", "track_a", "text_older"),
+    (TEXT_ORDER, "2027-03-03T11:00:00.000Z", "track_b", "text_newer"),
     # A user who never played from a playlist at all.
     (NO_PLAYLIST, "2027-03-01T10:00:00.000Z", "track_g", None),
 ]
 # One response file per user, fetched after all of the plays.
-SYNC_FETCHED_AT = "2027-03-05T00:00:00Z"
+SYNC_FETCHED_AT = "2027-09-27T00:00:00Z"
 
 
 def _answer(user_id, fetched_at, playlist_id):
@@ -106,6 +131,14 @@ CRAFTED_ANSWERS = [
     _answer(MIXED, "2027-03-02T20:59:00Z", "mixed_kept_up"),
     _answer(MIXED, "2027-03-03T23:00:00Z", "mixed_kept_up"),
     _answer(MIXED, "2027-03-01T00:00:30Z", "mixed_old"),
+    _answer(ONE_HOUR, "2027-03-02T07:25:00Z", "one_hour"),
+    _answer(BACK_BEHIND, "2027-04-03T13:50:00Z", "back_behind"),
+    _answer(BACK_KEPT_UP, "2027-04-03T14:10:00Z", "back_kept_up"),
+    _answer(BACK_TWO_PLAYS, "2027-04-03T13:55:00Z", "back_two_plays"),
+    _answer(FORWARD_BEHIND, "2027-09-25T13:50:00Z", "forward_behind"),
+    _answer(FORWARD_KEPT_UP, "2027-09-25T14:10:00Z", "forward_kept_up"),
+    _answer(TEXT_ORDER, "2027-02-08T12:00:00Z", "text_older"),
+    _answer(TEXT_ORDER, "2027-03-03T12:00:00Z", "text_newer"),
     # An answer and no play: this user has no row at all.
     _answer(ANSWER_ONLY, "2027-03-01T12:00:00Z", "after"),
 ]
@@ -144,6 +177,72 @@ EXPECTED = {
         11,
     ),
     NO_PLAYLIST: row(NO_PLAYLIST, 0, 0),
+    # The later of the two plays is the last, 20:30 on 2 March in New Zealand.
+    ONE_HOUR: row(
+        ONE_HOUR,
+        1,
+        1,
+        "2027-03-02T07:25:00Z",
+        "2027-03-02T07:30:00.000Z",
+        date(2027, 3, 2),
+        20,
+    ),
+    # 02:50 on 4 April, before the clocks go back, and 02:10 after it.
+    BACK_BEHIND: row(
+        BACK_BEHIND,
+        1,
+        1,
+        "2027-04-03T13:50:00Z",
+        "2027-04-03T14:10:00.000Z",
+        date(2027, 4, 4),
+        2,
+    ),
+    BACK_KEPT_UP: row(
+        BACK_KEPT_UP,
+        1,
+        0,
+        "2027-04-03T14:10:00Z",
+        "2027-04-03T13:50:00.000Z",
+        date(2027, 4, 4),
+        2,
+    ),
+    BACK_TWO_PLAYS: row(
+        BACK_TWO_PLAYS,
+        1,
+        1,
+        "2027-04-03T13:55:00Z",
+        "2027-04-03T14:10:00.000Z",
+        date(2027, 4, 4),
+        2,
+    ),
+    # 01:50 on 26 September, before the clocks go forward, and 03:10 after it.
+    FORWARD_BEHIND: row(
+        FORWARD_BEHIND,
+        1,
+        1,
+        "2027-09-25T13:50:00Z",
+        "2027-09-25T14:10:00.000Z",
+        date(2027, 9, 26),
+        3,
+    ),
+    FORWARD_KEPT_UP: row(
+        FORWARD_KEPT_UP,
+        1,
+        0,
+        "2027-09-25T14:10:00Z",
+        "2027-09-25T13:50:00.000Z",
+        date(2027, 9, 26),
+        1,
+    ),
+    TEXT_ORDER: row(
+        TEXT_ORDER,
+        2,
+        0,
+        "2027-03-03T12:00:00Z",
+        "2027-03-03T11:00:00.000Z",
+        date(2027, 3, 4),
+        0,
+    ),
 }
 
 
@@ -242,6 +341,53 @@ def test_an_answer_one_second_before_the_last_play_is_behind_and_one_after_is_no
             date(2027, 3, 2),
             0,
         )
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_two_plays_in_one_clock_hour_are_told_apart_by_the_instant(crafted, zone):
+    # The answer is between them. A last play picked by its day and hour could be the
+    # first of the two, and the answer would then look new enough.
+    found = crafted["builds"][zone]["rows"][ONE_HOUR]
+
+    assert found["last_play_at"] == micros("2027-03-02T07:30:00.000Z")
+    assert found["is_behind"] is True
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize(
+    ("user", "is_behind"),
+    [
+        (BACK_BEHIND, True),
+        (BACK_KEPT_UP, False),
+        (BACK_TWO_PLAYS, True),
+        (FORWARD_BEHIND, True),
+        (FORWARD_KEPT_UP, False),
+    ],
+)
+def test_an_answer_and_a_play_either_side_of_a_clock_change_are_compared_as_instants(
+    crafted, zone, user, is_behind
+):
+    found = crafted["builds"][zone]["rows"][user]
+
+    assert found["is_behind"] is is_behind
+    assert (found["last_answer_at"] < found["last_play_at"]) is is_behind
+
+
+def test_the_clock_on_the_wall_reads_the_other_way_round_when_the_clocks_go_back(crafted):
+    # What makes those cases worth having: the later moment shows the earlier time.
+    assert nz_text("2027-04-03T13:50:00Z") == "4 April 2027, 02:50"
+    assert nz_text("2027-04-03T14:10:00Z") == "4 April 2027, 02:10"
+    assert nz_text("2027-09-25T13:50:00Z") == "26 September 2027, 01:50"
+    assert nz_text("2027-09-25T14:10:00Z") == "26 September 2027, 03:10"
+
+
+def test_the_newest_answers_text_is_picked_by_the_instant_and_not_by_the_text(crafted):
+    # "9 February" sorts after "4 March" as text, and is the older answer.
+    older, newer = nz_text("2027-02-08T12:00:00Z"), nz_text("2027-03-03T12:00:00Z")
+    assert older == "9 February 2027, 01:00" and newer == "4 March 2027, 01:00"
+    assert older > newer
+
+    assert crafted["rows"][TEXT_ORDER]["last_answer_at_nz"] == newer
 
 
 def test_the_last_play_from_a_playlist_is_what_the_answer_is_held_to(crafted):
