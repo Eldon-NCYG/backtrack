@@ -521,7 +521,7 @@ Playlists with no name: <Value data={nameless} column=sentence />
 
 Playlist answers: <Value data={answers} column=sentence />
 
-Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one.
+Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one. A playlist that was deleted or made private after its last play can't be answered again, so it can stay behind for good, though every other answer keeps up.
 
 ## The last dbt build
 

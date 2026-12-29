@@ -1109,6 +1109,8 @@ def test_the_page_has_no_picker_keeps_the_freshness_line_and_says_its_times_are_
         "A gap is filled by the export when the export's last play is at or after the run "
         "that found it",
         "This is information, not a fault:",
+        "A playlist that was deleted or made private after its last play can't be answered "
+        "again, so it can stay behind for good, though every other answer keeps up.",
         "A build failed when a model or a test failed. A warning alone is not a failure.",
         "The sync is judged as of the last load",
     ):
