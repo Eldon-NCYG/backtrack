@@ -12480,6 +12480,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             '"▲ Short day" is a day with fewer',
             '"No verdict" is a day before 2026-12-16',
             "the last 30 New Zealand days up to the day of the last load, zero included",
+            'A day with no run has no bar, so its label says so: "▲ 8 Jan: 0".',
             "after a sync that stopped, the day it stopped and each day since are bars, and short.",
         ),
         "N of M expected runs.": ("A day with more than 36 counts as 36.",),
@@ -12516,8 +12517,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             'By the rule for every page ("Whole numbers", below), each number a tile, a table '
             "column or the chart shows names the format `num0`",
             "each number in a sentence is written by `printf` with a separator",
-            "The line at the expected runs shows its label and hides its value, which no "
-            "setting formats.",
+            "The line at the expected runs hides its value, which no setting formats, and the "
+            "words under the chart's title name it.",
             "The test that holds the rule for every page lists this page's figures too.",
         ),
         "The last build's results must be there.": (

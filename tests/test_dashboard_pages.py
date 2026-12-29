@@ -2345,7 +2345,7 @@ def test_every_number_a_page_shows_names_its_format():
         "<Column checks.from_the_sites_rows>",
         "<Column checks.in_the_marts>",
     ]
-    assert "<ReferenceLine data={expected_line} y=runs label=label hideValue=true />" in (
+    assert "<ReferenceLine data={expected_line} y=runs hideValue=true />" in (
         _page_text(DATA_HEALTH)
     )
     # A detail page: its plays and its different songs, the chart of its months, the place

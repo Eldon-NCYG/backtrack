@@ -89,9 +89,13 @@ cross join judged
 ```sql run_days
 select
     day,
+    -- A bar of no length has no number, so a day with no run says 0 beside its name.
     case
-        when is_short then '▲ ' || day_label
-        else day_label
+        when is_short then '▲ '
+        else ''
+    end || day_label || case
+        when runs = 0 then ': 0'
+        else ''
     end as day_label,
     cast(runs as integer) as runs,
     case
@@ -107,7 +111,8 @@ order by day
 ```sql expected_line
 select
     cast(max(expected_runs) as integer) as runs,
-    printf('%,d', cast(max(expected_runs) as integer)) || ' expected' as label
+    'Dashed line: the ' || printf('%,d', cast(max(expected_runs) as integer))
+        || ' runs a whole day has' as label
 from backtrack.sync_days
 where day is not null
 ```
@@ -475,9 +480,9 @@ Nothing here knows the time now. The sync is judged as of the last load: the las
 
 ### Runs per day
 
-<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false labels=true labelFmt=num0 title="Runs saved on each of the last 30 days" yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
+<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} yAxisTitle="Runs" echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}} emptySet=pass emptyMessage="No run is saved yet.">
 {#if expected_line[0]?.runs > 0}
-    <ReferenceLine data={expected_line} y=runs label=label hideValue=true />
+    <ReferenceLine data={expected_line} y=runs hideValue=true />
 {/if}
 </BarChart>
 

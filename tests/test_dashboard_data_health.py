@@ -339,17 +339,18 @@ def test_each_of_the_busy_weeks_days_has_its_runs_and_its_verdict(zone, tmp_path
         ("2027-01-10", "10 Jan", "10 January 2027", 3, 36, None),
     ]
     # The chart's rows, in day order: a short day has a mark in its label and in its
-    # series' name, and its number is the bar's own.
+    # series' name, and its number is the bar's own. A day with no run has no bar to put a
+    # number on, so its label says 0.
     assert rows(con, "run_days") == [
         ("2027-01-04", "4 Jan", 36, "Full day"),
         ("2027-01-05", "5 Jan", 36, "Full day"),
         ("2027-01-06", "▲ 6 Jan", 35, "▲ Short day"),
         ("2027-01-07", "7 Jan", 37, "Full day"),
-        ("2027-01-08", "▲ 8 Jan", 0, "▲ Short day"),
+        ("2027-01-08", "▲ 8 Jan: 0", 0, "▲ Short day"),
         ("2027-01-09", "9 Jan", 36, "Full day"),
         ("2027-01-10", "10 Jan", 3, "No verdict"),
     ]
-    assert rows(con, "expected_line") == [(36, "36 expected")]
+    assert rows(con, "expected_line") == [(36, "Dashed line: the 36 runs a whole day has")]
     # The short days, newest first, each with its number.
     assert rows(con, "short_days") == [
         ("▲ 8 January 2027", 0, 36, 36),
@@ -420,11 +421,11 @@ def test_when_the_sync_has_stopped_each_day_since_is_on_the_page_and_short(zone)
         ("2027-01-03", "3 Jan", 36, "Full day"),
         ("2027-01-04", "4 Jan", 36, "Full day"),
         ("2027-01-05", "5 Jan", 36, "Full day"),
-        ("2027-01-06", "▲ 6 Jan", 0, "▲ Short day"),
-        ("2027-01-07", "▲ 7 Jan", 0, "▲ Short day"),
-        ("2027-01-08", "▲ 8 Jan", 0, "▲ Short day"),
-        ("2027-01-09", "▲ 9 Jan", 0, "▲ Short day"),
-        ("2027-01-10", "10 Jan", 0, "No verdict"),
+        ("2027-01-06", "▲ 6 Jan: 0", 0, "▲ Short day"),
+        ("2027-01-07", "▲ 7 Jan: 0", 0, "▲ Short day"),
+        ("2027-01-08", "▲ 8 Jan: 0", 0, "▲ Short day"),
+        ("2027-01-09", "▲ 9 Jan: 0", 0, "▲ Short day"),
+        ("2027-01-10", "10 Jan: 0", 0, "No verdict"),
     ]
     assert [row[0] for row in rows(con, "short_days")] == [
         "▲ 9 January 2027",
@@ -1161,13 +1162,20 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "sort=false",
         "labels=true",
         "labelFmt=num0",
-        "echartsOptions={{yAxis: {minInterval: 1}}}",
+        # One number a bar, at its end: the chart would draw a second inside it.
+        "seriesLabels=false",
+        # The days are down the side, each on a line of its own and none left out, so a
+        # label is whole at a phone's width. Along the bottom 30 of them were cut to "2...".
+        "swapXY=true",
+        "echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}}",
+        # The line's name is under the title: on the line it sat on the bars' numbers.
+        "subtitle={expected_line[0]?.label}",
         "emptySet=pass",
     ):
         assert setting in chart, setting
     assert (
         "{#if expected_line[0]?.runs > 0}\n"
-        "    <ReferenceLine data={expected_line} y=runs label=label hideValue=true />\n"
+        "    <ReferenceLine data={expected_line} y=runs hideValue=true />\n"
         "{/if}\n</BarChart>"
     ) in text
     # Every table and chart has an empty state, so a build with nothing to list passes.
@@ -1233,9 +1241,11 @@ VALUE_LINES = [
 ]
 CHART = (
     "<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false "
-    'labels=true labelFmt=num0 title="Runs saved on each of the last 30 days" '
-    'yAxisTitle="Runs" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass '
-    'emptyMessage="No run is saved yet.">'
+    "swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 "
+    'title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} '
+    'yAxisTitle="Runs" '
+    "echartsOptions={{xAxis: {minInterval: 1}, yAxis: {axisLabel: {interval: 0}}}} "
+    'emptySet=pass emptyMessage="No run is saved yet.">'
 )
 # Each table: what it says when there is nothing to list, and its columns in order. Each
 # column is the query's column of that name, under the heading that says what it is.
@@ -1359,8 +1369,8 @@ def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
     for name, (_, columns) in TABLES.items():
         shown = [re.match(r"<Column id=(\w+) ", column).group(1) for column in columns]
         assert shown == gives[name], name
-    # The chart: the day's label along the bottom, the runs up the side, a colour for
-    # each verdict.
+    # The chart: the day's label down the side, the runs along the top, a colour for each
+    # verdict.
     assert {"day_label", "runs", "verdict"} <= set(gives["run_days"])
     assert gives["expected_line"] == ["runs", "label"]
     # Each tile and each line shows one thing: no two read the same column of a query. Six
@@ -1432,16 +1442,20 @@ FAULTS = {
         "Playlist answers: <Value data={answers} column=word />",
     ),
     "the chart has no tooltip": (
-        "series=verdict sort=false labels=true ",
-        "series=verdict sort=false labels=true tooltip=false ",
+        "series=verdict sort=false swapXY=true labels=true ",
+        "series=verdict sort=false swapXY=true labels=true tooltip=false ",
     ),
     "the chart sorts its days by their runs": (
-        "series=verdict sort=false labels=true ",
-        "series=verdict labels=true ",
+        "series=verdict sort=false swapXY=true ",
+        "series=verdict swapXY=true ",
     ),
     "the chart's bars have no number": (
-        "series=verdict sort=false labels=true ",
-        "series=verdict sort=false ",
+        "swapXY=true labels=true ",
+        "swapXY=true ",
+    ),
+    "the chart's days are back along the bottom": (
+        "sort=false swapXY=true ",
+        "sort=false ",
     ),
     "the chart is one colour": (
         "y=runs yFmt=num0 series=verdict ",
