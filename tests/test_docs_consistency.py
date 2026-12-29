@@ -11087,7 +11087,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
         " Each artist, song and playlist named on the Overview and the Charts page links to "
-        "its detail page, wherever it has one. Every page warns at its top when the last dbt build had a failure. "
+        "its detail page, wherever it has one. Every page warns at its top when the last dbt "
+        "build had a failure. "
         "Every page of step 1 is built",
     ):
         assert piece in built_so_far, piece
@@ -12814,7 +12815,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
     limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
     assert "Back puts the pickers back." in limits
     assert "A cell with no page is still in the link's colour." in limits
-    assert 'After a build that failed early, "As of the last load" can name the load before.' in limits
+    early = 'After a build that failed early, "As of the last load" can name the load before.'
+    assert early in limits
     how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
     assert "A name opens its page." in how and "Names are links, tab by tab." in how
 
