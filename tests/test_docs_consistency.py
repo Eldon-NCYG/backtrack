@@ -12387,6 +12387,18 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         '  sync_runs_per_day_from: "2026-12-16"\n',
     ):
         assert setting in project, setting
+    # Why the runs need a table of their own: what a run is, and not that a quiet run comes
+    # back empty. The sync keeps no cursor, so a quiet run gets the last 50 plays again.
+    context = _section(adr, "## Context")
+    for piece in (
+        "so a run with nothing new gets the same 50 again.",
+        "Only a table with one row per response counts a run whatever it held, an empty one "
+        "included.",
+    ):
+        assert piece in context, piece
+    staged_runs = _read("transform/models/staging/stg_sync_runs.sql")
+    for wrong in ("quiet evening are empty", "usual answer", "exactly the quiet days", "overnight"):
+        assert wrong not in adr and wrong not in " ".join(staged_runs.split("\n-- ")), wrong
     # The options not picked, each with its lead.
     alternatives = _section(adr, "## Alternatives considered")
     for lead in (

@@ -5,8 +5,9 @@
 -- one row for each time the sync ran and saved something. A run that failed saved
 -- nothing and has no row: only AWS knows about it.
 --
--- raw.plays_api can't say this. It has a row per play, so an empty response, the usual
--- answer overnight, is not in it at all.
+-- raw.plays_api can't say this. It has a row per play, and a run is not a fact about a
+-- play. A run with nothing new gets the last 50 plays again and is in it 50 times, and an
+-- empty response, which an account with no recent plays gets, is not in it at all.
 --
 -- This model adds the New Zealand reading of two instants, and nothing else:
 --

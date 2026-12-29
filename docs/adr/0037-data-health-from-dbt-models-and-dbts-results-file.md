@@ -9,7 +9,7 @@ The Data health page has to answer four questions ([dashboard plan](../../dashbo
 
 Nothing in the warehouse could answer the first two:
 
-- **The sync's runs were not counted anywhere.** `raw.plays_api` has one row per play in a response, so a response that came back empty has no row there. Most runs in a quiet evening are empty, so runs counted from that table would make a good day look short.
+- **The sync's runs were not counted anywhere.** `raw.plays_api` has one row per play in a response, and a run is not a fact about a play. A quiet evening does fill it: every run asks for the last 50 plays ([ADR 0006](0006-sync-keeps-no-cursor.md)), so a run with nothing new gets the same 50 again. But a response with no plays, which an account with no recent plays gets, has no row there at all. Only a table with one row per response counts a run whatever it held, an empty one included.
 - **The possible gaps were only printed.** `make load` works them out in Python (`possible_gaps` in `ingestion/api/load_api.py`) and prints them. No table holds them, so no page could list them.
 
 The fourth had a different problem. dbt writes how each model and test ended into a file, `transform/target/run_results.json`, when a run finishes. It writes them into no table. And every source query of the dashboard reads the `marts` schema and nothing else: a test holds them to it.
@@ -61,7 +61,7 @@ A load that no build followed stops it too. `make load` stamps every raw row wit
 
 ## Alternatives considered
 
-- **Count runs from `raw.plays_api`.** No new table. But an empty response has no row there, so the count would be wrong on exactly the quiet days.
+- **Count runs from `raw.plays_api`.** No new table, and the count would be right as long as every response held a play. But an empty response has no row there, so that run would go missing, and every count of runs would have to be dug out of rows about plays.
 - **A row of nulls in `raw.plays_api` for an empty response.** It would change what one row of that table is, and its key. Every model that reads it would have to filter the row out.
 - **Ask AWS how often the function ran.** It would count failed runs too. But the build would need cloud credentials, and the warehouse would no longer be built from the raw zone alone.
 - **The loader writes a table of gaps.** The rule would stay in one place, in Python. But a raw table should hold what was delivered, not a judgement about it, and the run times would still need dbt to become New Zealand text.
