@@ -12357,6 +12357,9 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "result.",
         "A file from a build that failed is a whole file: the site is built and says the build "
         "failed.",
+        "A build that dbt could not start stops it as well.",
+        "So `make build` removes that one file just before it starts dbt, and the look then "
+        "finds none.",
         "A load that no build followed stops it too.",
         "So the look, which is Python and not a source query, opens the warehouse read-only, "
         "reads the newest load time in the raw tables, and stops when that is not before the "
@@ -12401,6 +12404,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "Make `dim_date` run on to the day of the load.",
         "The page says when the results are older than the last load.",
         "Count the results, or trust dbt's exit status.",
+        "Have the look compile the project again.",
         "Convert the results file's time on the page.",
         "A results file for each warehouse.",
     ):
@@ -12412,6 +12416,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "Fake and real builds share one results file, and nothing tells the two apart.",
         "This limit is stated, not caught.",
         "After `make load`, `make dashboard-build` stops until `make build` has run.",
+        "Only `make build` removes the old results file.",
         "No source query reads a play's own instant, and that rule stands: the playlist "
         "check's comparison is in dbt, and its source query reads one mart.",
         "If dbt renames a status, the query counts the new word as a failure, never as a pass.",
@@ -12503,6 +12508,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "So after a fake build, run `make build` again before building the real site.",
             "Nothing catches this: a build of the other warehouse that finished after this one's "
             "last load is taken for this one's",
+            "Nothing catches dbt run by hand, without `make`, on a model that doesn't compile "
+            "either: only `make build` removes the old file.",
             f"([ADR 0037](../docs/adr/{ADR_0037}))",
         ),
         "Each count is a whole number.": (
@@ -12522,6 +12529,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             "A `make load` that no `make build` followed stops the build too: the look opens the "
             "warehouse read-only, reads the newest load time in its raw tables, and the results "
             "file must have been written after it.",
+            "`make build` removes the last build's file before it starts dbt, so there is none "
+            "to read.",
             "The page judges none of this.",
         ),
     }.items():
@@ -12549,7 +12558,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     # The README says when `make dashboard-build` stops for want of a build.
     assert (
         "It stops, too, when `make load` ran after the last `make build`, or that build was "
-        "stopped part way: run `make build` first."
+        "stopped part way or could not start: run `make build` first."
     ) in _read("README.md")
     # The README says why a site built from fake data reads as late.
     assert (

@@ -2122,6 +2122,64 @@ def test_a_real_load_no_build_followed_and_a_real_build_stopped_with_ctrl_c_are_
     looked = _look(tmp_path, str(warehouse))
     assert (looked.returncode, looked.stdout, looked.stderr) == (0, "", "")
 
+def _make_site(folder):
+    """`make dashboard-build` in a copy of the project, with the real path printer, the real
+    look and a stand-in for Evidence that writes a site of one page."""
+    dashboard = folder / "dashboard"
+    installed = dashboard / "node_modules" / ".package-lock.json"
+    if not installed.exists():
+        installed.parent.mkdir(parents=True)
+        for name in ("package.json", "package-lock.json"):
+            (dashboard / name).write_text("{}\n")
+        installed.write_text("{}\n")
+        (dashboard / "sources" / "backtrack").mkdir(parents=True)
+        evidence = folder / "evidence"
+        evidence.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = "build:strict" ] && mkdir -p build && echo site > build/index.html\n'
+            "exit 0\n"
+        )
+        evidence.chmod(0o755)
+    return run_make(folder, "dashboard-build", "EVIDENCE=../evidence")
+
+
+def test_after_a_make_build_that_cannot_compile_there_is_no_site_until_one_that_can(tmp_path):
+    # The real make, the real loader, dbt itself and the real look, on fake data.
+    project_copy(tmp_path)
+    (tmp_path / "dashboard").mkdir()
+    shutil.copy(SCRIPT, tmp_path / "dashboard" / SCRIPT.name)
+    python_module("ingestion.fake", tmp_path)
+    site_page = tmp_path / "dashboard" / "build" / "index.html"
+    results = tmp_path / "transform" / "target" / "run_results.json"
+
+    made = run_make(tmp_path, "all")
+    assert made.returncode == 0, made.stdout + made.stderr
+    made = _make_site(tmp_path)
+    assert made.returncode == 0, made.stdout + made.stderr
+    assert site_page.is_file()
+
+    # A model that reads one that does not exist. dbt stops before it runs anything.
+    broken = tmp_path / "transform" / "models" / "marts" / "broken.sql"
+    broken.write_text("select * from {{ ref('no_such_model') }}\n", encoding="utf-8")
+    made = run_make(tmp_path, "build")
+    assert made.returncode != 0
+    assert "no_such_model" in made.stdout + made.stderr
+    assert not results.exists()
+
+    made = _make_site(tmp_path)
+    assert made.returncode != 0
+    assert f"{check.MISSING} {check.WHAT_TO_DO}\n" in made.stderr
+    assert not site_page.parent.exists()
+
+    # Mended: both pass again.
+    broken.unlink()
+    made = run_make(tmp_path, "build")
+    assert made.returncode == 0, made.stdout + made.stderr
+    made = _make_site(tmp_path)
+    assert made.returncode == 0, made.stdout + made.stderr
+    assert site_page.is_file()
+
+
 # A load that no build followed. `make load` rebuilds the raw tables and stamps each row
 # with the time. The marts, and dbt's results, are of the rows before it until `make build`
 # runs. So the look reads the newest load time in the raw tables, and wants the build to

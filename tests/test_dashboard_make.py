@@ -131,6 +131,8 @@ def _project(
     target.mkdir(parents=True)
     if results is not None:
         (target / "run_results.json").write_text(results)
+        # What the stand-in for dbt writes when a build has run, as dbt does.
+        (folder / "written_by_dbt.json").write_text(results)
     if manifest is not None:
         (target / "manifest.json").write_text(manifest)
     source = folder / "dashboard" / "sources" / "backtrack"
@@ -168,7 +170,12 @@ def _project(
         "esac\n"
     )
     dbt = folder / "dbt"
-    dbt.write_text(f'#!/bin/sh\necho "dbt $1" >> log\nexit {dbt_exit}\n')
+    dbt.write_text(
+        '#!/bin/sh\necho "dbt $1" >> log\n'
+        "[ ! -f written_by_dbt.json ] ||"
+        " cp written_by_dbt.json transform/target/run_results.json\n"
+        f"exit {dbt_exit}\n"
+    )
     npm = folder / "npm"
     npm.write_text(
         "#!/bin/sh\n"

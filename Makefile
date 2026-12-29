@@ -106,8 +106,14 @@ load:   ## rebuild the warehouse's raw tables from the raw zone (safe to re-run)
 # run bare: the path printer asks the loader's own rule which warehouse file to use, so dbt
 # can't open a different file than the one `make load` filled. The path is assigned on its
 # own first, so if the printer fails the && stops make and dbt never starts.
+# The last build's results file is removed just before dbt starts. dbt writes a new one when
+# it has run, but not when it can't start, as with a model that doesn't compile. The old
+# file would then speak for this build, and `make dashboard-build` would make a site that
+# says it passed (ADR 0037). With no file that target stops. When the printer fails nothing
+# is built, so the file stays: it still says how the warehouse's last build went.
 build:  ## run and test the dbt models on the warehouse `make load` fills
 	warehouse="$$($(PY) -m ingestion.warehouse_path)" && \
+		rm -f transform/target/run_results.json && \
 		DBT_DUCKDB_PATH="$$warehouse" $(DBT) build --project-dir transform --profiles-dir transform
 
 # Two recipe lines, not prerequisites, so `make -j` can't run the build before the load.
@@ -159,7 +165,9 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    the list dbt wrote in the same run. So is a `make load` that no `make build`
 #    followed: the script is handed the warehouse, reads when its raw tables were last
 #    loaded, and stops when that is not before the time the results file was written.
-#    The marts and the results are then of the rows before that load
+#    The marts and the results are then of the rows before that load. A `make build` that
+#    dbt could not start, such as one with a model that doesn't compile, leaves no file:
+#    `make build` removes the old one first
 # 3. the Node packages, if they aren't installed yet
 # 4. the last build's site and the rows Evidence saved for it are removed, so a site only
 #    ever holds the rows of the warehouse it was built from
