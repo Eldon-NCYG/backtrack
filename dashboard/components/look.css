@@ -1,0 +1,193 @@
+/* The look on top of Evidence's own styles: pages/+layout.svelte loads this after them. The
+   colours are in evidence.config.yaml, which gives each one a --twc-... variable. Evidence
+   marks some of its own rules !important, so these have to be too. */
+
+/* The browser's own parts, such as scroll bars and a list's arrow, in their dark form. */
+html {
+	color-scheme: dark;
+}
+
+/* Text. */
+#evidence-main-article,
+#evidence-main-article p.markdown,
+#evidence-main-article li.markdown {
+	font-size: 14px;
+	line-height: 1.6;
+}
+
+#evidence-main-article .card p.markdown:last-child {
+	margin-bottom: 0;
+}
+
+/* Links: every link in a page, a stock table's too, is in the colour of the text. */
+#evidence-main-article a {
+	color: hsl(var(--twc-base-content)) !important;
+	text-decoration: none !important;
+	filter: none;
+}
+
+/* The muted line under a name: a song's artist, a playlist's owner. */
+#evidence-main-article .second-line,
+#evidence-main-article .second-line a {
+	color: hsl(var(--twc-base-content-muted)) !important;
+	font-size: 12px;
+}
+
+/* A stock table writes a name with no page as a link with no address: it is no link, so it
+   gets no underline. Nor does a cover, whose initials show when it has no image. */
+#evidence-main-article a[href]:not(.cover):hover,
+#evidence-main-article a[href]:not(.cover):focus-visible {
+	text-decoration: underline !important;
+	text-decoration-color: currentColor !important;
+	text-underline-offset: 3px;
+}
+
+#evidence-main-article a:focus-visible,
+#evidence-main-article button:focus-visible {
+	outline: 2px solid #84b9f3;
+	outline-offset: 2px;
+}
+
+/* A link inside a sentence has no other mark, so its underline is always there. */
+#evidence-main-article p.markdown a.markdown,
+#evidence-main-article .alert a {
+	text-decoration: underline !important;
+	text-decoration-color: hsl(var(--twc-base-content-muted)) !important;
+	text-underline-offset: 3px;
+}
+
+/* The pickers: Evidence's joined buttons, and its row of tabs, as separate pills. The one
+   picked has no attribute that says so: a button has the class text-primary, and a tab has
+   border-b-2. */
+#evidence-main-article [role='group'] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	height: auto;
+	overflow: visible;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+#evidence-main-article [role='group'] > button {
+	height: 40px;
+	margin: 0;
+	padding: 0 16px;
+	border: 1px solid #333333;
+	border-radius: 999px;
+	background: transparent;
+	color: #c2c2c2;
+	font-size: 13px;
+}
+
+#evidence-main-article [role='group'] > button:hover {
+	border-color: #9c9c9c;
+	color: #efefef;
+}
+
+#evidence-main-article [role='group'] > button.text-primary,
+#evidence-main-article [role='group'] > button.border-b-2 {
+	border-color: #efefef;
+	background: #efefef;
+	color: #0b0b0b;
+}
+
+/* Inside the pill: the picker's own box cuts off what is outside it. */
+#evidence-main-article [role='group'] > button:focus-visible {
+	outline-offset: -4px;
+}
+
+#evidence-main-article [role='group'] > button.text-primary:focus-visible,
+#evidence-main-article [role='group'] > button.border-b-2:focus-visible {
+	outline-color: #0f4a96;
+}
+
+/* The month list's button and the text boxes, at the pills' height. */
+#evidence-main-article button[role='combobox'],
+#evidence-main-article input:not(.page-input) {
+	height: 40px;
+	border-color: #333333;
+	background-color: #141414;
+	font-size: 13px;
+}
+
+/* The Overview's own parts. */
+#evidence-main-article .stat-cards {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 20px;
+}
+
+@media (min-width: 1024px) {
+	#evidence-main-article .stat-cards {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+}
+
+/* Evidence's BigValue has a class for neither its title nor its line of comparison that a
+   page could count on, so the parts are named by where they are in it. */
+#evidence-main-article .stat-cards .card > div {
+	margin: 0;
+	padding: 0;
+}
+
+#evidence-main-article .stat-cards .card > div > p:first-child {
+	color: hsl(var(--twc-base-content-muted));
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.4;
+}
+
+#evidence-main-article .stat-cards .card > div > div {
+	font-size: 30px;
+	font-weight: 600;
+	line-height: 1.2;
+}
+
+#evidence-main-article .stat-cards .card > div > p:last-child:not(:first-child) {
+	margin-top: 6px;
+	color: #c2c2c2;
+	font-size: 12px;
+}
+
+#evidence-main-article .tile {
+	min-width: 0;
+	padding: 16px;
+	border: 1px solid #262626;
+	border-radius: 10px;
+	background: #141414;
+}
+
+#evidence-main-article .names,
+#evidence-main-article .number-one {
+	flex: 1;
+	min-width: 0;
+	font-size: 14px;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+/* Wide enough to sit beside the cover, or to go under it on a phone. */
+#evidence-main-article .number-one {
+	flex-basis: 220px;
+}
+
+/* The banner's and the favourites' space while a new period's rows are on their way. It is as
+   high as the banner's cover, so the page under the banner doesn't jump. */
+#evidence-main-article .waiting {
+	min-height: 200px;
+}
+
+#evidence-main-article .mini-bar {
+	flex: 1;
+	border-radius: 2px 2px 0 0;
+	background: #519ced;
+}
+
+#evidence-main-article .list-note {
+	margin-top: 16px;
+	color: hsl(var(--twc-base-content-muted));
+	font-size: 12px;
+	line-height: 1.5;
+}

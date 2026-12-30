@@ -3,8 +3,6 @@ title: Playlist
 sidebar_link: false
 ---
 
-<meta name="referrer" content="no-referrer" />
-
 ```sql build_warning
 with counted as (
     select
@@ -19,13 +17,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted
-```
-
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
 ```
 
 ```sql asked
@@ -511,8 +502,6 @@ order by ranked.place
 </Alert>
 
 {/if}
-
-Data as of <Value data={freshness} column=last_day_long />
 
 <div style="display: {chosen.error || (chosen[0]?.stamp && (chosen[0].state !== 'found' || ((figures.error || figures[0]?.stamp === chosen[0].stamp) && (months.error || months[0]?.stamp === chosen[0].stamp) && (songs.error || songs[0]?.stamp === chosen[0].stamp)))) ? 'contents' : 'none'}">
 

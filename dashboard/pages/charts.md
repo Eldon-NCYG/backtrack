@@ -1,9 +1,6 @@
 ---
 title: Charts
-sidebar_position: 1
 ---
-
-<meta name="referrer" content="no-referrer" />
 
 ```sql build_warning
 with counted as (
@@ -19,13 +16,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted
-```
-
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
 ```
 
 ```sql months
@@ -1061,8 +1051,6 @@ order by months.year_month desc
 </Alert>
 
 {/if}
-
-Data as of <Value data={freshness} column=last_day_long />
 
 <ButtonGroup name=period title="Period">
     <ButtonGroupItem valueLabel="Last 7 days" value="7d" />

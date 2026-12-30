@@ -1,0 +1,632 @@
+"""The dashboard's look: the frame round every page, the theme, and the covers.
+
+The frame is `pages/+layout.svelte` and what it draws from `components/`. Most tests here
+read those files as text or run `covers.sql` with Python's DuckDB, so they need no Node.
+What only a built page shows is checked by the strict builds of the other dashboard tests,
+through `frame_problems` in tests/dashboard_pages.py.
+"""
+
+import colorsys
+import hashlib
+import html
+import re
+import urllib.parse
+
+import pytest
+from dashboard_pages import (
+    DASHBOARD,
+    PAGES,
+    ZONES,
+    Play,
+    crafted_warehouse,
+    frame_problems,
+    load_sources,
+    picked,
+    run_page_query,
+)
+
+COMPONENTS = DASHBOARD / "components"
+LAYOUT = PAGES / "+layout.svelte"
+CONFIG = DASHBOARD / "evidence.config.yaml"
+LAST_DAY = "2026-11-08"
+
+
+def _read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def _markup(path):
+    """A component's markup: its script, its styles and its comments left out."""
+    text = re.sub(r"<(script|style)\b.*?</\1>", "", _read(path), flags=re.DOTALL)
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+
+
+def _styles(path):
+    """The style rules of a stylesheet, or of a component's `<style>`: each its media query
+    (empty for none), its selector and its body, on one line each."""
+    text = _read(path)
+    if path.suffix == ".svelte":
+        text = "\n".join(re.findall(r"<style>(.*?)</style>", text, re.DOTALL))
+    text = " ".join(re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL).split())
+    rules = []
+    for media, inside, selector, body in re.findall(
+        r"@media (\([^)]*\)) \{((?: ?[^{}]+\{[^{}]*\})+) ?\}|([^{}@]+)\{([^{}]*)\}", text
+    ):
+        found = re.findall(r"([^{}]+)\{([^{}]*)\}", inside) if media else [(selector, body)]
+        rules += [(media, one.strip(), what.strip()) for one, what in found]
+    assert len(rules) == text.count("{") - text.count("@media"), path.name
+    return rules
+
+
+def _rule(path, selector, media=""):
+    """The body of the one rule with this selector."""
+    (body,) = [what for when, one, what in _styles(path) if (when, one) == (media, selector)]
+    return body
+
+
+LOOK = COMPONENTS / "look.css"
+# Every file that styles something: the stylesheet, each component, and the layout.
+STYLED = [LOOK, *sorted(COMPONENTS.glob("*.svelte")), LAYOUT]
+
+
+# The covers.
+
+KINDS = {"songs": "song", "artists": "artist", "albums": "album", "playlists": "playlist"}
+
+
+def _covers(con):
+    rows = con.execute(
+        "select kind, item_id, link_kind, link_id, image_url from backtrack.covers"
+    ).fetchall()
+    found = {(kind, item): (link_kind, link, image) for kind, item, link_kind, link, image in rows}
+    assert len(found) == len(rows), "an item has two covers"
+    return found
+
+
+# Every way a cover is picked. Ada has an album of her own that is played less than the
+# compilation she is on, Bob is only on the compilation, and Cat has two albums played the
+# same. Dan's own album has no image, Eve's an empty address, and Fay's song has no album.
+# Gus is credited second, and Hal's only play was a skip. Ivy has two albums, and the one
+# played more is the one whose name and ID sort last. Jo has five played the same, all of one
+# name, so only their IDs tell them apart. Kim is the second artist of Lee's album, and has one
+# of their own that is played less.
+TWINS = {
+    "jo-1": "twin-d",
+    "jo-2": "twin-b",
+    "jo-3": "twin-e",
+    "jo-4": "twin-a",
+    "jo-5": "twin-c",
+}
+COVER_PLAYS = [
+    *[Play(LAST_DAY, "ada-hit", playlist="mine")] * 3,
+    Play(LAST_DAY, "ada-own", playlist="theirs"),
+    *[Play(LAST_DAY, "bob-song", playlist="blank")] * 2,
+    Play(LAST_DAY, "cat-one"),
+    Play(LAST_DAY, "cat-two"),
+    Play(LAST_DAY, "dan-song"),
+    Play(LAST_DAY, "eve-song"),
+    Play(LAST_DAY, "fay-song"),
+    Play(LAST_DAY, "hal-song", counted=False),
+    *[Play(LAST_DAY, "ivy-more")] * 2,
+    Play(LAST_DAY, "ivy-less"),
+    *[Play(LAST_DAY, song) for song in TWINS],
+    *[Play(LAST_DAY, "kim-guest")] * 2,
+    Play(LAST_DAY, "kim-solo"),
+]
+COVER_CATALOGUE = {
+    "artists": {
+        "ada-hit": ["ada", "gus"],
+        "ada-own": ["ada"],
+        "bob-song": ["bob"],
+        "cat-one": ["cat"],
+        "cat-two": ["cat"],
+        "dan-song": ["dan"],
+        "eve-song": ["eve"],
+        "fay-song": ["fay"],
+        "hal-song": ["hal"],
+        "ivy-more": ["ivy"],
+        "ivy-less": ["ivy"],
+        **{song: ["jo"] for song in TWINS},
+        "kim-guest": ["kim"],
+        "kim-solo": ["kim"],
+    },
+    "albums": {
+        "ada-hit": "compilation",
+        "ada-own": "own",
+        "bob-song": "compilation",
+        "cat-one": "album-1",
+        "cat-two": "album-2",
+        "dan-song": "no-image",
+        "eve-song": "empty-image",
+        "fay-song": None,
+        "hal-song": "skipped",
+        "ivy-more": "played-more",
+        "ivy-less": "played-less",
+        **TWINS,
+        "kim-guest": "joint",
+        "kim-solo": "kims-own",
+    },
+    # The tie goes to the name that sorts first, which is not the ID that does.
+    "album_names": {
+        "album-1": "Zeta",
+        "album-2": "Beta",
+        "played-more": "Zulu",
+        "played-less": "Alpha",
+        **dict.fromkeys(TWINS.values(), "Twin"),
+    },
+    "album_artists": {"compilation": ["various"], "joint": ["lee", "kim"]},
+    "covers": {
+        "no-image": None,
+        "empty-image": "",
+        "mine": "https://covers.example/mine.jpg?a=1&b=(2)",
+        "blank": "",
+    },
+}
+
+
+@pytest.mark.parametrize("zone", ZONES[:1])
+def test_each_items_cover_is_the_one_the_charts_page_picks(zone):
+    con = load_sources(crafted_warehouse(COVER_PLAYS, LAST_DAY, time_zone=zone, **COVER_CATALOGUE))
+    covers = _covers(con)
+
+    compared, bare = {}, {}
+    for tab, kind in KINDS.items():
+        for row in run_page_query(con, "charts.md", "items", picked(tab=tab)):
+            link_kind, link_id, image = covers[(kind, row["item_id"])]
+            compared[(kind, row["item_id"])] = link_id
+            drawn = html.unescape(row["cover"])
+            if image is None:
+                # The Charts page draws a plain square, with no link and no image.
+                assert drawn.startswith("<span ") and drawn.count("<") == 2, row["item_id"]
+                assert "href" not in drawn and "url(" not in drawn, row["item_id"]
+                bare[(kind, row["item_id"])] = link_id
+                continue
+            (page_link,) = re.findall(r'href="https://open\.spotify\.com/([^"]*)"', drawn)
+            (page_image,) = re.findall(r"url\('([^']*)'\)", drawn)
+            assert page_link == f"{link_kind}/{link_id}", row["item_id"]
+            assert urllib.parse.unquote(page_image) == image, row["item_id"]
+
+    # The Overview's cover for each of those shows initials, and still opens the album or the
+    # playlist when there is one. An artist's albums with no image are never picked.
+    assert bare == {
+        ("song", "dan-song"): "no-image",
+        ("song", "eve-song"): "empty-image",
+        ("song", "fay-song"): None,
+        ("artist", "dan"): None,
+        ("artist", "eve"): None,
+        ("artist", "fay"): None,
+        ("artist", "hal"): None,
+        ("album", "no-image"): "no-image",
+        ("album", "empty-image"): "empty-image",
+        ("playlist", "theirs"): "theirs",
+        ("playlist", "blank"): "blank",
+    }
+
+    # And by hand, so the two can't be wrong together.
+    assert compared[("artist", "ada")] == "own"
+    assert compared[("artist", "bob")] == "compilation"
+    assert compared[("artist", "cat")] == "album-2"
+    assert compared[("artist", "ivy")] == "played-more"
+    assert compared[("artist", "jo")] == "twin-a"
+    assert compared[("artist", "kim")] == "kims-own"
+    assert covers[("song", "fay-song")] == ("album", None, None)
+    assert covers[("song", "dan-song")] == ("album", "no-image", None)
+    assert covers[("album", "empty-image")] == ("album", "empty-image", None)
+    assert covers[("playlist", "mine")][2] == "https://covers.example/mine.jpg?a=1&b=(2)"
+    assert covers[("playlist", "theirs")] == ("playlist", "theirs", None)
+    assert covers[("playlist", "blank")] == ("playlist", "blank", None)
+    # One row for every item the warehouse holds, a featured artist and a skipped song too.
+    assert covers[("artist", "gus")] == covers[("artist", "hal")] == ("album", None, None)
+    assert covers[("song", "hal-song")][1] == "skipped"
+    counts = {kind: sum(1 for found, _ in covers if found == kind) for kind in KINDS.values()}
+    assert counts == {"song": 18, "artist": 13, "album": 16, "playlist": 3}
+
+
+def test_a_warehouse_with_nothing_to_show_still_gives_a_row():
+    con = load_sources(crafted_warehouse([], LAST_DAY))
+    assert _covers(con) == {(None, None): (None, None, None)}
+    # No album and no playlist, but a song and its artist.
+    con = load_sources(
+        crafted_warehouse([Play(LAST_DAY, "solo")], LAST_DAY, albums={"solo": None})
+    )
+    assert _covers(con) == {
+        ("song", "solo"): ("album", None, None),
+        ("artist", "solo-artist"): ("album", None, None),
+    }
+
+
+def test_a_cover_is_a_link_with_its_image_over_its_initials_and_no_image_element():
+    text = _read(COMPONENTS / "Cover.svelte")
+    markup = _markup(COMPONENTS / "Cover.svelte")
+    # No image element, so there is nothing a browser could mark as broken: the image is a
+    # background, whole and never cropped, laid over the initials. One that does not load
+    # is not drawn, which leaves them showing.
+    assert "<img" not in markup
+    assert text.count("background-image: url('{address}')") == 1
+    assert re.search(r"\.image \{[^}]*background: center / contain no-repeat;", text)
+    assert markup.index('class="initials"') < markup.index('class="image"')
+    # Nothing is drawn after the image, so nothing is on top of it.
+    after = markup.split('class="image"', 1)[1]
+    assert "<span" not in after.split("</a>", 1)[0]
+    # Svelte writes a name as text everywhere but in `@html`.
+    assert "@html" not in text
+    assert 'target="_blank"' in markup
+    assert 'rel="noopener noreferrer"' in markup
+    # Every character that could end the address in its style is written as a percent code.
+    for code in ("%22", "%27", "%3C", "%3E", "%5C", "%28", "%29", "%20", "%09", "%0A", "%0C"):
+        assert f"'{code}'" in text, code
+    assert "'%0D'" in text
+    assert (
+        "address.replace(/[\"'<>\\\\() \\t\\n\\f\\r]/g, (character) => CODES[character]);"
+    ) in text
+    # The address in the style is the one that went through it, and nothing else is.
+    assert "$: address = image ? inAStyle(image) : '';" in text
+
+
+def test_a_cover_is_square_and_has_a_link_only_with_something_to_open():
+    file = COMPONENTS / "Cover.svelte"
+    text, markup = _read(file), _markup(file)
+    # As high as it is wide, so an image is never stretched and the tile is never a strip.
+    (box,) = re.findall(r"\$: box = `([^`]*)`;", text)
+    assert box.startswith("width: ${size}px; height: ${size}px; ")
+    assert markup.count("style={box}") == 2
+    # And it stays so beside a long name, which would squeeze it.
+    assert "flex: none;" in _rule(file, ".cover")
+    # The image is as Spotify gives it: nothing makes it fainter or changes its colours.
+    drawn = markup + " ".join(body for *_, body in _styles(file))
+    for change in ("opacity", "filter", "blend", "transform"):
+        assert change not in drawn, change
+    # Both a kind and an ID, or there is no link: a song with no album has a kind alone, and
+    # would open a page of Spotify's that is not there.
+    linked, plain = re.fullmatch(
+        r"\s*\{#if linkKind && linkId\}(.*)\{:else\}(.*?)\{/if\}\s*", markup, re.DOTALL
+    ).groups()
+    assert linked.count("<a") == 1
+    assert 'href="https://open.spotify.com/{linkKind}/{encodeURIComponent(linkId)}"' in linked
+    assert "<a" not in plain and "href" not in plain
+    assert plain.split("<span", 1)[1].startswith(' class="cover" title="No cover" ')
+    # Both show the initials: the first letter or digit of the first two words, and a
+    # question mark for no name.
+    for part in (linked, plain):
+        assert part.count("{initialsOf(name)}") == 1
+    (initials,) = re.findall(r"const initialsOf = \(name\) => \{(.*?)\n\t\};", text, re.DOTALL)
+    assert [line.strip() for line in initials.strip().splitlines()] == [
+        "const text = (name ?? '').trim();",
+        "if (text === '' || text === '(no name)') return '?';",
+        "const letters = text",
+        ".split(/\\s+/)",
+        ".map((word) => word.match(/[\\p{L}\\p{N}]/u)?.[0])",
+        ".filter(Boolean);",
+        "return (letters.length ? letters.slice(0, 2).join('') : Array.from(text)[0])"
+        ".toUpperCase();",
+    ]
+
+
+def test_every_cover_is_handed_its_items_own_link_and_image():
+    tags = [
+        " ".join(tag.split())
+        for path in (PAGES / "index.md", COMPONENTS / "RankedList.svelte")
+        for tag in re.findall(r"<Cover\b(.*?)/>", _read(path), re.DOTALL)
+    ]
+
+    def props(item, name, key, size=""):
+        return (
+            f"id={{{item}{key}}} name={{{item}{name}}} linkKind={{{item}.cover_kind}} "
+            f"linkId={{{item}.cover_id}} image={{{item}.cover_image}}{size}"
+        )
+
+    assert tags == [
+        props("top_songs[0]", ".song", ".track_id", " size={200}"),
+        props("song", ".song", ".track_id", " size={52}"),
+        props("row", "[name]", "[id]"),
+    ]
+
+
+# The frame and the theme.
+
+# What a built page has of our frame, and what Evidence's own has in its place.
+OUR_PAGE = (
+    '<html><head><meta name="referrer" content="no-referrer"></head><body>'
+    '<header class="site-header svelte-1abc"><a class="home" href="/"><svg></svg>'
+    '<span>Backtrack</span></a><nav><a href="/">Overview</a>'
+    '<a href="/charts/" aria-current="page">Charts</a><a href="/habits/">Habits</a>'
+    '<a href="/data-health/">Data health</a></nav>'
+    '<p class="last-day">Data to 8 November 2026</p></header><main>The page</main>'
+    '<img src="/spotify-logo.svg" alt="Spotify"></body></html>'
+)
+STOCK_PAGE = (
+    '<html><head></head><body><header class="fixed top-0"><a href="/">Evidence</a></header>'
+    '<aside class="w-48"><a href="/charts">Charts</a></aside><main>The page</main>'
+    '<div>On this page</div><a href="https://evidence.dev">Built with Evidence</a></body></html>'
+)
+
+
+def test_a_page_in_evidences_own_frame_is_told_from_one_in_ours():
+    # The builds that run this check on a real page need Node, so what it can see is held
+    # here, where every run of the tests holds it.
+    day = "8 November 2026"
+    for route in ("charts", "artist", "song", "playlist"):
+        assert frame_problems(OUR_PAGE, route, day) == [], route
+    no_logo = "Spotify's logo is not under the page once"
+    no_tag = "the no-referrer tag is not in the head once"
+    theirs = "Evidence's own frame is there: "
+    assert frame_problems(STOCK_PAGE, "charts", day) == [
+        "0 headers of ours, not one",
+        no_tag,
+        no_logo,
+        f"{theirs}Built with Evidence",
+        f"{theirs}On this page",
+        f"{theirs}<aside",
+        f"{theirs}evidence.dev",
+    ]
+
+    def spoiled(old, new, route="charts"):
+        assert OUR_PAGE.count(old) == 1, old
+        (problem,) = frame_problems(OUR_PAGE.replace(old, new), route, day)
+        return problem
+
+    # One fault at a time in our own.
+    logo, tag = '<img src="/spotify-logo.svg" alt="Spotify">', '<meta name="referrer"'
+    assert spoiled(logo, "") == no_logo
+    assert spoiled(logo, logo * 2) == no_logo
+    assert spoiled("<head>", f'<head>{tag} content="no-referrer">') == no_tag
+    assert spoiled("<main>", f'<main>{tag} content="origin">') == no_tag
+    assert spoiled("Data to 8 November 2026", "") == "the header does not say the last day"
+    assert spoiled(' aria-current="page"', "").startswith("the header's links are ")
+    assert spoiled('<a href="/habits/">Habits</a>', "").startswith("the header's links are ")
+    (problem,) = frame_problems(OUR_PAGE, "habits", day)
+    assert problem.startswith("the header's links are ")
+
+
+def test_the_layout_loads_our_styles_after_evidences():
+    # Ours count only when they come after: many rules of the two weigh the same. The first
+    # two are what the layout in Evidence's template loads.
+    assert re.findall(r"^\timport '([^']+\.css)';$", _read(LAYOUT), re.MULTILINE) == [
+        "@evidence-dev/tailwind/fonts.css",
+        "../app.css",
+        "$lib/look.css",
+    ]
+
+
+def test_the_headers_query_reads_a_column_the_freshness_query_gives():
+    # tests/test_dashboard_pages.py builds a site with a bad column there and sees it stop.
+    text = _read(LAYOUT)
+    (query,) = re.findall(r"const FRESHNESS = '([^']+)';", text)
+    con = load_sources(crafted_warehouse([Play(LAST_DAY, "one")], LAST_DAY))
+    found = con.execute(query)
+    (column,) = [description[0] for description in found.description]
+    assert found.fetchall() == [("8 November 2026",)]
+    # The column is the one the header is handed, from the rows saved under the one name.
+    assert f"$: lastDay = answer?.[0]?.{column} ?? '';" in text
+    (name,) = re.findall(r"data\.data\?\.(\w+)", text)
+    assert text.count(f"data.__db.query(FRESHNESS, {{ query_name: '{name}' }})") == 1
+
+
+def test_the_header_is_as_wide_as_the_page_whose_content_is_1280_px():
+    (width,) = re.findall(r'<EvidenceDefaultLayout\b[^>]* maxWidth="(\d+)"', _read(LAYOUT))
+    header = COMPONENTS / "Header.svelte"
+    inner = _rule(header, ".inner")
+    assert "box-sizing: border-box;" in inner and "margin: 0 auto;" in inner
+    assert re.findall(r"max-width: (\d+)px;", inner) == [width]
+    # Evidence's own padding on each side of the page, which the header repeats so that the
+    # two line up. Both widths hold it.
+    (padding,) = re.findall(r"^padding: \d+px (\d+)px;$", _rule(header, ".inner", WIDE))
+    assert int(padding) == 48
+    assert int(width) - 2 * int(padding) == 1280
+    # And nothing of ours narrows the page inside that.
+    for file in STYLED:
+        for _, selector, body in _styles(file):
+            if selector.split(",")[0].split()[-1] in ("#evidence-main-article", "article", "main"):
+                assert "width" not in body and "padding" not in body, selector
+
+
+WIDE = "(min-width: 768px)"
+
+
+def test_nothing_is_wider_than_a_phone():
+    # Only a browser shows that a page does not scroll sideways at 390 px. This holds what
+    # keeps it from that: columns that may be narrower than what is in them, rows that wrap,
+    # and no part with a width of its own over the 342 px a page has there.
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in _rule(
+        LOOK, "#evidence-main-article .stat-cards"
+    )
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr));" == _rule(
+        LOOK, "#evidence-main-article .stat-cards", "(min-width: 1024px)"
+    )
+    for file, selector in (
+        (LOOK, "#evidence-main-article .tile"),
+        (LOOK, "#evidence-main-article .names, #evidence-main-article .number-one"),
+        (COMPONENTS / "Card.svelte", ".card"),
+        (COMPONENTS / "RankedList.svelte", "li"),
+        (COMPONENTS / "RankedList.svelte", ".names"),
+    ):
+        body = _rule(file, selector)
+        assert "min-width: 0;" in body, selector
+        if ".names" in selector:
+            assert "overflow-wrap: anywhere;" in body, selector
+    for file, selector in (
+        (COMPONENTS / "Header.svelte", ".inner"),
+        (COMPONENTS / "Header.svelte", "nav"),
+        (LOOK, "#evidence-main-article [role='group']"),
+    ):
+        assert "flex-wrap: wrap;" in _rule(file, selector), selector
+
+    overview = _read(PAGES / "index.md")
+    # The lists are one column until there is room for three, and the banner's words go under
+    # its cover.
+    assert re.findall(r'class="([^"]*\bgrid\b[^"]*)"', overview) == [
+        "grid grid-cols-1 gap-6 lg:grid-cols-3"
+    ]
+    assert '<div class="flex flex-wrap items-center gap-6">\n<Cover ' in overview
+    widths = [int(size) for size in re.findall(r"size=\{(\d+)\}", overview)]
+    assert widths and not re.search(r"\b(min-)?w-\[", overview)
+    for file in STYLED:
+        for media, _, body in _styles(file):
+            if not media.startswith("(min-width"):
+                for name, value in re.findall(r"([\w-]+): ([^;]+);", body):
+                    if name in ("width", "min-width", "flex-basis", "flex"):
+                        widths += [int(size) for size in re.findall(r"(\d+)px", value)]
+        widths += [int(size) for size in re.findall(r'\bwidth="(\d+)"', _markup(file))]
+    assert max(widths) <= 342
+
+
+def _light(colour):
+    """How light a colour is, as the contrast rule (WCAG 2) counts it: 0 for black."""
+    parts = [int(colour[place : place + 2], 16) / 255 for place in (1, 3, 5)]
+    red, green, blue = (
+        part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts
+    )
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(one, other):
+    lighter, darker = sorted((_light(one), _light(other)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_all_text_stands_out_from_what_is_behind_it():
+    # At least 4.5 to 1, the least WCAG asks of small text. What Evidence colours itself, and
+    # a colour one of its own rules gives in place of ours, only a browser shows.
+    assert round(_contrast("#000000", "#ffffff"), 2) == 21
+    theme = dict(re.findall(r'^    ([\w-]+): "(#\w{6})"$', _read(CONFIG), re.MULTILINE))
+
+    def colour_of(value):
+        named = re.fullmatch(r"hsl\(var\(--twc-([\w-]+)\)\)", value)
+        return theme[named[1]] if named else value
+
+    card = re.search(r"background: (#\w{6});", _rule(COMPONENTS / "Card.svelte", ".card"))[1]
+    tile = re.search(r"background: (#\w{6});", _rule(LOOK, "#evidence-main-article .tile"))[1]
+    behind = [theme["base"], theme["base-200"], card, tile]
+    # The colours the theme gives to words, on anything a page is made of.
+    pairs = [
+        (f"{name} in the theme", theme[name], ground)
+        for name in ("base-heading", "base-content", "base-content-muted", "warning", "negative")
+        for ground in behind
+    ]
+    # Every colour we give to words ourselves. One with no background of its own may be on
+    # any of them.
+    for file in STYLED:
+        for _, selector, body in _styles(file):
+            said = dict(re.findall(r"([\w-]+): ([^;]+?)(?: !important)?;", body))
+            if "color" not in said or selector == ".initials":
+                continue
+            ground = said.get("background", "transparent")
+            for one in behind if ground == "transparent" else [colour_of(ground)]:
+                pairs.append((f"{file.name} {selector}", colour_of(said["color"]), one))
+    assert {file for file in STYLED if any(where.startswith(file.name) for where, *_ in pairs)} == {
+        *STYLED
+    } - {COMPONENTS / "Cover.svelte"}
+    # A cover's initials, on the tile of every hue an ID can give.
+    cover = _read(COMPONENTS / "Cover.svelte")
+    (saturation, lightness) = re.findall(r"return `hsl\(\$\{hash\}, (\d+)%, (\d+)%\)`;", cover)[0]
+    assert ") % 360;" in cover and "background-color: ${tileOf(id)}`;" in cover
+    letters = re.search(r"color: (#\w{6});", _rule(COMPONENTS / "Cover.svelte", ".initials"))[1]
+    for hue in range(360):
+        parts = colorsys.hls_to_rgb(hue / 360, int(lightness) / 100, int(saturation) / 100)
+        ground = "#" + "".join(f"{round(part * 255):02x}" for part in parts)
+        pairs.append((f"a cover of hue {hue}", letters, ground))
+    faint = [
+        (where, one, other, round(_contrast(one, other), 2))
+        for where, one, other in pairs
+        if _contrast(one, other) < 4.5
+    ]
+    assert faint == []
+
+
+def test_the_site_is_dark_whatever_the_browser_asks_for():
+    text = _read(CONFIG)
+    assert re.search(r"^appearance:\n  default: dark\n  switcher: false\n", text, re.MULTILINE)
+    # One value for each colour is used for both appearances. app.html sets a saved "light"
+    # before the page is up, so light has to be the same colours, or it would flash white.
+    assert not re.search(r"^\s*(light|dark):", text, re.MULTILINE)
+    assert '    base: "#0b0b0b"\n' in text
+    palettes, scales = text.split("  colorScales:\n")
+    series = re.findall(r'- "(#\w{6})"', palettes)
+    assert series == ["#338ced", "#e76624", "#00a888", "#d28e05"]
+    ramp = re.findall(r'- "(#\w{6})"', scales)
+    assert ramp == [
+        "#0e3d7e", "#0f4a96", "#1757ac", "#1b64be", "#2370cd",
+        "#257de0", "#338ced", "#519ced", "#6aabf1", "#84b9f3",
+    ]  # fmt: skip
+
+
+def test_one_layout_hides_evidences_frame_and_draws_the_header_on_every_page():
+    text = _read(LAYOUT)
+    (tag,) = re.findall(r"<EvidenceDefaultLayout\b([^>]*)>", text)
+    # 1280 px of content and the 48 px of padding Evidence puts on each side.
+    for part in ("hideHeader", "hideSidebar", "hideBreadcrumbs", "hideTOC", 'maxWidth="1376"'):
+        assert part in tag.split(), part
+    assert text.count("<Header {lastDay} />") == 1
+    # One tag, in the head, keeps the site's address out of every cover's request. The whole
+    # file has no other, and nothing else on the site writes into the head.
+    markup = _markup(LAYOUT)
+    (head,) = re.findall(r"<svelte:head>(.*?)</svelte:head>", markup, re.DOTALL)
+    assert head.split() == ["<meta", 'name="referrer"', 'content="no-referrer"', "/>"]
+    assert text.count("referrer") == 2 and text.count("<meta") == 1
+    assert text.count("<svelte:head") == 1
+    for component in sorted(COMPONENTS.glob("*.svelte")):
+        assert "svelte:head" not in _read(component), component.name
+    for page in sorted(PAGES.rglob("*.md")):
+        page_text = _read(page)
+        assert "svelte:head" not in page_text, page.name
+        assert "<meta" not in page_text, page.name
+        assert "Data as of" not in page_text, page.name
+        assert "backtrack.freshness" not in page_text, page.name
+        assert "sidebar_position" not in page_text, page.name
+
+
+def test_spotifys_logo_is_its_own_file_unaltered_under_every_page():
+    # The bytes of Full_Logo_White_RGB.svg in the archive Spotify's design guidelines link to
+    # (docs/data-sources.md). The guidelines ask for the white one on a dark background, for
+    # no change to it, and for at least 70 px of width.
+    file = DASHBOARD / "static" / "spotify-logo.svg"
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert digest == "31cdfcdd58d3533a32d287267a1c404f376749b1fc4da99e4baa2233684f053c"
+    (image,) = re.findall(r"<img\b[^>]*>", _markup(LAYOUT))
+    assert 'src="/spotify-logo.svg"' in image
+    assert 'alt="Spotify"' in image
+    width, height = (int(re.search(rf'{side}="(\d+)"', image)[1]) for side in ("width", "height"))
+    assert width >= 70
+    # The file's own shape, so it is not stretched.
+    assert abs(width / height - 823.46 / 225.25) < 0.05
+
+
+def test_the_header_links_the_four_pages_in_order_and_marks_the_current_one():
+    text = _read(COMPONENTS / "Header.svelte")
+    links = re.findall(r"\{ href: '([^']+)', label: '([^']+)' \}", text)
+    assert links == [
+        ("/", "Overview"),
+        ("/charts/", "Charts"),
+        ("/habits/", "Habits"),
+        ("/data-health/", "Data health"),
+    ]
+    # Every other page is a detail page, and is marked under Charts.
+    (detail,) = re.findall(r"const DETAIL_PAGES = \[([^\]]*)\]", text)
+    files = {f"/{path.stem}/" for path in PAGES.glob("*.md")} - {"/index/"}
+    assert set(re.findall(r"'([^']+)'", detail)) == files - {href for href, _ in links}
+    # The mark is one a screen reader reads, and more than a colour.
+    assert "aria-current={href === current ? 'page' : undefined}" in text
+    assert "Data to {lastDay}" in text
+
+
+def test_links_are_in_the_text_colour_and_underlined_on_hover_and_focus():
+    text = _read(LOOK)
+    rules = {selector: body for media, selector, body in _styles(LOOK) if not media}
+    link = rules["#evidence-main-article a"]
+    assert "color: hsl(var(--twc-base-content)) !important;" in link
+    # A cover is a link too. One with no image shows letters, and those are not underlined.
+    marked = rules[
+        "#evidence-main-article a[href]:not(.cover):hover, "
+        "#evidence-main-article a[href]:not(.cover):focus-visible"
+    ]
+    assert "text-decoration: underline !important;" in marked
+    assert re.search(r'<a\s+class="cover"', _read(COMPONENTS / "Cover.svelte"))
+    underlined = [selector for selector, body in rules.items() if "underline " in body]
+    # The third is a link inside a sentence, where no cover is.
+    assert len(underlined) == 2 and "p.markdown a.markdown" in underlined[1]
+    # The line under a name is smaller and muted, and so is a link in it.
+    second = rules["#evidence-main-article .second-line, #evidence-main-article .second-line a"]
+    assert second == "color: hsl(var(--twc-base-content-muted)) !important; font-size: 12px;"
+    # Nothing is fetched from another server: no font, no image, no other stylesheet.
+    assert "@import" not in text
+    assert "url(" not in text

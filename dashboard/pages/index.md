@@ -18,13 +18,6 @@ select
 from counted
 ```
 
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
-```
-
 ```sql months
 select distinct
     year_month,
@@ -438,20 +431,26 @@ ranked as (
 )
 
 select
-    cast(rank as integer) as rank,
-    track_id,
-    song,
-    artist,
-    song_link,
-    artist_link,
-    cast(plays as integer) as plays,
-    plays_label,
-    first_day_label,
-    still_counting,
-    first_number
+    cast(ranked.rank as integer) as rank,
+    ranked.track_id,
+    ranked.song,
+    ranked.artist,
+    ranked.song_link,
+    ranked.artist_link,
+    cast(ranked.plays as integer) as plays,
+    ranked.plays_label,
+    ranked.first_day_label,
+    ranked.still_counting,
+    ranked.first_number,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
 from ranked
-where rank <= 5
-order by rank
+left join backtrack.covers as covers
+    on covers.kind = 'song'
+    and ranked.track_id = covers.item_id
+where ranked.rank <= 5
+order by ranked.rank
 ```
 
 ```sql new_favourite_days
@@ -513,8 +512,11 @@ order by
 ```sql top_songs
 -- A name that is missing or empty shows as "(no name)". The rows are put in order by the
 -- name as the warehouse has it, with a missing one ordered as "(no name)", as the Charts
--- page and the song's own page do, so a song has one rank on all three. The song and its artist each link to their own page by ID: a
--- song with no artist yet has no artist link.
+-- page and the song's own page do, so a song has one rank on all three. The song and its
+-- artist each link to their own page by ID: a song with no artist yet has no artist link.
+--
+-- The cover is joined to the ten rows once they are counted and ranked, here and in the two
+-- lists below, so no join can change a figure or a place.
 with counted as (
     select
         plays.track_id,
@@ -536,23 +538,42 @@ with counted as (
         plays.track_name,
         plays.artist_id,
         plays.artist_name
+),
+
+ranked as (
+    select
+        row_number() over (
+            order by
+                plays desc,
+                sorts_as,
+                track_id
+        ) as rank,
+        track_id,
+        song,
+        artist,
+        artist_id,
+        plays
+    from counted
+    order by rank
+    limit 10
 )
 
 select
-    cast(row_number() over (
-        order by
-            plays desc,
-            sorts_as,
-            track_id
-    ) as integer) as rank,
-    song,
-    artist,
-    '/song/?id=' || url_encode(track_id) as song_link,
-    '/artist/?id=' || url_encode(artist_id) as artist_link,
-    cast(plays as integer) as plays
-from counted
-order by rank
-limit 10
+    cast(ranked.rank as integer) as rank,
+    ranked.track_id,
+    ranked.song,
+    ranked.artist,
+    '/song/?id=' || url_encode(ranked.track_id) as song_link,
+    '/artist/?id=' || url_encode(ranked.artist_id) as artist_link,
+    cast(ranked.plays as integer) as plays,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
+from ranked
+left join backtrack.covers as covers
+    on covers.kind = 'song'
+    and ranked.track_id = covers.item_id
+order by ranked.rank
 ```
 
 ```sql top_artists
@@ -575,21 +596,38 @@ with counted as (
     group by
         plays.artist_id,
         plays.artist_name
+),
+
+ranked as (
+    select
+        row_number() over (
+            order by
+                plays desc,
+                sorts_as,
+                artist_id
+        ) as rank,
+        artist_id,
+        artist,
+        plays
+    from counted
+    order by rank
+    limit 10
 )
 
 select
-    cast(row_number() over (
-        order by
-            plays desc,
-            sorts_as,
-            artist_id
-    ) as integer) as rank,
-    artist,
-    '/artist/?id=' || url_encode(artist_id) as artist_link,
-    cast(plays as integer) as plays
-from counted
-order by rank
-limit 10
+    cast(ranked.rank as integer) as rank,
+    ranked.artist_id,
+    ranked.artist,
+    '/artist/?id=' || url_encode(ranked.artist_id) as artist_link,
+    cast(ranked.plays as integer) as plays,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
+from ranked
+left join backtrack.covers as covers
+    on covers.kind = 'artist'
+    and ranked.artist_id = covers.item_id
+order by ranked.rank
 ```
 
 ```sql playlist_state
@@ -648,8 +686,8 @@ from states
 -- The order is by the name as the warehouse has it, with a missing one ordered as
 -- "(no name)", as the Charts page and the playlist's own page do, so a playlist has one
 -- rank on all three. What is shown is "(no name)" where it is missing or empty, and it
--- links to the playlist's page by ID. A playlist Spotify made
--- keeps the words the source query gives it.
+-- links to the playlist's page by ID. A playlist Spotify made keeps the words the source
+-- query gives it, and has no owner. The owner is joined with the cover, after the ranking.
 with counted as (
     select
         plays.playlist_id,
@@ -667,21 +705,41 @@ with counted as (
     group by
         plays.playlist_id,
         playlists.playlist_name
+),
+
+ranked as (
+    select
+        row_number() over (
+            order by
+                plays desc,
+                sorts_as,
+                playlist_id
+        ) as rank,
+        playlist_id,
+        playlist,
+        plays
+    from counted
+    order by rank
+    limit 10
 )
 
 select
-    cast(row_number() over (
-        order by
-            plays desc,
-            sorts_as,
-            playlist_id
-    ) as integer) as rank,
-    playlist,
-    '/playlist/?id=' || url_encode(playlist_id) as playlist_link,
-    cast(plays as integer) as plays
-from counted
-order by rank
-limit 10
+    cast(ranked.rank as integer) as rank,
+    ranked.playlist_id,
+    ranked.playlist,
+    coalesce(playlists.owner_name, '') as owner,
+    '/playlist/?id=' || url_encode(ranked.playlist_id) as playlist_link,
+    cast(ranked.plays as integer) as plays,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
+from ranked
+left join backtrack.playlists as playlists
+    on ranked.playlist_id = playlists.playlist_id
+left join backtrack.covers as covers
+    on covers.kind = 'playlist'
+    and ranked.playlist_id = covers.item_id
+order by ranked.rank
 ```
 
 ```sql plays_over_time
@@ -786,8 +844,6 @@ order by
 
 {/if}
 
-Data as of <Value data={freshness} column=last_day_long />
-
 <ButtonGroup name=period title="Period">
     <ButtonGroupItem valueLabel="Last 7 days" value="7d" />
     <ButtonGroupItem valueLabel="Last 30 days" value="30d" default />
@@ -818,50 +874,89 @@ Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stan
     <ButtonGroupItem valueLabel="Months" value="month" />
 </ButtonGroup>
 
-Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**
+Showing **<Value data={period} column=range_label />**
 
-{#if inputs.period === 'all'}
+<div class="flex flex-col gap-6">
 
-<BigValue data={totals} value=plays title="Plays" fmt=num0 />
-<BigValue data={totals} value=songs title="Different songs" fmt=num0 />
-<BigValue data={totals} value=artists title="Different artists" fmt=num0 />
-<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 />
-<BigValue data={totals} value=sessions title="Sessions" fmt=num0 />
+{#if !top_songs.error && !(top_songs.dataLoaded && top_songs.lengthLoaded)}
 
-{:else}
+<Card>
+<div class="waiting"></div>
+</Card>
 
-<BigValue data={totals} value=plays title="Plays" fmt=num0 comparison=plays_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=songs title="Different songs" fmt=num0 comparison=songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=artists title="Different artists" fmt=num0 comparison=artists_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 comparison=new_songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
+{:else if !top_songs.error && top_songs.length > 0}
+
+<Card>
+<div class="flex flex-wrap items-center gap-6">
+<Cover id={top_songs[0].track_id} name={top_songs[0].song} linkKind={top_songs[0].cover_kind} linkId={top_songs[0].cover_id} image={top_songs[0].cover_image} size={200} />
+<div class="number-one">
+<div class="text-[13px] text-base-content-muted">Most played song</div>
+<div class="mt-1 text-3xl font-semibold leading-tight"><a href={top_songs[0].song_link}>{top_songs[0].song}</a></div>
+<div class="mt-1 text-base">{#if top_songs[0].artist_link}<a href={top_songs[0].artist_link}>{top_songs[0].artist}</a>{:else}{top_songs[0].artist}{/if}</div>
+<div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(top_songs[0].plays, 'num0')}</span> {#if top_songs[0].plays === 1}play{:else}plays{/if} in this period</div>
+</div>
+</div>
+</Card>
 
 {/if}
 
-## New favourites
+{#if inputs.period === 'all'}
 
-Songs first played in this period, ranked by their plays in the 14 days from that first play. A song needs 8 plays to make the list.
+<div class="stat-cards">
+<Card><BigValue data={totals} value=plays title="Plays" fmt=num0 /></Card>
+<Card><BigValue data={totals} value=songs title="Different songs" fmt=num0 /></Card>
+<Card><BigValue data={totals} value=artists title="Different artists" fmt=num0 /></Card>
+<Card><BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 /></Card>
+<Card><BigValue data={totals} value=sessions title="Sessions" fmt=num0 /></Card>
+</div>
 
-{#if new_favourites.length > 0}
+{:else}
 
-<Grid cols=5>
+<div class="stat-cards">
+<Card><BigValue data={totals} value=plays title="Plays" fmt=num0 comparison=plays_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={totals} value=songs title="Different songs" fmt=num0 comparison=songs_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={totals} value=artists title="Different artists" fmt=num0 comparison=artists_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 comparison=new_songs_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" /></Card>
+</div>
+
+{/if}
+
+<Card title="New favourites" note="Songs first played in this period, by their plays in the 14 days from that first play">
+
+{#if new_favourites.error || new_favourite_days.error}
+
+<p class="text-[13px] text-base-content-muted" role="alert">These figures could not be read.</p>
+
+{:else if !(new_favourites.dataLoaded && new_favourites.lengthLoaded && new_favourite_days.dataLoaded)}
+
+<div class="waiting"></div>
+
+{:else if new_favourites.length > 0}
+
+<Grid cols=5 gapSize=md>
 {#each new_favourites as song}
-<div class="rounded-md border border-base-300 p-3">
+<div class="tile">
+<div class="flex items-start gap-3">
+<Cover id={song.track_id} name={song.song} linkKind={song.cover_kind} linkId={song.cover_id} image={song.cover_image} size={52} />
+<div class="names">
+<div class="font-medium"><a href={song.song_link}>{song.song}</a></div>
+<div class="second-line">{#if song.artist_link}<a href={song.artist_link}>{song.artist}</a>{:else}{song.artist}{/if}</div>
+</div>
 <div class="text-xs text-base-content-muted">#{fmt(song.rank, 'num0')}</div>
-<div class="font-medium"><a href={song.song_link} class="text-primary hover:brightness-110">{song.song}</a></div>
-<div class="text-xs text-base-content-muted">{#if song.artist_link}<a href={song.artist_link} class="text-primary hover:brightness-110">{song.artist}</a>{:else}{song.artist}{/if}</div>
-<div class="mt-2 text-xl font-medium">{fmt(song.plays, 'num0')}</div>
+</div>
+<div class="mt-3 text-2xl font-semibold">{fmt(song.plays, 'num0')}</div>
 <div class="text-xs text-base-content-muted">{song.plays_label}</div>
-<div class="mt-2 flex h-10 items-end gap-px">
+<div class="mt-3 flex h-10 items-end gap-0.5">
 {#each new_favourite_days.filter((day) => day.track_id === song.track_id) as day}
 {#if day.plays === null}
 <div class="h-1 flex-1 border border-dashed border-base-300" title={day.title}></div>
 {:else}
-<div class="flex-1 rounded-sm bg-primary" style="height: {day.height}%; min-height: 1px" title={day.title}></div>
+<div class="mini-bar" style="height: {day.height}%; min-height: 1px" title={day.title}></div>
 {/if}
 {/each}
 </div>
-<div class="mt-2 text-xs text-base-content-muted">First played {song.first_day_label}{#if song.still_counting}{' · '}<b>Still counting</b>{/if}</div>
+<div class="mt-3 text-xs text-base-content-muted">First played {song.first_day_label}{#if song.still_counting}{' · '}<b class="text-base-content">Still counting</b>{/if}</div>
 </div>
 {/each}
 </Grid>
@@ -872,57 +967,60 @@ No song first played in this period reached 8 plays in its first 14 days.
 
 {/if}
 
-## Most played
+</Card>
 
-An artist's plays are the plays of the songs they are the primary artist of. A featured artist gets no play for the feature.
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 
-<Grid cols=2>
+<RankedList data={top_songs} title="Top songs" id=track_id name=song link=song_link detail=artist detailLink=artist_link empty="No plays in this period." />
 
-<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=song_link title="Song" contentType=link linkLabel=song wrap=true />
-    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
-
-<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
-
-<div>
+<RankedList data={top_artists} title="Top artists" id=artist_id name=artist link=artist_link empty="No plays in this period." />
 
 {#if playlist_state[0]?.state === 'before'}
 
-**Top playlists**
+<Card title="Top playlists">
 
 <Value data={playlist_state} column=note />
+
+</Card>
 
 {:else}
 
-<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=playlist_link title="Playlist" contentType=link linkLabel=playlist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
+<RankedList data={top_playlists} title="Top playlists" id=playlist_id name=playlist link=playlist_link detail=owner empty="No plays from a playlist in this period.">
 
 {#if playlist_state[0]?.state === 'partly'}
 
-<Value data={playlist_state} column=note />
+<div class="list-note"><Value data={playlist_state} column=note /></div>
 
 {/if}
+
+</RankedList>
 
 {/if}
 
 </div>
 
-</Grid>
+<Card title="Plays over time" note="Plays per {inputs.grain}">
 
-## Plays over time
+<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false yAxisTitle="Plays" echartsOptions={{backgroundColor: 'transparent', yAxis: {minInterval: 1, nameTextStyle: {backgroundColor: 'transparent'}}}} emptySet=pass emptyMessage="No days in this period." />
 
-<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
+</Card>
 
-## Listening clock
+<Card title="Listening clock" note="Plays by weekday and hour, New Zealand time">
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 valueLabels=false echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass emptyMessage="No plays in this period." />
+
+</Card>
+
+<Details title="How this is counted">
+
+Every figure counts plays in New Zealand days, and a skipped or a short play is not one.
+
+New favourites are the songs first played in this period, ranked by their plays in the 14 days from that first play. A song needs 8 plays to make the list.
+
+An artist's plays are the plays of the songs they are the primary artist of. A featured artist gets no play for the feature.
+
+An artist's cover is the cover of one of their albums: the warehouse holds no photo of an artist.
+
+</Details>
+
+</div>

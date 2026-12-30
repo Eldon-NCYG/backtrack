@@ -1,6 +1,5 @@
 ---
 title: Habits
-sidebar_position: 2
 ---
 
 ```sql build_warning
@@ -17,13 +16,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted
-```
-
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
 ```
 
 ```sql months
@@ -983,8 +975,6 @@ cross join ${period} as period
 
 {/if}
 
-Data as of <Value data={freshness} column=last_day_long />
-
 <ButtonGroup name=period title="Period">
     <ButtonGroupItem valueLabel="Last 7 days" value="7d" />
     <ButtonGroupItem valueLabel="Last 30 days" value="30d" default />
@@ -1060,7 +1050,7 @@ No plays in this period.
 
 <Value data={year_note} column=note />
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} emptySet=pass emptyMessage="No days in this period." />
 
 ## Where plays start
 
