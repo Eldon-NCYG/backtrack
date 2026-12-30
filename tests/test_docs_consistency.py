@@ -1201,11 +1201,12 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
 def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_credentials_live():
     readme = _read("README.md")
     running = _read(RUNNING)
-    assert 'SCHED["EventBridge Scheduler<br/>every 30 min"]' in readme
-    assert 'SYNC["Sync<br/>Lambda function"]' in readme
-    assert "SCHED --> SYNC" in readme
-    # The lookups' answers never reach the bucket (ADR 0031), so no arrow says they do.
-    assert "ENRJ --> R\n" in readme and "ENRJ --> RAW" not in readme
+    assert 'SYNC["AWS Lambda<br/>every 30 minutes"]' in readme
+    assert "API --> SYNC --> RAW" in readme
+    assert "| AWS Lambda and EventBridge Scheduler | Run the collection on a schedule" in readme
+    # The README's diagram leaves the track lookups out. Their answers never reach the
+    # bucket (ADR 0031), so only the sync and the export have an arrow to it.
+    assert re.findall(r"(\w+) --> RAW\n", readme) == ["SYNC", "EXP"]
     assert "EventBridge Scheduler starts the sync every 30 minutes" in running
     # GitHub Actions is named once, for CI, and never as what runs the sync.
     assert re.findall(r"GitHub Actions.*", readme) == [
@@ -9366,7 +9367,7 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # The two diagrams draw `make enrich` into the raw zone's box, which says S3. They
     # are left as they are, and each has the note right beside it: the first paragraph
     # under the diagram in the architecture, and the line that links the editable one. The
-    # README's simpler diagram draws the lookups straight to the warehouse.
+    # README's simpler diagram leaves the lookups out.
     for rel, note in (
         (
             "docs/architecture.md",

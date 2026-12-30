@@ -33,39 +33,16 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 
 ```mermaid
 flowchart LR
-    subgraph SRC["Spotify"]
-        API["Web API<br/>last 50 plays"]
-        EXP["Lifetime export<br/>every older play"]
-    end
+    API["Spotify API<br/>recent plays"]
+    EXP["Spotify export<br/>older plays"]
+    SYNC["AWS Lambda<br/>every 30 minutes"]
+    RAW[("Amazon S3<br/>original files")]
+    WH[("DuckDB + dbt<br/>clean, tested tables")]
+    DASH["Evidence<br/>dashboard"]
 
-    subgraph AWS["AWS, set up with Terraform"]
-        SCHED["EventBridge Scheduler<br/>every 30 min"]
-        SYNC["Sync<br/>Lambda function"]
-        RAW[("Raw files<br/>private S3 bucket")]
-    end
-
-    UPLOAD["Export upload<br/>drops the IP address"]
-    ENRJ["Track lookups<br/>albums and artists"]
-    PING["Heartbeat<br/>emails me if the sync stops"]
-
-    subgraph WH["Warehouse: DuckDB, built and tested by dbt"]
-        R["raw<br/>as Spotify sent it"]
-        S["staging<br/>cleaned, one row per play"]
-        I["intermediate<br/>listening sessions"]
-        M["marts<br/>plays, sessions, songs, albums,<br/>artists, playlists, dates"]
-        R --> S --> I --> M
-        S --> M
-    end
-
-    DASH["Evidence dashboard<br/>on my laptop"]
-
-    SCHED --> SYNC
     API --> SYNC --> RAW
-    SYNC -.-> PING
-    EXP --> UPLOAD --> RAW
-    API --> ENRJ --> R
-    RAW -->|Python loaders| R
-    M --> DASH
+    EXP --> RAW
+    RAW --> WH --> DASH
 ```
 
 More detail in [Architecture](docs/architecture.md). To run it yourself, on made-up data or your own, see [Run Backtrack](docs/runbooks/running.md).
@@ -125,10 +102,12 @@ Every key and every link in the diagram is tested each time the data is built. T
 
 ## What I learned
 
-- **Keep the original data.** Every later step can be thrown away and rebuilt, so changing my mind is cheap.
-- **Make every step safe to run twice.** Things fail halfway, and running them again should be the fix, not a new problem.
-- **Two sources never quite agree.** Most of the work in merging them was deciding when two records are the same play.
-- **Decide what one row means first.** Once a row in each table had a clear meaning, the dashboard's questions became simple.
+- **Keep raw data raw.** Store the source untouched and do the cleaning afterwards, so any later step can be fixed and rebuilt.
+- **Make pipelines idempotent.** Running a step twice should give the same result as running it once, so a failed run is safe to repeat.
+- **Start a data model with the grain.** Decide what one row means before choosing columns, then keep facts and dimensions apart.
+- **Test the data, not just the code.** Code can run perfectly and still produce duplicates, gaps or broken links between tables.
+- **Automate, then monitor.** A scheduled job needs a way to say it has stopped, because a silent failure looks just like success.
+- **Treat infrastructure as code.** Cloud resources belong in version control, where changes can be reviewed and repeated.
 
 ## Privacy
 
