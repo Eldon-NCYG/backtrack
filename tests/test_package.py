@@ -243,7 +243,7 @@ def commands_in(path: str, heading: str) -> list[str]:
 
 def test_the_docs_list_package_beside_the_other_targets():
     assert "package" in commands_in("CLAUDE.md", "## Commands")
-    assert "package" in commands_in("README.md", "## Run it")
+    assert "package" in commands_in("docs/runbooks/running.md", "## Commands")
 
 
 def test_every_target_the_makefile_has_is_in_the_instructions_list_of_commands():
