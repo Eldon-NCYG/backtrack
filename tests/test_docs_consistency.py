@@ -12876,7 +12876,7 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     assert '<Details title="How this is counted">' in _read("dashboard/pages/index.md")
     # Nothing here points at the mockup's address or at private notes.
     for text in (adr, how):
-        for word in ("notion", "claude.ai", "~/.claude", "/Users/", "scratch"):
+        for word in ("notion", "claude.ai", "~/.claude", "/users/", "scratch"):
             assert word not in text.lower(), word
 
 
