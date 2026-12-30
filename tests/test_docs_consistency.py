@@ -73,6 +73,8 @@ ROADMAP = (
 # the expression it decides, so this can't drift from the schedule.
 QUIET_HOURS = "2 am to 8 am"
 PHASES_INDEX = "docs/phases/README.md"
+# How to run the project: every command and option. The README is the short showcase.
+RUNNING = "docs/runbooks/running.md"
 # What follows ":17 and :47 past the hour" wherever a doc gives the run times: whose clock
 # the hours are on and the hours with no run (ADR 0018). It was "(UTC)" before.
 RUN_CLOCK = f"(Auckland time, never from {QUIET_HOURS})"
@@ -163,7 +165,7 @@ def _unwrapped(text: str) -> str:
 # and its secrets, which the clean-up removed, and the old phase 2's nightly build, until
 # ADR 0019 gave its job to phase 4's Dagster.
 GITHUB_ACTIONS_PARTS = {
-    "CI": ("GitHub Actions (CI)", "GitHub Actions CI", "GitHub Actions runs CI"),
+    "CI": ("GitHub Actions CI", "GitHub Actions runs CI"),
     "the sync's first version": ("ran it first",),
 }
 # The wordings that put a schedule on GitHub: a scheduled workflow, the workflow's
@@ -474,8 +476,7 @@ def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
         "Each box names the phase that builds it, and a box with no phase is phase 1's. "
         "Dashed boxes are phase 4's extras."
     )
-    drawn = {}
-    for path in ("README.md", "docs/architecture.md"):
+    for path in ("docs/architecture.md",):
         text = _read(path)
         nodes = _mermaid_nodes(text)
         assert sorted(nodes) == sorted(phases), path
@@ -488,9 +489,6 @@ def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
         assert "RAW --> LOAD --> R" in block, path
         assert "load_export" not in block, path
         assert legend in text, path
-        drawn[path] = nodes
-    # Both draw the same boxes with the same words.
-    assert drawn["README.md"] == drawn["docs/architecture.md"]
 
     # The editable diagram can't add boxes, so it says the same with labels and styles.
     elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
@@ -1177,14 +1175,12 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
         assert marker in sentence, sentence
     assert "GitHub Actions runs CI only" in mentions[0]
 
-    # Its diagram and the README's draw the same two boxes with the same words.
-    readme = _read("README.md")
+    # Its diagram's two boxes that say what runs the sync.
     for box in ("SYNC", "ORCH"):
         labels = [
             re.search(rf'^\s*{box}\["([^"]+)"\]', text, re.MULTILINE).group(1)
-            for text in (architecture, readme)
+            for text in (architecture,)
         ]
-        assert labels[0] == labels[1], box
         assert "EventBridge Scheduler" in labels[0], box
         # The sync's own box also says what the schedule starts.
         assert box != "SYNC" or "Lambda" in labels[0]
@@ -1202,66 +1198,32 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
     assert any("GitHub Actions CI on fake API data" in text for text in words)
 
 
-def test_readme_says_scheduler_and_lambda_run_the_sync_and_github_actions_runs_ci_only():
+def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_credentials_live():
     readme = _read("README.md")
-
-    # The status block used to say what collects plays too, with its ADR. It gives the
-    # current status only now (test_readme_status_block_gives_the_current_status_only). The
-    # diagram, the stack line and the Run it section below still say it.
-    # Both diagram boxes that say what runs the sync.
-    assert (
-        'SYNC["sync_recently_played.py<br/>every 30 min, EventBridge Scheduler + Lambda"]' in readme
-    )
-    assert "EventBridge Scheduler sync (P1) + make (P2) → Dagster (P4)" in readme
-    stack = next(line for line in readme.splitlines() if line.startswith("**Stack:**"))
-    assert "AWS Lambda, EventBridge Scheduler" in stack
-    assert "GitHub Actions (CI)" in stack
-    assert "EventBridge Scheduler starts the sync every 30 minutes" in _section(readme, "## Run it")
-
-    # The clean-up deleted the workflow. The stack line above says what GitHub Actions still
-    # does, and the status block no longer tells the workflow's history.
-    assert "The workflow has no schedule now" not in readme
-    # The status line: phase 1 is built, with nothing of it still due, and so are phases 2
-    # and 3.
-    status = next(line for line in readme.splitlines() if line.startswith("> Status:"))
-    assert (
-        "Phase 1, the scheduled sync, phase 2, DuckDB and dbt, and phase 3, the export "
-        "backfill, are built."
-    ) in status
-    assert "Phase 1, the scheduled sync, and phase 2, DuckDB and dbt, are built." not in status
-    assert "is due" not in status
-    # Nothing says GitHub Actions is what runs or schedules the sync today.
-    for stale in (
-        "it runs on GitHub Actions every 30 minutes",
-        "every 30 min, GitHub Actions",
-        "GitHub Actions sync + make",
-        "a scheduled GitHub Actions workflow runs the sync",
-        "the sync workflow ([docs/runbooks/aws-setup.md]",
-        "stays on beside it",
-        "fallback I start by hand",
-    ):
-        assert stale not in readme, stale
-    # A list of old wordings can't catch a new one. So every sentence that names GitHub
-    # Actions has to say which part it means. The README names it once now, in the stack
-    # line, as CI: the two sentences on where the sync first ran went with the status
-    # block's history.
-    mentions = [s for s in re.split(r"(?<=[.!?])\s+|\n", readme) if "GitHub Actions" in s]
-    assert len(mentions) == 1
-    markers = ("(CI)",)
-    for sentence, marker in zip(mentions, markers, strict=True):
-        assert marker in sentence, sentence
+    running = _read(RUNNING)
+    assert 'SCHED["EventBridge Scheduler<br/>every 30 min"]' in readme
+    assert 'SYNC["Sync<br/>Lambda function"]' in readme
+    assert "SCHED --> SYNC" in readme
+    # The lookups' answers never reach the bucket (ADR 0031), so no arrow says they do.
+    assert "ENRJ --> R\n" in readme and "ENRJ --> RAW" not in readme
+    assert "EventBridge Scheduler starts the sync every 30 minutes" in running
+    # GitHub Actions is named once, for CI, and never as what runs the sync.
+    assert re.findall(r"GitHub Actions.*", readme) == [
+        "GitHub Actions CI | Tests the whole pipeline on made-up data for every change |"
+    ]
+    assert "GitHub Actions" not in running
 
     # Where the credentials live now. The function reads its own from Parameter Store.
     # The whole sentence, so a third place can't be added to it unseen.
-    privacy = _section(readme, "## Privacy")
+    private = _section(running, "## What stays private")
     assert (
         "Spotify credentials live in two places only: `.env`, which is gitignored, and "
         "AWS Parameter Store, encrypted."
-    ) in privacy
-    assert "GitHub" not in privacy
+    ) in private
+    assert "GitHub" not in private
     # The one log the sync writes, and that nobody else can read it.
-    assert "The sync prints nothing about plays, and the function's logs are private." in privacy
-    assert "public ones" not in privacy
+    assert "The sync prints nothing about plays, and the function's logs are private." in private
+    assert "The export's IP address field is dropped before the upload" in private
 
 
 def test_aws_runbook_says_what_starts_the_sync_function_and_what_emails_when_a_run_fails():
@@ -1676,31 +1638,131 @@ def test_claude_md_says_where_the_project_ends_and_what_is_parked():
     assert "phase 5 gets one when it starts" not in instructions
 
 
-def test_readme_status_block_gives_the_current_status_only():
-    readme = _read("README.md")
-    top = readme.split("\n## ")[0]
-    status = [line for line in top.splitlines() if line.startswith(">")]
-    # The whole block, word for word. It points at the phases and at the decisions, and
-    # tells neither's history. A list of banned wordings can't hold that: a re-plan can be
-    # dated a dozen ways, and an ADR named with or without its link.
-    assert status == [
-        "> Status: **Phase 4 (dashboard)** in progress. Phase 1, the scheduled sync, phase 2, "
-        "DuckDB and dbt, and phase 3, the export backfill, are built. The phases are in "
-        "[docs/phases/](docs/phases/README.md), and the decisions behind them are in "
-        "[docs/adr/](docs/adr/README.md).",
-        ">",
-        "> The pipeline is being built one step at a time, each in its own pull request. Until "
-        "that's done, the commands below describe the target, not what runs today.",
-    ]
+def _links(text: str) -> list[str]:
+    """Every link and image target in a doc that is a file here, not a web address."""
+    targets = re.findall(r"\]\(([^)#\s]+)", text)
+    return [target for target in targets if not target.startswith("http")]
 
-    # The ADR links in the body are where they were.
-    for section, link in (
-        ("## Architecture", "[ADR 0001](docs/adr/0001-no-app-database.md)"),
-        ("## Data model", "[ADR 0009](docs/adr/0009-artists-only-through-bridges.md)"),
-        ("## Data model", "[ADR 0010](docs/adr/0010-playlist-as-its-own-dimension.md)"),
-        ("## Run it", "[ADR 0023](docs/adr/0023-one-rule-picks-the-warehouse.md)"),
+
+def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
+    # The README is for anybody, so it says what the project is and shows it. Where the
+    # build is up to lives in docs/phases/, and how to run it in the running guide.
+    readme = _read("README.md")
+    headings = re.findall(r"^## (.+)$", readme, re.MULTILINE)
+    assert headings == [
+        "What it shows",
+        "How it works",
+        "Built with",
+        "Under the hood",
+        "Data model",
+        "What I learned",
+        "Privacy",
+    ]
+    unwanted = re.compile(
+        r"\b(?:status|phases?|P[1-5]|ADR|in\s+progress|to come|not (?:yet )?built|"
+        r"being built|coming|soon|yet|genres?|weather)\b|`make ",
+        re.IGNORECASE,
+    )
+    for said in (
+        "Phases 1, 2 and 3 are built.",
+        "The dashboard is still being built.",
+        "Genres and weather are coming soon.",
+        "Still in  progress, P4.",
+        "Run `make all` to build it.",
     ):
-        assert link in _section(readme, section), link
+        assert unwanted.search(said), said
+    assert not unwanted.search(readme)
+    # The only code blocks are the two diagrams, so no command came back in any shell's.
+    assert re.findall(r"^```(\S+)", readme, re.MULTILINE) == ["mermaid", "mermaid"]
+    # The parked pieces are in the architecture doc, not here: it shows what exists.
+    for parked in ("MotherDuck", "Dagster", "Open-Meteo", "MusicBrainz", "Public site"):
+        assert parked not in readme, parked
+        assert parked in _read("docs/architecture.md"), parked
+    # Somebody who wants to run it is told where to look.
+    assert f"({RUNNING})" in readme
+
+
+def test_the_rules_the_readme_gives_are_the_ones_the_adrs_decided():
+    # The README says these in plain words, so a rule that changes has to change here too.
+    hood = _section(_read("README.md"), "## Under the hood")
+    for said, adr, rule in (
+        ("within a second of each other is one play", ADR_0032, "within 1 second"),
+        ("ran for 30 seconds or more and wasn't skipped", ADR_0032, "30 seconds or more"),
+        ("after more than 30 minutes of quiet", ADR_0026, "more than 30 minutes after"),
+        ("succeeds for two hours during the day, I get an email", ADR_0015, "two hours"),
+    ):
+        assert said in hood, said
+        assert rule in _section(_read(f"docs/adr/{adr}"), "## Decision"), rule
+
+
+def test_every_link_and_image_in_the_readme_and_the_running_guide_is_a_tracked_file():
+    tracked = set(
+        subprocess.run(
+            ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.splitlines()
+    )
+    for doc in ("README.md", RUNNING):
+        links = _links(_read(doc))
+        assert len(links) >= 3, doc
+        for link in links:
+            target = ((ROOT / doc).parent / link).resolve().relative_to(ROOT.resolve())
+            assert str(target) in tracked, f"{doc}: {link}"
+
+
+def test_the_running_guide_lists_every_target_and_every_option():
+    running = _read(RUNNING)
+    listed = re.findall(r"^make ([a-z-]+)", _section(running, "## Commands"), re.MULTILINE)
+    makefile = _read("Makefile")
+    targets = re.findall(r"^([a-z-]+):.*##", makefile, re.MULTILINE)
+    assert len(targets) >= 15
+    # Every target is listed once, and nothing is listed that `make` doesn't have.
+    assert sorted(listed) == sorted(targets)
+
+    # Which targets each option works with.
+    works_with = {
+        "FAKE=1": (
+            "`load`, `build`, `all`, `compare`, `detail-shape`, `upload`, `enrich`, "
+            "`dashboard-build`, `dashboard`"
+        ),
+        "OFFLINE=1": "`load`, `all`",
+        "CONFIRM=1": "`upload`, `enrich`",
+        "CHECK=1": "`upload`",
+        "REFRESH=1": "`dashboard`",
+        "PHONE=1": "`dashboard`",
+        "DASHBOARD_PORT=8080": "`dashboard`",
+    }
+    options = _section(running, "## Options")
+    assert options.count("\n| `") == len(works_with)
+    for option, names in works_with.items():
+        assert f"| `{option}` | {names} |" in options, option
+        assert option.partition("=")[0] in makefile, option
+        assert set(re.findall(r"`([a-z-]+)`", names)) <= set(targets), option
+    # What each dry run needs before it does the real thing.
+    for piece in (
+        "`make upload` is a dry run, `make upload CONFIRM=1` uploads and `make upload "
+        "CHECK=1` reads the upload back and compares it.",
+        "never reaches AWS",
+        "`make enrich CONFIRM=1` looks them up, slowly, and stops itself on a 429.",
+        "a saved answer is never asked for twice",
+        "The answers stay on the laptop and never reach the bucket "
+        f"([ADR 0031](../adr/{ADR_0031}))",
+        "It stops with no numbers when a play from the days both sources cover is not in "
+        "`fct_plays` yet, and says to run `make build`.",
+        "The dashboard also needs Node 24 and npm.",
+        "run `make setup`, `make fake`, `make all` and `make dashboard`, in that order.",
+        "Runs `make all` first, and stops if it fails",
+        f"at frozen versions ([ADR 0030](../adr/{ADR_0030}))",
+        "make dashboard  # build the dashboard, then serve it at http://127.0.0.1:8000\n",
+        "It prints counts only: no track name, track ID or ISRC.",
+        "prints counts and shares only: no track, no ID and no date.",
+        "It then lands the cleaned copy in the fake raw zone, with `ip_addr` dropped.",
+        "The site has no login, so anyone on that network can open it",
+        "serves it on this laptop only, at `http://127.0.0.1:8000`, until Ctrl-C.",
+    ):
+        assert piece in running, piece
+
+    # And the instructions send an agent there.
+    assert f"- `{RUNNING}`: how to run it, with every command and option." in _read("CLAUDE.md")
 
 
 def test_neither_the_readme_nor_claude_md_says_why_the_priorities_changed():
@@ -1717,10 +1779,7 @@ def test_neither_the_readme_nor_claude_md_says_why_the_priorities_changed():
     )
     assert len(purpose) == 2 and purpose[1].startswith("**About me:**")
     assert (
-        "**Why:** I wanted to see exactly what I was playing in any month, years back. "
-        "Spotify's API only remembers my last 50 plays, and no existing tool gave me that view "
-        "over data I control. So I'm building it, and using it to learn data engineering "
-        "properly."
+        "I built it to answer that question, and to learn data engineering properly along the way."
     ) in _read("README.md").splitlines()
     # And the list, for the rest of the three files this change touched.
     words = (
@@ -2059,7 +2118,7 @@ def test_adr_0015_records_the_heartbeat_and_its_runbook_says_how_to_set_it_up():
     spec = _read(PHASE_1)
     assert "What sends the heartbeat alert?" not in spec
     assert f"for two hours ([ADR 0015](../adr/{ADR_0015}))" in spec
-    for path in ("README.md", "docs/runbooks/aws-setup.md", "docs/runbooks/spotify-api-setup.md"):
+    for path in (RUNNING, "docs/runbooks/aws-setup.md", "docs/runbooks/spotify-api-setup.md"):
         assert "heartbeat-setup.md" in _read(path), path
 
     # A check's ping URL is a secret, so no doc and no workflow may hold one.
@@ -3565,15 +3624,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "At the end of phase 4, Dagster replaces the manual load",
             "| Warehouse | None | `data/listening.duckdb` (phase 2) | Then MotherDuck |",
         ),
-        "README.md": (
-            "> Status: **Phase 4 (dashboard)** in progress.",
-            "DuckDB, Parquet and dbt in phase 2; Evidence in phase 4, then MotherDuck and "
-            "Dagster as its extras.",
-            "built in phase 2 and rebuilt with the export in phase 3, with the `dim_artist` "
-            "snapshot added in phase 4",
-            "then run `make all` to load and build",
-            "uploaded to the bucket in phase 3",
-        ),
         ".env.example": (
             "# The DuckDB file the loader writes and dbt builds in (phase 2).",
             # "(not needed yet)" until the uploader was built: `make upload` reads the block.
@@ -3588,7 +3638,7 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
 
     # A diagram box names the phase that first builds it, so a box that later phases add
     # to says what each one adds.
-    for path in ("README.md", "docs/architecture.md"):
+    for path in ("docs/architecture.md",):
         text = _read(path)
         assert 'LOAD["make load (P2)<br/>API, then the export (P3), safe to re-run"]' in text
         assert (
@@ -3891,13 +3941,11 @@ def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_8_am(
         f"([ADR 0018](../adr/{ADR_0018}))."
     ) in _read(PHASES_INDEX).splitlines()
 
-    # The README and the architecture doc, where each says what starts the sync and when.
-    # The README says it once, under Run it: its status block gives the status only.
-    readme = _read("README.md")
+    # The running guide and the architecture doc, where each says what starts the sync and when.
     assert (
         f"EventBridge Scheduler starts the sync every 30 minutes, except from {QUIET_HOURS} "
         "Auckland time."
-    ) in _section(readme, "## Run it")
+    ) in _section(_read(RUNNING), "## Use your own data")
     assert (
         f"It pauses from {QUIET_HOURS} Auckland time, when I'm asleep "
         f"([ADR 0018](adr/{ADR_0018}))."
@@ -4071,7 +4119,7 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
         "GitHub Actions runs the sync every 30 minutes until the clean-up.",
     ):
         assert GITHUB_SCHEDULE.search(wrong), wrong
-        # Only the README's own sentence about the first version is about the past.
+        # Only the sentence about the first version is about the past.
         assert _is_about_the_past(wrong) == wrong.startswith("It first ran on"), wrong
     # "Since the cutover" has to come with the schedule being gone.
     assert not _is_about_the_past("GitHub schedules the sync every 30 minutes since the cutover.")
@@ -4116,7 +4164,7 @@ def test_no_doc_outside_the_adrs_says_github_schedules_the_sync():
     assert not problems, "\n".join(problems)
     # The check read real sentences, and no marker is on the list without a doc that
     # needs it.
-    assert named >= 10
+    assert named >= 9
     assert used == set(markers)
 
 
@@ -4136,6 +4184,8 @@ WORKFLOW_IS_GONE = (
 # The other things a sentence outside the ADRs may mean by "workflow": CI's own file and
 # its lint step, the repo's settings for workflows, and the rules on what never goes in one.
 OTHER_WORKFLOW_TALK = (
+    # The README's badge: CI's own page and its picture.
+    "actions/workflows/ci.yml/badge.svg",
     "only workflow",
     "are valid workflows",
     "lint the workflows",
@@ -4298,7 +4348,7 @@ def test_nothing_outside_the_adrs_says_the_sync_workflow_still_exists():
         "The MusicBrainz fallback shows MusicBrainz which songs are in my history.",
         "Never add a workflow that runs on `pull_request_target`.",
         "# The role of the workflow that\n# ran the sync first.",
-        "The stack is Terraform and GitHub Actions (CI) in phase 1.",
+        "The stack is Terraform, and GitHub Actions runs CI, in phase 1.",
         "actionlint checks that the files in .github/workflows/ are valid workflows.",
         "Every command still runs from there.",
     ):
@@ -5078,15 +5128,15 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         assert column in models, column
 
     # How to run it, and what the two settings mean.
-    run_it = _section(_read("README.md"), "## Run it")
-    assert "make load       #" in run_it
+    running = _read(RUNNING)
+    assert "make load       #" in running
     for piece in (
         "`make load FAKE=1`",
         "`RAW_ROOT`",
         "`WAREHOUSE`",
         "`data/fake/listening.duckdb`",
     ):
-        assert piece in run_it, piece
+        assert piece in running, piece
     template = _read(".env.example")
     for piece in ("`make load FAKE=1`", "data/fake/raw", "data/fake/listening.duckdb"):
         assert piece in template, piece
@@ -5224,13 +5274,13 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
     assert "there is no sign-in and no top-up" in loading
 
     # How to run it: what `RAW_BUCKET` adds, and the flag that skips it.
-    run_it = _section(_read("README.md"), "## Run it")
+    which_data = _section(_read(RUNNING), "## Which data it uses")
     for piece in (
         "With `RAW_BUCKET` set too, `make load` first tops up `RAW_ROOT` from the S3 bucket",
-        f"([ADR 0022](docs/adr/{ADR_0022}))",
+        f"([ADR 0022](../adr/{ADR_0022}))",
         "`make load OFFLINE=1` skips the top-up",
     ):
-        assert piece in run_it, piece
+        assert piece in which_data, piece
 
     # The env template: what each setting is to `make load`. `OFFLINE` is a flag on the
     # command line, so it has no line of its own.
@@ -5328,23 +5378,10 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert not re.search(r"/Users/|/home/", adr)
     assert re.search(rf"^- \[0023\]\({re.escape(ADR_0023)}\): ", _read(ADR_INDEX), re.MULTILINE)
 
-    # The README and the architecture link it. Since phase 2, step 3, they say the first
-    # model is built (the ADR 0024 test below pins which), and still claim no mart is.
-    readme = _read("README.md")
+    # The running guide and the architecture link it.
     architecture = _read("docs/architecture.md")
-    assert f"(docs/adr/{ADR_0023})" in readme
+    assert f"(../adr/{ADR_0023})" in _read(RUNNING)
     assert f"(adr/{ADR_0023})" in architecture
-    run_it = _section(readme, "## Run it")
-    assert "make build" in run_it
-    assert "no models yet" not in run_it
-    assert "then builds and tests the models" in run_it
-    assert "`make docs` is its own change after the staging models" in run_it
-    assert "`make docs` comes with the first models" not in run_it
-    assert "once phase 2 builds them" not in readme
-    # `dim_date` and the two facts were once held here as not built. Each has its own test
-    # further down now, which pins that the README says it is.
-    assert "`dim_date` is built too" in readme
-    assert "`int_sessions`, `fct_sessions` and `fct_plays` are built too" in readme
     transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
     assert len(transform) == 1
     assert "models come in step 3" not in transform[0]
@@ -5570,7 +5607,7 @@ DIM_PLAYLIST_DRAWN = [
     "timestamptz last_fetched_at",
     "string last_fetched_at_nz",
 ]
-# What the architecture and the README said was still to come of phase 3, word for word.
+# What the architecture, and the README then, said was still to come of phase 3, word for word.
 # `raw.plays_export` was the last of the three until the export's part of the load was
 # built (phase 3, step 5). The union is the next step, so it took that place. The real
 # export's first load stood beside it until the load was run: that is done, the docs say
@@ -5583,14 +5620,14 @@ STILL_TO_COME_IN_PHASE_3 = (
     "The track lookups' first real run and the first real build of the two sources together "
     "are still to come"
 )
-# What the same two docs say in its place, word for word: the last two things of phase 3
+# What the architecture says in its place, word for word: the last two things of phase 3
 # have happened. What each one gave is in the tests of the lookups' and the union's docs.
 HAPPENED_IN_PHASE_3 = (
     "The track lookups' first real run and the first real build of the two sources together "
     "have both happened"
 )
-# What the README and the architecture say of the lookups' first real run, word for word,
-# where each said "The first real run is still to come: no track of mine has been looked
+# What the architecture says of the lookups' first real run, word for word, where it
+# said "The first real run is still to come: no track of mine has been looked
 # up, and my `raw.tracks` is empty." It says how the run ended and what follows it, and
 # gives no count of tracks, no day and no length of the run.
 LOOKUPS_FIRST_REAL_RUN = (
@@ -5744,15 +5781,13 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert "`stg_plays` holds the play only" in index_line
     assert "their own staging models in step 4" in index_line
 
-    # The README and the architecture no longer say there are no models, and name
-    # stg_plays as built, with the ADR beside it.
-    readme = _read("README.md")
+    # The architecture no longer says there are no models, and names stg_plays as built,
+    # with the ADR beside it.
     architecture = _read("docs/architecture.md")
-    run_it = _section(readme, "## Run it")
     (transform,) = [
         line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
     ]
-    for place, link in ((run_it, f"docs/adr/{ADR_0024}"), (transform, f"adr/{ADR_0024}")):
+    for place, link in ((transform, f"adr/{ADR_0024}"),):
         assert "The first model, `stg_plays`, is built" in place
         assert _said_to_be_built(place, "stg_plays")
         assert f"([ADR 0024]({link}))" in place
@@ -5765,18 +5800,11 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # these) none is: where each doc listed them as still to come it names them as built,
     # and the build made seventeen models. It makes eighteen since phase 4 added
     # `mart_track_first_play` (the ADR 0035 test, further down).
-    for place in (run_it, transform):
-        assert f"{LAST_THREE_NAMED} are built too." in place
-        assert "That is every model of phase 2." in place
-        assert "Still to come" not in place
+    assert f"{LAST_THREE_NAMED} are built too." in transform
+    assert "That is every model of phase 2." in transform
+    assert "Still to come" not in transform
     assert _names_in(LAST_THREE_NAMED) == LAST_THREE
     assert STILL_TO_COME == []
-    assert (
-        "twenty-four models: eight staging views, `int_sessions`, the catalogue's five "
-        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
-        "`mart_track_first_play`, and the sync's own four, `fct_sync_runs`, "
-        "`fct_possible_gaps`, `mart_sync_days` and `mart_playlist_answers`" in run_it
-    )
     for path in _non_adr_docs():
         text = path.read_text(encoding="utf-8")
         for stale in (
@@ -5861,7 +5889,6 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     # is described. The pieces of phase 3 that are not built (the union, the marts'
     # rebuild) are no model in this table, and the export's own tests hold those.
     assert "`raw.tracks` is built: `make load` builds it as a full refresh" in data_model
-    assert "The track lookups are built (phase 3)." in _read("README.md")
     lookups_step = _table_row(_section(_read(PHASE_3), "## Scope"), "7")[2]
     assert "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`)" in lookups_step
     assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
@@ -6001,19 +6028,17 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
     # stg_plays, a listening table, still lists it.
     assert _staging_columns("stg_plays")[0] == "user_id"
 
-    # The README and the architecture name the four as built too, with the ADR beside them.
-    run_it = _section(_read("README.md"), "## Run it")
+    # The architecture names the four as built too, with the ADR beside them.
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
-    for place, link in ((run_it, "docs/adr/"), (transform, "adr/")):
+    for place, link in ((transform, "adr/"),):
         assert f"{named}" in place
         assert f"no `user_id` ([ADR 0025]({link}{ADR_0025}))" in place or (
             f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
         )
-    assert "The catalogue's four staging models are built too" in run_it
     # Five staging views, since the catalogue's marts (the next test) five tables too,
     # since dim_date (the test after that) a sixth, since the sessions and the two facts
     # (the test after that one) a sixth view and two more tables, and since the last three
@@ -6108,15 +6133,14 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
     ):
         assert joins.count(join) == 1, join
 
-    # The README and the architecture name the five as built too, with ADR 0009 beside them.
-    run_it = _section(_read("README.md"), "## Run it")
+    # The architecture names the five as built too, with ADR 0009 beside them.
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
     link = "0009-artists-only-through-bridges.md"
-    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+    for place, folder in ((transform, "adr/"),):
         assert f"The first marts are built from those four: {named}" in place
         assert "a `relationships` test" in place
         assert "exactly one position-0 artist" in place
@@ -6128,7 +6152,6 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
             < place.index("The first marts are built")
             < place.index(f"{LAST_THREE_NAMED} are built too.")
         )
-    assert "tables in the `marts` schema" in run_it
     assert "five tables in `marts`" in transform
 
     # No doc that describes the plan says a model still to come is built. None is left to
@@ -6217,15 +6240,14 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         in data_model
     )
 
-    # The README and the architecture name it as built too, in the same words: where it
+    # The architecture names it as built too, in the same words: where it
     # starts, where it ends, and why. Neither lists a model as still to come.
-    run_it = _section(_read("README.md"), "## Run it")
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
-    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+    for place, folder in ((transform, "adr/"),):
         assert (
             "`dim_date` is built too: a table in `marts` with one row per New Zealand calendar "
             "day, counted from the day of the first play to the day of the last sync that was "
@@ -6242,12 +6264,6 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
         )
         to_come = place.partition("Still to come: ")[2].partition(".")[0]
         assert _names_in(to_come) == STILL_TO_COME
-    assert (
-        "twenty-four models: eight staging views, `int_sessions`, the catalogue's five "
-        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
-        "`mart_track_first_play`, and the sync's own four, `fct_sync_runs`, "
-        "`fct_possible_gaps`, `mart_sync_days` and `mart_playlist_answers`" in run_it
-    )
     assert "then builds and tests the twenty-four." in transform
 
     # The ADR the docs point at is there, and says what a gap is.
@@ -6462,14 +6478,13 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
     ) in data_model
     assert "The two facts are drawn ahead" not in data_model
 
-    # The README and the architecture name the three as built too, with the ADR beside them,
+    # The architecture names the three as built too, with the ADR beside them,
     # and neither lists a model as still to come: the last three follow, as built.
     architecture = _read("docs/architecture.md")
-    run_it = _section(_read("README.md"), "## Run it")
     (transform,) = [
         line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
     ]
-    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+    for place, folder in ((transform, "adr/"),):
         assert f"{named} are built too." in place
         assert "more than 30 minutes without a play" in place
         assert f"([ADR 0026]({folder}{ADR_0026}))" in place
@@ -6483,7 +6498,6 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
         assert _names_in(to_come) == STILL_TO_COME
     assert LAST_THREE == ["stg_playlists", "dim_playlist", "mart_monthly_top"]
     assert STILL_TO_COME == []
-    assert "`int_sessions` is a view in the `intermediate` schema" in run_it
     assert "a view in `intermediate`" in transform
     # The warehouse has a fourth schema, and no doc still counts three.
     (warehouse,) = [
@@ -6671,16 +6685,15 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     ) in data_model
     assert "`dim_playlist` is still to come" not in data_model
 
-    # The README and the architecture name the three as built too, after the sessions and
+    # The architecture names the three as built too, after the sessions and
     # the two facts, with ADR 0010 beside the dimension, and count the models: seventeen
     # with these three, and eighteen since phase 4's `mart_track_first_play`.
-    run_it = _section(_read("README.md"), "## Run it")
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
-    for place, folder in ((run_it, "docs/adr/"), (transform, "adr/")):
+    for place, folder in ((transform, "adr/"),):
         assert f"{LAST_THREE_NAMED} are built too." in place
         assert "one row per playlist per user" in place
         assert "one row per playlist played from" in place
@@ -6696,14 +6709,7 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
             < place.index(f"{LAST_THREE_NAMED} are built too.")
             < place.index("That is every model of phase 2.")
         )
-    assert "`stg_playlists` is a view in the `staging` schema" in run_it
     assert "`stg_playlists` is a sixth staging view" in transform
-    assert (
-        "twenty-four models: eight staging views, `int_sessions`, the catalogue's five "
-        "marts, `dim_date`, `dim_playlist`, the two facts, `mart_monthly_top`, "
-        "`mart_track_first_play`, and the sync's own four, `fct_sync_runs`, "
-        "`fct_possible_gaps`, `mart_sync_days` and `mart_playlist_answers`" in run_it
-    )
     assert "then builds and tests the twenty-four." in transform
 
     # No doc that describes the plan, and no .yml, still lists a model as to come, says the
@@ -6726,26 +6732,6 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
             "So far these are",
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
-
-    # The phase was not called finished until the real marts had been built. They have been,
-    # so the README's status line moved on: phase 2 is built. Phase 3 is built since, on real
-    # data too, so the line has moved on again and phase 4 is the one in progress.
-    readme = _read("README.md")
-    assert "> Status: **Phase 4 (dashboard)** in progress." in readme
-    assert "> Status: **Phase 3 (export backfill)** in progress." not in readme
-    # However it is worded, no sentence of the README names phase 2 or phase 3 as the one in
-    # progress, alone or in a list of phases.
-    in_progress = re.compile(r"(?i)\bphases? (?:[1-5](?:, | and ))*[23]\b.*\bin progress")
-    for said in (
-        "> Status: **Phase 3 (export backfill)** in progress.",
-        "Phase 2 is in progress.",
-        "Phases 2 and 3 are in progress.",
-        "Phases 1, 2 and 3 are still in progress.",
-    ):
-        assert in_progress.search(said), said
-    assert not in_progress.search("> Status: **Phase 4 (dashboard)** in progress.")
-    for sentence in re.split(r"(?<=[.!?])\s+", readme):
-        assert not in_progress.search(sentence), sentence
 
 
 def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_it():
@@ -6860,10 +6846,9 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     (at,) = [n for n, line in enumerate(listed) if line.startswith(f"- [0025]({ADR_0025}): ")]
     assert listed[at + 1].startswith(f"- [0026]({ADR_0026}): ")
 
-    # The data model, the README and the architecture each point at it.
+    # The data model and the architecture each point at it.
     assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/data-model.md")
     assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/architecture.md")
-    assert f"([ADR 0026](docs/adr/{ADR_0026}))" in _read("README.md")
     # And the model that holds the rule names it.
     assert "ADR 0026" in _read("transform/models/intermediate/int_sessions.sql")
 
@@ -7130,32 +7115,11 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "from the newest delivery in the raw zone, fake or real, as a full refresh."
     ) in load_step
 
-    # The README says what `make fake` writes, and that `make load` loads the export.
-    # Until the export's part of the load was built it said nothing loads it. The line
-    # gained the fake track answers when `make fake` did (phase 3, step 7).
-    readme = _read("README.md")
-    run_it = _section(readme, "## Run it")
-    assert (
-        "make fake       # no Spotify app yet? generate fake API responses, a fake "
-        "export and fake track answers (kept apart from real data)"
-    ) in run_it.splitlines()
-    (fake_line,) = [line for line in run_it.splitlines() if line.startswith("`make fake` also")]
-    assert fake_line.startswith(
-        "`make fake` also writes a fake export to `data/fake/export/`, beside the fake raw "
-        "zone: a fake download, with a made-up `ip_addr` in every record."
-    )
-    assert (
-        "`make load` loads the newest delivery of the export in the raw zone, fake or "
-        "real, into `raw.plays_export`, and prints its row count, its date range and a "
-        "profile of it."
-    ) in fake_line
-    assert f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028}))" in fake_line
-    assert fake_line.endswith(HAPPENED_IN_PHASE_3 + " (phase 3).")
-    # Neither still lists the uploader, the upload permission, the real upload or the
+    # The architecture no longer lists the uploader, the upload permission, the real upload or the
     # export's table among what is to come: the first and the last are built, the
-    # permission is applied and the upload is done. Neither says nothing loads the export,
+    # permission is applied and the upload is done. No doc says nothing loads the export,
     # and neither says the lookups' first real run or the first real build is to come.
-    for text in (load_step, fake_line):
+    for text in (load_step,):
         assert STILL_TO_COME_IN_PHASE_3 not in text
         assert "The upload permission, the uploader" not in text
         assert "The uploader and `raw.plays_export` are still to come" not in text
@@ -7213,10 +7177,10 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "stg_tracks.sql",
     ]
     # Until the real upload neither the README nor the architecture said the export was
-    # uploaded, and until its first load neither said it was loaded. Each now says the
+    # uploaded, and until its first load neither said it was loaded. The architecture now says the
     # export is up, in these words, and that it is loaded, once, in the words of
     # REAL_EXPORT_LOADED.
-    for path in ("README.md", "docs/architecture.md"):
+    for path in ("docs/architecture.md",):
         said = " ".join(_read(path).split())
         done = r"export (?:is|was|has been) (?:now |already )?loaded\b"
         assert len(re.findall(done, said)) == 1, path
@@ -7230,7 +7194,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
 def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_come():
     from ingestion.export import upload_export
 
-    # The architecture and the README: built, how it runs, and what was left. There were
+    # The architecture: built, how it runs, and what was left. There were
     # three things left until the upload permission was applied and the real export
     # uploaded, then the lookups' first real run and the first real build, and now none:
     # both have happened, and each doc says so where it said they were still to come.
@@ -7253,22 +7217,6 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
     # No doc lists what "of phase 3" is built, as if the rest were not.
     for path in _non_adr_docs():
         assert "Of phase 3, " not in path.read_text(encoding="utf-8"), path.relative_to(ROOT)
-    run_it = _section(_read("README.md"), "## Run it")
-    for phrase in (
-        "It then lands the cleaned copy in the fake raw zone, with `ip_addr` dropped.",
-        "The export's uploader is built (phase 3): `make upload` is a dry run, "
-        "`make upload CONFIRM=1` uploads and `make upload CHECK=1` reads the upload back "
-        "and compares it.",
-        "Add `FAKE=1` and each works on the fake export and the fake raw zone, and never "
-        "reaches AWS.",
-        HAPPENED_IN_PHASE_3 + " (phase 3).",
-    ):
-        assert phrase in run_it, phrase
-    assert STILL_TO_COME_IN_PHASE_3 not in run_it
-    assert (
-        "make upload FAKE=1  # dry run of the export's uploader on the fake export (not "
-        "needed to try the project)"
-    ) in run_it.splitlines()
     # What the docs said before the uploader was built is gone from every doc.
     for path in _non_adr_docs():
         text = " ".join(path.read_text(encoding="utf-8").split())
@@ -7850,7 +7798,7 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     assert EXPORT_PREFIX in asked
     assert asked.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
 
-    # The architecture and the README: applied, and what was still to come. The uploader
+    # The architecture: applied, and what was still to come. The uploader
     # was in that list until it was built, and applying the permission until it was
     # applied. The export's table and its loader were what was left of it, then the
     # lookups' first real run and the first real build. Both have happened, so the step
@@ -7866,11 +7814,6 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     ):
         assert phrase in load_step, phrase
     assert STILL_TO_COME_IN_PHASE_3 not in load_step
-    run_it = _section(_read("README.md"), "## Run it")
-    assert (
-        f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028})), and the real "
-        "export is in the raw zone"
-    ) in run_it
 
     # Until the apply, no doc that describes the plan could say the role was in AWS. It
     # is there now, so the check is turned round: none says it is still to be applied.
@@ -8472,9 +8415,6 @@ def test_the_upload_role_is_applied_and_no_doc_still_says_it_is_not():
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     assert "The upload permission is applied: a role of its own, `backtrack-upload`" in load_step
-    assert f"The upload permission is applied ([ADR 0028](docs/adr/{ADR_0028}))" in _section(
-        _read("README.md"), "## Run it"
-    )
 
 
 def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
@@ -8570,19 +8510,13 @@ def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
 def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_has_happened():
     # The real export went up on the day the role was applied, and its check passed. It
     # is loaded since: the row count and date range equalled the dry run's, and the
-    # download is deleted. The README, the architecture and the phase's spec say so. They
+    # download is deleted. The architecture and the phase's spec say so. They
     # said what was left too, the track lookups' first real run and the first real build of
     # the union, until both happened: now they say that.
     up = (
         f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
         "and checked with `make upload CHECK=1`."
     )
-    run_it = _section(_read("README.md"), "## Run it").splitlines()
-    (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
-    assert f", and the {up} {REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3} (phase 3)." in (
-        fake_line
-    )
-    assert fake_line.endswith(f"{REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3} (phase 3).")
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     assert load_step.endswith(
@@ -8592,7 +8526,7 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     )
     # What was still to come before the upload, before the load, and before the lookups'
     # first real run and the first real build, is in neither.
-    for text in (fake_line, load_step):
+    for text in (load_step,):
         assert STILL_TO_COME_IN_PHASE_3 not in text
         assert "still to come" not in text
         assert "the real upload" not in text
@@ -8695,7 +8629,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     ):
         assert loaded.search(said), said
     for rel in (
-        "README.md",
         "docs/architecture.md",
         PHASE_3,
         "docs/data-model.md",
@@ -8750,7 +8683,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     ):
         assert looked_up.search(said), said
     lookups_docs = (
-        "README.md",
         "docs/architecture.md",
         PHASE_3,
         "docs/data-model.md",
@@ -8806,8 +8738,8 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         assert not still_to_look_up.search(text), path.relative_to(ROOT)
     # Each doc that says the lookups are built says how their first real run ended: on
     # Spotify's quota, by design, with the answers it saved kept and loaded and the rest
-    # left to later runs. The README and the architecture say it in the same words.
-    for rel in ("README.md", "docs/architecture.md"):
+    # left to later runs. The architecture says it in these words.
+    for rel in ("docs/architecture.md",):
         said = " ".join(_read(rel).split())
         assert LOOKUPS_FIRST_REAL_RUN in said, rel
         assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in said, rel
@@ -8822,7 +8754,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     assert "The first real run of `make enrich` is still to come" not in _read(
         "docs/data-model.md"
     )
-    assert "no track of mine has been looked up" not in _read("README.md")
 
     # Until the union was built (phase 3, step 6, ADR 0032) no doc said it was, or that
     # `stg_plays` reads the export, and the README and the architecture each said "the
@@ -8856,7 +8787,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         assert real_build.search(said), said
     assert not real_build.search("No real `make all` has run on it.")
     for rel in (
-        "README.md",
         "docs/architecture.md",
         "docs/data-model.md",
         PHASE_3,
@@ -8898,12 +8828,12 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         "model and every test."
     )
     to_come = "first real build of the whole history is still to come: no real `make all` has run"
-    for rel in ("README.md", "docs/architecture.md", "docs/data-model.md", f"docs/adr/{ADR_0032}"):
+    for rel in ("docs/architecture.md", "docs/data-model.md", f"docs/adr/{ADR_0032}"):
         said = " ".join(_read(rel).split())
         assert re.search(r"\bunion\b[^.]* is built\b", said), rel
         assert ran in said, rel
         assert to_come not in said, rel
-    for rel in ("README.md", "docs/architecture.md"):
+    for rel in ("docs/architecture.md",):
         assert "the union of the two sources in `stg_plays` are still to come" not in _read(rel)
         assert HAPPENED_IN_PHASE_3 in _read(rel), rel
         assert STILL_TO_COME_IN_PHASE_3 not in _read(rel), rel
@@ -8919,8 +8849,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     # account: no ID, no ARN and no bucket name.
     runbook = _read(AWS_RUNBOOK)
     scope = _section(_read(PHASE_3), "## Scope")
-    run_it = _section(_read("README.md"), "## Run it").splitlines()
-    (fake_line,) = [line for line in run_it if line.startswith("`make fake` also")]
     flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
     (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
@@ -8941,7 +8869,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     # after it. Each ADR's consequences are read as one passage, so a bullet added beside
     # the ones there now is read too.
     architecture = _read("docs/architecture.md")
-    lookups_paragraph = one(run_it, "The track lookups are built")
     lookups_line = one(
         _section(architecture, "## The track lookups").splitlines(),
         "`make fake` writes fake answers",
@@ -8952,11 +8879,14 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         for name in (ADR_0031, ADR_0032, ADR_0033)
     }
     the_day = ("23", "2026")
+    running = _read(RUNNING).splitlines()
     passages = {
-        "the README": (
-            _from(fake_line, "The upload permission is applied"),
-            [*the_day, "3"],  # "(phase 3)"
+        "the running guide, the export": (one(running, "**The export.**"), []),
+        "the running guide, the track lookups": (
+            one(running, "**The track lookups.**"),
+            ["429"],  # "stops itself on a 429"
         ),
+        "the running guide, comparing": (one(running, "**Comparing the two sources.**"), []),
         "the architecture": (_from(load_step, "The upload permission is applied"), [*the_day]),
         "phase 3, step 2": (
             _from(_table_row(scope, "2")[2], "**Done:**"),
@@ -8994,19 +8924,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         "phase 3, a run's second step": (
             one(_section(_read(PHASE_3), "### A run").splitlines(), "2. **Call Spotify"),
             ["2"],  # the step's own number
-        ),
-        "the README, the track lookups": (
-            lookups_paragraph,
-            # "(phase 3)", "stops itself on a 429", and the 429 Spotify answered the run with
-            ["3", "429", "429"],
-        ),
-        "the README, the union": (
-            one(run_it, "The union of the two sources is built"),
-            ["3", "1", "30"],  # "(phase 3)", "within 1 second", "30 seconds or more"
-        ),
-        "the README, the marts rebuilt": (
-            one(run_it, "The marts are rebuilt"),
-            ["3", "3"],  # "(phase 3)", "every model of phase 3"
         ),
         "the architecture, the track lookups": (
             lookups_line,
@@ -9094,10 +9011,11 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         assert not re.search(r"\b(?:19|20)\d\d\b", passage.replace(APPLIED_ON, "")), name
         for banned in ("arn:aws", "backtrack-raw-", "@", "http", "\u2014"):
             assert banned not in passage, f"{name}: {banned}"
-    # Outside those passages too, none of the five docs names a real delivery folder or a
+    # Outside those passages too, none of the six docs names a real delivery folder or a
     # real file of the export: a folder is written with its placeholder, never a date.
     for rel in (
         "README.md",
+        RUNNING,
         "docs/architecture.md",
         PHASE_3,
         AWS_RUNBOOK,
@@ -9445,16 +9363,11 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
         f"reach the bucket ([ADR 0031](adr/{ADR_0031}))."
     ) in overview
 
-    # The three diagrams draw `make enrich` into the raw zone's box, which says S3. They
+    # The two diagrams draw `make enrich` into the raw zone's box, which says S3. They
     # are left as they are, and each has the note right beside it: the first paragraph
-    # under the diagram in the README and in the architecture, and the line that links
-    # the editable one.
+    # under the diagram in the architecture, and the line that links the editable one. The
+    # README's simpler diagram draws the lookups straight to the warehouse.
     for rel, note in (
-        (
-            "README.md",
-            "The track lookups' answers stay on my laptop and never reach the bucket "
-            f"([ADR 0031](docs/adr/{ADR_0031})).",
-        ),
         (
             "docs/architecture.md",
             "One arrow is simpler than what is built: the track lookups' answers land in "
@@ -9502,39 +9415,10 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     ]
     assert "and `raw.tracks`, every answer the track lookups have saved." in warehouse
 
-    # The README: the command, and the paragraph that says what it does.
-    readme = _read("README.md")
-    run_it = _section(readme, "## Run it")
-    assert (
-        "make enrich     # dry run of the track lookups: how many tracks only the export has "
-        "still have no answer (not needed to try the project)"
-    ) in run_it.splitlines()
-    (paragraph,) = [
-        line for line in run_it.splitlines() if line.startswith("The track lookups are built")
-    ]
-    for piece in (
-        "`make enrich` is a dry run: it prints how many tracks have no answer yet and an "
-        "estimate of the time, and makes no request.",
-        "`make enrich CONFIRM=1` looks them up, slowly, and stops itself on a 429.",
-        "a saved answer is never asked for twice",
-        "in the raw zone on my laptop only, never in the bucket "
-        f"([ADR 0031](docs/adr/{ADR_0031}))",
-        "`make load` reads the answers into `raw.tracks`",
-        "It prints counts only: no track name, track ID or ISRC.",
-        "`make fake` writes fake answers for the fake export's own tracks",
-        LOOKUPS_FIRST_REAL_RUN,
-    ):
-        assert piece in paragraph, piece
-    # The paragraph ended "The first real run is still to come ..." until the run was made,
-    # and so did the architecture's section on the lookups.
-    assert paragraph.endswith(LOOKUPS_FIRST_REAL_RUN)
-    assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in readme
+    # The architecture's section on the lookups ended "The first real run is still to come
+    # ..." until the run was made.
     assert LOOKUPS_FIRST_REAL_RUN in section
     assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in architecture
-    assert (
-        "The track lookups' answers stay on my laptop and never reach the bucket "
-        f"([ADR 0031](docs/adr/{ADR_0031}))."
-    ) in readme
 
     # CLAUDE.md's Commands block: one line for the command, after the upload's, and the
     # file names the command nowhere else.
@@ -9821,8 +9705,7 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "its track.",
         # "passes 129 dbt checks" until the lookups' answers added six (ADR 0033): 129 is
         # what the build passed at this step. Step 8 gave the count there was until phase 4
-        # added `hour_nz`, and now says what it passed at its own step too: the README
-        # gives the count there is now.
+        # added `hour_nz`, and now says what it passed at its own step too.
         "Tested on fake data: the fake export now holds each case, and `make all` passed 129 "
         "dbt checks at this step.",
     ):
@@ -9973,42 +9856,14 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
-    # The README and the architecture: built, how, and that the first real build has run,
+    # The architecture: built, how, and that the first real build has run,
     # in the same words as the ADR. Each said, in the ADR's words, that it was still to come.
-    run_it = _section(_read("README.md"), "## Run it")
-    (union,) = [line for line in run_it.splitlines() if line.startswith("The union of the two")]
-    assert union.startswith(
-        "The union of the two sources is built (phase 3): `stg_plays` holds the API's plays "
-        "and the export's music records together, one row per play "
-        f"([ADR 0032](docs/adr/{ADR_0032}))."
-    )
-    for piece in (
-        "An API play and an export record of the same track within 1 second are one play, "
-        "kept with the export's time and listen time and the API's playlist.",
-        "a play counts when it ran 30 seconds or more and was not skipped: a skipped or a "
-        "short play stays in `fct_plays`, and no count includes it.",
-    ):
-        assert piece in union, piece
-    assert union.endswith(f"It is built and tested on fake data. {UNION_ON_REAL_DATA}")
-    assert UNION_ON_FAKE_DATA not in run_it
     # 129 checks and 112 tests until the lookups' answers were read: the fourth raw table
     # brought six tests of its own (ADR 0033), and it is named with the other three. 135
     # checks and 118 tests until `hour_nz` brought four tests of its own (phase 4). 139
     # checks, 122 tests and 17 models until `mart_track_first_play` came with eight tests
     # of its own (phase 4, ADR 0035). 148 checks, 130 tests and 18 models until the sync's
     # six models and their raw table came with 52 tests of their own (phase 4, ADR 0037).
-    assert "Since the union, each of them covers both sources." in run_it
-    assert (
-        "`make build` passes 207 checks on the fake data: 183 tests and the 24 models."
-    ) in run_it
-    assert "passes 148 checks" not in run_it
-    assert "passes 129 checks" not in run_it
-    assert "passes 135 checks" not in run_it
-    assert "passes 139 checks" not in run_it
-    assert (
-        "`dbt build` tests the API's three raw tables, the export's and the track lookups'"
-    ) in run_it
-    assert "the API's two raw tables" not in run_it
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
@@ -10045,7 +9900,7 @@ PHASE_3_ON_REAL_DATA = (
 )
 
 
-# What the README and the architecture say `make compare` does when the marts are older
+# What the architecture says `make compare` does when the marts are older
 # than the load.
 COMPARE_STOPS_ON_STALE_MARTS = (
     "It stops with no numbers when a play in that window is not in `fct_plays` yet, which is "
@@ -10307,29 +10162,9 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     assert PHASE_3_ON_FAKE_DATA not in data_model
     assert "The first real lookups are not loaded yet" not in data_model
 
-    # The README and the architecture: built, on fake data, with `make compare`, and what
+    # The architecture: built, on fake data, with `make compare`, and what
     # has happened on real data since, in the same words. Each said, in the same words, that
     # it was still to come.
-    run_it = _section(_read("README.md"), "## Run it")
-    (rebuilt,) = [line for line in run_it.splitlines() if line.startswith("The marts are rebuilt")]
-    for piece in (
-        "The marts are rebuilt on both sources and the lookups (phase 3):",
-        f"([ADR 0033](docs/adr/{ADR_0033})).",
-        "A track with no answer yet, or one Spotify didn't have, stays a name with no album "
-        "and no artists.",
-        "`make compare` prints how the two sources compare in the window both cover",
-        "opened read-only, and prints counts and shares only: no track, no ID and no date.",
-        COMPARE_STOPS_ON_STALE_MARTS,
-    ):
-        assert piece in rebuilt, piece
-    assert rebuilt.endswith(
-        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_REAL_DATA}"
-    )
-    assert PHASE_3_ON_FAKE_DATA not in run_it
-    assert (
-        "make compare    # how the two sources compare where they overlap, in counts and "
-        "shares (reads the warehouse `make build` built, writes nothing)"
-    ) in run_it
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
@@ -10413,13 +10248,7 @@ def test_the_docs_list_hour_nz_on_stg_plays_and_fct_plays_and_say_hours_are_new_
         "zones wait until there's more than one user."
     )
 
-    # The README's line on time, and the dashboard plan's: hours are New Zealand hours.
-    readme = _section(_read("README.md"), "## Data model").splitlines()
-    (on_time,) = [line for line in readme if line.startswith("- Timestamps are UTC.")]
-    assert on_time == (
-        "- Timestamps are UTC. `date_nz` is the play's day in New Zealand and joins to "
-        "`dim_date`. `hour_nz` is its hour of the day there, from 0 to 23."
-    )
+    # The dashboard plan's line on time: hours are New Zealand hours.
     plan = _read("dashboard/README.md")
     picker = _bullet(_section(plan, "## Rules for every page"), "One period picker.")
     assert picker.endswith(
@@ -10855,7 +10684,6 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
         "with what they share in the root"
     )
     assert map_line in _section(_read("CLAUDE.md"), "## Folder map").splitlines()
-    assert map_line in _section(_read("README.md"), "## Repo layout").splitlines()
     architecture = _read("docs/architecture.md")
     (paragraph,) = [
         line for line in architecture.splitlines() if line.startswith("The loaders are in")
@@ -10903,49 +10731,6 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         (line,) = [line for line in makefile.splitlines() if line.startswith(f"{target}:")]
         assert " ## build the dashboard" in line, target
 
-    # The README: the two commands in the block, and a paragraph on what is built.
-    readme = _read("README.md")
-    run_it = _section(readme, "## Run it")
-    commands = run_it.split("```bash\n", 1)[1].split("```")[0].splitlines()
-    assert (
-        "make dashboard-build  # build the dashboard's static site in dashboard/build from that "
-        "warehouse (needs Node 24; the first run installs the Node packages)"
-    ) in commands
-    assert (
-        f"make dashboard  # build the dashboard, then serve it at {address} (REFRESH=1 runs "
-        "make all first, PHONE=1 serves it to the home network)"
-    ) in commands
-    (built,) = [
-        line for line in run_it.splitlines() if line.startswith("The dashboard's pages")
-    ]
-    for piece in (
-        "The dashboard's pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page, the Habits page, the Data health page, and "
-        "a detail page each for an artist, a song and a playlist.",
-        "A detail page shows one artist, song or playlist for all time: the one its address "
-        "asks for, or the most played one. Each name on the Overview and the Charts page "
-        "links to its own, wherever it has one.",
-        "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
-        "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
-        "the number one of every month.",
-        "The Habits page shows how I listen: session totals, the busiest hour and day, the "
-        "listening clock, every day for a year, where plays start, how long sessions last and "
-        "skips.",
-        "It needs Node 24 and npm.",
-        "`make dashboard-build` builds a static site in `dashboard/build` from the warehouse "
-        "`make build` reads, and stops if there is no warehouse yet.",
-        "The first run installs the Node packages from the lock file",
-        f"([ADR 0030](docs/adr/{ADR_0030}))",
-        f"serves it on this laptop only, at `{address}`, until Ctrl-C.",
-        "`make dashboard REFRESH=1` runs `make all` first and stops if it fails.",
-        "`make dashboard PHONE=1` serves it to the home network and prints the address to "
-        "open on a phone: the site has no login, so anyone on that network can open it.",
-        "[dashboard/README.md](dashboard/README.md)",
-        " Data health shows whether the sync kept up, the possible gaps, the playlists with "
-        "no name, whether playlist answers are still being saved and how the last dbt build "
-        "went, and checks that the rows the site was built with match the marts.",
-    ):
-        assert piece in built, piece
     # What the Data health page checks is the site's rows against the marts. No doc says
     # it checks that the pages count right: it does not run a page's own queries.
     for path in _non_adr_docs():
@@ -11309,19 +11094,12 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
     )
     assert "Decide when the Overview page is built" not in plan
 
-    # The README and the architecture name it as the eighteenth model, after phase 2's.
-    run_it = _section(_read("README.md"), "## Run it")
+    # The architecture names it as the eighteenth model, after phase 2's.
     (transform,) = [
         line
         for line in _read("docs/architecture.md").splitlines()
         if line.startswith("5. **Transform.**")
     ]
-    assert (
-        f"That is every model of phase 2. Phase 4 adds an eighteenth, `{FIRST_PLAY_MART}`: a "
-        "table in `marts` with one row per track per user, with the user's first counted play "
-        "of the track and its New Zealand day, and a test fails the build if a row is not that "
-        f"play ([ADR 0035](docs/adr/{ADR_0035})). Since the union,"
-    ) in run_it
     assert (
         "then builds and tests the twenty-four. That is every model of phase 2. The eighteenth is "
         f"phase 4's: `{FIRST_PLAY_MART}`, a table in `marts` with one row per track per user, "
@@ -12212,15 +11990,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
 
 
 def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed():
-    # The README, the architecture, the data model and the phase 4 spec: every page of
-    # step 1 is built, and each warns when the last dbt build had a failure.
-    (built,) = [
-        line for line in _read("README.md").splitlines() if line.startswith("The dashboard's pages")
-    ]
-    assert (
-        " Every page warns at its top when the last dbt build had a failure, and links to Data "
-        "health, which names what failed. It needs Node 24 and npm."
-    ) in built
+    # The architecture, the data model and the phase 4 spec: every page of step 1 is built,
+    # and each warns when the last dbt build had a failure.
     (serve,) = [
         line for line in _read("docs/architecture.md").splitlines() if line.startswith("6. ")
     ]
@@ -12573,16 +12344,16 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
         "one exception is the dashboard's `build_results.sql`, which converts the time in dbt's "
         f"results file, a time no model can reach ([ADR 0037](docs/adr/{ADR_0037}))."
     )
-    # The README says when `make dashboard-build` stops for want of a build.
+    # The running guide says when `make dashboard-build` stops for want of a build.
     assert (
         "It stops, too, when `make load` ran after the last `make build`, or that build was "
         "stopped part way or could not start: run `make build` first."
-    ) in _read("README.md")
-    # The README says why a site built from fake data reads as late.
+    ) in _read(RUNNING)
+    # The running guide says why a site built from fake data reads as late.
     assert (
         "On a site built from the fake data it says the sync is late: the status is as of the "
         "load, and the fake responses' fetch times are weeks before any load."
-    ) in _read("README.md")
+    ) in _read(RUNNING)
 
     # No doc that describes the plan still gives the build's count from before the sync's
     # models as today's, or says the Data health page is only a start.
@@ -12855,9 +12626,9 @@ def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_th
     )
     assert instructions.count("detail-shape") == 1
 
-    # The README's block: after `make compare`, which reads the same warehouse.
+    # The running guide's block: after `make compare`, which reads the same warehouse.
     commands = (
-        _section(_read("README.md"), "## Run it").split("```bash\n", 1)[1].split("```")[0]
+        _section(_read(RUNNING), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     ).splitlines()
     line = (
         "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
