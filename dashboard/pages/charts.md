@@ -320,11 +320,37 @@ with artist_albums as (
         albums.artist_id
 ),
 
+-- The artists who have a page of their own: each one who is the primary artist of a song
+-- with a counted play, which is the artist page's own rule. An album's artist need not be
+-- one: the "Various Artists" of a compilation is the primary artist of no song.
+artists_with_a_page as (
+    select distinct plays.artist_id
+    from backtrack.plays as plays
+    where
+        plays.is_counted
+        and plays.artist_id is not null
+),
+
+-- A song, an artist and a playlist each have a page of their own, and an album has none.
+-- name_link is the address of the row's own page and detail_link that of the artist beside
+-- a song or an album: each is made from the ID, written so that an address can hold it,
+-- and never from a name. Where there is no page or no ID there is no address: an album's
+-- name, a playlist's owner, a song or an album with no artist yet, and an album whose
+-- artist has no page. Every row a tab shows has a counted play, so a song, its own artist
+-- and a playlist always have their page.
+--
+-- The name here is the one the rows are put in order by. What a row shows is "(no name)"
+-- where that name is missing or empty, so a link always has a word to click.
 described as (
     select distinct
         plays.track_id as item_id,
         coalesce(plays.track_name, '(no name)') as name,
-        coalesce(plays.artist_name, '(no artist yet)') as detail,
+        case
+            when plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(plays.artist_name, ''), '(no name)')
+        end as detail,
+        '/song/?id=' || url_encode(plays.track_id) as name_link,
+        '/artist/?id=' || url_encode(plays.artist_id) as detail_link,
         'album' as link_kind,
         plays.album_id as link_id
     from backtrack.plays as plays
@@ -334,6 +360,8 @@ described as (
         plays.artist_id as item_id,
         plays.artist_name as name,
         '' as detail,
+        '/artist/?id=' || url_encode(plays.artist_id) as name_link,
+        null as detail_link,
         'album' as link_kind,
         artist_albums.album_id as link_id
     from backtrack.plays as plays
@@ -347,10 +375,17 @@ described as (
     select
         albums.album_id as item_id,
         albums.album_name as name,
-        coalesce(albums.artist_name, '') as detail,
+        case
+            when albums.artist_id is null then ''
+            else coalesce(nullif(albums.artist_name, ''), '(no name)')
+        end as detail,
+        null as name_link,
+        '/artist/?id=' || url_encode(artists_with_a_page.artist_id) as detail_link,
         'album' as link_kind,
         albums.album_id as link_id
     from backtrack.albums as albums
+    left join artists_with_a_page
+        on albums.artist_id = artists_with_a_page.artist_id
     where
         '${inputs.tab}' = 'albums'
         and albums.album_id is not null
@@ -359,6 +394,8 @@ described as (
         playlists.playlist_id as item_id,
         playlists.playlist_name as name,
         coalesce(playlists.owner_name, '') as detail,
+        '/playlist/?id=' || url_encode(playlists.playlist_id) as name_link,
+        null as detail_link,
         'playlist' as link_kind,
         playlists.playlist_id as link_id
     from backtrack.playlists as playlists
@@ -402,6 +439,8 @@ pictured as (
         described.item_id,
         described.name,
         described.detail,
+        described.name_link,
+        described.detail_link,
         described.link_kind,
         replace(replace(replace(replace(replace(
             described.link_id,
@@ -435,6 +474,8 @@ select
     item_id,
     name,
     detail,
+    name_link,
+    detail_link,
     case
         when image_url is null then
             '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
@@ -517,17 +558,22 @@ names as (
     select
         item_id,
         name,
-        detail
+        detail,
+        name_link,
+        detail_link
     from ${items}
 ),
 
 -- The plays are counted before any name is joined, and each item has one name at most, so
 -- no play is dropped or repeated. A tie goes to the name that sorts first, then to the ID.
+-- An empty name is shown as a missing one is, and sorts as itself.
 ranked as (
     select
         counted.item_id,
-        coalesce(names.name, '(no name)') as name,
+        coalesce(nullif(names.name, ''), '(no name)') as name,
         coalesce(names.detail, '') as detail,
+        names.name_link,
+        names.detail_link,
         counted.plays,
         row_number() over (
             order by
@@ -561,6 +607,8 @@ select
     ranked.item_id,
     ranked.name,
     ranked.detail,
+    ranked.name_link,
+    ranked.detail_link,
     cast(ranked.plays as integer) as plays,
     ranked.plays / nullif(total.plays, 0) as share,
     case
@@ -588,6 +636,8 @@ with top as (
         item_id,
         name,
         detail,
+        name_link,
+        detail_link,
         plays,
         share,
         moved
@@ -681,6 +731,8 @@ select
     coalesce(items.cover, '') as cover,
     top.name,
     top.detail,
+    top.name_link,
+    top.detail_link,
     top.plays,
     top.share,
     trends.trend
@@ -930,6 +982,8 @@ items as (
         item_id,
         name,
         detail,
+        name_link,
+        detail_link,
         cover
     from ${items}
 ),
@@ -957,7 +1011,7 @@ select
     months.month_label,
     coalesce(items.cover, '') as cover,
     case
-        when placed.item_id is not null then coalesce(items.name, '(no name)')
+        when placed.item_id is not null then coalesce(nullif(items.name, ''), '(no name)')
         when month_totals.plays is null then 'No counted play this month'
         else
             case '${inputs.tab}'
@@ -968,6 +1022,8 @@ select
             end
     end as name,
     coalesce(items.detail, '') as detail,
+    items.name_link,
+    items.detail_link,
     cast(placed.plays as integer) as plays
 from months
 left join placed
@@ -1031,16 +1087,26 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=rule />
 
+{#key inputs.tab}
 <DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
+{/if}
     <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
+{/key}
 
 <Value data={notes} column=moves /> <Value data={notes} column=share />
 
@@ -1062,10 +1128,20 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=months />
 
+{#key inputs.tab}
 <DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
+{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
     <Column id=detail title="By" wrap=true />
+{/if}
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
+{/key}

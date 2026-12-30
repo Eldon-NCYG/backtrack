@@ -1957,11 +1957,15 @@ def test_the_nav_lists_habits_after_charts_and_before_data_health():
         return dict(line.split(": ", 1) for line in front.splitlines())
 
     # Evidence's nav has the index page first and then the others by `sidebar_position`.
+    # The three detail pages are not in it (tests/test_dashboard_details.py).
     assert sorted(path.name for path in PAGES.glob("*.md")) == [
+        "artist.md",
         "charts.md",
         "data-health.md",
         HABITS,
         OVERVIEW,
+        "playlist.md",
+        "song.md",
     ]
     assert front_matter(OVERVIEW) == {"title": "Overview"}
     assert front_matter("charts.md") == {"title": "Charts", "sidebar_position": "1"}

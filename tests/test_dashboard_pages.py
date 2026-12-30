@@ -23,6 +23,7 @@ from dashboard_pages import (
     ZONES,
     Play,
     _is_a_number,
+    asked,
     bare_figures,
     built_text,
     compiled,
@@ -42,6 +43,7 @@ from test_dashboard import Table, _reads
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
 CHARTS = "charts.md"
+DETAILS = ["artist.md", "playlist.md", "song.md"]
 HABITS = "habits.md"
 
 
@@ -965,6 +967,8 @@ def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
         "track_id": "song-hit",
         "song": "Song Hit",
         "artist": "Song Hit Artist",
+        "song_link": "/song/?id=song-hit",
+        "artist_link": "/artist/?id=song-hit-artist",
         "plays": 8,
         "plays_label": "plays in its first two weeks",
         "first_day_label": "1 Oct 2026",
@@ -1151,15 +1155,27 @@ def _top(zone, name, inputs):
     return run_page_query(con, OVERVIEW, name, inputs)
 
 
+def _unlinked(rows):
+    """A list's rows without their links, each of which is made from the row's ID."""
+    for row in rows:
+        assert [column for column in row if column.endswith("_link")], row
+    return [
+        {column: value for column, value in row.items() if not column.endswith("_link")}
+        for row in rows
+    ]
+
+
 def test_top_songs_rank_the_periods_counted_plays(zone):
     # Three songs tie on 3: the name decides. song-d has no name and no artist.
-    assert _top(zone, "top_songs", picked("7d")) == [
+    # Each row links its song and its artist to their pages by ID: tests/
+    # test_dashboard_details.py holds the links, so they are left out of the rows here.
+    assert _unlinked(_top(zone, "top_songs", picked("7d"))) == [
         {"rank": 1, "song": "Song A", "artist": "X", "plays": 3},
         {"rank": 2, "song": "Song B", "artist": "Y", "plays": 3},
         {"rank": 3, "song": "Song C", "artist": "X", "plays": 3},
         {"rank": 4, "song": "(no name)", "artist": "(no artist yet)", "plays": 1},
     ]
-    assert _top(zone, "top_songs", picked("all"))[0] == {
+    assert _unlinked(_top(zone, "top_songs", picked("all")))[0] == {
         "rank": 1,
         "song": "Song Old",
         "artist": "Song Old Artist",
@@ -1169,7 +1185,7 @@ def test_top_songs_rank_the_periods_counted_plays(zone):
 
 def test_top_artists_count_a_play_under_its_primary_artist_only(zone):
     # song-a's guest gets nothing, and song-d's play has no artist to go under.
-    assert _top(zone, "top_artists", picked("7d")) == [
+    assert _unlinked(_top(zone, "top_artists", picked("7d"))) == [
         {"rank": 1, "artist": "X", "plays": 6},
         {"rank": 2, "artist": "Y", "plays": 3},
     ]
@@ -1192,7 +1208,7 @@ def test_top_artists_rank_by_plays_first_and_a_tie_goes_to_the_name_that_sorts_f
         artist_names={"a": "Alpha", "b": "Zulu", "c": "November", "d": "Mike"},
     )
 
-    assert run_page_query(con, OVERVIEW, "top_artists", picked("7d")) == [
+    assert _unlinked(run_page_query(con, OVERVIEW, "top_artists", picked("7d"))) == [
         {"rank": 1, "artist": "Zulu", "plays": 5},
         {"rank": 2, "artist": "Mike", "plays": 3},
         {"rank": 3, "artist": "November", "plays": 3},
@@ -1215,13 +1231,12 @@ def test_a_tie_in_the_top_songs_goes_to_the_name_that_sorts_first_and_not_to_the
 
 def test_top_playlists_count_the_plays_started_from_a_playlist(zone):
     # The 9 skips from the road trip playlist don't count, nor do plays from an album.
-    assert _top(zone, "top_playlists", picked("7d")) == [
+    assert _unlinked(_top(zone, "top_playlists", picked("7d"))) == [
         {"rank": 1, "playlist": "Road trip", "plays": 3},
         {"rank": 2, "playlist": "Spotify-made playlist", "plays": 3},
     ]
-    assert _top(
-        zone, "top_playlists", picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
-    ) == [
+    one_day = picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
+    assert _unlinked(_top(zone, "top_playlists", one_day)) == [
         {"rank": 1, "playlist": "Road trip", "plays": 1},
     ]
 
@@ -1606,14 +1621,17 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    # The Charts page's queries are run by tests/test_dashboard_charts.py and the Habits
-    # page's by tests/test_dashboard_habits.py, each with the same test of its own. No
-    # other page is there to go unchecked.
+    # The Charts page's queries are run by tests/test_dashboard_charts.py, the Habits
+    # page's by tests/test_dashboard_habits.py and the three detail pages' by
+    # tests/test_dashboard_details.py, each with the same test of its own. No other page
+    # is there to go unchecked.
     assert sorted(path.name for path in PAGES.rglob("*.md")) == [
+        *DETAILS[:1],
         CHARTS,
         DATA_HEALTH,
         HABITS,
         OVERVIEW,
+        *DETAILS[1:],
     ]
 
 
@@ -1819,6 +1837,12 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
     # before it joins that list of items (tests/test_dashboard_charts.py), and the Habits
     # page looks a play's playlist up in a list that has each one once
     # (tests/test_dashboard_habits.py).
+    #
+    # The detail pages read both. Each reads the playlists' covers in its `covers` query.
+    # The artist's and the song's pages look a play's playlist up for their starting
+    # places, and the playlist's page looks each playlist's name up for its list, after
+    # the plays are counted. The first day of an artist, of a song and of each of an
+    # artist's songs is the first-play mart's (tests/test_dashboard_details.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
@@ -1826,15 +1850,31 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
                 if table.name in reading:
                     reading[table.name].add((page, name))
     assert reading == {
-        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items"), (HABITS, "starts")},
-        "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
+        "playlists": {
+            (OVERVIEW, "top_playlists"),
+            (CHARTS, "items"),
+            (HABITS, "starts"),
+            ("artist.md", "covers"),
+            ("artist.md", "places"),
+            ("song.md", "covers"),
+            ("song.md", "places"),
+            ("playlist.md", "covers"),
+            ("playlist.md", "playlists"),
+        },
+        "first_plays": {
+            (OVERVIEW, "new_favourites"),
+            (OVERVIEW, "totals"),
+            ("artist.md", "figures"),
+            ("artist.md", "songs"),
+            ("song.md", "figures"),
+        },
     }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
-# need no empty state. Every other component that takes rows has one. The last five are
-# the Habits page's.
+# need no empty state. Every other component that takes rows has one. Five are the Habits
+# page's, and the last three the detail pages'.
 ALWAYS_A_ROW = (
     "freshness",
     "period",
@@ -1847,6 +1887,9 @@ ALWAYS_A_ROW = (
     "year_note",
     "start_state",
     "skips",
+    "chosen",
+    "figures",
+    "place_state",
 )
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
@@ -1881,11 +1924,17 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
-    # The last five are the Habits page's alone: tests/test_dashboard_habits.py shows each
-    # always gives one row, whichever period is picked.
-    for name in ALWAYS_A_ROW[6:]:
+    # Five are the Habits page's alone: tests/test_dashboard_habits.py shows each always
+    # gives one row, whichever period is picked.
+    for name in ALWAYS_A_ROW[6:11]:
         assert name in page_queries(HABITS), name
         assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
+    # The last three are the detail pages' alone: tests/test_dashboard_details.py shows
+    # each gives one row whatever the address asks for, and with nothing to show.
+    for name in ALWAYS_A_ROW[11:]:
+        assert any(name in page_queries(page) for page in DETAILS), name
+        for page in (OVERVIEW, CHARTS, HABITS, DATA_HEALTH):
+            assert name not in page_queries(page), f"{page}: {name}"
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1936,16 +1985,35 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         # two, and one that holds the playlists' list. The Charts page has the covers' two
         # tags, in the one query that writes them, the one tag that goes with them, and the
         # pickers' two wrappers. The Habits page has the pickers' two wrappers and nothing
-        # else.
+        # else. A detail page has the same tag that goes with the covers, the covers' two
+        # tags, in the one query that writes them, and the one wrapper that keeps its
+        # figures out of sight until they are for its address
+        # (tests/test_dashboard_details.py holds what that wrapper waits for).
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
+        if page in DETAILS:
+            assert plain_tags[:3] == [*COVER_REFERRER_POLICY, *COVER_TAGS], page
+            assert len(plain_tags) == 4, page
+            assert plain_tags[3].startswith(
+                '<div style="display: {chosen.error || (chosen[0]?.stamp && '
+            ), page
+            # The cover in the page's header is that query's markup, shown as it is: the
+            # one place a page hands the browser markup outside a table.
+            assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text
+            continue
+        assert "{@html" not in text, page
         assert plain_tags == {
             OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
             CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
             HABITS: [*PICKER_WRAPPERS],
         }.get(page, []), page
-    # The covers' tags are all in the Charts page's `items` query, and only there.
+    # The covers' tags are all in the Charts page's `items` query, and only there. A detail
+    # page's are all in its `covers` query.
     for name, sql in page_queries(CHARTS).items():
         assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
+    for page in DETAILS:
+        for name, sql in page_queries(page).items():
+            written = re.findall(r"<[a-z][^>]*>", sql)
+            assert written == (COVER_TAGS if name == "covers" else []), f"{page}: {name}"
 
 
 # A count is shown as a whole number with separators, at any size. Left alone, Evidence
@@ -1954,7 +2022,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
 # value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
-COUNT_PAGES = (OVERVIEW, CHARTS, HABITS)
+COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, *DETAILS)
 FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
@@ -2042,9 +2110,11 @@ def _numbers_shown(markup, numbers):
 def test_every_number_a_page_shows_names_its_format():
     con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
     shown = {}
+    # A detail page has no picker: its queries read the address, here one that names no ID.
+    inputs = {**picked("all"), **asked()}
     for page in COUNT_PAGES:
         markup = QUERY_BLOCK.sub("", _page_text(page))
-        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, picked("all")))
+        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, inputs))
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
     # totals twice over (with and without a comparison), a card's rank and plays, the rank
@@ -2088,6 +2158,37 @@ def test_every_number_a_page_shows_names_its_format():
         "<BigValue skips.skipped>",
         "<BigValue skips.skipped>",
     ]
+    # A detail page: its plays and its different songs, the chart of its months, the place
+    # and the plays of each table and of the list under it, and the share of the starting
+    # places. Its rank, its share of all plays and its most played month are text its
+    # queries have already put in the form they show.
+    places = ["<Column places.plays>", "<Column places.share>"]
+    assert shown["artist.md"] == [
+        "<BigValue figures.plays>",
+        "<BigValue figures.songs>",
+        "<BarChart months>",
+        "<Column songs.place>",
+        "<Column songs.plays>",
+        *places,
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
+    assert shown["song.md"] == [
+        "<BigValue figures.plays>",
+        "<BarChart months>",
+        *places,
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
+    assert shown["playlist.md"] == [
+        "<BigValue figures.plays>",
+        "<BigValue figures.songs>",
+        "<BarChart months>",
+        "<Column songs.place>",
+        "<Column songs.plays>",
+        "<Column matches.place>",
+        "<Column matches.plays>",
+    ]
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -2098,6 +2199,11 @@ def test_every_number_a_page_shows_names_its_format():
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
     assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
+    assert sorted(formats["artist.md"]) == [*["num0"] * 8, "pct1"]
+    assert sorted(formats["song.md"]) == [*["num0"] * 5, "pct1"]
+    assert set(formats["playlist.md"]) == {"num0"} and len(formats["playlist.md"]) == 7
+    for page in ("artist.md", "song.md"):
+        assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(page)
 
 
 @pytest.mark.parametrize(
@@ -2276,7 +2382,10 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
 def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(tmp_path):
     # The same quiet warehouse, with the top songs table's empty state taken away.
     def without_the_empty_state(page):
-        table = '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false'
+        table = (
+            '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false '
+            "sortable=false"
+        )
         assert f"{table} emptySet=pass" in page
         return page.replace(f"{table} emptySet=pass", table)
 
@@ -2303,7 +2412,11 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
 
     def with_a_column_that_is_not_there(page):
         # The top songs query, which only a DataTable reads.
-        last_column = "    song,\n    artist,\n    cast(plays as integer) as plays\n"
+        last_column = (
+            "    '/artist/?id=' || url_encode(artist_id) as artist_link,\n"
+            "    cast(plays as integer) as plays\nfrom counted\norder by rank\nlimit 10\n```\n\n"
+            "```sql top_artists\n"
+        )
         assert page.count(last_column) == 1
         return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
 

@@ -121,6 +121,7 @@ make lint      # ruff
 make all       # load + build
 make dashboard-build  # build the dashboard's static site in dashboard/build from the warehouse `make load` fills (the first run installs the Node packages from the lock file)
 make dashboard  # build the dashboard, then serve it on this laptop only; `REFRESH=1` runs `make all` first, `PHONE=1` serves it to the home network
+make detail-shape  # print `yes` or `no`: would one built page for each artist, song and playlist be more pages than build in five minutes? (reads the warehouse, writes nothing)
 ```
 
 ## Folder map

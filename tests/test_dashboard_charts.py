@@ -42,7 +42,7 @@ from dashboard_pages import (
     thousands_of_plays,
     thousands_picked,
 )
-from test_dashboard import Table, _reads
+from test_dashboard import PAGES_WITH_COVERS, Table, _reads
 
 CHARTS = "charts.md"
 OVERVIEW = "index.md"
@@ -1914,7 +1914,7 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     assert covers["Song B"] == covers["Song C"] == NO_COVER
 
 
-def test_the_charts_page_tells_the_browser_to_send_no_referrer():
+def test_each_page_with_covers_tells_the_browser_to_send_no_referrer():
     # A browser that asks another server for a picture says, by default, which site asked:
     # the site's address, which with `make dashboard PHONE=1` is the laptop's own on the home
     # network. A cover drawn as a background can't carry a policy of its own, as an image
@@ -1925,18 +1925,24 @@ def test_the_charts_page_tells_the_browser_to_send_no_referrer():
     # build stops at a second ("A component can only have one <svelte:head> tag"). Chrome
     # follows the tag where it is: a look at a built site shows no Referer on a cover's
     # request.
-    text = _page_text(CHARTS)
+    #
+    # The three detail pages show covers too, so each holds the same tag in the same place.
+    with_covers = [CHARTS, "artist.md", "playlist.md", "song.md"]
     policy = '<meta name="referrer" content="no-referrer" />\n'
-    assert text.count(policy) == 1
-    assert text.count("<meta") == 1
-    assert "svelte:head" not in text
-    # It stands before the first query, on a line of its own, and in no block that could
-    # leave it out: it is read before any cover is asked for.
-    before = text.split("```sql", 1)[0]
-    assert before.endswith("---\n\n" + policy + "\n")
-    assert "{#if" not in before
+    for page in with_covers:
+        text = _page_text(page)
+        assert text.count(policy) == 1, page
+        assert text.count("<meta") == 1, page
+        assert "svelte:head" not in text, page
+        # It stands before the first query, on a line of its own, and in no block that
+        # could leave it out: it is read before any cover is asked for.
+        before = text.split("```sql", 1)[0]
+        assert before.endswith("---\n\n" + policy + "\n"), page
+        assert "{#if" not in before, page
+        # And the page is one of those the no-address rule lets a cover's link through on.
+        assert f"dashboard/pages/{page}" in PAGES_WITH_COVERS, page
     # No other page asks another server for anything, so no other page has the tag.
-    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name != CHARTS]
+    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name not in with_covers]
     assert others
     for page in others:
         assert "<meta" not in _page_text(page), page
@@ -1986,19 +1992,39 @@ def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
 
 # What the page holds besides its queries.
 
+# The two columns of names, as both tables have them. A name is a link to its own page
+# where its kind has one: a song's, an artist's and a playlist's name, and the artist
+# beside a song or an album. An album has no page and a playlist's owner is no artist, so
+# on those tabs the column is plain text: Evidence's link column would draw every cell of
+# it in the link's colour. A column put in by an `{#if}` after the table is drawn would
+# go to the table's far end, so each table is inside a `{#key}` on the tab: picking a tab
+# draws it afresh, with its columns in the order written.
+NAME_COLUMNS = """{#if inputs.tab === 'albums'}
+    <Column id=name title="Name" wrap=true />
+{:else}
+    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
+{/if}
+{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
+{:else}
+    <Column id=detail title="By" wrap=true />
+{/if}
+"""
 TOP_TABLE = (
+    "{#key inputs.tab}\n"
     "<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No {inputs.tab} to rank in this period.">'
     """
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Name" wrap=true />
-    <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
+"""
+    + NAME_COLUMNS
+    + """    <Column id=plays title="Plays" fmt=num0 />
     <Column id=share title="Share" fmt=pct1 />
     <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
 </DataTable>
+{/key}
 """
 )
 # A line chart, written as the two components Evidence's own LineChart is made of. LineChart
@@ -2026,15 +2052,17 @@ CHART = (
 # The table has no rows on the Playlists tab of a warehouse the sync has not reached, which
 # has plays all the same: its empty state says nothing of plays.
 ONES_TABLE = (
+    "{#key inputs.tab}\n"
     "<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass "
     'emptyMessage="No month has a number one yet.">'
     """
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
-    <Column id=name title="Name" wrap=true />
-    <Column id=detail title="By" wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
+"""
+    + NAME_COLUMNS
+    + """    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
+{/key}
 """
 )
 BEFORE_THE_FIRST_SYNC = (
@@ -2080,9 +2108,15 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     # The number ones never follow the period, so no `{#if}` holds them: they are on the
     # page whatever is picked, the period before the first sync day included.
     assert always.count(ONES_TABLE) == 1
-    assert always.rstrip().endswith("</DataTable>")
-    assert "{#if" not in always
-    assert "{/if}" not in always
+    assert always.rstrip().endswith(ONES_TABLE.rstrip())
+    # The only `{#if}` after the heading is inside the table, around its two columns of
+    # names: none holds the table itself.
+    around = always.replace(ONES_TABLE, "")
+    assert "{#if" not in around and "{/if}" not in around and "{:else}" not in around
+    assert ONES_TABLE.count("{#if") == TOP_TABLE.count("{#if") == NAME_COLUMNS.count("{#if") == 2
+    # A `{#key}` holds each table and nothing else, and no other is on the page.
+    assert text.count("{#key ") == text.count("{#key inputs.tab}\n<DataTable ") == 2
+    assert text.count("{/key}") == text.count("</DataTable>\n{/key}\n") == 2
     assert ONES_TABLE not in of_the_period
     assert "The number one of every month" not in of_the_period
     assert (cards.count("<DataTable "), cards.count("<Chart "), cards.count("<Line ")) == (2, 1, 1)
@@ -2114,9 +2148,18 @@ def test_the_nav_lists_the_overview_then_charts_then_data_health():
         return dict(line.split(": ", 1) for line in front.splitlines())
 
     # The Habits page came after this one, between it and Data health
-    # (tests/test_dashboard_habits.py).
+    # (tests/test_dashboard_habits.py). The three detail pages are not in the nav: each
+    # says so (tests/test_dashboard_details.py).
     pages = sorted(path.name for path in PAGES.glob("*.md"))
-    assert pages == [CHARTS, "data-health.md", "habits.md", OVERVIEW]
+    assert pages == [
+        "artist.md",
+        CHARTS,
+        "data-health.md",
+        "habits.md",
+        OVERVIEW,
+        "playlist.md",
+        "song.md",
+    ]
     assert front_matter(OVERVIEW) == {"title": "Overview"}
     assert front_matter(CHARTS) == {"title": "Charts", "sidebar_position": "1"}
     assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "3"}
@@ -2266,7 +2309,11 @@ def test_the_strict_build_passes_on_a_warehouse_whose_names_look_like_markup(tmp
         # Behind the Playlists tab: the build draws the Songs tab and never reads it.
         ("item_plays", "when 'playlists' then playlist_id", "when 'playlists' then playlist_idd"),
         # Behind the Albums tab.
-        ("items", "coalesce(albums.artist_name, '')", "coalesce(albums.artist_named, '')"),
+        (
+            "items",
+            "coalesce(nullif(albums.artist_name, ''), '(no name)')",
+            "coalesce(nullif(albums.artist_named, ''), '(no name)')",
+        ),
     ],
 )
 def test_a_bad_column_behind_a_tab_the_build_does_not_draw_still_fails_its_query(

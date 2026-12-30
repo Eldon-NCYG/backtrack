@@ -380,12 +380,26 @@ def page_queries(page: str) -> dict[str, str]:
     return {name: sql.strip() for name, sql in QUERY_BLOCK.findall(text)}
 
 
+# How a detail page reads which artist, song or playlist its address asks for: the one
+# piece of JavaScript in a page's queries, in the page's `asked` query and nowhere else. It
+# is empty until the page has read its address, which is while the site is built and until
+# the page is up in the browser. After that it is `id=` and the ID in the address, with
+# every single quote doubled so it cannot end the text it is put in. A NUL, the one
+# character the browser's DuckDB can't take inside a query, is read as a space: no ID has
+# either, so the page says "not found" where its queries would fail.
+ADDRESS = (
+    "${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '')"
+    """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
+)
+
+
 def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> str:
     """One page query as the browser runs it.
 
     Evidence puts another query's whole text, in brackets, where `${its_name}` stands, and
     a picker's value where `${inputs...}` stands. An input the test did not give is an
-    error here: in the browser a query with an unset input never runs.
+    error here: in the browser a query with an unset input never runs. A detail page's
+    `ADDRESS` is filled in the same way, from `asked` or `not_read`.
     """
 
     def another_query(match: re.Match) -> str:
@@ -394,8 +408,27 @@ def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> s
     def a_value(match: re.Match) -> str:
         return str(inputs[match.group(1)])
 
-    sql = re.sub(r"\$\{(\w+)\}", another_query, queries[name])
+    sql = queries[name]
+    if ADDRESS in sql:
+        sql = sql.replace(ADDRESS, str(inputs["address"]))
+    sql = re.sub(r"\$\{(\w+)\}", another_query, sql)
     return re.sub(r"\$\{inputs\.([\w.]+)\}", a_value, sql)
+
+
+def asked(item_id: str = "", find: str = "") -> dict[str, object]:
+    """A detail page's address once the page has read it, asking for this ID or for none.
+
+    The page doubles every single quote in the ID before it puts it in a query and reads
+    a NUL as a space, and the same is done here. `find` is what the text box over the
+    page's list holds: Evidence doubles its single quotes too.
+    """
+    address = "id=" + item_id.replace("'", "''").replace("\0", " ")
+    return {"address": address, "find": find.replace("'", "''")}
+
+
+def not_read() -> dict[str, object]:
+    """A detail page's address before the page has read it, as while the site is built."""
+    return {"address": "", "find": ""}
 
 
 def run_page_query(

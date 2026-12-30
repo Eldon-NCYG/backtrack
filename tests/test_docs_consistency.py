@@ -7427,7 +7427,8 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
     # and the file names the command nowhere else. `make enrich` came after it, with the
     # track lookups, and their own test reads its line. `make compare` came after that,
     # with the comparison of the two sources (phase 3, step 8). The dashboard's two
-    # targets came last (phase 4), and their own test reads their lines.
+    # targets came after it (phase 4), then `make detail-shape`, and their own tests read
+    # their lines.
     block = _section(_read("CLAUDE.md"), "## Commands").split("```bash\n", 1)[1].split("```")[0]
     commands = [line.split()[1] for line in block.splitlines()]
     assert commands == [
@@ -7446,6 +7447,7 @@ def test_the_instructions_gain_the_upload_command_and_env_example_its_two_settin
         "all",
         "dashboard-build",
         "dashboard",
+        "detail-shape",
     ]
     assert (
         "make upload    # dry run of the export's upload, with `ip_addr` dropped; "
@@ -10858,10 +10860,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for switch in ("REFRESH", "PHONE"):
         assert f'if [ "$({switch})" = "1" ]; then' in makefile, switch
 
-    # CLAUDE.md's Commands block: the two lines, last, after `make all`.
+    # CLAUDE.md's Commands block: the two lines after `make all`. They were the last until
+    # `make detail-shape` came after them, and its own test reads its line.
     instructions = _read("CLAUDE.md")
     block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
-    assert block.splitlines()[-3:] == [
+    assert block.splitlines()[-4:-1] == [
         "make all       # load + build",
         "make dashboard-build  # build the dashboard's static site in dashboard/build from the "
         "warehouse `make load` fills (the first run installs the Node packages from the lock "
@@ -10893,8 +10896,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "The dashboard's first pages are built (phase 4): an Evidence project in `dashboard/` "
-        "with the Overview page, the Charts page, the Habits page and the start of the Data "
-        "health page.",
+        "with the Overview page, the Charts page, the Habits page, the start of the Data "
+        "health page, and a detail page each for an artist, a song and a playlist.",
+        "A detail page shows one artist, song or playlist for all time: the one its address "
+        "asks for, or the most played one. Each name on the Overview and the Charts page "
+        "links to its own.",
         "The Charts page ranks songs, artists, albums and playlists, each in a tab of its "
         "own: a top 15 with rank movement, covers, share and a trend, the top 4 over time and "
         "the number one of every month.",
@@ -10925,13 +10931,25 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     headings = re.findall(r"^## (.+)$", plan, re.MULTILINE)
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
-    assert so_far.strip().startswith("Four pages, and the two pickers.")
+    assert so_far.strip().startswith(
+        "Four pages in the nav and three detail pages, and the two pickers."
+    )
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
     assert _table_row(so_far, "Habits")[1] == "`pages/habits.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
     assert '"Data as of" the last day of `dim_date`' in so_far
-    assert "\nThe detail pages are not built yet." in so_far
+    assert _table_row(so_far, "Artist")[1] == "`pages/artist.md`"
+    assert _table_row(so_far, "Song")[1] == "`pages/song.md`"
+    assert _table_row(so_far, "Playlist")[1] == "`pages/playlist.md`"
+    assert "The detail pages are not built yet." not in plan
+    assert (
+        "The three detail pages are not in the nav: each is opened by its address, and has "
+        "the list of its kind to pick from. Every artist, song and playlist named on the "
+        "Overview and on the Charts page is a link to its detail page."
+    ) in so_far
+    assert "are not built yet" not in so_far.split("How the pages count:")[0].split("|\n\n")[-1]
+    assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
@@ -10996,9 +11014,11 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "An Evidence dashboard, in phase 4, that reads only from `marts`.",
         "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with four pages so far: the Overview, "
-        "the Charts page, the Habits page, and a Data health page that checks that the rows "
-        "the site was built with match the marts.",
+        "The Evidence project in `dashboard/` exists, with seven pages so far: the Overview, "
+        "the Charts page, the Habits page, a Data health page that checks that the rows the "
+        "site was built with match the marts, and a detail page each for an artist, a song "
+        "and a playlist, which shows the one its address asks for and which each name on the "
+        "Overview and the Charts page links to.",
         "Another hands them each session with its length in whole minutes, so no page reads "
         "an instant.",
         "Evidence builds a **static site**: plain files that any web server can hand out, with "
@@ -11027,13 +11047,16 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
         "top 15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
-        "where plays start, how long sessions last and skips) and the start of the Data health "
-        "page (a check that the rows the site was built with match the marts).",
+        "where plays start, how long sessions last and skips), the start of the Data health "
+        "page (a check that the rows the site was built with match the marts) and the three "
+        "detail pages (one page each for an artist, a song and a playlist, for all time, "
+        "showing the one its address asks for).",
         "`make dashboard-build` builds the static site from the warehouse `make build` reads",
         "`make dashboard` builds and serves it on my laptop (`REFRESH=1` runs `make all` first, "
         "`PHONE=1` serves it to the home network)",
         "CI builds the site from fake data in a job of its own.",
-        " The detail pages and the rest of Data health come next",
+        " Each artist, song and playlist named on the Overview and the Charts page links to "
+        "its detail page. The rest of Data health comes next",
     ):
         assert piece in built_so_far, piece
     assert "Habits, the detail pages" not in built_so_far
@@ -11406,7 +11429,15 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
 
     # The plan names the files that are there, and each page file is in its table.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
-    assert pages == ["charts.md", "data-health.md", "habits.md", "index.md"]
+    assert pages == [
+        "artist.md",
+        "charts.md",
+        "data-health.md",
+        "habits.md",
+        "index.md",
+        "playlist.md",
+        "song.md",
+    ]
     for page in pages:
         assert f"`pages/{page}`" in so_far, page
     for source in (
@@ -11621,23 +11652,53 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     assert "the tests could not run" not in plan
     assert "A page built later carries its own copy" not in plan
 
-    # The one thing a page asks another server for, said where the build's rules are.
+    # What is fetched from another server, said where the build's rules are. Building and
+    # serving fetch nothing. A browser that opens a page fetches two things: DuckDB's
+    # Parquet reader, on every page, in a request that names the site, and the covers, in
+    # requests that do not.
     how = _section(plan, "## How it is built and opened")
-    fetched = _bullet(how, "Nothing is sent or fetched to build or serve it.")
-    assert (
-        "A browser that opens the Charts page asks Spotify's image server for each cover: the "
-        "one thing a page fetches from anywhere else."
-    ) in fetched
+    built = _bullet(how, "Nothing is sent or fetched to build or serve it.")
     for piece in (
-        "and nothing about this site is sent with the request: the Charts page holds "
-        '`<meta name="referrer" content="no-referrer">`, which tells the browser to leave '
-        "out the address of the site and of the page that asked, in everything the page "
-        "asks another server for.",
+        "Every Evidence command runs with usage statistics off and can't download a package.",
+        "The site is served by Python's own web server.",
+        "A browser that opens a page is another matter: it fetches from two other servers, "
+        "as the next bullet says.",
+    ):
+        assert piece in built, piece
+    for gone in ("the one thing a page fetches", "in everything the page asks another server"):
+        assert gone not in plan, gone
+    fetched = _bullet(how, "A browser that opens a page fetches from two other servers.")
+    for piece in (
+        "The first is DuckDB's extension server, on every page.",
+        "A page's queries run in the browser, in DuckDB, and that DuckDB does not come with "
+        "its Parquet reader, which it needs for the files the site holds its rows in: the "
+        "first time a page runs a query it downloads the reader from "
+        "`extensions.duckdb.org`.",
+        "That request tells that server the address the site was opened by, in its `Origin` "
+        "and its `Referer`: `http://127.0.0.1:8000` on the laptop, and with `PHONE=1` the "
+        "laptop's address on the home network.",
+        "It says nothing about the listening data, and not which page was opened.",
+        "The pages need the reader, so the dashboard does not work with no internet: with "
+        "that server out of reach, the Overview, the Charts page and the Habits page opened "
+        "with the figures saved when the site was built and showed Evidence's error once a "
+        "period was picked, and the three detail pages showed it at once.",
+        "The second is Spotify's image server: a browser that opens the Charts page or a "
+        "detail page asks it for each cover.",
+        "and nothing about this site is sent with a cover's request: each of those four "
+        'pages holds `<meta name="referrer" content="no-referrer">`, which tells the '
+        "browser to leave out the address of the site and of the page that asked.",
+        "The tag covers what the page itself asks for, which is the covers.",
+        "It does not reach the reader's request, which DuckDB makes from a worker of its "
+        "own: on a page with the tag that request named the site all the same.",
+        "The reader's request was read in Chrome on the laptop, from the Overview, the "
+        "Charts page, the Habits page, a song's page and Data health.",
         "The tag is in the page's body and not in its head, where such a tag usually goes: "
         "Evidence writes each page's head itself and a page can't add to it.",
         "Chrome follows the tag there: a cover's request was seen to go out with no "
         "`Referer`, with the site opened on the laptop and by its address on the home "
         "network.",
+        "From each detail page it was seen on the laptop, with the page opened by its "
+        "address and reached by a link from the Overview.",
         "Safari was not looked at.",
     ):
         assert piece in fetched, piece
@@ -11650,6 +11711,19 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # What the page can't do, said in a list of its own under what is built, and the
     # playlist image's limit said where the API's rules are too.
     limits = so_far.split("\nKnown limits:\n", 1)[1]
+    online = _bullet(
+        limits, "The dashboard needs the internet, and DuckDB's server learns where the site is."
+    )
+    for piece in (
+        "The browser downloads DuckDB's Parquet reader from `extensions.duckdb.org` when a "
+        "page first runs a query, and that request carries the address the site was opened "
+        "by.",
+        "With no internet the Overview, Charts and Habits open with the figures saved when "
+        "the site was built and show errors once a period is picked, and a detail page "
+        "shows an error at once.",
+        "Nothing about the listening data is sent.",
+    ):
+        assert piece in online, piece
     expires = _bullet(
         limits, "A playlist's cover shows only while the address the last sync saved still works."
     )
@@ -11689,8 +11763,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     rules = _section(plan, "## Rules for every page")
     images = _bullet(rules, "Images are URLs")
     assert (
-        "The Charts page's covers are uncropped, with nothing over them, and open the album "
-        "or playlist on Spotify. The Spotify logo beside them is not built yet."
+        "The covers, on the Charts page and the detail pages, are uncropped, with nothing "
+        "over them, and open the album or playlist on Spotify. The Spotify logo beside them "
+        "is not built yet."
     ) in images
     assert (
         "  - Each series keeps its colour when a filter changes. The Charts page's top 4 does "
@@ -12078,3 +12153,271 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "year, where plays start, how long sessions last, and skips. Skips come from the "
         "export, so they stop on the day it was requested."
     )
+
+
+def test_the_dashboard_plan_says_how_the_detail_pages_count():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    pages = {
+        kind: _read(f"dashboard/pages/{kind}.md") for kind in ("artist", "song", "playlist")
+    }
+
+    assert _table_row(so_far, "Artist")[2] == (
+        "One artist, for all time: the first and the last day played, plays with their share, "
+        "the rank among artists, different songs, the most played month, plays per month, the "
+        "7 most played songs, and where the plays start. Under them, the list of every artist "
+        "to pick from."
+    )
+    assert _table_row(so_far, "Song")[2] == (
+        "One song, for all time: its album and its artist, the first and the last day played, "
+        "plays with their share, the rank among songs, the most played month, plays per "
+        "month, and where the plays start. Under them, the list of every song to pick from."
+    )
+    assert _table_row(so_far, "Playlist")[2] == (
+        "One playlist, since the first sync: plays with their share, the rank among "
+        "playlists, different songs, the most played month, plays per month, and its 7 most "
+        "played songs. Under them, the list of every playlist to pick from."
+    )
+    assert "\nHow the detail pages count, on top of that:\n" in so_far
+    assert so_far.index("How the Habits page counts") < so_far.index(
+        "How the detail pages count"
+    )
+    details = so_far[so_far.index("How the detail pages count") :]
+
+    # The rules these pages settled, each in a bullet of its own.
+    for lead, pieces in {
+        "What gets a page.": (
+            "Each song and each playlist with a counted play, and each artist who is the "
+            "primary artist of a song with one.",
+            "Two with the same name are two, told apart by ID.",
+            "Where a name is missing or empty the page shows a word, never a blank: "
+            '"(no name)" for a song, an artist, an album or a playlist, as on the Charts '
+            "page.",
+            '"(no artist yet)" is said only of a song with no artist, and "(no album yet)" '
+            "only of a song with no album.",
+            'A playlist Spotify made stays "Spotify-made playlist".',
+        ),
+        "One page for each kind, with a list to pick from.": (
+            "The other shape was one built page for every artist, song and playlist.",
+            "`make detail-shape` runs `dashboard/detail_pages_shape.py`, which opens the "
+            "warehouse read-only, counts the pages that shape would need, and prints `yes` "
+            "when they are more than 600 and `no` otherwise.",
+            "Only `make` reads `.env`, so the script run by hand would answer for the fake "
+            "warehouse: the target is the way to run it.",
+            "600 pages took 285 seconds and 1,000 took 400.",
+            "The script printed `yes` on my warehouse, so the site has one page for each kind",
+        ),
+        "The address says which one.": (
+            "A page's address carries the ID, as in `/artist/?id=` and the artist's ID, and "
+            "never a name.",
+            "With no ID the page opens on the most played one.",
+            "A text box shortens it to the names that hold what is typed, whatever their "
+            "case and accents, and a name in the list opens that one on the same page.",
+            "Where a page writes an ID into a link it is percent-encoded, so an ID with `&`, "
+            "`#` or `+` in it still opens its own page.",
+        ),
+        "Nothing is drawn until it is for the address.": (
+            "a blank moment under the freshness line, never another one's figures",
+            "Each page reads its address in one query, `asked`, which is the one piece of "
+            "JavaScript in a page's queries.",
+            "A query that fails in the browser, as when a data file does not load, counts as "
+            "settled: the page opens and Evidence's own error shows in that query's place, so "
+            "a failure is never a page that stays blank.",
+            "While the site is built a failed query stops `make dashboard-build`.",
+        ),
+        "Not found.": (
+            "An ID that nothing in the list has shows a sentence saying so and a link back to "
+            "Charts, and no figure.",
+            "A NUL in the ID is read as a space, because the browser's DuckDB cannot take "
+            "one inside a query: `?id=t%00b` asks for the ID `t b`.",
+            "No ID of Spotify's holds a space, so such an address is not found too.",
+        ),
+        "All time, with no pickers.": (
+            "A detail page has no period picker and no grain picker, and compares nothing.",
+            'A day is shown as a date, never as "yesterday".',
+        ),
+        "The totals.": (
+            "the most played month, which goes to the earlier month on a tie",
+            "The first day played is the first-play mart's",
+            "A rank tie goes to the name that sorts first, then to the ID, so a rank is the "
+            "Charts page's rank for all time.",
+            "Every count and every place in a list is drawn in full",
+            'A count inside a sentence has its thousands separator, as in "Among 5,996 songs".',
+        ),
+        "Plays per month.": (
+            "One bar for every New Zealand month the warehouse holds, zero included, so the "
+            "bars add up to the plays.",
+        ),
+        "The 7 most played songs": ("A tie goes to the name that sorts first.",),
+        "Where an artist's or a song's plays start.": (
+            "Each playlist the warehouse has a name for is a group under its own name, most "
+            "played first.",
+            'Then come four groups that are always listed, zero included: "Albums", "Artist '
+            'pages", "Spotify-made playlists" for a playlist with no name in `dim_playlist`, '
+            'and "Not recorded".',
+            "Albums are one group and not named one by one.",
+            "Something not played since the first sync day shows a sentence and never a zero, "
+            "and something played before it too says since when the page counts.",
+        ),
+        "A playlist's page counts since the first sync only": (
+            "Its plays, share and rank are the Charts page's Playlists figures for all time.",
+        ),
+        "Covers follow the Charts page's rule.": (
+            "An artist has no photo, so an artist's page shows the cover on that artist's "
+            "Charts row.",
+            "The markup is the Charts page's, word for word: the cover is the background of a "
+            "linked grey square, with no image element, and each detail page holds the same "
+            "`no-referrer` tag.",
+        ),
+        "Stock components only": (
+            "A name in a table is a link column, not the stock table's row link",
+            "so the list has a text box and its own query.",
+        ),
+    }.items():
+        bullet = _bullet(details, lead)
+        for piece in pieces:
+            assert piece in bullet, (lead, piece)
+
+    # The number in the plan is the script's own, and so are the two builds it was read from.
+    script = _read("dashboard/detail_pages_shape.py")
+    assert "\nTHRESHOLD = 600\n" in script
+    assert "600 pages took 285 seconds and 1,000 took 400" in script
+    # Each page says what the plan says of it: all time, the 7 songs, and what "Not recorded"
+    # holds.
+    for kind in ("artist", "song"):
+        assert "Every figure is for all time" in pages[kind], kind
+        assert (
+            "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
+            'those plays are under "Not recorded".'
+        ) in pages[kind], kind
+    assert "The 7 most played. A tie goes to the name that sorts first." in pages["artist"]
+    assert "The 7 most played from this playlist." in pages["playlist"]
+    for kind, page in pages.items():
+        assert "contentType=link linkLabel=" in page and "link=link" not in page, kind
+        assert "<TextInput name=find " in page and "search=" not in page, kind
+        assert "\nsidebar_link: false\n" in page, kind
+        assert "sidebar_position" not in page, kind
+        assert "[Back to Charts](/charts/)" in page, kind
+    # The rule for every page says the detail pages have neither picker.
+    rules = _section(plan, "## Rules for every page")
+    assert (
+        "- **The detail pages have neither picker.** Everything on an artist's, a song's or a "
+        "playlist's page is for all time, and nothing there is compared."
+    ) in rules.splitlines()
+    # Nothing here points at the mockup, at private notes or at a real figure.
+    for word in ("notion", "mockup link", "~/.claude", "scratch"):
+        assert word not in details.lower(), word
+
+
+def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
+    plan = _read("dashboard/README.md")
+    so_far = _section(plan, "## Built so far")
+    overview = _read("dashboard/pages/index.md")
+    charts = _read("dashboard/pages/charts.md")
+    for lead, pieces in {
+        "A name opens its page.": (
+            "Each song, artist and playlist named in the new favourites and in the three top "
+            "lists is a link to its detail page, and so is each one on the Charts page.",
+            "The link is made from the ID, percent-encoded as the detail pages' own links are, "
+            "and never from the name: two songs with one name open two pages.",
+            "A song with no artist yet has no artist link.",
+            'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
+            "a link always has a word to click.",
+            "In a table the name is a link column, as on the detail pages, and in a card it is "
+            "a link written by hand.",
+            "A table with a link column is not sorted by a click on a heading: Evidence would "
+            "sort the names by the address under them, which is by ID.",
+        ),
+        "Names are links, tab by tab.": (
+            "In the top 15 and among the number ones, a song's, an artist's and a playlist's "
+            "name opens its detail page, and so does the artist beside a song.",
+            "The artist beside an album is a link only when that artist has a page: a "
+            "compilation's \"Various Artists\" is the primary artist of no song, so has none, "
+            "and the name has no address.",
+            "An album has no page and a playlist's owner is no artist, so on those tabs the "
+            "column is plain text.",
+            "The table is drawn afresh when a tab is picked, which keeps its columns in order "
+            "when one changes from links to text.",
+        ),
+        "Back puts the pickers back.": (
+            "A name opens its page in the same tab, and the browser's Back returns to the "
+            "Overview or the Charts page with the period, the grain and the tab it opens on, "
+            "not the ones that were picked.",
+            "Evidence keeps a picker's value in the page and not in the address, so it is gone "
+            "once another page is opened.",
+        ),
+        "A cell with no page is still in the link's colour.": (
+            "In a column of links, a row with nothing to open keeps its words and has no "
+            'address: "(no artist yet)" beside a song, an album\'s artist who has no page, and '
+            "the sentence for a month with no number one.",
+            "Clicking it does nothing.",
+            "Evidence's link column has no plain cell, and writing the link by hand would put "
+            "a name into markup.",
+        ),
+    }.items():
+        bullet = _bullet(so_far, lead)
+        for piece in pieces:
+            assert piece in bullet, piece
+    # The two limits are under "Known limits", and the two rules where the pages' rules are.
+    limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
+    assert "Back puts the pickers back." in limits
+    assert "A cell with no page is still in the link's colour." in limits
+    how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
+    assert "A name opens its page." in how and "Names are links, tab by tab." in how
+
+    # What the plan says is what the pages have.
+    for page in (overview, charts):
+        assert "url_encode(" in page and "contentType=link" in page
+        assert "openInNewTab" not in page
+        assert "'(no name)'" in page
+    assert overview.count("sortable=false") == 3 and charts.count("sortable=false") == 2
+    assert charts.count("{#key inputs.tab}") == 2
+    plain_on_albums = (
+        "{#if inputs.tab === 'albums'}\n" '    <Column id=name title="Name" wrap=true />'
+    )
+    assert charts.count(plain_on_albums) == 2
+    assert "{#if song.artist_link}<a href={song.artist_link} " in overview
+
+
+def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_the_script():
+    makefile = _read("Makefile")
+    (target,) = [line for line in makefile.splitlines() if line.startswith("detail-shape:")]
+    assert "\ndetail-shape: ## " in makefile
+    assert "\t$(PY) -m dashboard.detail_pages_shape\n" in makefile
+    assert "(reads the warehouse, writes nothing)" in target
+
+    # CLAUDE.md's Commands block: one line, the last, and the file names it nowhere else.
+    instructions = _read("CLAUDE.md")
+    block = _section(instructions, "## Commands").split("```bash\n", 1)[1].split("```")[0]
+    assert block.splitlines()[-1] == (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse, writes "
+        "nothing)"
+    )
+    assert instructions.count("detail-shape") == 1
+
+    # The README's block: after `make compare`, which reads the same warehouse.
+    commands = (
+        _section(_read("README.md"), "## Run it").split("```bash\n", 1)[1].split("```")[0]
+    ).splitlines()
+    line = (
+        "make detail-shape  # print `yes` or `no`: would one built page for each artist, song "
+        "and playlist be more pages than build in five minutes? (reads the warehouse "
+        "`make build` built, writes nothing)"
+    )
+    assert line in commands
+    assert commands[commands.index(line) - 1].startswith("make compare ")
+
+    # The dashboard's own plan: in its block of commands, and named as the way to run the
+    # script. No document tells anyone to run the file by its path.
+    plan = _read("dashboard/README.md")
+    how = _section(plan, "## How it is built and opened")
+    assert (
+        "make detail-shape               # print `yes` or `no`: more detail pages than build "
+        "in five minutes?"
+    ) in how.split("```bash\n", 1)[1].split("```")[0].splitlines()
+    for path in ("README.md", "CLAUDE.md", "dashboard/README.md", "docs/architecture.md"):
+        text = _read(path)
+        assert "python dashboard/detail_pages_shape.py" not in text, path
+        assert "PYTHONPATH=. " not in text, path
+

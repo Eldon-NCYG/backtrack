@@ -107,6 +107,10 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/pages/charts.md",
         "dashboard/pages/habits.md",
         "dashboard/pages/data-health.md",
+        "dashboard/pages/artist.md",
+        "dashboard/pages/song.md",
+        "dashboard/pages/playlist.md",
+        "dashboard/detail_pages_shape.py",
     ],
 )
 def test_git_keeps_the_dashboards_own_files_and_the_lock_file_is_committed(path):
@@ -156,14 +160,60 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         # Nothing links out: no template's links, no private notes. The lock file is left
         # out (it is package URLs), and the README gives one address, this laptop's own.
         # The Charts page writes one more, once: each cover links to its album or playlist
-        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. Any
-        # other address on that page still fails here.
+        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. The
+        # three detail pages show covers too, and each writes the same link, once. Any
+        # other address on those pages still fails here, and so does that link on any
+        # other page.
         if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
-            if path == "dashboard/pages/charts.md":
-                assert text.count(COVER_LINK) == 1
-                text = text.replace(COVER_LINK, "")
-            assert "http://" not in text and "https://" not in text, path
+            assert _addresses(path, text) == [], path
+
+
+# The pages that show covers, by name: the Charts page and the three detail pages.
+PAGES_WITH_COVERS = (
+    "dashboard/pages/charts.md",
+    "dashboard/pages/artist.md",
+    "dashboard/pages/song.md",
+    "dashboard/pages/playlist.md",
+)
+
+
+def _addresses(path: str, text: str) -> list[str]:
+    """Every address in a tracked dashboard file that is not a cover's one link to Spotify."""
+    if path in PAGES_WITH_COVERS:
+        assert text.count(COVER_LINK) == 1, path
+        text = text.replace(COVER_LINK, "")
+    return re.findall(r"https?://[^\s\"']*", text)
+
+
+def test_only_the_covers_link_gets_past_the_no_address_rule_and_only_on_the_pages_named():
+    cover = f"select {COVER_LINK} as cover"
+    for path in PAGES_WITH_COVERS:
+        assert _addresses(path, cover) == []
+        # The link twice, or not at all, is not what a page with covers holds.
+        for wrong in (cover + cover, "select 1"):
+            with pytest.raises(AssertionError):
+                _addresses(path, wrong)
+        # Any other address still fails, on a page with covers too: another site, another
+        # part of Spotify, and the plain http form of the same link.
+        for other in (
+            "https://example.com/x",
+            "https://open.spotify.com/track/abc",
+            "http://open.spotify.com/",
+        ):
+            assert _addresses(path, cover + f" -- {other}") == [other], (path, other)
+    # On every other file the cover's link is an address like any other.
+    for path in (
+        "dashboard/pages/index.md",
+        "dashboard/pages/habits.md",
+        "dashboard/pages/data-health.md",
+        "dashboard/sources/backtrack/albums.sql",
+        "dashboard/pages/artists.md",
+    ):
+        assert _addresses(path, cover) == ["https://open.spotify.com/"], path
+    # The pages named are the ones that are there, and each holds the link.
+    for path in PAGES_WITH_COVERS:
+        assert _addresses(path, (ROOT / path).read_text(encoding="utf-8")) == [], path
 
 
 # What the source reads: the marts schema and nothing else.
