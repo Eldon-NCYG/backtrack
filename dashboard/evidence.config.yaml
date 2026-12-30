@@ -1,64 +1,44 @@
-# Evidence's settings (legacy Evidence, ADR 0030). The look and the colours are the
-# template's own, unchanged: the pages keep Evidence's look until the styling pass.
+# Evidence's settings (legacy Evidence, ADR 0030). The look is dark only (ADR 0038): the
+# mockup's colours. Every colour is one value, which Evidence uses for both of its
+# appearances. The page's own HTML applies a "light" saved in the browser before the site
+# starts, so light has to be the same colours, or the page would flash white.
 appearance:
-  default: system
-  switcher: true
+  default: dark
+  switcher: false
 
 theme:
   colorPalettes:
     default:
-      light:
-        - "#236aa4"
-        - "#45a1bf"
-        - "#a5cdee"
-        - "#8dacbf"
-        - "#85c7c6"
-        - "#d2c6ac"
-        - "#f4b548"
-        - "#8f3d56"
-        - "#71b9f4"
-        - "#46a485"
-      dark:
-        - "#236aa4"
-        - "#45a1bf"
-        - "#a5cdee"
-        - "#8dacbf"
-        - "#85c7c6"
-        - "#d2c6ac"
-        - "#f4b548"
-        - "#8f3d56"
-        - "#71b9f4"
-        - "#46a485"
+      - "#338ced"
+      - "#e76624"
+      - "#00a888"
+      - "#d28e05"
+  # From few to many: darker is fewer.
   colorScales:
     default:
-      light:
-        - "#ADD8E6"
-        - "#00008B"
-      dark:
-        - "#ADD8E6"
-        - "#00008B"
+      - "#0e3d7e"
+      - "#0f4a96"
+      - "#1757ac"
+      - "#1b64be"
+      - "#2370cd"
+      - "#257de0"
+      - "#338ced"
+      - "#519ced"
+      - "#6aabf1"
+      - "#84b9f3"
   colors:
-    primary:
-      light: "#2563eb"
-      dark: "#3b82f6"
-    accent:
-      light: "#c2410c"
-      dark: "#fdba74"
-    base:
-      light: "#ffffff"
-      dark: "#09090b"
-    info:
-      light: "#0284c7"
-      dark: "#38bdf8"
-    positive:
-      light: "#16a34a"
-      dark: "#4ade80"
-    warning:
-      light: "#f8c900"
-      dark: "#fbbf24"
-    negative:
-      light: "#dc2626"
-      dark: "#f87171"
+    primary: "#338ced"
+    accent: "#e76624"
+    base: "#0b0b0b"
+    base-200: "#222222"
+    base-300: "#333333"
+    base-heading: "#efefef"
+    base-content: "#efefef"
+    base-content-muted: "#9c9c9c"
+    info: "#9c9c9c"
+    positive: "#0aac23"
+    warning: "#fbb315"
+    negative: "#f08a8a"
 
 # Only what is installed. A datasource that is listed here but is not in package.json
 # fails every run with "Cannot find module".

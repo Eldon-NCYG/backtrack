@@ -42,7 +42,7 @@ from dashboard_pages import (
     thousands_of_plays,
     thousands_picked,
 )
-from test_dashboard import PAGES_WITH_COVERS, Table, _reads
+from test_dashboard import Table, _reads
 
 CHARTS = "charts.md"
 OVERVIEW = "index.md"
@@ -305,14 +305,14 @@ def _page_text(page):
 
 # The pickers: the Overview's own, word for word.
 
-SHARED_QUERIES = ["freshness", "months", "period", "playlist_state"]
+SHARED_QUERIES = ["months", "period", "playlist_state"]
 
 
 def _pickers(page):
-    """A page's pickers: from the freshness line to the line that says what is shown."""
+    """A page's pickers: from the period's buttons to the end of the grain's."""
     text = _page_text(page)
-    start = text.index("Data as of <Value data={freshness}")
-    end = text.index("\n", text.index("Showing **<Value data={period} column=range_label />**"))
+    start = text.index("<ButtonGroup name=period ")
+    end = text.index("</ButtonGroup>", text.index("<ButtonGroup name=grain "))
     return text[start:end]
 
 
@@ -650,7 +650,6 @@ def test_no_figure_goes_through_a_list_of_names(zone):
     assert reading == {
         # The warning every page holds reads the build's results and no name.
         "build_warning": ["build_results"],
-        "freshness": ["freshness"],
         "months": ["days"],
         "period": ["days"],
         "playlist_state": ["days", "plays"],
@@ -1538,7 +1537,6 @@ def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, t
                     if name in (
                         "build_warning",
                         "first_sync",
-                        "freshness",
                         "notes",
                         "period",
                         "playlist_state",
@@ -1549,7 +1547,7 @@ def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, t
                 if period in ("all", "custom"):
                     for name in ("top", "top_over_time", "number_ones"):
                         assert _q(con, name, inputs), (name, tab, period, grain)
-    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 936
+    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 864
 
 
 # Playlists, only since the first sync.
@@ -1923,41 +1921,6 @@ def test_the_cover_writes_out_every_character_that_could_end_an_attribute(zone):
     assert covers["Song B"] == covers["Song C"] == NO_COVER
 
 
-def test_each_page_with_covers_tells_the_browser_to_send_no_referrer():
-    # A browser that asks another server for a picture says, by default, which site asked:
-    # the site's address, which with `make dashboard PHONE=1` is the laptop's own on the home
-    # network. A cover drawn as a background can't carry a policy of its own, as an image
-    # element could, so the page sets one for everything it asks for, with one tag.
-    #
-    # The tag is written straight on the page and so lands in the page's body. A page can't
-    # put it in the head: Evidence writes each page's one `<svelte:head>` itself, and the
-    # build stops at a second ("A component can only have one <svelte:head> tag"). Chrome
-    # follows the tag where it is: a look at a built site shows no Referer on a cover's
-    # request.
-    #
-    # The three detail pages show covers too, so each holds the same tag in the same place.
-    with_covers = [CHARTS, "artist.md", "playlist.md", "song.md"]
-    policy = '<meta name="referrer" content="no-referrer" />\n'
-    for page in with_covers:
-        text = _page_text(page)
-        assert text.count(policy) == 1, page
-        assert text.count("<meta") == 1, page
-        assert "svelte:head" not in text, page
-        # It stands before the first query, on a line of its own, and in no block that
-        # could leave it out: it is read before any cover is asked for.
-        before = text.split("```sql", 1)[0]
-        assert before.endswith("---\n\n" + policy + "\n"), page
-        assert "{#if" not in before, page
-        # And the page is one of those the no-address rule lets a cover's link through on.
-        assert f"dashboard/pages/{page}" in PAGES_WITH_COVERS, page
-    # No other page asks another server for anything, so no other page has the tag.
-    others = [path.name for path in sorted(PAGES.glob("*.md")) if path.name not in with_covers]
-    assert others
-    for page in others:
-        assert "<meta" not in _page_text(page), page
-        assert "svelte:head" not in _page_text(page), page
-
-
 HOSTILE ="<b>Bold</b> & \"quoted\" 'single' <img src=x onerror=alert(1)>"
 
 
@@ -2147,33 +2110,6 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     assert "column=months " not in of_the_period
 
 
-def test_the_nav_lists_the_overview_then_charts_then_data_health():
-    # Evidence's nav has the index page first, whatever it holds, and then the other pages
-    # by their `sidebar_position`. A page with none comes after those with one, by its
-    # title, so every page but the index says its place. The built nav is read in the real
-    # build below.
-    def front_matter(page):
-        _, front, _ = _page_text(page).split("---\n", 2)
-        return dict(line.split(": ", 1) for line in front.splitlines())
-
-    # The Habits page came after this one, between it and Data health
-    # (tests/test_dashboard_habits.py). The three detail pages are not in the nav: each
-    # says so (tests/test_dashboard_details.py).
-    pages = sorted(path.name for path in PAGES.glob("*.md"))
-    assert pages == [
-        "artist.md",
-        CHARTS,
-        "data-health.md",
-        "habits.md",
-        OVERVIEW,
-        "playlist.md",
-        "song.md",
-    ]
-    assert front_matter(OVERVIEW) == {"title": "Overview"}
-    assert front_matter(CHARTS) == {"title": "Charts", "sidebar_position": "1"}
-    assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "3"}
-
-
 def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with_no_play(zone):
     # A component handed no rows is an error in the strict build unless it says what to
     # show then. The three cards do (tests/test_dashboard_pages.py holds every component of
@@ -2190,7 +2126,6 @@ def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with
             assert all(isinstance(note, str) and note for note in notes.values()), (tab, period)
             for name in ("item_plays", "items", "ranking", "top", "top_over_time", "number_ones"):
                 assert _q(con, name, inputs) == [], (name, tab, period)
-    assert len(_q(con, "freshness", {})) == 1
     # The warning every page holds: one row, and no failure in the default results file.
     assert _q(con, "build_warning", {})[0]["failed"] == 0
     assert len(_q(con, "months", {})) == 1
@@ -2214,7 +2149,6 @@ def test_every_query_of_the_charts_page_is_one_this_file_runs():
     assert queries == [
         "build_warning",
         "first_sync",
-        "freshness",
         "item_plays",
         "items",
         "months",
@@ -2252,7 +2186,7 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     charts = built_text(build, "charts").replace("&#39;", "'")
     # The page as it first loads: the Songs tab on the last 30 days. A table's rows and a
     # chart are drawn in the browser, so the built file holds a card only when it is empty.
-    assert "Data as of 8 November 2026" in charts
+    assert "Data to 8 November 2026 Charts" in charts
     assert "Showing 10 Oct 2026 to 8 Nov 2026" in charts
     assert "A song's plays are its counted plays in the period." in charts
     assert "No songs to rank in this period." in charts
@@ -2262,19 +2196,6 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     assert "The most played song of each New Zealand month, whichever period is picked." in charts
     # The number ones are not the period's: the table is drawn, with no empty state.
     assert "No month has a number one yet." not in charts
-
-    # The nav lists the pages in order. Evidence names the first after its place and not
-    # after its title: the Overview is "Home" there.
-    home = (build / "index.html").read_text(encoding="utf-8")
-    links = re.findall(
-        r'<a [^>]*href="(/|/charts|/habits|/data-health)"[^>]*>\s*([^<]*?)\s*</a>', home
-    )
-    assert list(dict.fromkeys(links)) == [
-        ("/", "Home"),
-        ("/charts", "Charts"),
-        ("/habits", "Habits"),
-        ("/data-health", "Data health"),
-    ]
 
 
 @needs_node

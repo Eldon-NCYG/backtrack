@@ -10,7 +10,7 @@ Phase 1 collects from the Web API only ([ADR 0004](adr/0004-api-first-mvp.md)). 
 - No `ms_played`, `skipped` or `reason_end`. Music only: the endpoint doesn't return podcast episodes.
 - Keep `track.external_ids.isrc`. Phase 4's MusicBrainz genre fallback looks recordings up by it.
 - Album cover art comes with every play, in `track.album.images`: URLs in several sizes, widest first. A track has no image of its own. The artists inside a play are the short version, with no images. Artist photos need `GET /artists/{id}` (phase 4).
-- Images are links to Spotify's image server, not files. Store the URL, and don't download the images: Spotify's terms forbid copying its content. Wherever a cover or artist photo is shown, keep it uncropped with nothing on top, link it to the album or artist on Spotify, and show the Spotify logo ([design guidelines](https://developer.spotify.com/documentation/design)).
+- Images are links to Spotify's image server, not files. Store the URL, and don't download the images: Spotify's terms forbid copying its content. Wherever a cover or artist photo is shown, keep it uncropped with nothing on top, link it to the album or artist on Spotify, and show the Spotify logo ([design guidelines](https://developer.spotify.com/documentation/design)). The dashboard shows the logo at the foot of every page, from Spotify's own file, unaltered: the white one, which the guidelines give for a dark background, wider than the 70 px they ask for and with clear space round it. The guidelines ask for corners of 4 px on small artwork and 8 px on large, which the Overview's covers have.
 
 ```json
 {

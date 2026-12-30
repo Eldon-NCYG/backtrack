@@ -48,6 +48,7 @@ ADR_0036 = "0036-a-sessions-length-is-the-time-from-its-first-play-to-its-last.m
 ADR_0011 = "0011-count-plays-not-minutes.md"
 ADR_0036_POINTER = f"- **Changed by:** [ADR 0036]({ADR_0036}). "
 ADR_0037 = "0037-data-health-from-dbt-models-and-dbts-results-file.md"
+ADR_0038 = "0038-dark-only-with-a-few-components-of-our-own.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -9136,15 +9137,15 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # 0033's the next, ADR 0034's, ADR 0035's and ADR 0036's the three after that, and ADR
     # 0037's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
-    assert index[-2].startswith(f"- [0036]({ADR_0036}): ")
-    assert index[-3].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-4].startswith(f"- [0034]({ADR_0034}): ")
-    assert index[-5].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-6].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-7].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-3].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-4].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-5].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-6].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-7].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-8].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-7], piece
+        assert piece in index[-8], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -9675,7 +9676,7 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # written, which follows it, then ADR 0034, ADR 0035, ADR 0036 and ADR 0037 after
     # that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-6] == (
+    assert index[-7] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -10093,7 +10094,7 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # The index lists it. It was the last line until ADR 0034 was written, which follows
     # it, then ADR 0035, ADR 0036 and ADR 0037 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-5] == (
+    assert index[-6] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -10670,10 +10671,10 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     # The index lists it, and the three docs that draw the repo's folders say the same. It
     # was the last line until ADR 0035 came after it, and then ADR 0036 and ADR 0037.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
-    assert index[-2].startswith(f"- [0036]({ADR_0036}): ")
-    assert index[-3].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-4] == (
+    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-3].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-4].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-5] == (
         f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
         "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
         "stays in the root. A move only: "
@@ -10743,24 +10744,23 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
     assert so_far.strip().startswith(
-        "Four pages in the nav and three detail pages, and the two pickers."
+        "Four pages in the header and three detail pages, and the two pickers."
     )
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
     assert _table_row(so_far, "Habits")[1] == "`pages/habits.md`"
     assert _table_row(so_far, "Data health")[1] == "`pages/data-health.md`"
-    assert '"Data as of" the last day of `dim_date`' in so_far
+    assert '"Data to" the last day of `dim_date`' in so_far
     assert _table_row(so_far, "Artist")[1] == "`pages/artist.md`"
     assert _table_row(so_far, "Song")[1] == "`pages/song.md`"
     assert _table_row(so_far, "Playlist")[1] == "`pages/playlist.md`"
     assert "The detail pages are not built yet." not in plan
     assert (
-        "The three detail pages are not in the nav: each is opened by its address, and has "
-        "the list of its kind to pick from. Every artist, song and playlist named on the "
-        "Overview and on the Charts page is a link to its detail page."
+        "The three detail pages have no link there, and Charts is the one marked on them: each "
+        "is opened by its address, and has the list of its kind to pick from. Every artist, song "
+        "and playlist named on the Overview and on the Charts page is a link to its detail page."
     ) in so_far
     assert "are not built yet" not in so_far.split("How the pages count:")[0].split("|\n\n")[-1]
-    assert "Charts, Habits" not in so_far
     assert "Habits and the detail pages" not in so_far
     how = _section(plan, "## How it is built and opened")
     for piece in (
@@ -10858,9 +10858,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
-        "pickers, five totals, new favourites, the top lists, plays over time and the listening "
-        "clock), the Charts page (tabs for songs, artists, albums and playlists, each with a "
-        "top 15, the top 4 over time and the number one of every month), the Habits page "
+        "pickers, the most played song, five totals, new favourites, the top lists, plays over "
+        "time and the listening clock, with covers), the Charts page (tabs for songs, artists, "
+        "albums and playlists, each with a top 15, the top 4 over time and the number one of "
+        "every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
         "where plays start, how long sessions last and skips), the Data health page (the "
         "sync's status and its runs per day, possible gaps, playlists with no name, the "
@@ -10970,7 +10971,7 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
 
     # The index lists it. It was the last line until ADR 0036 and ADR 0037 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-3] == (
+    assert index[-4] == (
         f"- [0035]({ADR_0035}): a song's first play is its first counted play, not its first "
         "row of any kind, which could be a two-second skip. It is worked out in a mart of its "
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
@@ -11140,9 +11141,11 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     # What each of the two pages holds, and what it does not hold yet.
     overview = _table_row(so_far, "Overview")[2]
     assert overview == (
-        "The period picker and the grain picker, the five totals, new favourites, top songs, "
-        "artists and playlists, plays over time, and the listening clock. Covers, rank "
-        "movement and the genre mix are not built."
+        "The period picker and the grain picker, the number one song, the five totals, new "
+        "favourites, top songs, artists and playlists, plays over time, and the listening "
+        "clock. The number one, the new favourites and the three lists show covers. How each "
+        "figure is counted is in one closed section at the end. Rank movement and the genre mix "
+        "are not built."
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
@@ -11180,7 +11183,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "The Habits page carries the period picker the same way, and has no grain picker.",
         ),
         '"Last" counts back from the last day of `dim_date`': (
-            "the day in the freshness line, and not from today.",
+            "the day in the header, and not from today.",
             "The last 7 days are that day and the six before it.",
             "The last 12 months start the day after the same date a year earlier.",
         ),
@@ -11233,8 +11236,8 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     how = _section(plan, "## How it is built and opened")
     always = _bullet(how, "A source query always gives a row.")
     assert (
-        "The four that could have none, `playlists.sql`, `first_plays.sql`, `albums.sql` and "
-        "`monthly_top.sql`, give one row of nulls then"
+        "The five that could have none, `playlists.sql`, `first_plays.sql`, `albums.sql`, "
+        "`monthly_top.sql` and `covers.sql`, give one row of nulls then"
     ) in always
 
     # The rule every page keeps, and the new favourites rule as the owner settled it:
@@ -11306,20 +11309,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     assert _table_row(so_far, "Charts")[2] == (
         "Its own copy of the two pickers, and four tabs: songs, artists, albums and playlists. "
         "Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; "
-        "the top 4 over time; and the number one of every month. The Spotify logo beside the "
-        "covers is not built."
+        "the top 4 over time; and the number one of every month."
     )
-    # The nav's order is each page's own `sidebar_position`, and the Overview's link has
-    # the name Evidence gives a site's first page.
-    assert (
-        "The nav lists the four in this order: the Overview, which Evidence's nav calls Home, "
-        "then Charts, then Habits, then Data health."
-    ) in so_far
-    assert "\nsidebar_position: 1\n" in page
-    assert "\nsidebar_position: 2\n" in _read("dashboard/pages/habits.md")
-    assert "\nsidebar_position: 3\n" in _read("dashboard/pages/data-health.md")
-    assert "sidebar_position" not in _read("dashboard/pages/index.md")
-
     # The rules this page settled, each in a bullet of its own.
     for lead, pieces in {
         "Four tabs, one set of cards.": (
@@ -11436,14 +11427,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "element, so a cover whose address does not load leaves the plain square, in any "
             "browser: nothing is there for a browser to mark as a broken image.",
             "The link holds no text, so it carries words for what it is.",
-            "The cover is the one piece of markup the page writes by hand, with the one tag "
-            "that keeps the site's address out of a cover's request.",
+            "The cover is the one piece of markup the page writes by hand.",
             "Only the image's URL and the ID in the link go into it. The ID has the characters "
             "that mean something in markup written out first. The URL sits in a style, so the "
             "characters that could end it there, or that a style reads as something else, are "
             "written as percent codes",
             "a name is never put in markup.",
-            "The Spotify logo beside the covers is not built: it comes with the styling pass.",
         ),
     }.items():
         bullet = _bullet(so_far, lead)
@@ -11516,29 +11505,30 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "that server out of reach, the Overview, the Charts page and the Habits page opened "
         "with the figures saved when the site was built and showed Evidence's error once a "
         "period was picked, and the three detail pages showed it at once.",
-        "The second is Spotify's image server: a browser that opens the Charts page or a "
-        "detail page asks it for each cover.",
-        "and nothing about this site is sent with a cover's request: each of those four "
-        'pages holds `<meta name="referrer" content="no-referrer">`, which tells the '
+        "The second is Spotify's image server: a browser that opens the Overview, the Charts "
+        "page or a detail page asks it for each cover.",
+        "and nothing about this site is sent with a cover's request: every "
+        'page holds `<meta name="referrer" content="no-referrer">`, which tells the '
         "browser to leave out the address of the site and of the page that asked.",
         "The tag covers what the page itself asks for, which is the covers.",
         "It does not reach the reader's request, which DuckDB makes from a worker of its "
         "own: on a page with the tag that request named the site all the same.",
-        "The reader's request was read in Chrome on the laptop, from the Overview, the "
-        "Charts page, the Habits page, a song's page and Data health.",
-        "The tag is in the page's body and not in its head, where such a tag usually goes: "
-        "Evidence writes each page's head itself and a page can't add to it.",
-        "Chrome follows the tag there: a cover's request was seen to go out with no "
-        "`Referer`, with the site opened on the laptop and by its address on the home "
-        "network.",
-        "From each detail page it was seen on the laptop, with the page opened by its "
-        "address and reached by a link from the Overview.",
-        "Safari was not looked at.",
+        "The reader's request was read in Chrome on the laptop, from all seven pages.",
+        "The tag is written once, in the layout, which puts it in the head of every page.",
+        "A cover's request was seen to go out with no `Referer` in Chrome on the laptop, from "
+        "the Overview, the Charts page, and an artist's and a playlist's page.",
+        "Safari was not looked at, nor was the site opened by its address on the home network "
+        "since the tag moved.",
     ):
         assert piece in fetched, piece
     assert "its host and port" not in plan
     assert "<img" not in page and "referrerpolicy" not in page
-    assert '<meta name="referrer" content="no-referrer" />' in page
+    # The tag is in the layout, in the head, once, and on no page of its own.
+    tag = '<meta name="referrer" content="no-referrer" />'
+    head = _read("dashboard/pages/+layout.svelte").split("<svelte:head>")[1]
+    assert head.split("</svelte:head>")[0].count(tag) == 1
+    for path in sorted((ROOT / "dashboard" / "pages").glob("*.md")):
+        assert "<meta" not in path.read_text(encoding="utf-8"), path.name
     always = _bullet(how, "A source query always gives a row.")
     assert "which matches nothing." in always
 
@@ -11564,16 +11554,15 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for piece in (
         "Spotify's API reference says the address of a playlist's image is temporary and "
         "expires in less than a day",
-        "A page opened later than that shows the grey square for the playlist.",
+        "A page opened later than that shows the grey square for the playlist, and the "
+        "Overview its initials.",
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
     # A dead cover is the plain square by how the cover is drawn, so it is no limit now.
     assert "A cover that does not load" not in limits
     assert "WebKit" not in plan and "Safari" not in limits
-    labels = _bullet(
-        limits, "A chart's axis shows every label after the appearance is switched."
-    )
+    labels = _bullet(limits, "A chart's axis shows every label after the page is printed.")
     for piece in (
         'each cut down to a character or two, such as "1…", until a picker is next changed.',
         "The Charts page's line chart and the Overview's bar chart both do it.",
@@ -11597,9 +11586,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     rules = _section(plan, "## Rules for every page")
     images = _bullet(rules, "Images are URLs")
     assert (
-        "The covers, on the Charts page and the detail pages, are uncropped, with nothing "
-        "over them, and open the album or playlist on Spotify. The Spotify logo beside them "
-        "is not built yet."
+        "The covers, on the Overview, the Charts page and the detail pages, are uncropped, with "
+        "nothing over them, and open the album or playlist on Spotify. Spotify's logo is at the "
+        "foot of every page."
     ) in images
     assert (
         "  - Each series keeps its colour when a filter changes. The Charts page's top 4 does "
@@ -11618,9 +11607,12 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for name in ("index.md", "charts.md"):
         page = _read(f"dashboard/pages/{name}")
         assert "fmt=num0" in page and "format('{:,}', " in page, name
-    # The data sources page still asks for the logo: it is the rule, and the plan says what
-    # of it is built.
-    assert "and show the Spotify logo" in _read("docs/data-sources.md")
+    # The data sources page asks for the logo, and says where the site shows it.
+    sources = _read("docs/data-sources.md")
+    assert "and show the Spotify logo" in sources
+    assert (
+        "The dashboard shows the logo at the foot of every page, from Spotify's own file, unaltered"
+    ) in sources
 
 
 # ADR 0036: a session's length is the time from its first play to its last.
@@ -11726,7 +11718,7 @@ def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_doc
 
     # The index lists it. It was the last line until ADR 0037 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2] == (
+    assert index[-3] == (
         f"- [0036]({ADR_0036}): a session's length is the time from its first play to its "
         "last, `ended_at` less `started_at` in whole minutes, worked out in the dashboard's "
         "`sessions.sql` source query. It is elapsed time, not minutes listened, which only "
@@ -11850,7 +11842,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "starts.",
             "A year that is all in the period has no gap and no column that says so, and the "
             "sentence says every day shown is in it.",
-            "The faded look is left for the styling pass.",
+            "The faded look is not built.",
         ),
         "A day the warehouse does not hold is blank.": (
             "`sources/backtrack/calendar.sql` hands the page every day from a year before "
@@ -11885,7 +11877,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "All five bars are there whenever the period has a session, and they add up to the "
             "Sessions total.",
             "The axis that counts them steps in whole sessions: the chart is handed that one "
-            "option through its own `echartsOptions`, the only one on the page.",
+            "option through its own `echartsOptions`.",
         ),
         "Skips.": (
             "How many of the period's plays were skipped, and their share of the plays that say "
@@ -11955,9 +11947,13 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "'Not compared: not every play in ' || period.compared_with || ' says'",
     ):
         assert words in page, words
-    # The one chart option the plan names is the only one the page hands a chart.
-    assert page.count("echartsOptions=") == 1
+    # The plan names the two options the page hands a chart, and there is no third.
+    assert page.count("echartsOptions=") == 2
     assert " echartsOptions={{xAxis: {minInterval: 1}}} " in page
+    assert page.count("splitArea: {show: false}") == 2
+    assert "they are switched off so that the gap is dark." in _bullet(
+        so_far, "A gap sets the period's days apart."
+    )
     # The five groups and the five lengths, in the page's order.
     for names in (
         ("Playlists", "Albums", "Artist pages", "Spotify-made playlists", "Not recorded"),
@@ -12043,11 +12039,12 @@ def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed()
     rules = _section(_read("dashboard/README.md"), "## Rules for every page")
     assert _bullet(rules, "A warning when the last dbt build failed.") == (
         "- **A warning when the last dbt build failed.** Every page, the detail pages included, "
-        "shows a warning above the day its data ends when the last dbt build had a failure: an "
-        "icon and words, how many of its models and tests failed, and a link to the Data health "
-        "page, which names them. A test that only warned is not a failure, and after a build "
-        "with none no page shows the warning. Each page holds its own copy of the query and of "
-        "the block, word for word, outside every other block of the page, so a detail page shows "
+        "shows a warning straight under its title, above everything else it draws, when the last "
+        "dbt build had a failure: an icon and words, how many of its models and tests failed, "
+        "and a link to the Data health page, which names them. A test that only warned is not a "
+        "failure, and after a build with none no page shows the warning. Each page holds its "
+        "own copy of the query and of the block, word for word, outside every other block of "
+        "the page, so a detail page shows "
         "it with an item and without one. It is Evidence's own alert. The warning is about the "
         "build the site was built after: `make dashboard-build` reads dbt's results then."
     )
@@ -12061,7 +12058,7 @@ def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed()
         assert "\n```sql build_warning\n" in page, name
         assert "\n{#if build_warning[0]?.failed > 0}\n\n<Alert status=warning>\n" in page, name
         assert "[Data health](/data-health/) names what failed.\n\n</Alert>\n" in page, name
-        assert page.index("</Alert>") < page.index("\nData as of <Value data={freshness} "), name
+        assert page.rpartition("\n```\n")[2].startswith("\n{#if build_warning[0]"), name
 
 
 def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the_docs_follow_it():
@@ -12213,14 +12210,14 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
 
     # The index lists it last, and says what it decided.
     index = _read("docs/adr/README.md").strip().splitlines()
-    assert index[-1].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
     for piece in (
         "`raw.responses_api`",
         "`transform/target/run_results.json`, the only thing read outside `marts`",
         "the single exception to staging",
         "`make dashboard-build` stops when that file can't say how the last build went.",
     ):
-        assert piece in index[-1], piece
+        assert piece in index[-2], piece
 
     # The data model says what each of the six is, with the columns built.
     data_model = _read("docs/data-model.md")
@@ -12251,7 +12248,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     # The dashboard plan says how the page reads the pipeline, each rule in its own bullet.
     plan = _read("dashboard/README.md")
     for lead, pieces in {
-        "No picker.": ("every time on it is New Zealand time, made text by dbt.",),
+        "No picker.": ("Every time on it is New Zealand time, made text by dbt.",),
         "The sync is judged as of the last load.": (
             '"✓ On schedule" means the last run was no more than 8 hours before that load, and '
             '"✗ Late" that it was more',
@@ -12445,7 +12442,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "`#` or `+` in it still opens its own page.",
         ),
         "Nothing is drawn until it is for the address.": (
-            "a blank moment under the freshness line, never another one's figures",
+            "a blank moment under the header, never another one's figures",
             "Each page reads its address in one query, `asked`, which is the one piece of "
             "JavaScript in a page's queries.",
             "A query that fails in the browser, as when a data file does not load, counts as "
@@ -12494,8 +12491,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "An artist has no photo, so an artist's page shows the cover on that artist's "
             "Charts row.",
             "The markup is the Charts page's, word for word: the cover is the background of a "
-            "linked grey square, with no image element, and each detail page holds the same "
-            "`no-referrer` tag.",
+            "linked grey square, with no image element.",
         ),
         "Stock components only": (
             "A name in a table is a link column, not the stock table's row link",
@@ -12551,8 +12547,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "A song with no artist yet has no artist link.",
             'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
             "a link always has a word to click.",
-            "In a table the name is a link column, as on the detail pages, and in a card it is "
-            "a link written by hand.",
+            "In a table the name is a link column, as on the detail pages, and in the Overview's "
+            "cards and lists it is a plain link.",
             "A table with a link column is not sorted by a click on a heading: Evidence would "
             "sort the names by the address under them, which is by ID.",
         ),
@@ -12574,11 +12570,12 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "Evidence keeps a picker's value in the page and not in the address, so it is gone "
             "once another page is opened.",
         ),
-        "A cell with no page is still in the link's colour.": (
+        "A cell with no page looks like a link until it is pointed at.": (
             "In a column of links, a row with nothing to open keeps its words and has no "
             'address: "(no artist yet)" beside a song, an album\'s artist who has no page, and '
             "the sentence for a month with no number one.",
-            "Clicking it does nothing.",
+            "Pointing at a name with a page underlines it, and pointing at one without does "
+            "nothing.",
             "Evidence's link column has no plain cell, and writing the link by hand would put "
             "a name into markup.",
         ),
@@ -12589,7 +12586,7 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
     # The two limits are under "Known limits", and the two rules where the pages' rules are.
     limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
     assert "Back puts the pickers back." in limits
-    assert "A cell with no page is still in the link's colour." in limits
+    assert "A cell with no page looks like a link until it is pointed at." in limits
     early = 'After a build that failed early, "As of the last load" can name the load before.'
     assert early in limits
     how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
@@ -12597,16 +12594,71 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
 
     # What the plan says is what the pages have.
     for page in (overview, charts):
-        assert "url_encode(" in page and "contentType=link" in page
+        assert "url_encode(" in page
         assert "openInNewTab" not in page
         assert "'(no name)'" in page
-    assert overview.count("sortable=false") == 3 and charts.count("sortable=false") == 2
+    assert "contentType=link" in charts and charts.count("sortable=false") == 2
+    assert overview.count("<RankedList ") == 3
     assert charts.count("{#key inputs.tab}") == 2
     plain_on_albums = (
         "{#if inputs.tab === 'albums'}\n" '    <Column id=name title="Name" wrap=true />'
     )
     assert charts.count(plain_on_albums) == 2
-    assert "{#if song.artist_link}<a href={song.artist_link} " in overview
+    assert "{#if song.artist_link}<a href={song.artist_link}>" in overview
+
+
+def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0038}")
+    assert adr.startswith("# 0038: The dashboard is dark only, with a few components of our own\n")
+    header = _header(ADR_0038)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-30" in header
+    # It narrows a rule of the dashboard plan and changes no older ADR.
+    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    for heading in ("Context", "Decision", "Why", "Alternatives considered", "Consequences"):
+        assert f"\n## {heading}\n" in adr, heading
+    assert "- **Evidence's look with new colours only.**" in _section(
+        adr, "## Alternatives considered"
+    )
+    index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
+    assert index[-1].startswith(f"- [0038]({ADR_0038}): ")
+
+    # Each place that describes the look points at it.
+    plan = _read("dashboard/README.md")
+    assert f"([ADR 0038](../docs/adr/{ADR_0038}))" in _bullet(
+        _section(plan, "## Rules for every page"), "One look."
+    )
+    assert f"([ADR 0038](adr/{ADR_0038}))" in _read("docs/architecture.md")
+    assert f"([ADR 0038](../adr/{ADR_0038}))" in _read("docs/phases/phase-4-dashboard.md")
+
+    # What the plan says of the look is what the files hold.
+    how = _section(plan, "## Built so far").split("\nHow the look is made:\n", 1)[1]
+    how = how.split("\nHow the pages count:\n", 1)[0]
+    config = _read("dashboard/evidence.config.yaml")
+    assert "default: dark" in config and "switcher: false" in config
+    components = sorted(path.stem for path in (ROOT / "dashboard/components").glob("*.svelte"))
+    assert components == ["Card", "Cover", "Header", "RankedList"]
+    for name in components:
+        assert f"`{name}` is " in _bullet(how, "Four components of our own,"), name
+    for path in (
+        "pages/+layout.svelte",
+        "components/look.css",
+        "sources/backtrack/covers.sql",
+        "static/spotify-logo.svg",
+    ):
+        assert f"`{path}`" in how, path
+        assert (ROOT / "dashboard" / path).is_file(), path
+    assert '<Details title="How this is counted">' in _read("dashboard/pages/index.md")
+    # A cover with no image is linked on one page and not on the other, which a reader could
+    # take for a mistake. tests/test_dashboard_look.py holds both.
+    assert "has no image keeps its link on the Overview" in _section(adr, "## Consequences")
+    assert "An album or a playlist that has no image keeps its link here" in _bullet(
+        how, "A cover with no image shows the item's initials."
+    )
+    # Nothing here points at the mockup's address or at private notes.
+    for text in (adr, how):
+        for word in ("notion", "claude.ai", "~/.claude", "/users/", "scratch"):
+            assert word not in text.lower(), word
 
 
 def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_the_script():

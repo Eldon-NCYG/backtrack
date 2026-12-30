@@ -323,7 +323,7 @@ def test_a_failed_query_opens_the_wrapper_and_no_other_word_of_script_is_on_the_
         rest = _drawn(page).replace(wrapper, "")
         braces = set(re.findall(r"\{[#@:/]?[^{}\n]*\[0\][^{}\n]*\}", rest))
         assert braces <= {
-            # The warning every page holds, above the freshness line.
+            # The warning every page holds, above everything else.
             "{#if build_warning[0]?.failed > 0}",
             "{#if chosen[0]?.state === 'found'}",
             "{@html figures[0]?.cover ?? ''}",
@@ -342,19 +342,15 @@ def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
         drawn = r"(?:data=\{|\{#if |\{@html )(\w+)"
         # Inside, every query that is drawn is `chosen` or one the wrapper waits for.
         assert set(re.findall(drawn, inside)) == set(STAMPED[page]), page
-        # Outside it only the warning, the day the data ends and the list are drawn: none
+        # Outside it only the warning and the list are drawn: neither
         # depends on the address, so the rows saved at build time are theirs for any
         # address. The warning is above the wrapper, so it shows with an item and without.
         assert set(re.findall(drawn, before.split("```")[-1] + after)) == {
             "build_warning",
-            "freshness",
             "matches",
         }, page
-        assert before.split("```")[-1] == (
-            f"\n\n{WARNING_BLOCK}\nData as of <Value data={{freshness}} column=last_day_long />"
-            "\n\n"
-        ), page
-        for name in ("build_warning", "freshness", PICKER[page], "matches"):
+        assert before.split("```")[-1] == f"\n\n{WARNING_BLOCK}\n", page
+        for name in ("build_warning", PICKER[page], "matches"):
             sql = compiled(page_queries(page), name, {"find": ""})
             assert "stamp" not in sql, f"{page}: {name}"
 
@@ -672,8 +668,6 @@ def test_what_each_page_draws_is_pinned_word_for_word():
             # The warning every page holds (tests/test_dashboard_pages.py).
             *WARNING_BLOCK.splitlines(),
             "",
-            "Data as of <Value data={freshness} column=last_day_long />",
-            "",
             WRAPPERS[page],
             "",
             *DRAWN[page],
@@ -768,7 +762,6 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "chosen",
         "covers",
         "figures",
-        "freshness",
         "matches",
         "months",
         "place_state",
@@ -781,7 +774,6 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "chosen",
         "covers",
         "figures",
-        "freshness",
         "matches",
         "months",
         "place_state",
@@ -795,7 +787,6 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "covers",
         "figures",
         "first_sync",
-        "freshness",
         "matches",
         "months",
         "playlists",
@@ -2716,81 +2707,76 @@ def test_no_link_of_the_overview_or_the_charts_page_is_without_text(zone):
                     assert re.fullmatch(r"/(artist|song|playlist)/\?id=\S+", address), address
 
 
-LINK_CLASS = 'class="text-primary hover:brightness-110"'
-OVERVIEW_TABLES = """\
-<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false sortable=false \
-emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=song_link title="Song" contentType=link linkLabel=song wrap=true />
-    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
-
-<DataTable data={top_artists} title="Top artists" rows=10 downloadable=false sortable=false \
-emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=artist_link title="Artist" contentType=link linkLabel=artist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
-"""
-OVERVIEW_PLAYLISTS = """\
-<DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false \
-sortable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=playlist_link title="Playlist" contentType=link linkLabel=playlist wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
-"""
-# A card's two names. The song always has a page. A song with no artist yet has no artist
-# link, and its words stay plain text.
+# The three lists: which column is the ID, which is drawn as the name, and which address
+# each goes to. A list of ours takes the columns' names (dashboard/components/RankedList.svelte).
+OVERVIEW_LISTS = [
+    '<RankedList data={top_songs} title="Top songs" id=track_id name=song link=song_link '
+    'detail=artist detailLink=artist_link empty="No plays in this period." />',
+    '<RankedList data={top_artists} title="Top artists" id=artist_id name=artist '
+    'link=artist_link empty="No plays in this period." />',
+    '<RankedList data={top_playlists} title="Top playlists" id=playlist_id name=playlist '
+    'link=playlist_link detail=owner empty="No plays from a playlist in this period.">',
+]
+# The number one's two names and a card's two. The song always has a page. A song with no
+# artist yet has no artist link, and its words stay plain text.
+NUMBER_ONE_NAMES = (
+    "<a href={top_songs[0].song_link}>{top_songs[0].song}</a>",
+    "{#if top_songs[0].artist_link}<a href={top_songs[0].artist_link}>{top_songs[0].artist}</a>"
+    "{:else}{top_songs[0].artist}{/if}",
+)
 CARD_NAMES = (
-    f'<div class="font-medium"><a href={{song.song_link}} {LINK_CLASS}>{{song.song}}</a></div>\n'
-    '<div class="text-xs text-base-content-muted">{#if song.artist_link}'
-    f"<a href={{song.artist_link}} {LINK_CLASS}>{{song.artist}}</a>"
+    '<div class="font-medium"><a href={song.song_link}>{song.song}</a></div>\n'
+    '<div class="second-line">{#if song.artist_link}<a href={song.artist_link}>{song.artist}</a>'
     "{:else}{song.artist}{/if}</div>\n"
 )
+# How the list draws a row's name and its second line: the address of each is its href, and a
+# second line with no address is plain text.
+ROW_NAMES = """\
+<a class="name" href={row[link]}>{row[name]}</a>
+{#if detail && row[detail]}
+<span class="second-line">
+{#if detailLink && row[detailLink]}
+<a href={row[detailLink]}>{row[detail]}</a>
+{:else}
+{row[detail]}
+{/if}
+</span>
+{/if}
+"""
 
 
-def test_the_overview_and_the_charts_page_draw_each_name_as_a_link_in_the_tables_own_flow():
+def test_the_overview_and_the_charts_page_draw_each_name_as_a_link_in_its_own_place():
     overview, charts = _page_text(OVERVIEW), _page_text(CHARTS)
-    assert OVERVIEW_TABLES in overview and OVERVIEW_PLAYLISTS in overview
-    assert overview.count("<DataTable ") == 3
-    # The cards are written by hand, so their links are too: the only two on the page,
-    # each to an address a query made, in the colour Evidence's own table gives a link.
-    assert CARD_NAMES in overview
-    assert re.findall(r"<a [^>]*>", overview) == [
-        f"<a href={{song.song_link}} {LINK_CLASS}>",
-        f"<a href={{song.artist_link}} {LINK_CLASS}>",
-    ]
+    assert re.findall(r"<RankedList [^>]*>", overview) == OVERVIEW_LISTS
+    rows = (PAGES.parent / "components" / "RankedList.svelte").read_text(encoding="utf-8")
+    rows = "\n".join(line.strip() for line in rows.splitlines()) + "\n"
+    assert ROW_NAMES in rows
+    assert rows.count("<a ") == 2
+    # The banner and the cards are written by hand, so their links are too: the only four on
+    # the page, each to an address a query made.
+    for names in (*NUMBER_ONE_NAMES, CARD_NAMES):
+        assert overview.count(names) == 1, names
+    assert len(re.findall(r"<a [^>]*>", overview)) == 4
     assert re.findall(r"<a [^>]*>", QUERY_BLOCK.sub("", charts)) == []
-    for page, text in ((OVERVIEW, overview), (CHARTS, charts)):
-        columns = re.findall(r"<Column ([^>]*)/>", text)
-        links = [column for column in columns if "contentType=link" in column]
-        assert links, page
-        for column in links:
-            # The cell shows the name and goes to the address: the column is named after
-            # the address, and its label is the name beside it.
-            assert re.fullmatch(
-                r'id=(\w+)_link title="[A-Z][a-z]+" contentType=link linkLabel=\w+ wrap=true ',
-                column,
-            ), column
-        # The link is a cell of the table's own flow, never the table's row link, which
-        # adds a column that scrolls a phone sideways. It opens in the same tab, so Back
-        # returns to the list.
-        assert not re.search(r"<DataTable [^>]*\blink=", text), page
-        assert "openInNewTab" not in text and "target=" not in QUERY_BLOCK.sub("", text), page
-        # A table with a link column is not sorted by a click on a heading: the Name
-        # heading would sort by the address under the name, which is by ID.
-        for table in re.findall(r"<DataTable [^>]*>", text):
-            assert " sortable=false " in table, table
-    # Each of the Overview's names is drawn from the column the query made for it.
-    drawn = re.findall(r"<Column (id=\w+) [^>]*contentType=link[^>]*/>", overview)
-    assert drawn == [
-        "id=song_link",
-        "id=artist_link",
-        "id=artist_link",
-        "id=playlist_link",
-    ]
+    # Each opens in the same tab, so Back returns to the list.
+    for text in (overview, charts, rows):
+        assert "openInNewTab" not in text and "target=" not in QUERY_BLOCK.sub("", text)
+    links = [column for column in re.findall(r"<Column ([^>]*)/>", charts) if "=link" in column]
+    assert links
+    for column in links:
+        # The cell shows the name and goes to the address: the column is named after the
+        # address, and its label is the name beside it.
+        assert re.fullmatch(
+            r'id=(\w+)_link title="[A-Z][a-z]+" contentType=link linkLabel=\w+ wrap=true ',
+            column,
+        ), column
+    # The link is a cell of the table's own flow, never the table's row link, which adds a
+    # column that scrolls a phone sideways.
+    assert not re.search(r"<DataTable [^>]*\blink=", charts)
+    # A table with a link column is not sorted by a click on a heading: the Name heading
+    # would sort by the address under the name, which is by ID.
+    for table in re.findall(r"<DataTable [^>]*>", charts):
+        assert " sortable=false " in table, table
 
 
 SLUGS = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}
@@ -2799,11 +2785,11 @@ SLUGS = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}
 def _built(build, page):
     """What a built page says, with a quote written as itself, and its HTML as built.
 
-    The text runs from the freshness line to the end of the page's own part: the rows the
+    The text runs from the day in the header to the end of the page's own part: the rows the
     file carries for the browser come after it, and are no part of what the page says.
     """
     text = built_text(build, SLUGS[page]).replace("&#39;", "'").replace("&quot;", '"')
-    text = text[text.index("Data as of") :].split('{"status"')[0]
+    text = text[text.index("Data to ") :].split('{"status"')[0]
     html = (build / SLUGS[page] / "index.html").read_text(encoding="utf-8")
     return text, html
 
@@ -2864,13 +2850,13 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
     # Each name is on its page as the text it is: the heading, the sentences and the
     # cards. The built files hold its `<` and its `&` written out, so it is never a tag.
     artist, artist_html = _built(build, ARTIST)
-    assert "Data as of 2 March 2026 &lt;b>x&lt;/b> First played on 1 Mar 2026" in artist
+    assert "Data to 2 March 2026 Artist &lt;b>x&lt;/b> First played on 1 Mar 2026" in artist
     song, song_html = _built(build, SONG)
-    assert "Data as of 2 March 2026 A &amp; B On the album &lt;i>al&lt;/i> ." in song
+    assert "Data to 2 March 2026 Song A &amp; B On the album &lt;i>al&lt;/i> ." in song
     assert "Artist &lt;b>x&lt;/b> Plays, all time 5 " in song
     playlist, playlist_html = _built(build, PLAYLIST)
     assert (
-        'Data as of 2 March 2026 It\'s "the" one By O\'Neil &amp; "Co". Counted since the '
+        'Data to 2 March 2026 Playlist It\'s "the" one By O\'Neil &amp; "Co". Counted since the '
         "first play that says where it was started from, on 1 Mar 2026."
     ) in playlist
     for page in DETAILS:
@@ -2887,18 +2873,8 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
     assert background in artist_html
     assert background in song_html
     for html in (artist_html, song_html, playlist_html):
-        assert "<img" not in html.split('id="every-')[0].split("Data as of")[1]
+        assert "<img" not in html.split('id="every-')[0].split("Data to ")[1]
     assert '<span title="No cover" style="display: block; ' in playlist_html
-
-    # The nav lists the four pages in order, and no detail page.
-    home = (build / "index.html").read_text(encoding="utf-8")
-    nav = re.findall(r'<a [^>]*href="(/[a-z-]*)"[^>]*>\s*([^<]*?)\s*</a>', home)
-    assert list(dict.fromkeys(nav)) == [
-        ("/", "Home"),
-        ("/charts", "Charts"),
-        ("/habits", "Habits"),
-        ("/data-health", "Data health"),
-    ]
 
     # No dead link: every link from any built page to another page of the site names a
     # page that was built, and an ID in it is one that page's picker lists.
@@ -3015,12 +2991,12 @@ def test_no_link_of_any_built_page_is_dead_and_each_names_an_item_its_page_lists
     artist = quote(ODD_IDS["artist"], safe="")
     plain = home.replace("&#39;", "'").replace("&quot;", '"')
     assert (
-        f'<div class="font-medium"><a href="/song/?id={song}" {LINK_CLASS}>'
+        f'<div class="font-medium"><a href="/song/?id={song}">'
         "It's \"the\" one</a></div>"
     ) in plain
-    assert f'<a href="/artist/?id={artist}" {LINK_CLASS}>&lt;b>x&lt;/b></a>' in plain
-    assert f'<a href="/song/?id=bare" {LINK_CLASS}>(no name)</a>' in plain
-    assert '<div class="text-xs text-base-content-muted">(no artist yet)</div>' in home
+    assert f'<a href="/artist/?id={artist}">&lt;b>x&lt;/b></a>' in plain
+    assert '<a href="/song/?id=bare">(no name)</a>' in plain
+    assert '<div class="second-line">(no artist yet)</div>' in home
     assert "<b>x</b>" not in home
 
     # The links the browser draws later, on a tab or a period the build did not pick, are
@@ -3064,9 +3040,12 @@ def test_the_strict_build_passes_with_no_counted_play(tmp_path):
     for page in DETAILS:
         text, html = _built(build, page)
         # The sentence, the way back, and the list's own empty state. No figure.
-        assert f"Data as of 2 March 2026 {sentences[page]} Back to Charts" in text, page
-        assert '<a href="/charts/"' in html, page
-        assert text.rstrip().endswith(f"Find {a_kind[page]} No {SLUGS[page]} to list."), page
+        top = f"Data to 2 March 2026 {SLUGS[page].title()} "
+        assert f"{top}{sentences[page]} Back to Charts" in text, page
+        # Two links to Charts: the header's, and the way back.
+        assert html.count('<a href="/charts/"') == 2, page
+        end = f"Find {a_kind[page]} No {SLUGS[page]} to list. Names and covers from"
+        assert text.rstrip().endswith(end), page
         for title in ("Plays per month", "Rank, all time", "Most played", "Where the plays"):
             assert title not in text, f"{page}: {title}"
 
@@ -3082,7 +3061,7 @@ def test_the_strict_build_passes_with_no_play_from_a_playlist(tmp_path):
 
     playlist, _ = _built(build, PLAYLIST)
     assert (
-        "Data as of 2 March 2026 No playlist has a counted play yet. Only the sync records "
+        "Data to 2 March 2026 Playlist No playlist has a counted play yet. Only the sync records "
         "which playlist a play came from. Back to Charts"
     ) in playlist
     for page in (ARTIST, SONG):
@@ -3095,9 +3074,9 @@ def test_the_strict_build_passes_with_no_play_from_a_playlist(tmp_path):
         assert "No plays to count." not in text and "Not recorded" not in text, page
         # An album with no image: the plain square in the header.
         assert '<span title="No cover" style="display: block; ' in html, page
-        assert "<img " not in html.split('id="every-')[0].split("Data as of")[1], page
+        assert "<img " not in html.split('id="every-')[0].split("Data to ")[1], page
     artist, _ = _built(build, ARTIST)
-    assert "Data as of 2 March 2026 Ada First played on 1 Mar 2026 and last played" in artist
+    assert "Data to 2 March 2026 Artist Ada First played on 1 Mar 2026 and last played" in artist
     assert (
         "Plays, all time 3 100.0% of all plays Rank, all time #1 The only artist with a play"
     ) in artist
@@ -3123,18 +3102,19 @@ def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with
 
     # No song has an artist: nothing has an artist's page.
     artist, _ = _built(build, ARTIST)
-    assert "Data as of 2 March 2026 No artist has a counted play yet. Back to Charts" in artist
+    assert "Data to 2 March 2026 Artist No artist has a counted play yet. Back to Charts" in artist
     # The most played song has no name, no artist and no album: a plain word for each, a
     # plain square for its cover, and a card with no link for its artist.
     song, song_html = _built(build, SONG)
-    assert "Data as of 2 March 2026 (no name) On the album (no album yet) . First played" in song
+    assert "Data to 2 March 2026 Song (no name) On the album (no album yet) . First played" in song
     assert "Artist (no artist yet) Plays, all time 2 66.7% of all plays" in song
-    header = song_html.split("Data as of")[1].split('id="every-')[0]
+    header = song_html.split("Data to ")[1].split('id="every-')[0]
     assert '<span title="No cover" style="display: block; ' in header
     assert "/artist/" not in header
     # The playlist the warehouse has no name for.
     playlist, playlist_html = _built(build, PLAYLIST)
-    assert "Data as of 2 March 2026 Spotify-made playlist Counted since the first play" in playlist
+    top = "Data to 2 March 2026 Playlist Spotify-made playlist"
+    assert f"{top} Counted since the first play" in playlist
     assert "Plays, since the first sync 2 66.7% of plays since then" in playlist
     assert '<span title="No cover" style="display: block; ' in playlist_html
 
@@ -3204,15 +3184,12 @@ def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
         assert "<BigValue data={figures} value=plays " in text, page
         behind_a_value = set().union(*(_reads_of(page, name) for name in BEHIND_A_VALUE))
         # Every query is one of those, or one the build below plants a mistake in, apart
-        # from the day the data ends, which a Value reads on every page, and the warning's
-        # query, which the page's first `{#if}` reads: the build that plants a mistake in
-        # it on every page is in tests/test_dashboard_pages.py.
+        # from the warning's query, which the page's first `{#if}` reads: the build that
+        # plants a mistake in it on every page is in tests/test_dashboard_pages.py.
         assert set(page_queries(page)) == behind_a_value | set(BEHIND_A_TABLE[page]) | {
             "build_warning",
-            "freshness",
         }, page
         assert not behind_a_value & set(BEHIND_A_TABLE[page]), page
-        assert "Data as of <Value data={freshness} column=last_day_long />" in text
 
 
 # One query of each page at a time: four builds plant every query a table shows. When
