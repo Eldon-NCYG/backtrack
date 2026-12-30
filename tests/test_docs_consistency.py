@@ -1201,7 +1201,11 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
 def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_credentials_live():
     readme = _read("README.md")
     running = _read(RUNNING)
-    assert 'SYNC["Sync<br/>every 30 min, AWS Lambda"]' in readme
+    assert 'SCHED["EventBridge Scheduler<br/>every 30 min"]' in readme
+    assert 'SYNC["Sync<br/>Lambda function"]' in readme
+    assert "SCHED --> SYNC" in readme
+    # The lookups' answers never reach the bucket (ADR 0031), so no arrow says they do.
+    assert "ENRJ --> R\n" in readme and "ENRJ --> RAW" not in readme
     assert "EventBridge Scheduler starts the sync every 30 minutes" in running
     # GitHub Actions is named once, for CI, and never as what runs the sync.
     assert re.findall(r"GitHub Actions.*", readme) == [

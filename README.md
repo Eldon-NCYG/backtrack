@@ -38,24 +38,33 @@ flowchart LR
         EXP["Lifetime export<br/>every older play"]
     end
 
-    subgraph EL["Collect (Python)"]
-        SYNC["Sync<br/>every 30 min, AWS Lambda"]
-        UPLOAD["Export upload<br/>once"]
-        ENRJ["Track lookups<br/>albums and artists"]
+    subgraph AWS["AWS, set up with Terraform"]
+        SCHED["EventBridge Scheduler<br/>every 30 min"]
+        SYNC["Sync<br/>Lambda function"]
+        RAW[("Raw files<br/>private S3 bucket")]
     end
 
-    RAW[("Raw files<br/>S3 bucket")]
+    UPLOAD["Export upload<br/>drops the IP address"]
+    ENRJ["Track lookups<br/>albums and artists"]
+    PING["Heartbeat<br/>emails me if the sync stops"]
 
-    subgraph WH["Warehouse (DuckDB)"]
-        R["Raw tables"] -->|dbt| S["Cleaned plays"] -->|dbt| M["Facts and<br/>dimensions"]
+    subgraph WH["Warehouse: DuckDB, built and tested by dbt"]
+        R["raw<br/>as Spotify sent it"]
+        S["staging<br/>cleaned, one row per play"]
+        I["intermediate<br/>listening sessions"]
+        M["marts<br/>plays, sessions, songs, albums,<br/>artists, playlists, dates"]
+        R --> S --> I --> M
+        S --> M
     end
 
-    DASH["Dashboard<br/>Evidence"]
+    DASH["Evidence dashboard<br/>on my laptop"]
 
+    SCHED --> SYNC
     API --> SYNC --> RAW
+    SYNC -.-> PING
     EXP --> UPLOAD --> RAW
     API --> ENRJ --> R
-    RAW --> R
+    RAW -->|Python loaders| R
     M --> DASH
 ```
 
