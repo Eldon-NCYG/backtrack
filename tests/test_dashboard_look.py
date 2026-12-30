@@ -174,6 +174,11 @@ def test_a_cover_is_a_link_with_its_image_over_its_initials_and_no_image_element
     for code in ("%22", "%27", "%3C", "%3E", "%5C", "%28", "%29", "%20", "%09", "%0A", "%0C"):
         assert f"'{code}'" in text, code
     assert "'%0D'" in text
+    assert (
+        "address.replace(/[\"'<>\\\\() \\t\\n\\f\\r]/g, (character) => CODES[character]);"
+    ) in text
+    # The address in the style is the one that went through it, and nothing else is.
+    assert "$: address = image ? inAStyle(image) : '';" in text
 
 
 # The frame and the theme.
