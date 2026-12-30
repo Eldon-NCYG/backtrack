@@ -2996,7 +2996,7 @@ def test_no_link_of_any_built_page_is_dead_and_each_names_an_item_its_page_lists
     ) in plain
     assert f'<a href="/artist/?id={artist}">&lt;b>x&lt;/b></a>' in plain
     assert '<a href="/song/?id=bare">(no name)</a>' in plain
-    assert '<div class="text-xs text-base-content-muted">(no artist yet)</div>' in home
+    assert '<div class="second-line">(no artist yet)</div>' in home
     assert "<b>x</b>" not in home
 
     # The links the browser draws later, on a tab or a period the build did not pick, are
@@ -3044,7 +3044,8 @@ def test_the_strict_build_passes_with_no_counted_play(tmp_path):
         assert f"{top}{sentences[page]} Back to Charts" in text, page
         # Two links to Charts: the header's, and the way back.
         assert html.count('<a href="/charts/"') == 2, page
-        assert text.rstrip().endswith(f"Find {a_kind[page]} No {SLUGS[page]} to list."), page
+        end = f"Find {a_kind[page]} No {SLUGS[page]} to list. Names and covers from"
+        assert text.rstrip().endswith(end), page
         for title in ("Plays per month", "Rank, all time", "Most played", "Where the plays"):
             assert title not in text, f"{page}: {title}"
 
