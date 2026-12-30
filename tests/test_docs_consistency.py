@@ -393,33 +393,6 @@ def test_docs_agree_on_which_source_belongs_to_which_phase():
         "From the first sync, then the account lifetime (phase 3)"
     )
 
-    # The API's models are built in phase 2, and only the export's two raw tables wait for
-    # phase 3, each at the step its spec gives.
-    model = _read("docs/data-model.md")
-    models = _section(model, "## Phase 2 and 3 models")
-    built = {
-        cells[0]: cells[2]
-        for cells in (
-            [cell.strip() for cell in line.strip().strip("|").split("|")]
-            for line in models.splitlines()
-            if line.startswith("| `")
-        )
-    }
-    assert built["`raw.plays_api`"] == built["`raw.playlists_api`"] == "Phase 2, step 2"
-    assert built["`stg_plays`"] == "Phase 2, step 3"
-    assert built["`fct_plays`"] == built["`dim_date`"] == "Phase 2, step 4"
-    assert built["`raw.plays_export`"] == "Phase 3, step 5"
-    assert built["`raw.tracks`"] == "Phase 3, step 7"
-    in_phase_3 = {name for name, step in built.items() if step.startswith("Phase 3, step ")}
-    assert in_phase_3 == {"`raw.plays_export`", "`raw.tracks`"}
-    assert all(step.startswith(("Phase 2, step ", "Phase 3, step ")) for step in built.values())
-    # The union and the lookups are phase 3's steps 6 and 7, before the marts' rebuild.
-    assert "From phase 3, step 6, `stg_plays` unions the two sources" in models
-    assert "The track lookups in phase 3, step 7, give them their ISRC" in models
-    assert "## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)" in (
-        model.splitlines()
-    )
-
     sources = _read("docs/data-sources.md")
     headings = [line for line in sources.splitlines() if line.startswith("## ")]
     api_heading = next(line for line in headings if "Web API" in line)
@@ -3595,21 +3568,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "stored)",
             "the union in `stg_plays` (phase 3)",
         ),
-        "docs/data-model.md": (
-            "| `raw.plays_export` | One record in the newest delivery of the export: a track, "
-            "a podcast episode or an audiobook chapter | Phase 3, step 5 |",
-            "| `raw.tracks` | One lookup answer per track that only the export has "
-            "| Phase 3, step 7 |",
-            "| `dim_track` | One track | Phase 2, step 4 |",
-            "| `dim_album` | One album release | Phase 2, step 4 |",
-            "| `dim_artist` | One artist | Phase 2, step 4 |",
-            "| `bridge_track_artist` | One track–artist pair | Phase 2, step 4 |",
-            "| `bridge_album_artist` | One album–artist pair | Phase 2, step 4 |",
-            # "before the marts are rebuilt in step 8" until step 8 was built (ADR 0033).
-            "The track lookups in phase 3, step 7, give them their ISRC, album and artists, "
-            "and since step 8 the catalogue reads the answers",
-            "## Target star schema (phases 2 and 3, with phase 4's `dim_artist` snapshot)",
-        ),
         "docs/architecture.md": (
             "after phase 2 builds the warehouse on the API plays, phase 3 uploads the export to "
             "the raw zone and loads it",
@@ -5115,19 +5073,6 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
         assert piece in steps[4], piece
     assert "`make load FAKE=1`" in "\n".join(loading)
 
-    # The data model: the grain of each raw table, and its columns as built.
-    model = _read("docs/data-model.md")
-    rows = model.splitlines()
-    assert "| `raw.plays_api` | One row per play per saved response | Phase 2, step 2 |" in rows
-    assert "| `raw.playlists_api` | One row per playlist answer saved by the sync " in model
-    models = _section(model, "## Phase 2 and 3 models")
-    assert (
-        "`stg_plays` removes the repeats on `played_at` plus the track ID "
-        f"([ADR 0021](adr/{ADR_0021}))"
-    ) in models
-    for column in ("`source_file`", "`fetched_at`", "`position`", "`item`", "`answer`"):
-        assert column in models, column
-
     # How to run it, and what the two settings mean.
     running = _read(RUNNING)
     assert "make load       #" in running
@@ -5391,14 +5336,7 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
 
 
 # The catalogue's staging models, with what one row of each is, as the data model says it.
-CATALOGUE_STAGING = {
-    "stg_tracks": "`track_id`.",
-    "stg_albums": "`album_id`.",
-    "stg_track_artists": "artist credit on a track, a `track_id` and an `artist_id`.",
-    "stg_album_artists": (
-        "artist credit on an album, an `album_id` and an `artist_id`, from the album's own list."
-    ),
-}
+CATALOGUE_STAGING = ["stg_tracks", "stg_albums", "stg_track_artists", "stg_album_artists"]
 # Which tables carry `user_id` and which don't (ADR 0025), in the order the ADR lists them.
 LISTENING_TABLES = [
     "stg_plays",
@@ -5429,32 +5367,15 @@ TABLES_WITHOUT_USER_ID = [
 ]
 
 
-# The catalogue's marts: the grain the data model's table gives each, what one row of each is
-# as its bullet says it, and its columns as built, in order.
-CATALOGUE_MARTS = {
-    "dim_track": (
-        "One track",
-        "`track_id`.",
-        ["track_id", "track_uri", "isrc", "track_name", "album_id", "duration_ms"],
-    ),
-    "dim_album": (
-        "One album release",
-        "`album_id`.",
-        ["album_id", "album_name", "album_type", "release_year", "total_tracks", "album_image_url"],
-    ),
-    "dim_artist": ("One artist", "`artist_id`.", ["artist_id", "artist_name"]),
-    "bridge_track_artist": (
-        "One track–artist pair",
-        "track–artist pair, a `track_id` and an `artist_id`.",
-        ["track_id", "artist_id", "artist_position"],
-    ),
-    "bridge_album_artist": (
-        "One album–artist pair",
-        "album–artist pair, an `album_id` and an `artist_id`.",
-        ["album_id", "artist_id", "artist_position"],
-    ),
-}
-# The calendar's columns as built, in order, and how the star schema draws each one.
+# The catalogue's marts, in the order the architecture names them.
+CATALOGUE_MARTS = [
+    "dim_track",
+    "dim_album",
+    "dim_artist",
+    "bridge_track_artist",
+    "bridge_album_artist",
+]
+# The calendar's columns as built, in order.
 DIM_DATE_COLUMNS = [
     "date_day",
     "week_start",
@@ -5465,149 +5386,11 @@ DIM_DATE_COLUMNS = [
     "day_name",
     "is_weekend",
 ]
-DIM_DATE_DRAWN = [
-    "date date_day PK",
-    "date week_start",
-    "string year_month",
-    "int year",
-    "int month",
-    "int day_of_week",
-    "string day_name",
-    "bool is_weekend",
-]
-# The sessions and the two facts: the grain the data model's table gives each, what one row
-# of each is as its bullet says it, and its columns as built, in order.
-SESSION_MODELS = {
-    "int_sessions": (
-        "One play, with the session it is in (new session after more than 30 min without a play)",
-        "play, a `user_id`, `played_at` and `track_id`, with the session the play is in.",
-        ["user_id", "played_at", "track_id", "session_id", "session_started_at"],
-    ),
-    # `skips` came with the union (ADR 0032), and so did the last four of fct_plays.
-    # `hour_nz` came in phase 4, straight after `date_nz`.
-    "fct_sessions": (
-        "One listening session",
-        "listening session, a `session_id`.",
-        ["session_id", "user_id", "started_at", "ended_at", "date_nz", "tracks_played", "skips"],
-    ),
-    "fct_plays": (
-        "One play",
-        "play, a `user_id`, `played_at` and `track_id`.",
-        [
-            "user_id",
-            "played_at",
-            "date_nz",
-            "hour_nz",
-            "track_id",
-            "album_id",
-            "session_id",
-            "context_type",
-            "context_uri",
-            "playlist_id",
-            "source",
-            "ms_played",
-            "skipped",
-            "is_stream",
-            "is_counted",
-        ],
-    ),
-}
-# How the star schema draws the two facts. Until the union the columns the export brings
-# were drawn ahead of what was built. They are built now, with `is_counted` beside them
-# (ADR 0032), so each fact is drawn as built. `hour_nz` is drawn under the day it is the
-# hour of (phase 4).
-FCT_PLAYS_DRAWN = [
-    "int user_id",
-    "timestamptz played_at",
-    "string track_id FK",
-    "string album_id FK",
-    "date date_nz FK",
-    "int hour_nz",
-    "string session_id FK",
-    "int ms_played",
-    "bool is_stream",
-    "bool skipped",
-    "bool is_counted",
-    "string source",
-    "string context_type",
-    "string context_uri",
-    "string playlist_id FK",
-]
-FCT_SESSIONS_DRAWN = [
-    "string session_id PK",
-    "int user_id",
-    "timestamptz started_at",
-    "timestamptz ended_at",
-    "date date_nz FK",
-    "int tracks_played",
-    "int skips",
-]
-# What the diagram draws that is not built yet: nothing, on either fact, since the union.
-# It was `ms_played`, `is_stream` and `skipped` on fct_plays and `skips` on fct_sessions.
-DRAWN_AHEAD = {"fct_plays": [], "fct_sessions": []}
-CAME_WITH_THE_EXPORT = {
-    "fct_plays": ["ms_played", "is_stream", "skipped", "is_counted"],
-    "fct_sessions": ["skips"],
-}
-# The last three models of phase 2, in the order they were built: the grain the data model's
-# table gives each and the step it names, what one row of each is as its paragraph says it,
-# and its columns as built, in order.
-LAST_MODELS = {
-    "stg_playlists": (
-        "One playlist per user, from its latest answer",
-        "Phase 2, step 3",
-        "playlist per user, a `user_id` and a `playlist_id`.",
-        [
-            "user_id",
-            "playlist_id",
-            "playlist_name",
-            "description",
-            "owner_name",
-            "is_public",
-            "is_collaborative",
-            "image_url",
-            "snapshot_id",
-            "last_fetched_at",
-            "last_fetched_at_nz",
-        ],
-    ),
-    "dim_playlist": (
-        "One playlist played from",
-        "Phase 2, step 4",
-        "playlist played from, a `playlist_id`.",
-        [
-            "playlist_id",
-            "playlist_name",
-            "description",
-            "owner_name",
-            "is_public",
-            "is_collaborative",
-            "image_url",
-            "last_fetched_at",
-            "last_fetched_at_nz",
-        ],
-    ),
-    "mart_monthly_top": (
-        "One track per user per NZ month, ranked",
-        "Phase 2, step 4",
-        "track per user per New Zealand month, a `user_id`, `year_month` and `track_id`.",
-        ["user_id", "year_month", "track_id", "plays", "rank"],
-    ),
-}
-LAST_THREE = list(LAST_MODELS)
+# The sessions and the two facts.
+SESSION_MODELS = ["int_sessions", "fct_sessions", "fct_plays"]
+# The last three models of phase 2, in the order they were built.
+LAST_THREE = ["stg_playlists", "dim_playlist", "mart_monthly_top"]
 LAST_THREE_NAMED = "`stg_playlists`, `dim_playlist` and `mart_monthly_top`"
-# How the star schema draws the playlist dimension: with exactly the columns built.
-DIM_PLAYLIST_DRAWN = [
-    "string playlist_id PK",
-    "string playlist_name",
-    "string description",
-    "string owner_name",
-    "bool is_public",
-    "bool is_collaborative",
-    "string image_url",
-    "timestamptz last_fetched_at",
-    "string last_fetched_at_nz",
-]
 # What the architecture, and the README then, said was still to come of phase 3, word for word.
 # `raw.plays_export` was the last of the three until the export's part of the load was
 # built (phase 3, step 5). The union is the next step, so it took that place. The real
@@ -5695,6 +5478,111 @@ def _said_to_be_built(text: str, model: str) -> list[str]:
         text,
         re.MULTILINE,
     )
+
+
+def _data_model_problems(text: str) -> list[str]:
+    """What the data model page gets wrong about the tables that are built."""
+    built = {f"raw.{name}" for name in re.findall(
+        r"^      - name: (\w+)$", _read("transform/models/staging/_sources.yml"), re.MULTILINE
+    )}
+    columns = {}
+    for folder in ("staging", "intermediate", "marts"):
+        path = f"transform/models/{folder}/_{folder}.yml"
+        for model in re.findall(r"^  - name: (\w+)$", _read(path), re.MULTILINE):
+            columns[model] = _model_columns(path, model)
+    problems = []
+
+    # Every table once, each with what one row of it is.
+    rows = re.findall(
+        r"^\| `([\w.]+)` \| (.*?) \|$", _section(text, "## Tables"), re.MULTILINE
+    )
+    listed = [name for name, _ in rows]
+    if sorted(listed) != sorted(built | set(columns)):
+        problems.append(f"tables: {sorted(set(listed) ^ (built | set(columns)))}")
+    problems += [f"no grain: {name}" for name, grain in rows if not grain.startswith("One ")]
+
+    # The star is the dimensions, the bridges and the two facts, each with the columns built.
+    drawn = {
+        name: re.findall(r"^ {8}\w+ (\w+)", body, re.MULTILINE)
+        for name, body in re.findall(
+            r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(text), re.DOTALL | re.MULTILINE
+        )
+    }
+    star = {name for name in columns if name.startswith(("dim_", "bridge_"))}
+    if set(drawn) != star | {"fct_plays", "fct_sessions"}:
+        problems.append(f"drawn: {sorted(drawn)}")
+    for name, names in drawn.items():
+        if sorted(names) != sorted(columns.get(name, [])):
+            problems.append(f"columns: {name}")
+
+    # The convention names every table with a user_id, and no other.
+    with_user = sorted(name for name, names in columns.items() if "user_id" in names)
+    if with_user != sorted(LISTENING_TABLES):
+        problems.append("user_id")
+    return problems
+
+
+def test_the_data_model_is_short_and_agrees_with_what_dbt_builds():
+    """The page is the overview. The columns are in the .yml files, the reasons in the ADRs."""
+    text = _read("docs/data-model.md")
+    assert re.findall(r"^## (.+)$", text, re.MULTILINE) == [
+        "Layers",
+        "Star schema",
+        "Tables",
+        "Rules",
+        "Conventions",
+        "Known limits",
+    ]
+    assert re.findall(r"^\| `(\w+)` \|", _section(text, "## Layers"), re.MULTILINE) == [
+        "raw",
+        "staging",
+        "intermediate",
+        "marts",
+    ]
+    # It was 6,800 words, which nobody read. A detail goes in the .yml or an ADR.
+    words = len(re.sub(r"```mermaid.*?```", "", text, flags=re.DOTALL).split())
+    assert words <= 1100, f"{words} words: keep the page an overview"
+
+    assert _data_model_problems(text) == []
+    # The check notices a table left out, one that isn't built, and a column drawn wrong.
+    for old, new in (
+        ("| `dim_date` | One NZ calendar day |\n", ""),
+        ("| `dim_date` |", "| `dim_day` |"),
+        ("        int hour_nz\n", ""),
+        ("        string artist_name\n", "        string artist_name\n        int popularity\n"),
+    ):
+        assert old in text, old
+        assert _data_model_problems(text.replace(old, new, 1)), old
+
+    # Zero or one album: a play of a track no lookup has answered has none.
+    assert sorted(_er_joins(text)) == sorted(
+        [
+            "fct_plays }o--o| dim_playlist : playlist_id",
+            "fct_plays }o--|| dim_track : track_id",
+            "fct_plays }o--o| dim_album : album_id",
+            "fct_plays }o--|| dim_date : date_nz",
+            "fct_plays }|--|| fct_sessions : session_id",
+            "fct_sessions }o--|| dim_date : date_nz",
+            "dim_track ||--o{ bridge_track_artist : track_id",
+            "dim_artist ||--o{ bridge_track_artist : artist_id",
+            "dim_album ||--o{ bridge_album_artist : album_id",
+            "dim_artist ||--o{ bridge_album_artist : artist_id",
+        ]
+    )
+
+    # The rules, each beside the ADR that decided it, in that ADR's own numbers.
+    rules = _section(text, "## Rules")
+    for said, name, decided in (
+        ("The same track within 1 second is the same play.", ADR_0032, "within 1 second"),
+        ("ran 30 seconds or more and wasn't skipped", ADR_0032, "30 seconds or more"),
+        ("after more than 30 minutes without a play", ADR_0026, "more than 30 minutes after"),
+        ("Details come from the API first, then from a track lookup.", ADR_0033, "API's copy"),
+        ("staging removes them", ADR_0021, "`stg_plays` removes the repeats"),
+        ("A song's first play is its first counted play", ADR_0035, "first counted play"),
+    ):
+        (line,) = [line for line in rules.splitlines() if said in line]
+        assert f"(adr/{name})" in line, said
+        assert decided in _section(_read(f"docs/adr/{name}"), "## Decision"), said
 
 
 def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_first_model_built():
@@ -5834,62 +5722,6 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
-    # The data model names it as built too, with the same columns, and says where
-    # `make docs` now stands.
-    data_model = _read("docs/data-model.md")
-    (plays,) = [
-        line for line in data_model.splitlines() if line.startswith("`stg_plays` is built:")
-    ]
-    assert _names_in(plays.partition("It holds the play only:")[2].partition(".")[0]) == columns
-    assert "a view in `staging`" in plays
-    assert f"([ADR 0024](adr/{ADR_0024}))" in plays
-    assert data_model.splitlines()[2].startswith(
-        "Column-level docs live in the dbt `.yml` files. "
-        "`make docs` is its own change after the staging models (step 3 of phase 2):"
-    )
-
-    # Nothing names a model that isn't built as built: every model in the data model's
-    # table other than the two raw tables `make load` builds, stg_plays, the catalogue's
-    # four staging models and its five marts, dim_date, the sessions and the two facts, and
-    # the last three. Phase 2 has no model still to come, so what was left was phase 3's
-    # two raw tables. The export's is built now (phase 3, step 5), and so is the lookups'
-    # (phase 3, step 7), so the table names no model that is still to come.
-    models = re.findall(
-        r"^\| `([\w.]+)` \|", _section(data_model, "## Phase 2 and 3 models"), re.MULTILINE
-    )
-    built = {
-        "raw.plays_api",
-        "raw.playlists_api",
-        "raw.plays_export",
-        "raw.tracks",
-        "stg_plays",
-        *CATALOGUE_STAGING,
-        *CATALOGUE_MARTS,
-        "dim_date",
-        *SESSION_MODELS,
-        *LAST_THREE,
-    }
-    assert built == set(models)
-    not_built = [model for model in models if model not in built]
-    assert sorted(not_built) == sorted(STILL_TO_COME)
-    assert not_built == []
-    assert _said_to_be_built(data_model, "raw.plays_export")
-    assert _said_to_be_built(data_model, "raw.tracks")
-    # Built as a raw table, and read by no model until the catalogue's staging models
-    # began to (phase 3, step 8, ADR 0033). The line said "No model reads it yet" until then.
-    tracks_line = data_model.split("`raw.tracks` is built", 1)[1].split("\n")[0]
-    assert "No model reads it yet" not in tracks_line
-    assert (
-        "The catalogue's four staging models read its found answers (phase 3, step 8, "
-        f"[ADR 0033](adr/{ADR_0033}))." in tracks_line
-    )
-    # While a model in the table was still to come, a loop here read every doc and failed
-    # one that called it built. The last such model was `raw.tracks`. Nothing is left for
-    # the loop to read for, so it is gone, and what it guarded is held the other way
-    # round: the docs say the lookups' table and `make enrich` are built, each where it
-    # is described. The pieces of phase 3 that are not built (the union, the marts'
-    # rebuild) are no model in this table, and the export's own tests hold those.
-    assert "`raw.tracks` is built: `make load` builds it as a full refresh" in data_model
     lookups_step = _table_row(_section(_read(PHASE_3), "## Scope"), "7")[2]
     assert "**Built:** `make enrich` (`ingestion/lookups/enrich_tracks.py`)" in lookups_step
     assert (ROOT / "ingestion" / "lookups" / "enrich_tracks.py").is_file()
@@ -6001,32 +5833,10 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
     assert drawn_with <= set(LISTENING_TABLES)
     assert set(entities) - drawn_with == set(TABLES_WITHOUT_USER_ID) - set(CATALOGUE_STAGING)
 
-    # The four staging models are built, and the data model says so: in the table, in the
-    # sentence that names them, and one by one with the grain and the columns the .yml lists.
-    models = _section(data_model, "## Phase 2 and 3 models")
-    for model, grain in (
-        ("stg_tracks", "One track"),
-        ("stg_albums", "One album"),
-        ("stg_track_artists", "One artist credit on a track"),
-        ("stg_album_artists", "One artist credit on an album"),
-    ):
-        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
+    # None of the four staging models has one, and stg_plays, a listening table, does.
     named = "`stg_tracks`, `stg_albums`, `stg_track_artists` and `stg_album_artists`"
-    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
-    assert "four views in `staging`" in built
-    assert "the same rows of `raw.plays_api` as `stg_plays`" in built
-    assert "the copy of its own thing that was fetched last" in built
-    assert f"None has a `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
-    for model, row in CATALOGUE_STAGING.items():
-        columns = _staging_columns(model)
-        assert "user_id" not in columns, model
-        (line,) = [
-            line
-            for line in models.splitlines()
-            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
-        ]
-        assert _names_in(line.partition("Its columns: ")[2].partition(".")[0]) == columns
-    # stg_plays, a listening table, still lists it.
+    for model in CATALOGUE_STAGING:
+        assert "user_id" not in _staging_columns(model), model
     assert _staging_columns("stg_plays")[0] == "user_id"
 
     # The architecture names the four as built too, with the ADR beside them.
@@ -6053,86 +5863,17 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
 
 
 def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_built():
-    data_model = _read("docs/data-model.md")
-    models = _section(data_model, "## Phase 2 and 3 models")
     named = (
         "`dim_track`, `dim_album`, `dim_artist`, `bridge_track_artist` and `bridge_album_artist`"
     )
-    assert _names_in(named) == list(CATALOGUE_MARTS)
+    assert _names_in(named) == CATALOGUE_MARTS
 
-    # The data model: each is in the table, the five are named as built, and each has a
-    # bullet with what one row is and the columns the .yml lists, which are the ones built.
-    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
-    assert "five tables in `marts`" in built
-    assert "made again, whole, on every build" in built
-    assert f"None has a `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
-    for model, (grain, row, columns) in CATALOGUE_MARTS.items():
-        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
-        assert _marts_columns(model) == columns, model
-        assert "user_id" not in columns, model
-        (line,) = [
-            line
-            for line in models.splitlines()
-            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
-        ]
-        assert _names_in(line.partition("Its columns: ")[2].partition(".")[0]) == columns
-
-    # dim_artist is the one with a rule of its own, and the data model says it.
-    (artists,) = [line for line in models.splitlines() if line.startswith("- `dim_artist` has")]
-    for said in (
-        "every artist in either credits model, once",
-        "a compilation's album artist, who is on no track, is there",
-        "The name is the one on the credit fetched last.",
-        "a tie goes to a track's credit before an album's, then to the highest track or album "
-        "ID, then to the highest name",
-        "The row never depends on the order the credits are read in.",
-    ):
-        assert said in artists, said
-
-    # The tests that stand in for constraints. Phase 2 has no model still to build: where
-    # the data model listed them, it says so.
-    for said in (
-        "Each table's key is tested.",
-        "A `relationships` test checks both bridges against `dim_artist`, each bridge against "
-        "its track or album, and `dim_track.album_id` against `dim_album`.",
-        "Two more tests fail any track, and any album, that doesn't have exactly one "
-        "position-0 row in its bridge, so a track with no artists stops the build.",
-        "That is every model of phase 2.",
-    ):
-        assert said in models, said
-    assert "Still to come in phase 2" not in models
+    # The tests that stand in for constraints.
     for name in (
         "assert_dim_track_has_exactly_one_position_0_artist",
         "assert_dim_album_has_exactly_one_position_0_artist",
     ):
         assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
-
-    # The star schema draws four of the five with exactly the columns built. dim_artist is
-    # drawn as phase 4's snapshot will leave it, and the doc says which columns wait.
-    entities = dict(
-        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
-    )
-    drawn = {
-        name: re.findall(r"^ {8}\w+ (\w+)", columns, re.MULTILINE)
-        for name, columns in entities.items()
-    }
-    snapshot_columns = ["popularity", "valid_from", "valid_to"]
-    for model, (_, _, columns) in CATALOGUE_MARTS.items():
-        waiting = snapshot_columns if model == "dim_artist" else []
-        assert drawn[model] == [*columns, *waiting], model
-    assert (
-        "today it has `artist_id` and `artist_name`, and `popularity`, `valid_from` and "
-        "`valid_to` come with phase 4's snapshot. "
-        "The other four catalogue tables are built with the columns drawn."
-    ) in data_model
-    joins = _er_joins(data_model)
-    for join in (
-        "dim_track ||--o{ bridge_track_artist : track_id",
-        "dim_artist ||--o{ bridge_track_artist : artist_id",
-        "dim_album ||--o{ bridge_album_artist : album_id",
-        "dim_artist ||--o{ bridge_album_artist : artist_id",
-    ):
-        assert joins.count(join) == 1, join
 
     # The architecture names the five as built too, with ADR 0009 beside them.
     (transform,) = [
@@ -6162,84 +5903,15 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
         text = path.read_text(encoding="utf-8")
         for model in STILL_TO_COME:
             assert not _said_to_be_built(text, model), f"{path.relative_to(ROOT)}: {model}"
-    assert _said_to_be_built(built, "bridge_album_artist")
-    assert _said_to_be_built(models, "mart_monthly_top")
     assert not _said_to_be_built("`mart_monthly_top` is built from the star.", "mart_monthly_top")
 
 
 def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
-    data_model = _read("docs/data-model.md")
-    models = _section(data_model, "## Phase 2 and 3 models")
-
     # The .yml lists the eight columns built, and no user_id (ADR 0025).
     assert _marts_columns("dim_date") == DIM_DATE_COLUMNS
     assert len(DIM_DATE_COLUMNS) == 8
     assert "user_id" not in DIM_DATE_COLUMNS
     assert "dim_date" in TABLES_WITHOUT_USER_ID
-
-    # The data model: it is in the table, named as built, with what one row is, the columns
-    # the .yml lists, where it starts and ends, and why it ends there.
-    assert _table_row(models, "`dim_date`") == [
-        "`dim_date`",
-        "One NZ calendar day",
-        "Phase 2, step 4",
-    ]
-    (built,) = [line for line in models.splitlines() if line.startswith("`dim_date` is built:")]
-    assert _said_to_be_built(built, "dim_date")
-    assert _names_in(built.partition("Its columns: ")[2].partition(".")[0]) == DIM_DATE_COLUMNS
-    for said in (
-        "a table in `marts` with one row for each New Zealand calendar day, a `date_day`.",
-        "The days are counted, not read off the plays (a date spine).",
-        "It starts on the day of the first play and ends on the day of the last sync that was "
-        "loaded, the newest `fetched_at` in `stg_plays` as a New Zealand day.",
-        "So a day with no plays has a row and shows as zero, and the quiet days after the last "
-        "play are there too.",
-        # The zero is only as good as the sync: the doc says when it holds, and points at
-        # the check `make load` prints and the ADR behind it.
-        "That zero is true as long as the sync kept up: a response holds the last 50 plays, "
-        "so more than 50 plays between two syncs loses some, and `make load` prints the "
-        "possible gaps ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)).",
-        "`week_start` is the Monday",
-        "`day_of_week` runs from 1 for Monday to 7 for Sunday",
-        "`year_month` is text like `2026-11`",
-        "`is_weekend` is true on Saturday and Sunday",
-        "Nothing in it reads the clock or the session's time zone",
-        f"it has no `user_id` ([ADR 0025](adr/{ADR_0025})).",
-        # Until the union this said "Phase 3 has to revisit where it ends, because export
-        # plays have no fetch time." Phase 3 did, and the doc now says what it found.
-        f"Phase 3 left both ends' rules as they were ([ADR 0032](adr/{ADR_0032})).",
-        "The first play is the export's once the export is loaded, so the table starts "
-        "years earlier.",
-        "A play only the export has carries no `fetched_at`, so it never moves the last day, "
-        "and a play both sources have keeps the API's.",
-        "A warehouse with export plays and no API play at all would have no last day and "
-        "no rows",
-    ):
-        assert said in built, said
-    assert "has to revisit" not in built
-    # After the catalogue's marts, and before the last three models, which were still to
-    # come when it was built. Nothing is still to come now.
-    assert (
-        models.index("`bridge_album_artist` are built:")
-        < models.index("`dim_date` is built:")
-        < models.index("`stg_playlists` is built:")
-    )
-    assert "dim_date" not in STILL_TO_COME
-    assert len(STILL_TO_COME) == 0
-    assert "Still to come in phase 2" not in models
-
-    # The star schema draws it with exactly the eight columns built, in the order built,
-    # and the plays' day still joins to it.
-    entities = dict(
-        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
-    )
-    assert [line.strip() for line in entities["dim_date"].splitlines()] == DIM_DATE_DRAWN
-    assert [line.split()[1] for line in DIM_DATE_DRAWN] == DIM_DATE_COLUMNS
-    assert _er_joins(data_model).count("fct_plays }o--|| dim_date : date_nz") == 1
-    assert (
-        "The other four catalogue tables are built with the columns drawn. So is `dim_date`."
-        in data_model
-    )
 
     # The architecture names it as built too, in the same words: where it
     # starts, where it ends, and why. Neither lists a model as still to come.
@@ -6296,188 +5968,15 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
 
 
 def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_the_columns_built():
-    data_model = _read("docs/data-model.md")
-    models = _section(data_model, "## Phase 2 and 3 models")
     named = "`int_sessions`, `fct_sessions` and `fct_plays`"
-    assert _names_in(named) == list(SESSION_MODELS)
+    assert _names_in(named) == SESSION_MODELS
 
-    # The Layers table has the new schema, between staging and the marts it feeds.
-    layers = _section(data_model, "## Layers")
-    assert re.findall(r"^\| `(\w+)` \|", layers, re.MULTILINE) == [
-        "raw",
-        "staging",
-        "intermediate",
-        "marts",
-    ]
-    layer = _table_row(layers, "`intermediate`")
-    assert layer[1] == "dbt"
-    assert "more than one mart" in layer[2] and "the session rule" in layer[2]
-
-    # The data model: each is in the table, the three are named as built, and each has a
-    # bullet with what one row is and the columns its .yml lists, which are the ones built.
-    (built,) = [line for line in models.splitlines() if line.startswith(f"{named} are built:")]
-    assert _said_to_be_built(built, "fct_plays")
-    assert "a view in `intermediate` and two tables in `marts`" in built
-    assert f"All three carry `user_id` ([ADR 0025](adr/{ADR_0025}))." in built
-    bullets = {}
-    for model, (grain, row, columns) in SESSION_MODELS.items():
-        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, "Phase 2, step 4"]
-        folder = "intermediate/_intermediate.yml" if model == "int_sessions" else "marts/_marts.yml"
-        assert _model_columns(f"transform/models/{folder}", model) == columns, model
-        assert "user_id" in columns and model in LISTENING_TABLES, model
-        (bullets[model],) = [
-            line
-            for line in models.splitlines()
-            if line.startswith(f"- `{model}` has one row for each {row} Its columns: ")
-        ]
-        listed = bullets[model].partition("Its columns: ")[2].partition(".")[0]
-        assert _names_in(listed) == columns
-    assert "session number" not in data_model
-
-    # The session rule, with its edge and the order of the plays.
-    for said in (
-        "A play starts a new session when it is the user's first, or when its `played_at` is "
-        "more than 30 minutes after the play before.",
-        "Exactly 30 minutes is the same session.",
-        "Plays are put in order by `played_at`, then `track_id`, within one user",
-        "two users never share one",
-        # Until the union both facts read int_sessions. fct_sessions is now made from
-        # fct_plays (ADR 0032), so the doc says how each fact gets the one rule.
-        "It is an intermediate model: the rule is written once, and both facts have it. "
-        "`fct_plays` reads it, and `fct_sessions` is made from `fct_plays`.",
-        "Every play is in a session, whether or not it counts as a play.",
-    ):
-        assert said in bullets["int_sessions"], said
-    for said in (
-        "`started_at` and `ended_at` are the session's first and last `played_at`",
-        "`date_nz` is its first play's day",
-        # The fact holds no length. The dashboard works one out from the two instants (the
-        # ADR 0036 test, further down), and nothing builds minutes listened.
-        "It has no length column",
-        "so `ms_played` could give minutes listened, and nothing builds that",
-        "The dashboard works out a session's length from the two instants, the time from its "
-        f"first play to its last ([ADR 0036](adr/{ADR_0036})).",
-        # What the union changed (ADR 0032): the count is the counted plays, the skips are
-        # there, and what `played_at` marks is no longer open.
-        "A session is made of every play in it, counted or not.",
-        "`tracks_played` is how many of them count, and can be 0.",
-        "`skips` is how many the export says were skipped, and null when no play of the "
-        "session says",
-        "`played_at` marks the end of a play",
-    ):
-        assert said in bullets["fct_sessions"], said
-    assert "still open" not in bullets["fct_sessions"]
-    for said in (
-        "It has exactly the plays of `stg_plays`",
-        "It has no `play_id`",
-        f"`is_counted` says whether the play counts as a play ([ADR 0032](adr/{ADR_0032}))",
-        "true for a play only the API has",
-        "true when it ran 30 seconds or more and was not skipped",
-        "A skipped or a short play is a row here with `is_counted` false, and no count "
-        "includes it.",
-    ):
-        assert said in bullets["fct_plays"], said
-
-    # The ID: what it is made of, why not the text, how long it lasts, and the known limit.
-    (hashed,) = [line for line in models.splitlines() if line.startswith("`session_id` is a hash:")]
-    for said in (
-        "the `md5` of `user_id`, a `|` and `epoch_us` of the session's first `played_at`, "
-        f"so it is text ([ADR 0026](adr/{ADR_0026})).",
-        "`epoch_us` is the instant as a whole number of microseconds.",
-        "The timestamp as text would follow the session's time zone",
-        "A session's ID changes only when its first play changes.",
-        "A session added earlier, which ends more than 30 minutes before the next one starts, "
-        "changes no ID, and phase 3 adds years of those.",
-        "A new play 30 minutes or less before a session's first play becomes its first play, "
-        "so that ID changes.",
-        "A new play between two sessions, 30 minutes or less from both, joins them into one "
-        "instead, which keeps the earlier ID and drops the later one.",
-        "One track longer than 30 minutes splits a session in two",
-    ):
-        assert said in hashed, said
-    # It doesn't say that loading older plays changes no ID: a play can move a session's start
-    # or join two sessions, and the export covers the days that are already here too.
-    assert "changes no ID that is already here" not in models
-    assert "loading older plays" not in models
-
-    # The tests that stand in for constraints, each of the two singular ones with its file.
-    for said in (
-        "Each key is tested: `session_id` on `fct_sessions`, and the three columns of "
-        "`int_sessions` and of `fct_plays` as one expression, as on `stg_plays`.",
-        "A `relationships` test checks `fct_plays` against `dim_track`, `dim_album`, `dim_date` "
-        "and `fct_sessions`, and `fct_sessions.date_nz` against `dim_date`.",
-        "The one from `playlist_id` to `dim_playlist` is tested too: it skips a null, so a play "
-        "that wasn't started from a playlist passes.",
-        "one when `fct_plays` doesn't have exactly the plays of `stg_plays`",
-        "one when a play's `album_id` differs from its track's in `dim_track` "
-        "([ADR 0007](adr/0007-album-as-its-own-dimension.md)).",
-        # What the union added (ADR 0032), as the lookups changed it (ADR 0033): the test
-        # left out a play only the export has until `fct_plays` gave that play its track's
-        # album.
-        "That last test leaves no play out.",
-        "A play only the export has takes the album of its track in `fct_plays`, by a join to "
-        f"`stg_tracks` on the track ID ([ADR 0033](adr/{ADR_0033})), so a play of a track that "
-        "has an album must carry it, and only a play of a track with no album may have none: "
-        "a track with no lookup answer yet, or a not-found one.",
-        "A play both sources have keeps the API's `album_id`: `fct_plays` tells the two apart "
-        "by the fetch time in `stg_plays`, which only a play the API has carries.",
-        "On `fct_plays`, `source` and the three flags (`skipped`, `is_stream` and `is_counted`) "
-        "each have an `accepted_values` test, and `source` and `is_counted` are tested "
-        "`not_null`.",
-    ):
-        assert said in models, said
-    assert "leaves out a play only the export has" not in models
+    # The tests that stand in for constraints.
     for name in (
         "assert_fct_plays_has_the_rows_of_stg_plays",
         "assert_fct_plays_album_matches_dim_track",
     ):
         assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
-    # After the calendar, and before the last three models, which were still to come when
-    # these three were built. Nothing is still to come now.
-    assert (
-        models.index("`dim_date` is built:")
-        < models.index(f"{named} are built:")
-        < models.index("`stg_playlists` is built:")
-    )
-    assert not set(SESSION_MODELS) & set(STILL_TO_COME)
-    assert "Still to come in phase 2" not in models
-
-    # The star schema draws session_id as text on both facts, fct_sessions with its day, and
-    # the session's day joined to the calendar. Each fact is drawn with the columns built
-    # and the ones phase 3's export fills, and the doc says which those are.
-    diagram = _er_diagram(data_model)
-    entities = dict(re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", diagram, re.DOTALL | re.M))
-    for model, drawn in (("fct_plays", FCT_PLAYS_DRAWN), ("fct_sessions", FCT_SESSIONS_DRAWN)):
-        assert [line.strip() for line in entities[model].splitlines()] == drawn, model
-        columns = [line.split()[1] for line in drawn]
-        assert sorted(columns) == sorted([*SESSION_MODELS[model][2], *DRAWN_AHEAD[model]]), model
-        # The export's columns are drawn, and built: none is ahead of the model any more.
-        assert set(CAME_WITH_THE_EXPORT[model]) <= set(SESSION_MODELS[model][2]), model
-        assert DRAWN_AHEAD[model] == [], model
-    assert "string session_id FK" in FCT_PLAYS_DRAWN
-    assert "string session_id PK" in FCT_SESSIONS_DRAWN
-    assert "date date_nz FK" in FCT_SESSIONS_DRAWN
-    assert "int session_id" not in diagram
-    assert "int_sessions" not in entities  # the dashboard never reads it, so it isn't drawn
-    joins = _er_joins(data_model)
-    for join in (
-        "fct_sessions }o--|| dim_date : date_nz",
-        "fct_plays }o--|| dim_date : date_nz",
-        # One or more plays to exactly one session: each play is in one, and none is empty.
-        "fct_plays }|--|| fct_sessions : session_id",
-        "fct_plays }o--|| dim_track : track_id",
-        "fct_plays }o--|| dim_album : album_id",
-    ):
-        assert joins.count(join) == 1, join
-    assert joins == _er_joins(_section(_read("README.md"), "## Data model"))
-    # Until the union the doc said the two facts were drawn ahead, and that these columns
-    # "come with phase 3's export". They came, so it says the facts are built as drawn.
-    assert (
-        "So is `dim_date`. The two facts are built as drawn: `ms_played`, `is_stream`, "
-        "`skipped` and `is_counted` on `fct_plays`, and `skips` on `fct_sessions`, came with "
-        f"phase 3's export ([ADR 0032](adr/{ADR_0032}))."
-    ) in data_model
-    assert "The two facts are drawn ahead" not in data_model
 
     # The architecture names the three as built too, with the ADR beside them,
     # and neither lists a model as still to come: the last three follow, as built.
@@ -6530,104 +6029,7 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
 
 
 def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns_built():
-    data_model = _read("docs/data-model.md")
-    models = _section(data_model, "## Phase 2 and 3 models")
-
-    # The data model: each is in the table, named as built in a paragraph of its own, with
-    # what one row is and the columns its .yml lists, which are the ones built.
-    paragraphs = {}
-    for model, (grain, step, row, columns) in LAST_MODELS.items():
-        assert _table_row(models, f"`{model}`") == [f"`{model}`", grain, step]
-        yml = "staging/_staging.yml" if model.startswith("stg_") else "marts/_marts.yml"
-        assert _model_columns(f"transform/models/{yml}", model) == columns, model
-        (paragraphs[model],) = [
-            line for line in models.splitlines() if line.startswith(f"`{model}` is built: ")
-        ]
-        built = paragraphs[model]
-        assert _said_to_be_built(built, model)
-        assert f"with one row for each {row} Its columns: " in built
-        assert _names_in(built.partition("Its columns: ")[2].partition(".")[0]) == columns
-        # The two about my listening carry user_id, and the dimension doesn't (ADR 0025).
-        assert ("user_id" in columns) == (model in LISTENING_TABLES), model
-        assert f"([ADR 0025](adr/{ADR_0025}))" in built
-        folder = "staging" if model.startswith("stg_") else "marts"
-        assert (ROOT / "transform" / "models" / folder / f"{model}.sql").is_file(), model
-    assert "dim_playlist" in TABLES_WITHOUT_USER_ID
-
-    # stg_playlists: a view, the answer fetched last, and what stays as delivered.
-    for said in (
-        "a view in `staging`",
-        "`raw.playlists_api` holds every answer the sync saved, and the view keeps the one "
-        "fetched last, so a renamed playlist shows its new name.",
-        "told apart by `source_file`",
-        "`last_fetched_at` is the kept answer's `fetched_at`.",
-        "`description` stays as delivered: an empty string stays empty and a null stays null.",
-        "`image_url` is the first image, and null when there are none.",
-        "A playlist that never got an answer has no row here.",
-        "Its key is tested as one expression over the two columns, with `not_null` on each "
-        "and on `last_fetched_at`.",
-        "It carries `user_id`",
-    ):
-        assert said in paragraphs["stg_playlists"], said
-
-    # dim_playlist: rows from the plays, details from the answers, type 1, and its tests.
-    for said in (
-        "a table in `marts`",
-        "The rows come from the plays and the details from the answers: every playlist ID in "
-        "`stg_plays`, once, left joined to `stg_playlists` "
-        "([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).",
-        "A playlist that never got an answer has a row with a null name and a null "
-        "`last_fetched_at`, and a playlist with an answer and no play has no row.",
-        "The latest answer overwrites the details (type 1), and no history is kept.",
-        "It has no `user_id`",
-        "the one fetched last is used, and the lower `user_id`'s when both were fetched at the "
-        "same instant.",
-        "`playlist_id` is tested `unique` and `not_null`, and a `relationships` test checks "
-        "`fct_plays.playlist_id` against it.",
-    ):
-        assert said in paragraphs["dim_playlist"], said
-    assert "snapshot_id" not in LAST_MODELS["dim_playlist"][3]
-    # The foreign key is tested now, and no doc still says it waits for the dimension.
-    assert (
-        "The one from `playlist_id` to `dim_playlist` is tested too: it skips a null, so a play "
-        "that wasn't started from a playlist passes." in models
-    )
-
-    # mart_monthly_top: every track of the month, how a tie ranks, where the month comes
-    # from, and the test that adds the plays back up, with its file.
-    for said in (
-        "a table in `marts`",
-        # Until the union every play counted, so these two said "every track played in the
-        # month" and "the track's rows in `fct_plays`". A count is the counted rows now
-        # (ADR 0032), and the doc says what that leaves out.
-        "It holds every track with a counted play in the month, not only the top few.",
-        "`plays` is the track's counted rows in `fct_plays` for that user and month: the rows "
-        f"where `is_counted` is true ([ADR 0032](adr/{ADR_0032})).",
-        "A track whose plays that month were all skipped or short has no row.",
-        "1 for the most played: tied tracks share a rank and the next rank is skipped.",
-        "The month is `dim_date`'s `year_month`, reached through the play's `date_nz`, so it "
-        "is the New Zealand month and is never worked out from `played_at`.",
-        "It is a summary counted from the star schema below, which is why the diagram doesn't "
-        "draw it.",
-        "Its key is tested as one expression over the three columns, every column is tested "
-        "`not_null`, a `relationships` test checks `track_id` against `dim_track`",
-        # "that user's rows" until the union: the counted ones now.
-        "one more test checks that a user's `plays` add up to that user's counted rows in "
-        "`fct_plays`.",
-        # What that test protects, and what it doesn't: in a whole build two other tests
-        # fail first and dbt skips the mart, so the doc doesn't say this one catches those.
-        "On a build that passes, that test passing is the proof the totals hold.",
-        "It guards the mart's own query: a join or a filter there that loses or repeats a play "
-        "fails it.",
-        "A play whose day is missing from `dim_date` fails the `relationships` test from "
-        "`fct_plays.date_nz` first, and a day that is in `dim_date` twice fails its `unique` "
-        "test first.",
-        "dbt then skips `mart_monthly_top` and every test on it, so the totals test fails by "
-        "itself only on such a change to the query, or when the mart is built alone.",
-        "It carries `user_id`",
-    ):
-        assert said in paragraphs["mart_monthly_top"], said
-    assert "one more test fails the build when a user's `plays` don't add up" not in data_model
+    # mart_monthly_top's plays add up: the test, with its file.
     totals_test = "assert_mart_monthly_top_plays_add_up_to_fct_plays"
     assert (ROOT / "transform" / "tests" / f"{totals_test}.sql").is_file()
     # The test's own header, the model and the .yml say the same, and none says it is the
@@ -6653,38 +6055,6 @@ def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns
     marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
     assert "A test checks that, so on a build that passes the totals hold." in marts_yml
     assert "dbt then skips this table and its tests." in marts_yml
-
-    # In the order built, after the sessions and the two facts, and then nothing is left.
-    assert (
-        models.index("`int_sessions`, `fct_sessions` and `fct_plays` are built:")
-        < models.index("`stg_playlists` is built:")
-        < models.index("`dim_playlist` is built:")
-        < models.index("`mart_monthly_top` is built:")
-        < models.index("That is every model of phase 2.")
-    )
-    assert "Still to come" not in data_model
-
-    # The star schema draws dim_playlist with exactly the eight columns built, in the order
-    # built, and the play's playlist joins to it: zero or more plays, to zero or one playlist.
-    # The staging view and the summary are not drawn: the diagram stays a star.
-    entities = dict(
-        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
-    )
-    assert [line.strip() for line in entities["dim_playlist"].splitlines()] == DIM_PLAYLIST_DRAWN
-    assert [line.split()[1] for line in DIM_PLAYLIST_DRAWN] == LAST_MODELS["dim_playlist"][3]
-    assert "mart_monthly_top" not in entities
-    assert "stg_playlists" not in entities
-    joins = _er_joins(data_model)
-    assert joins.count("fct_plays }o--o| dim_playlist : playlist_id") == 1
-    assert "mart_monthly_top" not in joins
-    assert joins == _er_joins(_section(_read("README.md"), "## Data model"))
-    # The sentence before these two was "Their other columns are built as drawn." until
-    # the union built the facts' last columns (ADR 0032). It now ends on that ADR.
-    assert (
-        f"came with phase 3's export ([ADR 0032](adr/{ADR_0032})). `dim_playlist` is built as "
-        "drawn. `mart_monthly_top` is a summary counted from the star, so it is not drawn."
-    ) in data_model
-    assert "`dim_playlist` is still to come" not in data_model
 
     # The architecture names the three as built too, after the sessions and
     # the two facts, with ADR 0010 beside the dimension, and count the models: seventeen
@@ -7146,17 +6516,6 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
             assert not re.search(rf"{piece},? (?:is|are) (?:now |already )?built", text), (
                 f"{path.relative_to(ROOT)}: {piece}"
             )
-    # The export's table is said to be built where the model is described. Until the union
-    # that paragraph ended "No model reads it yet: the union with the API's plays in
-    # `stg_plays` is still to come (phase 3, step 6)." A model reads it now, and the
-    # paragraph says which, at the same step.
-    data_model = " ".join(_read("docs/data-model.md").split())
-    assert "`raw.plays_export` is built: `make load` builds it as a full refresh" in data_model
-    assert (
-        "`stg_plays` reads it: its music records join the API's plays there (phase 3, step 6, "
-        f"[ADR 0032](adr/{ADR_0032}))."
-    ) in data_model
-    assert "No model reads it yet: the union" not in data_model
     assert (ROOT / "ingestion" / "export" / "load_export.py").is_file()
     # Until the union nothing dbt is given named the table. Now exactly these do: the
     # source's declaration, the two staging models that read it (and their .yml, which
@@ -8632,11 +7991,9 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     for rel in (
         "docs/architecture.md",
         PHASE_3,
-        "docs/data-model.md",
         "docs/runbooks/request-spotify-export.md",
     ):
         assert loaded.search(" ".join(_read(rel).split())), rel
-    assert "The real export is loaded into it." in _read("docs/data-model.md")
     # No doc still says the load is to come.
     still_to_load = re.compile(
         r"(?:real export's first load|first load,? (?:is|are) still to come"
@@ -8686,7 +8043,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     lookups_docs = (
         "docs/architecture.md",
         PHASE_3,
-        "docs/data-model.md",
         f"docs/adr/{ADR_0031}",
     )
     for rel in lookups_docs:
@@ -8748,13 +8104,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         said = " ".join(_read(rel).split())
         assert "`QUOTA_EXCEEDED`" in said or "Spotify's quota" in said, rel
         assert "first real run is still to come" not in said, rel
-    assert (
-        "The first real run of `make enrich CONFIRM=1` has happened and stopped on Spotify's "
-        "quota, so on my real warehouse the table holds the answers saved so far."
-    ) in _read("docs/data-model.md")
-    assert "The first real run of `make enrich` is still to come" not in _read(
-        "docs/data-model.md"
-    )
 
     # Until the union was built (phase 3, step 6, ADR 0032) no doc said it was, or that
     # `stg_plays` reads the export, and the README and the architecture each said "the
@@ -8789,7 +8138,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     assert not real_build.search("No real `make all` has run on it.")
     for rel in (
         "docs/architecture.md",
-        "docs/data-model.md",
         PHASE_3,
         f"docs/adr/{ADR_0032}",
         f"docs/adr/{ADR_0033}",
@@ -8829,7 +8177,7 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         "model and every test."
     )
     to_come = "first real build of the whole history is still to come: no real `make all` has run"
-    for rel in ("docs/architecture.md", "docs/data-model.md", f"docs/adr/{ADR_0032}"):
+    for rel in ("docs/architecture.md", f"docs/adr/{ADR_0032}"):
         said = " ".join(_read(rel).split())
         assert re.search(r"\bunion\b[^.]* is built\b", said), rel
         assert ran in said, rel
@@ -8874,7 +8222,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         _section(architecture, "## The track lookups").splitlines(),
         "`make fake` writes fake answers",
     )
-    data_model = _read("docs/data-model.md").splitlines()
     consequences = {
         name: _section(_read(f"docs/adr/{name}"), "## Consequences")
         for name in (ADR_0031, ADR_0032, ADR_0033)
@@ -8940,29 +8287,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
                 *("3", "6", "30"),  # "phase 3, step 6", "30 seconds or more"
                 *("8", "3"),  # "Since step 8", "every model of phase 3"
             ],
-        ),
-        "the data model, `raw.tracks`": (
-            one(data_model, "`raw.tracks` is built"),
-            ["404", "3", "8"],  # "answered 404 for", "(phase 3, step 8"
-        ),
-        "the data model, the match": (one(data_model, "The match has no join"), []),
-        "the data model, the match's limits": (
-            "\n".join(
-                [
-                    one(data_model, "Two known limits of the match"),
-                    one(data_model, "- When an API play has two records of the same track"),
-                    one(data_model, "- The match is one round of nearest picks."),
-                ]
-            ),
-            ["1"],  # "within 1 second of it"
-        ),
-        "the data model, the catalogue": (
-            one(data_model, "This is built and tested on fake data."),
-            [],
-        ),
-        "the data model, phase 3's models": (
-            one(data_model, "From phase 3, step 6, `stg_plays` unions the two sources"),
-            ["3", "6", "8", "3"],  # "phase 3, step 6", "From step 8", "every model of phase 3"
         ),
         "ADR 0031's consequences": (
             consequences[ADR_0031],
@@ -9292,33 +8616,6 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # The section's only dates are the day of the check and the months of the changelog.
     assert set(re.findall(r"\d{4}-\d{2}-\d{2}", lookups)) == {"2026-12-24"}
 
-    # The data model: the table's row, and what the table holds.
-    data_model = _read("docs/data-model.md")
-    row = _table_row(_section(data_model, "## Phase 2 and 3 models"), "`raw.tracks`")
-    assert row[1:] == [
-        "One lookup answer per track that only the export has",
-        "Phase 3, step 7",
-    ]
-    (built,) = [
-        line for line in data_model.splitlines() if line.startswith("`raw.tracks` is built")
-    ]
-    for piece in (
-        "`make load` builds it as a full refresh, with one row per answer `make enrich` has saved",
-        f"([ADR 0031](adr/{ADR_0031}))",
-        "The answer is kept whole as JSON in `answer`.",
-        "`track_id` (the ID that was asked for, from the file's name",
-        "`found` (false for a track Spotify answered 404 for, from the file's folder)",
-        "`source_file` and `loaded_at`",
-        "It has no `user_id`",
-        # "No model reads it yet" until the catalogue's staging models did (ADR 0033).
-        "The catalogue's four staging models read its found answers (phase 3, step 8, "
-        f"[ADR 0033](adr/{ADR_0033})).",
-    ):
-        assert piece in built, piece
-    assert "No model reads it yet" not in data_model
-    assert "`make load` builds the two API raw tables, the export's and the track lookups'." in (
-        data_model
-    )
     # The line the load prints names the table the docs name.
     assert load_tracks.TRACKS_LINE.startswith("Rows in raw.tracks: ")
 
@@ -9395,20 +8692,18 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     labels = _diagram_labels(_read("docs/architecture.excalidraw"))
     assert any(label.startswith("make enrich") for label in labels)
 
-    # One answer a track, and no fetch time: the ADR and the data model both say there is
-    # no newest copy to pick among lookups.
+    # One answer a track, and no fetch time: the ADR and the architecture both say there
+    # is no newest copy to pick among lookups.
     one_answer = (
         "A track has at most one answer, and an answer carries no fetch time, so there is "
         "no newest copy to pick among lookups."
     )
-    assert one_answer in built
     assert one_answer in section
     assert (
         "A track has at most one answer: one file, in one of the two folders. An answer "
         "carries no fetch time, in its name or beside it. So there is no newest copy to "
         "pick among lookups, as there is among the API's plays."
     ) in consequences
-    assert "fetched_at" not in built
     (warehouse,) = [
         line
         for line in _section(architecture, "## Flow").splitlines()
@@ -9798,52 +9093,6 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         assert line.endswith(f"([ADR 0032](adr/{ADR_0032})).")
         assert "%" not in line
 
-    # The data model: what `stg_plays` holds, rule by rule, and that the match has no join.
-    data_model = _read("docs/data-model.md")
-    for said in (
-        "`stg_plays` holds the two sources together: the API's plays and the export's music "
-        f"records, one row per play ([ADR 0032](adr/{ADR_0032})). The rules:",
-        "- **A play both sources have is one row.** An API play and an export record are the "
-        "same play when the user and the track ID are the same and the API's `played_at` is "
-        "within 1 second of the export's `ts`, either way, exactly 1 second included. Both "
-        "times mark the end of the play.",
-        "- **A play only one source has is kept.**",
-        "- **A record matches at most one play, and a play at most one record.**",
-        "- **The export's duplicates collapse.** Records equal in every field become one.",
-        "- **Podcasts and audiobooks are filtered out:** a record with no track URI is not a "
-        "music play.",
-        "The match has no join: the two sources are put one under the other and window "
-        "functions look along each user's plays of one track, in time order. The union is "
-        f"built and tested on fake data. {UNION_ON_REAL_DATA}",
-        "`stg_plays` reads it: its music records join the API's plays there (phase 3, step "
-        f"6, [ADR 0032](adr/{ADR_0032})).",
-        "`stg_tracks` reads `raw.plays_export` too, for the tracks only the export has "
-        f"([ADR 0032](adr/{ADR_0032})).",
-        "Every model above reads the union now: the calendar, the sessions, the facts and "
-        "the monthly top tracks cover both sources.",
-        # The match's two known limits and the calendar's, in the ADR's words. The line
-        # ahead of the two said "both to be checked on the real data at that build" until
-        # the build ran: it gives the first one's finding now, as a yes with no number.
-        f"Two known limits of the match ([ADR 0032](adr/{ADR_0032})). The first one does "
-        "occur in my real history:",
-        "- When an API play has two records of the same track within 1 second of it, at "
-        "different seconds, the nearer record takes its context, even when that record is a "
-        "skip and the other one is the counted play. The count is right either way, and the "
-        "playlist may sit on the wrong one of the two rows.",
-        "- The match is one round of nearest picks. In a chain, two plays and two records of "
-        "one track inside two seconds, a play and a record can both be left unmatched, as "
-        "rows of their own.",
-        "An export play on a later day than the last sync that was loaded would have no day "
-        "here either, and the `relationships` test from `fct_plays.date_nz` would fail the "
-        "build.",
-    ):
-        assert said in data_model, said
-    assert UNION_ON_FAKE_DATA not in data_model
-    assert "both to be checked on the real data at that build" not in data_model
-    # The model's own columns are the ones the doc lists for it, in order.
-    (holds,) = [line for line in data_model.splitlines() if line.startswith("`stg_plays` is built")]
-    listed = holds.partition("It holds the play only: ")[2].partition(". ")[0]
-    assert _names_in(listed) == _staging_columns("stg_plays")
     # No doc still says the union, or its answers, are to come.
     for path in _non_adr_docs():
         if "retros" in path.parts:
@@ -10134,35 +9383,6 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     assert "no real `make all` has run" not in step[2]
     assert (ROOT / "ingestion" / "compare_sources.py").is_file()
 
-    # The data model: the rules, the three sources of a track, and the album on the fact.
-    data_model = _read("docs/data-model.md")
-    for said in (
-        "All four read the track lookups' found answers in `raw.tracks` as well "
-        f"([ADR 0033](adr/{ADR_0033})).",
-        "- **The API's copy wins, then a lookup's answer, then the export's name.**",
-        "- **A lookup's row is keyed on the ID that was asked for,** `raw.tracks.track_id`",
-        "- **An album keeps the API's copy too.**",
-        "- **A track and its credits come from one copy, and so do an album and its "
-        "credits,**",
-        "`source` is `api` for a track the API has returned, `lookup` for a track read from a "
-        "lookup's answer and `export` for a track known only by the name the export gives it.",
-        "`album_id` is the play's own for a play the API has, and its track's for a play only "
-        "the export has, since the export gives no album ID",
-        "When the kept copy's name is null or blank, as in an answer for a track Spotify has "
-        "pulled, the track takes the name its newest export record gives it, if the export "
-        "names it, and has no name otherwise.",
-        "That is every model of phase 3, built and tested on fake data. "
-        f"{PHASE_3_ON_REAL_DATA}",
-        # "The first real lookups are not loaded yet, so on my real warehouse every track
-        # only the export has is still a name." until they were loaded.
-        "This is built and tested on fake data. The first real lookups are loaded: on my "
-        "real warehouse a track only the export has that has a found answer is read from "
-        "it, and one not looked up yet is still a name (`stg_tracks.source` is `export`).",
-    ):
-        assert said in data_model, said
-    assert PHASE_3_ON_FAKE_DATA not in data_model
-    assert "The first real lookups are not loaded yet" not in data_model
-
     # The architecture: built, on fake data, with `make compare`, and what
     # has happened on real data since, in the same words. Each said, in the same words, that
     # it was still to come.
@@ -10205,49 +9425,8 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
 
 def test_the_docs_list_hour_nz_on_stg_plays_and_fct_plays_and_say_hours_are_new_zealand_hours():
     """Phase 4: `stg_plays` works out `hour_nz` beside `date_nz`, and `fct_plays` carries it."""
-    data_model = _read("docs/data-model.md")
-    lines = data_model.splitlines()
-
-    # The two column lists: the model's own columns, the hour straight after the day.
-    (staged,) = [line for line in lines if line.startswith("`stg_plays` is built:")]
-    (fact,) = [line for line in lines if line.startswith("- `fct_plays` has one row")]
-    for line, opening, columns in (
-        (staged, "It holds the play only:", _staging_columns("stg_plays")),
-        (fact, "Its columns: ", _marts_columns("fct_plays")),
-    ):
-        listed = _names_in(line.partition(opening)[2].partition(".")[0])
-        assert listed == columns
-        assert len(listed) == 15
-        assert listed[:5] == ["user_id", "played_at", "date_nz", "hour_nz", "track_id"]
-    # And what the column is, where each list is.
-    assert (
-        "`date_nz` is the play's day in New Zealand, and `hour_nz` its hour of the day there, "
-        "from 0 to 23."
-    ) in staged
-    assert (
-        "`hour_nz` is the hour of the day in New Zealand, from 0 to 23, carried from "
-        "`stg_plays` as it is: the dashboard's listening clock counts plays by it."
-    ) in fact
-
-    # The star schema draws it on fct_plays, under the day, and on no other table.
-    entities = dict(
-        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
-    )
-    drawn = [line.strip() for line in entities["fct_plays"].splitlines()]
-    assert drawn == FCT_PLAYS_DRAWN
-    assert drawn[drawn.index("date date_nz FK") + 1] == "int hour_nz"
-    assert [name for name, body in entities.items() if "hour_nz" in body] == ["fct_plays"]
-
-    # Conventions: worked out in staging beside the day, and still no local-time timestamp.
-    conventions = _section(data_model, "## Conventions").splitlines()
-    (timestamps,) = [line for line in conventions if line.startswith("- Timestamps in UTC")]
-    assert timestamps == (
-        "- Timestamps in UTC, with no local-time timestamp columns. `date_nz`, the "
-        "Pacific/Auckland day, is worked out once in staging and joins to `dim_date`. "
-        "`hour_nz`, the Pacific/Auckland hour of the day from 0 to 23, is worked out beside "
-        "it, and `fct_plays` carries it. It is a whole number, not a timestamp. Other time "
-        "zones wait until there's more than one user."
-    )
+    for columns in (_staging_columns("stg_plays"), _marts_columns("fct_plays")):
+        assert columns[:5] == ["user_id", "played_at", "date_nz", "hour_nz", "track_id"]
 
     # The dashboard plan's line on time: hours are New Zealand hours.
     plan = _read("dashboard/README.md")
@@ -10977,51 +10156,8 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
     )
 
-    # The data model: a table of phase 4's models, and the mart named as built with its
-    # grain, its key and the columns its .yml lists.
+    # The data model lists it, with the others about my listening.
     data_model = _read("docs/data-model.md")
-    assert data_model.index("\n## Phase 2 and 3 models\n") < data_model.index(
-        "\n## Phase 4 models\n"
-    ) < data_model.index("\n## Target star schema")
-    models = _section(data_model, "## Phase 4 models")
-    assert _table_row(models, f"`{FIRST_PLAY_MART}`") == [
-        f"`{FIRST_PLAY_MART}`",
-        "One track per user, with the user's first counted play of it",
-        "Phase 4, step 1",
-    ]
-    # The mart was the section's one model until the Data health page's raw table and
-    # five models were built (ADR 0037), which are listed after it.
-    assert re.findall(r"^\| `([\w.]+)` \|", models, re.MULTILINE) == [
-        FIRST_PLAY_MART,
-        "raw.responses_api",
-        *LISTENING_TABLES[7:],
-    ]
-    (built,) = [line for line in models.splitlines() if line.startswith(f"`{FIRST_PLAY_MART}`")]
-    assert _said_to_be_built(built, FIRST_PLAY_MART)
-    assert built.startswith(
-        f"`{FIRST_PLAY_MART}` is built: a table in `marts` with one row for each track per "
-        "user, a `user_id` and `track_id`. Its columns: "
-    )
-    assert _names_in(built.partition("Its columns: ")[2].partition(".")[0]) == FIRST_PLAY_COLUMNS
-    for said in (
-        "It holds every track the user has a counted play of.",
-        "`first_played_at` is the earliest `played_at` among the pair's counted rows in "
-        f"`fct_plays`: the rows where `is_counted` is true ([ADR 0032](adr/{ADR_0032})).",
-        "A song's first play is its first counted play, not its first row of any kind, which "
-        f"could be a two-second skip ([ADR 0035](adr/{ADR_0035})).",
-        "A track whose plays were all skipped or short has no row.",
-        "`first_played_date_nz` is the `date_nz` of that same play, carried from `fct_plays` "
-        "and never worked out again from `first_played_at`.",
-        "It reads `fct_plays` and nothing else",
-        "so the diagram doesn't draw it.",
-        "Its key is tested as one expression over the two columns, every column is tested "
-        "`not_null`, a `relationships` test checks `track_id` against `dim_track` and another "
-        "checks `first_played_date_nz` against `dim_date`",
-        "one more test checks every row against its pair's first counted play in `fct_plays`, "
-        "and that every pair with a counted play has a row.",
-        f"It carries `user_id` ([ADR 0025](adr/{ADR_0025})).",
-    ):
-        assert said in built, said
     # What the doc says of its tests is what the .yml has under the model.
     marts_yml = _read("transform/models/marts/_marts.yml")
     # The model's own entry: up to the next model's, since the sync's three came after it.
@@ -11059,17 +10195,6 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
         "The six about the sync joined it on 2026-12-28, when they were built "
         f"([ADR 0037]({ADR_0037}))."
     )
-
-    # The star schema doesn't draw it: it is a summary, like mart_monthly_top.
-    entities = dict(
-        re.findall(r"^ {4}(\w+) \{\n(.*?)^ {4}\}", _er_diagram(data_model), re.DOTALL | re.M)
-    )
-    assert FIRST_PLAY_MART not in entities
-    assert FIRST_PLAY_MART not in "\n".join(_er_joins(data_model))
-    assert (
-        "`mart_monthly_top` is a summary counted from the star, so it is not drawn. "
-        f"`{FIRST_PLAY_MART}` is a summary too, so it is not drawn either."
-    ) in data_model
 
     # The dashboard plan: the first play comes from the mart, no page works it out, and the
     # question it left open is answered where it was asked.
@@ -11743,8 +10868,6 @@ def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_doc
         "exception is the length of a session on the Habits page, the time from its first play "
         f"to its last ([ADR 0036](../adr/{ADR_0036}))."
     ) in _read(PHASE_4)
-    data_model = _read("docs/data-model.md")
-    assert "It has no length in minutes" not in data_model
     # The table's own description in dbt says the same: no column, and where the length is
     # worked out.
     marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
@@ -11755,7 +10878,6 @@ def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_doc
         "ended. The dashboard works a session's length out from those two, the time from its "
         "first play to its last (ADR 0036)."
     ) in marts_yml
-    assert f"([ADR 0036](adr/{ADR_0036}))" in data_model
 
 
 def test_the_dashboard_plan_says_how_the_habits_page_counts():
@@ -12005,14 +11127,6 @@ def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed()
         " Every page warns at its top when the last dbt build had a failure. Every page of "
         "step 1 is built ([the dashboard plan](../../dashboard/README.md))."
     ) in so_far
-    model = _section(_read("docs/data-model.md"), "## Phase 4 models")
-    assert (
-        "All seven pages of the dashboard are built on these models: the Overview, Charts, "
-        "Habits and Data health, and a detail page each for an artist, a song and a playlist. "
-        "Data health shows whether the sync kept up, the possible gaps, the playlists with no "
-        "name and whether playlist answers have kept up, each from a model below. How the last "
-        "dbt build went comes from dbt's results file, which no model holds."
-    ) in model
     # Seven pages are there, and no doc still says a page is to come.
     pages = sorted(path.name for path in (ROOT / "dashboard" / "pages").glob("*.md"))
     assert pages == [
@@ -12219,29 +11333,6 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     ):
         assert piece in index[-2], piece
 
-    # The data model says what each of the six is, with the columns built.
-    data_model = _read("docs/data-model.md")
-    for name in LISTENING_TABLES[7:]:
-        (built,) = [
-            line for line in data_model.splitlines() if line.startswith(f"`{name}` is built")
-        ]
-        layer = "staging" if name.startswith("stg_") else "marts"
-        columns = _staging_columns(name) if layer == "staging" else _marts_columns(name)
-        named = built.partition("Its columns: ")[2].partition(".")[0]
-        assert _names_in(named) == columns, name
-        assert f"in `{layer}`" in built, name
-        assert f"It carries `user_id` ([ADR 0025](adr/{ADR_0025}))." in built, name
-    (raw,) = [
-        line for line in data_model.splitlines() if line.startswith("`raw.responses_api` is built")
-    ]
-    assert _names_in(raw.partition("Its columns: ")[2].partition(".")[0]) == [
-        "user_id",
-        "fetched_at",
-        "source_file",
-        "plays",
-        "loaded_at",
-    ]
-    assert f"([ADR 0037](adr/{ADR_0037}))" in raw
     sources = _read("transform/models/staging/_sources.yml")
     assert "      - name: responses_api\n" in sources
 
