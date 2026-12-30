@@ -14,11 +14,9 @@ What was I listening to in June 2022? Spotify can't tell me: its API only rememb
 
 I built it to answer that question, and to learn data engineering properly along the way.
 
-![The Overview page: a period picker, five totals, and the most played songs and artists](docs/images/overview.png)
-
-*The Overview page, on made-up data.*
-
 ## What it shows
+
+The dashboard answers the questions Spotify Wrapped only gets to once a year, for any period I pick.
 
 - **Overview:** top songs, artists and playlists for any period, new favourites, and when I listen.
 - **Charts:** a personal top 15 that moves up and down, and the number one of every month.
@@ -62,6 +60,27 @@ flowchart LR
 ```
 
 More detail in [Architecture](docs/architecture.md). To run it yourself, on made-up data or your own, see [Run Backtrack](docs/runbooks/running.md).
+
+## Built with
+
+| Tool | What it does here |
+|---|---|
+| Python | Collects the plays and loads them into the warehouse |
+| AWS Lambda and EventBridge Scheduler | Run the collection on a schedule, with my laptop off |
+| Amazon S3 | Keeps every original file, privately |
+| Terraform | Describes all the AWS resources as code |
+| DuckDB | The warehouse: a whole analytics database in one file |
+| dbt | Cleans, joins and tests the data |
+| Evidence | Turns SQL and Markdown into the dashboard |
+| GitHub Actions CI | Tests the whole pipeline on made-up data for every change |
+
+## Under the hood
+
+- **One history from two sources.** The API and the export overlap. A song that both report within a second of each other is one play, and the best details of each are kept.
+- **Only real listens count.** A play counts when it ran for 30 seconds or more and wasn't skipped. The rest are kept, so I can still see what I skip.
+- **Listening sessions.** Plays are grouped into sittings, and a new one starts after more than 30 minutes of quiet.
+- **It tells me when it breaks.** If no collection succeeds for two hours, I get an email. The dashboard also shows any stretch where plays could have been missed.
+- **Tested at every layer.** The code, the data and the dashboard each have their own checks, and the dashboard warns me when the data fails one.
 
 ## Data model
 

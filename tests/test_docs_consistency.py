@@ -1203,9 +1203,11 @@ def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_crede
     running = _read(RUNNING)
     assert 'SYNC["Sync<br/>every 30 min, AWS Lambda"]' in readme
     assert "EventBridge Scheduler starts the sync every 30 minutes" in running
-    # Neither says GitHub Actions runs the sync: neither needs to name it at all.
-    for text in (readme, running):
-        assert "GitHub Actions" not in text
+    # GitHub Actions is named once, for CI, and never as what runs the sync.
+    assert re.findall(r"GitHub Actions.*", readme) == [
+        "GitHub Actions CI | Tests the whole pipeline on made-up data for every change |"
+    ]
+    assert "GitHub Actions" not in running
 
     # Where the credentials live now. The function reads its own from Parameter Store.
     # The whole sentence, so a third place can't be added to it unseen.
@@ -1646,6 +1648,8 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert headings == [
         "What it shows",
         "How it works",
+        "Built with",
+        "Under the hood",
         "Data model",
         "What I learned",
         "Privacy",
@@ -1674,6 +1678,19 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert f"({RUNNING})" in readme
 
 
+def test_the_rules_the_readme_gives_are_the_ones_the_adrs_decided():
+    # The README says these in plain words, so a rule that changes has to change here too.
+    hood = _section(_read("README.md"), "## Under the hood")
+    for said, adr, rule in (
+        ("within a second of each other is one play", ADR_0032, "within 1 second"),
+        ("ran for 30 seconds or more and wasn't skipped", ADR_0032, "30 seconds or more"),
+        ("after more than 30 minutes of quiet", ADR_0026, "more than 30 minutes after"),
+        ("If no collection succeeds for two hours, I get an email", ADR_0015, "two hours"),
+    ):
+        assert said in hood, said
+        assert rule in _section(_read(f"docs/adr/{adr}"), "## Decision"), rule
+
+
 def test_every_link_and_image_in_the_readme_and_the_running_guide_is_a_tracked_file():
     tracked = set(
         subprocess.run(
@@ -1682,17 +1699,10 @@ def test_every_link_and_image_in_the_readme_and_the_running_guide_is_a_tracked_f
     )
     for doc in ("README.md", RUNNING):
         links = _links(_read(doc))
-        assert len(links) >= 4, doc
+        assert len(links) >= 3, doc
         for link in links:
             target = ((ROOT / doc).parent / link).resolve().relative_to(ROOT.resolve())
             assert str(target) in tracked, f"{doc}: {link}"
-
-    # The screenshot says what it is to somebody who can't see it, and that no figure in
-    # it is mine.
-    lines = _read("README.md").splitlines()
-    (image,) = [line for line in lines if line.startswith("![") and "(docs/images/" in line]
-    assert re.match(r"!\[[^\]]{20,}\]\(docs/images/overview\.png\)$", image)
-    assert lines[lines.index(image) + 2] == "*The Overview page, on made-up data.*"
 
 
 def test_the_running_guide_lists_every_target_and_every_option():
@@ -3747,14 +3757,12 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     # The dashboard's lock file is read too, apart from its "deprecated" lines: those are
     # notes npm's registry carries from a package's author, and one gives the author's
     # own address. Everything else in it is package names, versions, URLs and hashes.
-    # A picture is left out: its compressed bytes, read as text, can spell anything.
     build_date = "touch -t 200001010000"
     npm_lock = "dashboard/package-lock.json"
     checked = [
         (name, text)
         for name, text in _tracked_texts()
         if not name.endswith(".md")
-        and not (name.startswith("docs/images/") and name.endswith(".png"))
         and not name.startswith(("infra/", "tests/"))
         and name != "uv.lock"
     ]
