@@ -1,6 +1,5 @@
 ---
 title: Data health
-sidebar_position: 3
 ---
 
 ```sql build_warning
@@ -17,13 +16,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted
-```
-
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
 ```
 
 ```sql sync
@@ -468,8 +460,6 @@ order by position
 </Alert>
 
 {/if}
-
-Data as of <Value data={freshness} column=last_day_long />
 
 This page is about the pipeline and not about a period, so it has no period picker. Every time on it is New Zealand time.
 

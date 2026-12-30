@@ -1,6 +1,5 @@
 ---
 title: Habits
-sidebar_position: 2
 ---
 
 ```sql build_warning
@@ -17,13 +16,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted
-```
-
-```sql freshness
-select
-    last_day,
-    last_day_long
-from backtrack.freshness
 ```
 
 ```sql months
@@ -982,8 +974,6 @@ cross join ${period} as period
 </Alert>
 
 {/if}
-
-Data as of <Value data={freshness} column=last_day_long />
 
 <ButtonGroup name=period title="Period">
     <ButtonGroupItem valueLabel="Last 7 days" value="7d" />
