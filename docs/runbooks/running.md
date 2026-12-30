@@ -52,9 +52,11 @@ With `RAW_BUCKET` set too, `make load` first tops up `RAW_ROOT` from the S3 buck
 ## Use your own data
 
 1. Create a Spotify developer app and authorise it once: [spotify-api-setup.md](spotify-api-setup.md).
-2. Set up the S3 bucket, the sync's Lambda function and its schedule: [aws-setup.md](aws-setup.md).
-3. Set up the heartbeat, which emails you when the sync goes quiet: [heartbeat-setup.md](heartbeat-setup.md).
-4. Run `make all` to load and build, then `make dashboard`.
+2. Set up the S3 bucket and the sync's Lambda function: [aws-setup.md](aws-setup.md).
+3. Set up the heartbeat, which emails you when the sync goes quiet: [heartbeat-setup.md](heartbeat-setup.md). Do it before the schedule goes live, because a run fails without it.
+4. Turn on the schedule, in [aws-setup.md](aws-setup.md) too.
+5. Set `RAW_ROOT`, `WAREHOUSE` and `RAW_BUCKET` in `.env`, as [.env.example](../../.env.example) shows.
+6. Run `make all` to load and build, then `make dashboard`.
 
 The API only returns the last 50 plays, so history builds up from the first sync. EventBridge Scheduler starts the sync every 30 minutes, except from 2 am to 8 am Auckland time. Everything older comes from the lifetime export: [request-spotify-export.md](request-spotify-export.md).
 

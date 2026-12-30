@@ -1689,7 +1689,7 @@ def test_the_rules_the_readme_gives_are_the_ones_the_adrs_decided():
         ("within a second of each other is one play", ADR_0032, "within 1 second"),
         ("ran for 30 seconds or more and wasn't skipped", ADR_0032, "30 seconds or more"),
         ("after more than 30 minutes of quiet", ADR_0026, "more than 30 minutes after"),
-        ("If no collection succeeds for two hours, I get an email", ADR_0015, "two hours"),
+        ("succeeds for two hours during the day, I get an email", ADR_0015, "two hours"),
     ):
         assert said in hood, said
         assert rule in _section(_read(f"docs/adr/{adr}"), "## Decision"), rule

@@ -18,7 +18,7 @@ I built it to answer that question, and to learn data engineering properly along
 
 The dashboard answers the questions Spotify Wrapped only gets to once a year, for any period I pick.
 
-- **Overview:** top songs, artists and playlists for any period, new favourites, and when I listen.
+- **Overview:** top songs and artists for any period, top playlists since collecting began, new favourites, and when I listen.
 - **Charts:** a personal top 15 that moves up and down, and the number one of every month.
 - **Habits:** listening sessions, busiest hours and days, and what I skip.
 - **Detail pages:** the full story of one artist, song or playlist.
@@ -27,7 +27,7 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 ## How it works
 
 1. **Collect.** A small job on AWS saves my recent plays every 30 minutes, pausing overnight. Spotify's lifetime export fills in everything older.
-2. **Store.** Every play's raw file is kept in private storage, so everything after this step can be rebuilt.
+2. **Store.** The original play files are kept in private storage, so the history can always be rebuilt from them.
 3. **Model.** The two sources are merged into one clean, tested history, with each play counted once.
 4. **Explore.** The dashboard is built from that history and runs on my laptop.
 
@@ -76,7 +76,7 @@ More detail in [Architecture](docs/architecture.md). To run it yourself, on made
 |---|---|
 | Python | Collects the plays and loads them into the warehouse |
 | AWS Lambda and EventBridge Scheduler | Run the collection on a schedule, with my laptop off |
-| Amazon S3 | Keeps every original file, privately |
+| Amazon S3 | Keeps the original play files, privately |
 | Terraform | Describes all the AWS resources as code |
 | DuckDB | The warehouse: a whole analytics database in one file |
 | dbt | Cleans, joins and tests the data |
@@ -88,7 +88,7 @@ More detail in [Architecture](docs/architecture.md). To run it yourself, on made
 - **One history from two sources.** The API and the export overlap. A song that both report within a second of each other is one play, and the best details of each are kept.
 - **Only real listens count.** A play counts when it ran for 30 seconds or more and wasn't skipped. The rest are kept, so I can still see what I skip.
 - **Listening sessions.** Plays are grouped into sittings, and a new one starts after more than 30 minutes of quiet.
-- **It tells me when it breaks.** If no collection succeeds for two hours, I get an email. The dashboard also shows any stretch where plays could have been missed.
+- **It tells me when it breaks.** If no collection succeeds for two hours during the day, I get an email. The dashboard also shows any stretch where plays could have been missed.
 - **Tested at every layer.** The code, the data and the dashboard each have their own checks, and the dashboard warns me when the data fails one.
 
 ## Data model
@@ -118,7 +118,7 @@ A few choices behind it:
 - **Albums stand on their own.** A play links straight to its album, so album charts don't have to go through the song.
 - **Every day is there, even the quiet ones.** The date table has a row for each day, so a day with no music shows as zero instead of disappearing.
 - **Days are New Zealand days.** Times are stored in UTC, and the local day and hour are worked out once, so a late-night play lands on the right date.
-- **Some plays have no playlist.** A song played from an album or a search leaves that link empty.
+- **Some plays have no playlist.** A song played from an album or a search leaves that link empty, and so do the older plays, because Spotify's export doesn't say where they started.
 - **The common questions are worked out ahead.** Small summary tables hold the top songs of each month and the first time I played each song.
 
 Every key and every link in the diagram is tested each time the data is built. The columns are in [Data model](docs/data-model.md).
