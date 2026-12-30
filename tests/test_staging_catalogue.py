@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
-from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
+from dbt_runs import RAW_TABLES, TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
 from ingestion.api import fake_api
 from ingestion.export import fake_export
@@ -1972,7 +1972,7 @@ def test_the_columns_have_the_types_the_marts_will_read(built):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 

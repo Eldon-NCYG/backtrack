@@ -1,11 +1,12 @@
 """Load the raw zone into the warehouse: `make load`.
 
-It reads one raw zone folder and rebuilds four tables in a DuckDB file, in the schema
+It reads one raw zone folder and rebuilds five tables in a DuckDB file, in the schema
 `raw`. Each source's part of the load is in that source's folder, and this file calls
 them in turn: none has an entry point of its own.
 
-- raw.plays_api: one row for every play in every saved response, and raw.playlists_api:
-  one row for every saved playlist answer. Their code is in ingestion/api/load_api.py.
+- raw.plays_api: one row for every play in every saved response, raw.responses_api: one
+  row for every saved response, an empty one included, and raw.playlists_api: one row for
+  every saved playlist answer. Their code is in ingestion/api/load_api.py.
 - raw.plays_export: one row for every record of the newest delivery of the export (ADR
   0003). Its code is in ingestion/export/load_export.py.
 - raw.tracks: one row for every answer the track lookups have saved (`make enrich`). Its
@@ -37,7 +38,7 @@ a top-up has finished it (ingestion/export/load_export.py). The track lookups' a
 this laptop only (ADR 0031), so no top-up lists or fetches them.
 
 Python finds the files and reads their names (ingestion/raw_files.py). DuckDB reads the
-files and unpacks them, in the same JSON SQL that staging uses. All four tables are
+files and unpacks them, in the same JSON SQL that staging uses. All five tables are
 replaced in one transaction, so a load that fails leaves them as they were, and a second
 run gives the same rows apart from loaded_at.
 
@@ -60,6 +61,7 @@ from ingestion.api.load_api import (
     Summary,
     build_playlists,
     build_plays,
+    build_responses,
     summarise,
 )
 from ingestion.api.sync_recently_played import s3_client
@@ -120,7 +122,7 @@ def connect(warehouse: Path) -> duckdb.DuckDBPyConnection:
 
 
 def load(zone: Zone) -> "tuple[Summary, Profile, Counted]":
-    """Rebuild the four raw tables from the zone's files, in one transaction.
+    """Rebuild the five raw tables from the zone's files, in one transaction.
 
     Returns the API's summary, the export's profile and the track answers' count.
     """
@@ -154,6 +156,8 @@ def load(zone: Zone) -> "tuple[Summary, Profile, Counted]":
                 "has no list of plays (items).",
             )
             build_plays(con, zone.user_id)
+            # From the same files, so an empty response has its row too.
+            build_responses(con, zone.user_id)
             read_files(con, playlists, "playlist_files")
             check_json(
                 con,
@@ -188,6 +192,8 @@ def report(zone: Zone, summary: Summary) -> list[str]:
     lines = [
         f"Loaded the {zone.name} raw zone into {zone.warehouse}",
         f"Plays files read: {summary.files} ({summary.empty} empty)",
+        f"Rows in raw.responses_api: {summary.responses}",
+        f"Fetched (UTC): {summary.first_fetched} to {summary.last_fetched}",
         f"Rows in raw.plays_api: {summary.rows}",
         f"Different plays: {summary.different}",
         f"Date range (UTC): {date_range}",

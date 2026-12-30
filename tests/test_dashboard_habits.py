@@ -1925,11 +1925,15 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     # A query that nothing on the page reads as it first loads is never run by the build,
     # and a mistake in it would pass. Each query here is read by a component or by an
     # `{#if}` that is outside every other `{#if}`: at the top level of the page.
-    text = _page_text(HABITS).split("\nData as of ", 1)[1]
+    # What the page draws starts with the warning every page holds, whose `{#if}` reads
+    # its query, and then the freshness line.
+    text = _page_text(HABITS).rpartition("\n```\n")[2]
+    assert text.startswith("\n{#if build_warning[0]?.failed > 0}\n")
+    assert "{/if}\n\nData as of <Value data={freshness} " in text
     depth = 0
     read_at_top = set()
     values_at_top = set()
-    for line in ("Data as of " + text).splitlines():
+    for line in text.splitlines():
         if line.startswith("{/if}"):
             depth -= 1
         if depth == 0:
@@ -1945,8 +1949,10 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     # of those two queries stops the strict build by itself: they are the two the build of
     # planted mistakes below leaves out.
     assert {"freshness", "period"} <= values_at_top
+    # The warning's query gets its planted mistake on every page at once, in
+    # tests/test_dashboard_pages.py.
     planted = set(PLANTED) | set(PLANTED_IN_THE_MONTH_LIST)
-    assert set(page_queries(HABITS)) - planted == {"freshness", "period", "year"}
+    assert set(page_queries(HABITS)) - planted == {"build_warning", "freshness", "period", "year"}
     assert "${year}" in page_queries(HABITS)["year_days"]
     assert "${year}" in page_queries(HABITS)["year_note"]
 
@@ -1990,6 +1996,8 @@ def test_the_queries_behind_a_figure_or_a_sentence_always_give_one_row(zone):
                     assert len(_q(con, name, inputs)) == 1, (name, period, month)
                 assert len(_q(con, "listening_clock", inputs)) == 168, (period, month)
     assert len(_q(con, "freshness", {})) == 1
+    # The warning every page holds: one row, and no failure in the default results file.
+    assert _q(con, "build_warning", {})[0]["failed"] == 0
     assert len(_q(con, "months", {})) >= 1
 
 
@@ -2154,6 +2162,7 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
     # here, and each is run above by its name.
     queries = sorted(page_queries(HABITS))
     assert queries == [
+        "build_warning",
         "busiest",
         "freshness",
         "listening_clock",
@@ -2186,6 +2195,7 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
         for table in _reads(re.sub(r"\$\{[^}]*\}", "a_value", sql))[0]
     }
     assert reads - {"a_value"} == {
+        "build_results",
         "freshness",
         "days",
         "calendar",

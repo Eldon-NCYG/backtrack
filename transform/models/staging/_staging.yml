@@ -190,6 +190,108 @@ models:
           saved for the playlist. It says how fresh the details are.
         data_tests:
           - not_null
+      - name: last_fetched_at_nz
+        description: >
+          `last_fetched_at` as New Zealand time, in text, such as `5 December 2026,
+          08:17`. Made here with the zone named, for the dashboard's Data health page to
+          show as it is (ADR 0037).
+        data_tests:
+          - not_null
+
+  # The sync's runs (ADR 0037). stg_sync_runs has a row for every response the sync
+  # saved, and stg_response_plays a row for every play in every one of them, every copy.
+  # The marts work the possible gaps out from the two. Every column of stg_sync_runs is
+  # tested not_null: the loader fills each from the file's name, its list and the load.
+  # In stg_response_plays, played_at and track_id can be empty, as in raw.plays_api.
+  - name: stg_sync_runs
+    description: >
+      Grain: one row per saved response of the sync. A row is one `source_file`: a
+      response the sync fetched and saved, an empty one included. Read from
+      `raw.responses_api`. It adds the New Zealand day the response was fetched on and
+      the fetch and load times as New Zealand text, and nothing else. A run that failed
+      saved no response and has no row.
+    columns:
+      - name: user_id
+        description: Whose sync this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: source_file
+        description: The response file's path in the raw zone. One row per file.
+        data_tests:
+          - unique
+          - not_null
+      - name: fetched_at
+        description: When the sync fetched the response, an instant stored in UTC.
+        data_tests:
+          - not_null
+      - name: date_nz
+        description: >
+          The Pacific/Auckland calendar day of `fetched_at`. A run at 00:17 New Zealand
+          time is on the day before in UTC, and on its own day here.
+        data_tests:
+          - not_null
+      - name: fetched_at_nz
+        description: >
+          `fetched_at` as New Zealand time, in text, such as `5 December 2026, 08:17`,
+          for the dashboard to show as it is. It does not sort in time order.
+        data_tests:
+          - not_null
+      - name: plays
+        description: How many plays the response held, readable or not. 0 for an empty one.
+        data_tests:
+          - not_null
+      - name: loaded_at
+        description: >
+          When `make load` built the raw row, an instant stored in UTC. Every row of one
+          load carries the same one.
+        data_tests:
+          - not_null
+      - name: loaded_at_nz
+        description: "`loaded_at` as New Zealand time, in text, in the same form as `fetched_at_nz`."
+        data_tests:
+          - not_null
+      - name: loaded_date_nz
+        description: >
+          The Pacific/Auckland calendar day of `loaded_at`, made the way `date_nz` is.
+        data_tests:
+          - not_null
+
+  - name: stg_response_plays
+    description: >
+      Grain: one row per play per saved response. A row is one `source_file` and
+      `position`: one item of one response. Read from `raw.plays_api` with nothing
+      removed, so a play is here once for every response it was in, and a row with no
+      readable time or no track ID is here too. `stg_plays` keeps one copy of each play.
+      This model keeps them all, because the possible gaps are worked out from which
+      response a play was first in.
+    data_tests:
+      # One expression for the two-column key, as on stg_plays. position is a number, so
+      # it is cast to text before it is joined to the file's path.
+      - unique:
+          name: stg_response_plays_key_is_unique
+          arguments:
+            column_name: "source_file || '|' || cast(position as varchar)"
+    columns:
+      - name: user_id
+        description: Whose play this is. 1 until there is more than one user.
+        data_tests:
+          - not_null
+      - name: source_file
+        description: The path in the raw zone of the response the row is in.
+        data_tests:
+          - not_null
+      - name: position
+        description: Place in the response's items, counting from 0 (the newest play).
+        data_tests:
+          - not_null
+      - name: fetched_at
+        description: When the sync fetched that response, an instant stored in UTC.
+        data_tests:
+          - not_null
+      - name: played_at
+        description: When the track was played (UTC). Null if the loader could not read it.
+      - name: track_id
+        description: The track's Spotify ID. Null if the play has none.
 
   # The catalogue: tracks, albums and the artists credited on each. All four are read out
   # of the plays in raw.plays_api, from the same rows stg_plays reads, and none has a

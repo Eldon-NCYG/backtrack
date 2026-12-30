@@ -48,7 +48,8 @@ answers as (
         is_public,
         is_collaborative,
         image_url,
-        last_fetched_at
+        last_fetched_at,
+        last_fetched_at_nz
     from {{ ref('stg_playlists') }}
 
 ),
@@ -69,7 +70,8 @@ latest_answers as (
         is_public,
         is_collaborative,
         image_url,
-        last_fetched_at
+        last_fetched_at,
+        last_fetched_at_nz
     from answers
     qualify row_number() over (
         partition by playlist_id
@@ -91,7 +93,10 @@ select
     latest_answers.is_collaborative,
     latest_answers.image_url,
     -- When the details were last fetched. Null says the playlist never got an answer.
-    latest_answers.last_fetched_at
+    latest_answers.last_fetched_at,
+    -- The same instant as New Zealand time, in text, as stg_playlists wrote it out. It is
+    -- carried, not worked out again: this model names no time zone.
+    latest_answers.last_fetched_at_nz
 from played_from
 -- A left join keeps every row of the left side, matched or not. So a playlist with no
 -- answer keeps its row, with nulls where the details would be. An inner join would drop

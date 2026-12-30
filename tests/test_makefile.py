@@ -132,7 +132,7 @@ def test_load_build_and_all_are_phony_targets_with_help_text():
         assert "## " in target, name
 
 
-def _stand_ins(folder: Path, printer: str, load_exit: int = 0) -> Path:
+def _stand_ins(folder: Path, printer: str, load_exit: int = 0, dbt_exit: int = 0) -> Path:
     """Stand-ins for the loader, the path printer and dbt. Each one adds a line to `log`.
 
     One python stand-in serves both modules `make` runs with it, so it looks at its arguments.
@@ -149,7 +149,13 @@ def _stand_ins(folder: Path, printer: str, load_exit: int = 0) -> Path:
         "esac\n"
     )
     dbt = folder / "dbt"
-    dbt.write_text('#!/bin/sh\necho "dbt $* DBT_DUCKDB_PATH=${DBT_DUCKDB_PATH-unset}" >> log\n')
+    # It also logs which of dbt's own files are still there when it starts.
+    dbt.write_text(
+        "#!/bin/sh\n"
+        "ls transform/target > found_by_dbt 2>/dev/null\n"
+        'echo "dbt $* DBT_DUCKDB_PATH=${DBT_DUCKDB_PATH-unset}" >> log\n'
+        f"exit {dbt_exit}\n"
+    )
     for stand_in in (python, dbt):
         stand_in.chmod(0o755)
     return folder / "log"
@@ -199,6 +205,43 @@ def test_when_the_printer_fails_make_fails_and_dbt_never_runs(tmp_path):
     assert result.returncode != 0
     assert "Build stopped: for a reason." in result.stderr
     assert log.read_text().splitlines() == ["printer FAKE=unset"]
+
+
+def _last_builds_files(folder: Path) -> Path:
+    """What a build before this one left in transform/target/. Returns that folder."""
+    target = folder / "transform" / "target"
+    target.mkdir(parents=True)
+    for name in ("run_results.json", "manifest.json", "graph.gpickle"):
+        (target / name).write_text("the last build's")
+    return target
+
+
+@pytest.mark.parametrize("dbt_exit", [0, 2])
+def test_make_build_removes_the_last_builds_results_and_nothing_else_before_dbt_starts(
+    tmp_path, dbt_exit
+):
+    # dbt writes no results when the project doesn't compile. The file left by the build
+    # before would then speak for this one.
+    _stand_ins(tmp_path, "echo /w.duckdb", dbt_exit=dbt_exit)
+    target = _last_builds_files(tmp_path)
+
+    result = _make(tmp_path, "build")
+
+    assert (result.returncode == 0) is (dbt_exit == 0)
+    found = (tmp_path / "found_by_dbt").read_text().split()
+    assert sorted(found) == ["graph.gpickle", "manifest.json"]
+    assert sorted(path.name for path in target.iterdir()) == ["graph.gpickle", "manifest.json"]
+
+
+def test_when_the_printer_fails_the_last_builds_results_stay(tmp_path):
+    # Nothing was built, so they still say how the warehouse's last build went.
+    log = _stand_ins(tmp_path, "exit 1")
+    target = _last_builds_files(tmp_path)
+
+    assert _make(tmp_path, "build").returncode != 0
+
+    assert log.read_text().splitlines() == ["printer FAKE=unset"]
+    assert (target / "run_results.json").read_text() == "the last build's"
 
 
 def test_a_path_set_in_env_does_not_win_over_the_printers(tmp_path):
@@ -268,7 +311,8 @@ def test_each_target_that_runs_a_module_runs_that_module_and_nothing_else(target
 
 def test_make_build_asks_the_path_printer_for_the_warehouse():
     assert _recipe("build")[0] == '\twarehouse="$$($(PY) -m ingestion.warehouse_path)" && \\'
-    assert len(_recipe("build")) == 2
+    assert _recipe("build")[1] == "\t\trm -f transform/target/run_results.json && \\"
+    assert len(_recipe("build")) == 3
 
 
 def test_no_other_line_of_the_makefile_runs_a_module():

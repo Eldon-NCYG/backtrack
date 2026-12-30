@@ -16,7 +16,7 @@ did, so reading two would count every older play twice (ADR 0003, ADR 0027). A d
 is a folder named for the day it was delivered, and the newest is the latest day.
 
 It is a full refresh: the table is replaced on every load, in the same transaction as the
-API's two tables. With no delivery in the raw zone yet it is replaced by an empty table
+API's three tables. With no delivery in the raw zone yet it is replaced by an empty table
 with the same columns, and the report says so in one line.
 
 A real load tops up the local copy of the export's files first, as it does the API's
@@ -32,7 +32,7 @@ stops, and says to run `make load` again with the top-up on.
 A raw zone never holds `ip_addr`: the uploader drops it before anything lands. The loader
 checks all the same. A file that holds the text, in a field's name or in a value, in
 capitals or not, stops the load, and so does a file that is not a JSON array of objects.
-The transaction is then rolled back, so all three tables are what they were.
+The transaction is then rolled back, so every raw table is what it was.
 """
 
 import os

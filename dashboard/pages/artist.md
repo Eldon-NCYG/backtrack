@@ -5,6 +5,22 @@ sidebar_link: false
 
 <meta name="referrer" content="no-referrer" />
 
+```sql build_warning
+with counted as (
+    select
+        count(*) as results,
+        count(*) filter (where outcome = 'failed') as failed
+    from backtrack.build_results
+)
+
+select
+    failed,
+    printf('%,d', cast(failed as integer)) || ' of its '
+        || printf('%,d', cast(results as integer)) || ' models and tests failed.'
+        as what_failed
+from counted
+```
+
 ```sql freshness
 select
     last_day,
@@ -702,6 +718,16 @@ order by
     listed.started_from,
     listed.playlist_id
 ```
+
+{#if build_warning[0]?.failed > 0}
+
+<Alert status=warning>
+
+⚠ The last dbt build failed: <Value data={build_warning} column=what_failed /> What this page shows may be wrong or out of date. [Data health](/data-health/) names what failed.
+
+</Alert>
+
+{/if}
 
 Data as of <Value data={freshness} column=last_day_long />
 

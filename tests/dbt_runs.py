@@ -21,6 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 TRANSFORM = ROOT / "transform"
 DBT = Path(sys.executable).parent / "dbt"
 
+# The raw tables `make load` builds. The export's is the third since phase 3, step 5, the
+# track lookups' the fourth since step 7, and the table of responses the fifth since
+# phase 4 (ADR 0037). A build reads them and must leave every one as it was.
+RAW_TABLES = {"plays_api", "playlists_api", "plays_export", "responses_api", "tracks"}
+
 
 def duckdb_files_under(folder):
     return {path for path in folder.rglob("*.duckdb")}

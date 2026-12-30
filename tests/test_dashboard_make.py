@@ -19,6 +19,7 @@ What the two targets must hold (ADR 0030, ADR 0023):
 import contextlib
 import io
 import ipaddress
+import json
 import os
 import re
 import signal
@@ -29,6 +30,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
+import duckdb
 import pytest
 
 from ingestion import warehouse_path
@@ -51,6 +53,43 @@ QUERY_STOPPED_THE_BUILD = (
 )
 
 
+# The script `make dashboard-build` runs to look at dbt's results file before it builds,
+# and the two files it accepts: the results of a whole `dbt build`, and the manifest dbt
+# wrote in the same run, which lists every model and test that build was to run.
+RESULTS_CHECK = ROOT / "dashboard" / "build_results_check.py"
+WHOLE_RESULTS = json.dumps(
+    {
+        "metadata": {
+            "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
+            "generated_at": "2027-01-09T19:45:00.000000Z",
+            "invocation_id": "the-run",
+        },
+        "results": [{"unique_id": "model.backtrack.fct_plays", "status": "success"}],
+        "args": {"which": "build", "select": [], "exclude": []},
+    }
+)
+A_MODEL = '"model.backtrack.fct_plays": {"resource_type": "model", "config": {"enabled": true}}'
+WHOLE_MANIFEST = (
+    '{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json", '
+    '"invocation_id": "the-run"}, "nodes": {' + A_MODEL + "}}"
+)
+assert json.loads(WHOLE_MANIFEST)["nodes"].keys() == {"model.backtrack.fct_plays"}
+# When the stand-in warehouse was loaded: a quarter of an hour before that build finished.
+LOADED = "2027-01-09 19:30:00+00"
+
+
+def _warehouse(path: Path, loaded_at: str | None = LOADED) -> Path:
+    """A warehouse with what the look reads: one raw table, and the time it was loaded."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(path))
+    con.execute("create schema raw")
+    con.execute("create table raw.responses_api (source_file varchar, loaded_at timestamptz)")
+    if loaded_at is not None:
+        con.execute("insert into raw.responses_api values ('a file', ?)", [loaded_at])
+    con.close()
+    return path
+
+
 def _project(
     folder: Path,
     printer: str = "",
@@ -65,17 +104,37 @@ def _project(
     build_err: str = "",
     build_waits: bool = False,
     network: bool = True,
+    results: str | None = WHOLE_RESULTS,
+    manifest: str | None = WHOLE_MANIFEST,
+    loaded_at: str | None = LOADED,
 ) -> Path:
     """A copy of the Makefile with stand-ins beside it. Returns the log they write.
 
     `printer` is the shell that stands in for `-m ingestion.warehouse_path`. With none
-    given it prints a warehouse that exists, inside the folder. `build_out` and `build_err`
+    given it prints a warehouse that exists, inside the folder: a real DuckDB file with one
+    raw table, loaded at `loaded_at` (with None the table has no row). `build_out` and `build_err`
     are what the stand-in for the build step prints, on standard output and on standard
     error. With `build_half_written` it writes its site even when it then exits non-zero.
     With `build_waits` it stops for a minute before it writes its site, as a build that
     is still running when it is interrupted.
+
+    `results` is what dbt's results file holds, transform/target/run_results.json, and a
+    whole build's results when none is given. With None there is no such file. `manifest`
+    is the same for transform/target/manifest.json. The look at them is the real script,
+    copied in beside the stand-ins and run by the real Python, so it reads this folder's
+    files: it finds them from its own place. It is handed the warehouse the printer names.
     """
     (folder / "Makefile").write_text(MAKEFILE)
+    (folder / "dashboard").mkdir()
+    (folder / "dashboard" / RESULTS_CHECK.name).write_text(RESULTS_CHECK.read_text())
+    target = folder / "transform" / "target"
+    target.mkdir(parents=True)
+    if results is not None:
+        (target / "run_results.json").write_text(results)
+        # What the stand-in for dbt writes when a build has run, as dbt does.
+        (folder / "written_by_dbt.json").write_text(results)
+    if manifest is not None:
+        (target / "manifest.json").write_text(manifest)
     source = folder / "dashboard" / "sources" / "backtrack"
     source.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
@@ -85,9 +144,7 @@ def _project(
         hidden_lock.parent.mkdir()
         hidden_lock.write_text("{}\n")
     if not printer:
-        warehouse = folder / "data" / "fake" / "listening.duckdb"
-        warehouse.parent.mkdir(parents=True)
-        warehouse.write_text("")
+        warehouse = _warehouse(folder / "data" / "fake" / "listening.duckdb", loaded_at)
         printer = f'echo "{warehouse}"'
 
     address = f"echo {LAN}" if network else "echo 'OSError: unreachable' >&2; exit 1"
@@ -99,6 +156,11 @@ def _project(
         '  "-m ingestion.warehouse_path") echo "printer FAKE=${FAKE:-unset}" >> log; '
         f"{printer} ;;\n"
         '  "-m http.server") shift 2; echo "serve $*" >> log ;;\n'
+        # The look at dbt's results file is the real script, run by the real Python, with
+        # whatever make handed it: the warehouse's path.
+        # What it was handed is kept, one argument on a line.
+        f'  "dashboard/{RESULTS_CHECK.name} "*) printf "%s\\n" "$@" > look_arguments;'
+        f' exec "{sys.executable}" "$@" ;;\n'
         # The path's arithmetic is the real one, run by the real Python.
         f'  "-c "*relpath*) exec "{sys.executable}" "$@" ;;\n'
         # The code make hands over is kept, so a test can run it with a made-up socket.
@@ -108,7 +170,12 @@ def _project(
         "esac\n"
     )
     dbt = folder / "dbt"
-    dbt.write_text(f'#!/bin/sh\necho "dbt $1" >> log\nexit {dbt_exit}\n')
+    dbt.write_text(
+        '#!/bin/sh\necho "dbt $1" >> log\n'
+        "[ ! -f written_by_dbt.json ] ||"
+        " cp written_by_dbt.json transform/target/run_results.json\n"
+        f"exit {dbt_exit}\n"
+    )
     npm = folder / "npm"
     npm.write_text(
         "#!/bin/sh\n"
@@ -222,9 +289,7 @@ def test_the_path_evidence_gets_is_relative_to_the_sources_folder_and_names_the_
     project = tmp_path / "the project"
     project.mkdir()
     base = project if place == "inside" else tmp_path / "another disk"
-    warehouse = base / "some where" / "listening.duckdb"
-    warehouse.parent.mkdir(parents=True)
-    warehouse.write_text("")
+    warehouse = _warehouse(base / "some where" / "listening.duckdb")
     log = _project(project, f'echo "{warehouse}"')
 
     result = _make(project, "dashboard-build")
@@ -234,6 +299,12 @@ def test_the_path_evidence_gets_is_relative_to_the_sources_folder_and_names_the_
     assert not Path(handed_over).is_absolute()
     source = project / "dashboard" / "sources" / "backtrack"
     assert (source / handed_over).resolve() == warehouse.resolve()
+    # The look before the build is handed the same file, as the printer wrote it: one
+    # argument, spaces and all.
+    assert (project / "look_arguments").read_text().splitlines() == [
+        "dashboard/build_results_check.py",
+        str(warehouse),
+    ]
 
 
 def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(tmp_path):
@@ -250,6 +321,186 @@ def test_with_no_warehouse_the_build_stops_says_what_to_run_and_writes_no_site(t
     assert _lines(log) == ["printer FAKE=unset"]
     assert not (tmp_path / "dashboard" / "build").exists()
     assert not (tmp_path / "dashboard" / "node_modules").exists()
+
+
+NOT_WHOLE = "is not dbt's results file, or not a whole one"
+NOT_A_BUILD = "holds the results of another dbt command, or of part of the project"
+NO_MANIFEST = (
+    "nothing says the build behind transform/target/run_results.json ran every model and "
+    "test: transform/target/manifest.json is missing, unreadable or another dbt run's."
+)
+STOPPED = (
+    "has no result for one or more of the project's models and tests: the last dbt build "
+    "was stopped before it finished."
+)
+# The manifest of a project with a test too. The results above have no result for it, as
+# when the build was stopped with Ctrl-C before the test ran.
+A_TEST = '"test.backtrack.unique_fct_plays_play_id.1a2b": {"resource_type": "test"}'
+TWO_NODES = WHOLE_MANIFEST.replace(A_MODEL, f"{A_MODEL}, {A_TEST}")
+assert len(json.loads(TWO_NODES)["nodes"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("results", "manifest", "said"),
+    [
+        # Missing, empty, half written, some other file, and another dbt command's.
+        (None, WHOLE_MANIFEST, "there is no transform/target/run_results.json"),
+        ("", WHOLE_MANIFEST, NOT_WHOLE),
+        (WHOLE_RESULTS[: len(WHOLE_RESULTS) // 2], WHOLE_MANIFEST, NOT_WHOLE),
+        ('{"some": "other file"}', WHOLE_MANIFEST, NOT_WHOLE),
+        (
+            WHOLE_RESULTS.replace('"results": [{', '"results": [], "was": [{'),
+            WHOLE_MANIFEST,
+            NOT_WHOLE,
+        ),
+        (WHOLE_RESULTS.replace('"build"', '"test"'), WHOLE_MANIFEST, NOT_A_BUILD),
+        (
+            WHOLE_RESULTS.replace('"select": []', '"select": ["fct_plays"]'),
+            WHOLE_MANIFEST,
+            NOT_A_BUILD,
+        ),
+        # A build of no rows: `dbt build --empty`.
+        (WHOLE_RESULTS.replace('"select": []', '"empty": true'), WHOLE_MANIFEST, NOT_A_BUILD),
+        # A whole results file with no manifest, half of one, or another run's.
+        (WHOLE_RESULTS, None, NO_MANIFEST),
+        (WHOLE_RESULTS, WHOLE_MANIFEST[: len(WHOLE_MANIFEST) // 2], NO_MANIFEST),
+        (WHOLE_RESULTS, WHOLE_MANIFEST.replace("the-run", "another-run"), NO_MANIFEST),
+        # A build that was stopped: every result it has passed, and a test has none.
+        (WHOLE_RESULTS, TWO_NODES, STOPPED),
+    ],
+)
+def test_without_a_whole_builds_results_the_build_stops_says_to_run_make_build_and_leaves_no_site(
+    tmp_path, results, manifest, said
+):
+    # The site can't say how the last dbt build went, so none is built (ADR 0037).
+    log = _project(tmp_path, installed=False, results=results, manifest=manifest)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("the site of an earlier build")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert f"Build stopped: transform/target/run_results.json {said}" in result.stderr or (
+        f"Build stopped: {said}" in result.stderr
+    )
+    assert "Run `make build`, then build the dashboard again. No site was written." in (
+        result.stderr
+    )
+    # Nothing ran after the look: no install and no Evidence. The earlier site is gone, so
+    # it can't be served as if it were this build's.
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert not old_site.exists()
+    assert not (tmp_path / "dashboard" / "node_modules").exists()
+    # The two files are left as they were: the look reads them and writes nothing.
+    target = tmp_path / "transform" / "target"
+    for name, written in (("run_results.json", results), ("manifest.json", manifest)):
+        file = target / name
+        assert (file.read_text() if file.exists() else None) == written
+    assert sorted(path.name for path in target.iterdir()) == sorted(
+        name
+        for name, written in (("manifest.json", manifest), ("run_results.json", results))
+        if written is not None
+    )
+
+
+def test_the_results_of_a_build_that_failed_are_still_a_whole_file_and_the_site_is_built(tmp_path):
+    # A failed build is something the site can say: the Data health page shows it. So is
+    # one whose test was skipped because its model failed: the test has a result.
+    skipped = '{"unique_id": "test.backtrack.unique_fct_plays_play_id.1a2b", "status": "skipped"}'
+    failed = WHOLE_RESULTS.replace('"success"}', f'"error"}}, {skipped}')
+    assert len(json.loads(failed)["results"]) == 2
+    log = _project(tmp_path, results=failed, manifest=TWO_NODES)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[1] for line in _lines(log)[1:]] == ["sources", "build:strict"]
+    assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
+
+
+RUN_BUILD = "Run `make build`, then build the dashboard again. No site was written."
+RUN_ALL = "Run `make all`, then build the dashboard again. No site was written."
+LOADED_SINCE = (
+    "Build stopped: the warehouse was loaded after the last dbt build finished, so the "
+    "models and the results in transform/target/run_results.json are of the rows before "
+    f"that load. {RUN_BUILD}"
+)
+NO_LOAD = (
+    "Build stopped: nothing says when the warehouse was last loaded, so nothing says the "
+    "results in transform/target/run_results.json are of its rows: it can't be opened, or "
+    f"its raw tables hold no load time. {RUN_ALL}"
+)
+
+
+@pytest.mark.parametrize(
+    ("loaded_at", "said"),
+    [
+        # The results file was written at 19:45:00 UTC. A load at that instant, or after
+        # it, is one no build has read: `make load` ran and `make build` did not.
+        ("2027-01-09 19:45:00+00", LOADED_SINCE),
+        ("2027-01-09 19:45:00.000001+00", LOADED_SINCE),
+        ("2027-01-10 08:00:00+00", LOADED_SINCE),
+        # A warehouse whose raw table holds no row says nothing about its load.
+        (None, NO_LOAD),
+    ],
+)
+def test_when_no_build_followed_the_last_load_the_build_stops_and_leaves_no_site(
+    tmp_path, loaded_at, said
+):
+    log = _project(tmp_path, installed=False, loaded_at=loaded_at)
+    old_site = tmp_path / "dashboard" / "build"
+    old_site.mkdir()
+    (old_site / "index.html").write_text("the site of an earlier build")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert said in result.stderr
+    # Nothing ran after the look: no install and no Evidence. The earlier site is gone.
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert not old_site.exists()
+    assert not (tmp_path / "dashboard" / "node_modules").exists()
+
+
+def test_a_build_that_finished_a_moment_after_the_load_is_of_its_rows_and_the_site_is_built(
+    tmp_path,
+):
+    log = _project(tmp_path, loaded_at="2027-01-09 19:44:59.999999+00")
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[1] for line in _lines(log)[1:]] == ["sources", "build:strict"]
+    assert (tmp_path / "dashboard" / "build" / "index.html").is_file()
+
+
+def test_a_warehouse_the_look_cannot_open_stops_the_build(tmp_path):
+    # The printer names a file that is no DuckDB warehouse.
+    warehouse = tmp_path / "data" / "listening.duckdb"
+    warehouse.parent.mkdir()
+    warehouse.write_text("not a warehouse")
+    log = _project(tmp_path, f'echo "{warehouse}"', installed=False)
+
+    result = _make(tmp_path, "dashboard-build")
+
+    assert result.returncode != 0
+    assert NO_LOAD in result.stderr
+    assert _lines(log) == ["printer FAKE=unset"]
+    assert warehouse.read_text() == "not a warehouse"
+
+
+def test_the_look_at_the_results_file_comes_before_the_install_and_the_old_sites_removal():
+    recipe = "\n".join(_recipe("dashboard-build"))
+    look = (
+        '{ $(PY) dashboard/build_results_check.py "$$warehouse" '
+        "|| { rm -rf dashboard/build; exit 1; }; }"
+    )
+    assert recipe.count("build_results_check.py") == 1
+    assert look in recipe
+    assert recipe.index("ingestion.warehouse_path") < recipe.index(look)
+    assert recipe.index(look) < recipe.index("dashboard/node_modules/.package-lock.json")
+    assert recipe.index(look) < recipe.index("$(EVIDENCE) sources --strict")
 
 
 def test_when_a_source_query_fails_the_build_never_runs_and_no_site_is_left(tmp_path):

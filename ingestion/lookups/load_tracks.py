@@ -17,12 +17,12 @@ top-up for them: nothing in the bucket is listed or fetched for this table, and 
 the bucket that would land in the lookups' folder is passed over (ingestion/api/load_api.py).
 
 It is a full refresh: the table is replaced on every load, in the same transaction as the
-other three raw tables. With no answers yet it is replaced by an empty table with the
+other four raw tables. With no answers yet it is replaced by an empty table with the
 same columns, and the report says so in one line.
 
 An answer that is not one JSON object stops the load, and so does a .json file not named
 for a track, or a track with an answer in both folders. The transaction is then rolled
-back, so all four tables are what they were. No failure names the file: its name is a
+back, so all five tables are what they were. No failure names the file: its name is a
 track's ID.
 """
 

@@ -648,6 +648,8 @@ def test_no_figure_goes_through_a_list_of_names(zone):
         tables, _ = _reads(re.sub(r"\$\{[^}]*\}", "a_value", sql))
         reading[name] = sorted({table.name for table in tables if table.schema == "backtrack"})
     assert reading == {
+        # The warning every page holds reads the build's results and no name.
+        "build_warning": ["build_results"],
         "freshness": ["freshness"],
         "months": ["days"],
         "period": ["days"],
@@ -1533,14 +1535,21 @@ def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, t
                 for name in queries:
                     rows = _q(con, name, inputs)
                     ran += 1
-                    if name in ("first_sync", "freshness", "notes", "period", "playlist_state"):
+                    if name in (
+                        "build_warning",
+                        "first_sync",
+                        "freshness",
+                        "notes",
+                        "period",
+                        "playlist_state",
+                    ):
                         assert len(rows) == 1, (name, tab, period, grain)
                 # The fake history has plays of every kind, so in all time each card of
                 # each tab has rows.
                 if period in ("all", "custom"):
                     for name in ("top", "top_over_time", "number_ones"):
                         assert _q(con, name, inputs), (name, tab, period, grain)
-    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 864
+    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 936
 
 
 # Playlists, only since the first sync.
@@ -2182,6 +2191,8 @@ def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with
             for name in ("item_plays", "items", "ranking", "top", "top_over_time", "number_ones"):
                 assert _q(con, name, inputs) == [], (name, tab, period)
     assert len(_q(con, "freshness", {})) == 1
+    # The warning every page holds: one row, and no failure in the default results file.
+    assert _q(con, "build_warning", {})[0]["failed"] == 0
     assert len(_q(con, "months", {})) == 1
 
     # A month the warehouse doesn't hold picks no days: sentences still, and no card rows.
@@ -2201,6 +2212,7 @@ def test_every_query_of_the_charts_page_is_one_this_file_runs():
     # here, and each is run above by its name.
     queries = sorted(page_queries(CHARTS))
     assert queries == [
+        "build_warning",
         "first_sync",
         "freshness",
         "item_plays",

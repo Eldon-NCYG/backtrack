@@ -19,10 +19,11 @@ Three warehouses are read here, all in temp folders and none with a real play or
 
 import re
 import shutil
+from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
-from dbt_runs import TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
+from dbt_runs import RAW_TABLES, TRANSFORM, manifest, not_passed, raw_snapshot, run_dbt, statuses
 
 # The check that a model never asks the time or the zone is test_marts_dim_date.py's.
 from test_marts_dim_date import CLOCKS, split_sql
@@ -31,12 +32,13 @@ from test_marts_dim_date import CLOCKS, split_sql
 from test_marts_sessions import add_plays, failed_tests, micros, query, run_dbt_test, track_body
 
 # How the staging tests write crafted answers and read the staging view.
-from test_staging_playlists import answer, replace_answers, staged
+from test_staging_playlists import answer, nz_text, replace_answers, staged
 
 from ingestion.api import fake_api
 
 MODEL = "dim_playlist"
 MODEL_ID = f"model.backtrack.{MODEL}"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 FACT_ID = "model.backtrack.fct_plays"
 # The model's columns in order, with DuckDB's types: the ones the star schema draws.
 TYPES = {
@@ -48,6 +50,8 @@ TYPES = {
     "is_collaborative": "BOOLEAN",
     "image_url": "VARCHAR",
     "last_fetched_at": "TIMESTAMP WITH TIME ZONE",
+    # The same instant as New Zealand text, carried from stg_playlists (ADR 0037).
+    "last_fetched_at_nz": "VARCHAR",
 }
 # The test that stands in for the foreign key from the fact, as dbt names it.
 FOREIGN_KEY_TEST = "relationships_fct_plays_playlist_id__playlist_id__ref_dim_playlist_"
@@ -60,7 +64,8 @@ def playlists(warehouse, zone="UTC"):
     rows = query(
         warehouse,
         "select playlist_id, playlist_name, description, owner_name, is_public, "
-        "is_collaborative, image_url, epoch_us(last_fetched_at) from marts.dim_playlist",
+        "is_collaborative, image_url, epoch_us(last_fetched_at), last_fetched_at_nz "
+        "from marts.dim_playlist",
         zone,
     )
     found = {}
@@ -218,6 +223,7 @@ def row(playlist_id, name, fetched_at, **changes):
         "is_collaborative": False,
         "image_url": f"https://images.example/{playlist_id}.jpg",
         "last_fetched_at": micros(fetched_at),
+        "last_fetched_at_nz": nz_text(fetched_at),
     }
     return {**expected, **changes}
 
@@ -579,11 +585,13 @@ def test_the_table_reads_the_same_under_any_session_time_zone(crafted, zone):
     assert playlists(crafted["warehouse"], zone) == EXPECTED
 
 
-def test_the_table_has_exactly_its_eight_columns_and_no_user_id_or_snapshot_id(built, crafted):
+def test_the_table_has_exactly_its_nine_columns_and_no_user_id_or_snapshot_id(built, crafted):
     for warehouse in (built["warehouse"], crafted["warehouse"]):
         described = query(warehouse, "describe marts.dim_playlist")
         assert [r[0] for r in described] == list(TYPES)
         assert {r[0]: r[1] for r in described} == TYPES
+    # Eight until the Data health page needed the last fetch as New Zealand text (ADR
+    # 0037). The rows and the key are as they were: one more column on each row.
     assert list(TYPES) == [
         "playlist_id",
         "playlist_name",
@@ -593,6 +601,7 @@ def test_the_table_has_exactly_its_eight_columns_and_no_user_id_or_snapshot_id(b
         "is_collaborative",
         "image_url",
         "last_fetched_at",
+        "last_fetched_at_nz",
     ]
     # A playlist is the same playlist whoever plays from it (ADR 0025), and the latest answer
     # overwrites the details, so there is no version to keep (ADR 0010).
@@ -828,8 +837,28 @@ def test_the_model_reads_no_clock_and_turns_no_instant_into_a_day_or_text():
     code, _ = model_sql()
     for clock in CLOCKS:
         assert clock not in code, clock
-    for conversion in ("time zone", "timezone", "strftime", "::", "cast("):
+    # The New Zealand text of the last fetch is carried from stg_playlists as it is: this
+    # model calls no macro and names no zone.
+    for conversion in ("time zone", "timezone", "strftime", "::", "cast(", "nz_text"):
         assert conversion not in code, conversion
+    assert "latest_answers.last_fetched_at_nz from played_from" in code
+
+
+def test_last_fetched_at_nz_is_the_text_stg_playlists_holds_and_null_with_no_answer(
+    built, crafted
+):
+    for warehouse in (built["warehouse"], crafted["warehouse"]):
+        rows = playlists(warehouse)
+        texts = {found["last_fetched_at_nz"] for found in staged(warehouse).values()}
+        answered = [found for found in rows.values() if found["last_fetched_at"] is not None]
+        assert answered
+        for found in rows.values():
+            if found["last_fetched_at"] is None:
+                assert found["last_fetched_at_nz"] is None
+            else:
+                assert found["last_fetched_at_nz"] in texts
+                moment = EPOCH + timedelta(microseconds=found["last_fetched_at"])
+                assert found["last_fetched_at_nz"] == nz_text(moment)
 
 
 def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
@@ -842,7 +871,7 @@ def test_the_crafted_build_passes_every_test_under_each_time_zone(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert crafted["raw_before"]["plays_api"][1] == len(CRAFTED_PLAYS)
     assert crafted["raw_before"]["playlists_api"][1] == len(CRAFTED_ANSWERS)
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]

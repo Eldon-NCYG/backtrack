@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 import duckdb
 import pytest
 from dbt_runs import (
+    RAW_TABLES,
     TRANSFORM,
     duckdb_files_under,
     manifest,
@@ -893,7 +894,7 @@ def test_the_crafted_build_passes_every_test_both_times(crafted):
 
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(crafted):
-    assert set(crafted["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+    assert set(crafted["raw_before"]) == RAW_TABLES
     assert raw_snapshot(crafted["warehouse"]) == crafted["raw_before"]
 
 

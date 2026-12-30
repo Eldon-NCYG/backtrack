@@ -77,5 +77,9 @@ select
     answer ->> 'snapshot_id' as snapshot_id,
     -- When the kept answer was fetched, which says how fresh these details are. An
     -- instant, unchanged from raw.
-    fetched_at as last_fetched_at
+    fetched_at as last_fetched_at,
+    -- The same instant as New Zealand time, in text, for the dashboard's Data health page
+    -- to show as it is (macros/nz_text.sql, ADR 0037). A page never turns an instant into
+    -- a day or an hour itself.
+    {{ nz_text('fetched_at') }} as last_fetched_at_nz
 from latest

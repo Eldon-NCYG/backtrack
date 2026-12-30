@@ -323,13 +323,82 @@ def _one_select(sql: str) -> list[str]:
     return [] if len(statements) == 1 else [f"{len(statements)} statements, not one"]
 
 
-def _source_query_problems(sql: str) -> list[str]:
-    """What stops a source query from being a read of `marts` only. Empty when it is one."""
+# The one thing a source query may read that is not a table of `marts` (ADR 0037): dbt's
+# results file, read by one source query, with DuckDB's JSON reader. dbt writes how each
+# model and test ended into that file and into no table. The exception is this narrow:
+# - the query is the file named here, and no other;
+# - the function is `read_json`, by that name, with no schema or catalog before it;
+# - its first argument is this one path, written out: not a pattern, not a list;
+# - its only other argument is `columns`, with exactly the fields below. The reader then
+#   leaves the rest of the file unread: dbt's messages, the SQL it ran and its paths;
+# - there is one such read in the query. Anything else it reads is a table of `marts`.
+RESULTS_QUERY = "build_results.sql"
+RESULTS_FILE = "../transform/target/run_results.json"
+RESULTS_COLUMNS = {
+    "metadata": "struct(generated_at varchar)",
+    "results": "struct(unique_id varchar, status varchar)[]",
+}
+A_FUNCTION_REFUSED = "a TABLE_FUNCTION where a table would be"
+
+
+def _text_of(expression: dict) -> str | None:
+    """A written-out piece of text in a query's tree, or None when it is anything else."""
+    if expression.get("class") != "CONSTANT" or expression.get("type") != "VALUE_CONSTANT":
+        return None
+    literal = expression.get("literal", {})
+    return literal.get("text") if literal.get("kind") == "STRING" else None
+
+
+def _is_the_results_read(node: dict) -> bool:
+    """A table function's node that is exactly the one read allowed: no more, no less."""
+    function = node.get("function", {})
+    if function.get("function_name") != "read_json":
+        return False
+    if function.get("schema") or function.get("catalog"):
+        return False
+    arguments = function.get("arguments", [])
+    if len(arguments) != 2 or any(argument["name"] for argument in arguments):
+        return False
+    path, option = (argument["expression"] for argument in arguments)
+    if _text_of(path) != RESULTS_FILE:
+        return False
+    if option.get("type") != "COMPARE_EQUAL":
+        return False
+    if option["left"].get("column_names") != ["columns"]:
+        return False
+    fields = option["right"]
+    if fields.get("function_name") != "struct_pack":
+        return False
+    given = {field["name"]: _text_of(field["expression"]) for field in fields["arguments"]}
+    return given == RESULTS_COLUMNS and len(fields["arguments"]) == len(RESULTS_COLUMNS)
+
+
+def _results_reads(node) -> int:
+    """How many times a query's tree holds the one read allowed."""
+    if isinstance(node, list):
+        return sum(_results_reads(item) for item in node)
+    if not isinstance(node, dict):
+        return 0
+    here = node.get("type") == "TABLE_FUNCTION" and _is_the_results_read(node)
+    return int(here) + sum(_results_reads(value) for value in node.values())
+
+
+def _source_query_problems(sql: str, name: str = "") -> list[str]:
+    """What stops a source query from being a read of `marts` only. Empty when it is one.
+
+    `name` is the query's file name. The one named RESULTS_QUERY may hold the one read of
+    dbt's results file: that read, once, is not held against it, and it may be all the
+    query reads. Under any other name, and with no name, nothing but a table of `marts`
+    passes, as before, and a query must read one.
+    """
     tables, refused = _reads(sql)
+    the_results_read = name == RESULTS_QUERY and _results_reads(_parsed(sql)[0]) == 1
+    if the_results_read:
+        refused.remove(A_FUNCTION_REFUSED)
     problems = _one_select(sql)
     problems += [f"reads {other}" for other in refused]
     problems += [f"{table} is not marts.<table>" for table in tables if not _is_in(table, "marts")]
-    if not tables:
+    if not tables and not the_results_read:
         problems.append("reads no table")
     return problems
 
@@ -410,7 +479,130 @@ def test_there_is_one_source_named_backtrack_and_it_holds_no_path():
 def test_no_source_query_names_a_schema_other_than_marts():
     for path in _source_queries():
         sql = path.read_text(encoding="utf-8")
-        assert _source_query_problems(sql) == [], path.relative_to(ROOT)
+        # Each query is held to the rule under its own file name: the one exception is
+        # by name (RESULTS_QUERY), so no other query can use it.
+        assert _source_query_problems(sql, path.name) == [], path.relative_to(ROOT)
+        if path.name != RESULTS_QUERY:
+            assert _source_query_problems(sql) == [], path.relative_to(ROOT)
+
+
+# The read of dbt's results file as build_results.sql writes it, and the same query with
+# no file read at all.
+RESULTS_READ = (
+    f"read_json('{RESULTS_FILE}', columns = {{'metadata': 'struct(generated_at varchar)', "
+    "'results': 'struct(unique_id varchar, status varchar)[]'})"
+)
+A_RESULTS_QUERY = f"select * from {RESULTS_READ}, marts.fct_sync_runs"
+
+
+def test_the_results_query_is_the_one_source_query_that_reads_a_file_and_it_reads_that_one():
+    queries = {path.name: path.read_text(encoding="utf-8") for path in _source_queries()}
+    assert RESULTS_QUERY in queries
+    sql = queries[RESULTS_QUERY]
+    # It holds the one read, once, and passes under its own name only.
+    assert _results_reads(_parsed(sql)[0]) == 1
+    assert _source_query_problems(sql, RESULTS_QUERY) == []
+    refused = [f"reads {A_FUNCTION_REFUSED}", "reads no table"]
+    assert _source_query_problems(sql) == refused
+    assert _source_query_problems(sql, "freshness.sql") == refused
+    # The file is all it reads: no table, of `marts` or of anything else. Whether the
+    # build followed the last load is not its to say (dashboard/build_results_check.py).
+    tables, _ = _reads(sql)
+    assert tables == []
+    # No other source query holds a read of any file, the allowed one included.
+    for name, other in queries.items():
+        if name != RESULTS_QUERY:
+            assert _results_reads(_parsed(other)[0]) == 0, name
+            assert _reads(other)[1] == [], name
+    # The path is the file `make build` writes, as seen from dashboard/, where Evidence
+    # runs: transform/target/run_results.json at the repo's root, in any checkout.
+    assert (DASHBOARD / RESULTS_FILE).resolve() == ROOT / "transform/target/run_results.json"
+    # The crafted query the cases below start from passes too, so each case fails for the
+    # one thing it changes. It reads a table of `marts` beside the file, which is allowed.
+    assert _source_query_problems(A_RESULTS_QUERY, RESULTS_QUERY) == []
+    # The read alone passes under that name, and under no other: a query that reads no
+    # table is refused everywhere else, and under that name too when the read is not there.
+    alone = f"select * from {RESULTS_READ}"
+    assert _source_query_problems(alone, RESULTS_QUERY) == []
+    assert _source_query_problems(alone) == [f"reads {A_FUNCTION_REFUSED}", "reads no table"]
+    assert _source_query_problems(alone, "freshness.sql") == _source_query_problems(alone)
+    assert _source_query_problems("select 1 as nothing", RESULTS_QUERY) == ["reads no table"]
+    assert "reads no table" in _source_query_problems(
+        alone.replace("run_results.json", "manifest.json"), RESULTS_QUERY
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # Another file.
+        A_RESULTS_QUERY.replace("run_results.json", "manifest.json"),
+        A_RESULTS_QUERY.replace("../transform/target/", "../transform/target/../target/"),
+        A_RESULTS_QUERY.replace("../transform", "../../backtrack/transform"),
+        A_RESULTS_QUERY.replace(f"'{RESULTS_FILE}'", "'../data/listening.duckdb'"),
+        A_RESULTS_QUERY.replace(f"'{RESULTS_FILE}'", "'/etc/passwd'"),
+        # A pattern, or a list of files, the right one among them.
+        A_RESULTS_QUERY.replace("run_results.json", "*.json"),
+        A_RESULTS_QUERY.replace("target/run_results.json", "**/run_results.json"),
+        A_RESULTS_QUERY.replace(f"'{RESULTS_FILE}'", f"['{RESULTS_FILE}']"),
+        A_RESULTS_QUERY.replace(
+            f"'{RESULTS_FILE}'", f"['{RESULTS_FILE}', '../transform/target/manifest.json']"
+        ),
+        # A path that is worked out and not written.
+        A_RESULTS_QUERY.replace(f"'{RESULTS_FILE}'", "'../transform/target/' || 'run_results.json'"),  # noqa: E501
+        A_RESULTS_QUERY.replace(f"'{RESULTS_FILE}'", "getenv('RESULTS')"),
+        # Another reader, of the same file.
+        A_RESULTS_QUERY.replace("read_json(", "read_json_auto("),
+        A_RESULTS_QUERY.replace("read_json(", "read_json_objects("),
+        A_RESULTS_QUERY.replace("read_json(", "read_ndjson("),
+        A_RESULTS_QUERY.replace("read_json(", "read_text("),
+        A_RESULTS_QUERY.replace("read_json(", "read_csv("),
+        A_RESULTS_QUERY.replace("read_json(", "main.read_json("),
+        A_RESULTS_QUERY.replace("read_json(", "system.main.read_json("),
+        f"select * from read_text('{RESULTS_FILE}'), marts.fct_sync_runs",
+        f"select * from '{RESULTS_FILE}', marts.fct_sync_runs",
+        # The same reader with more of the file, or with another setting.
+        f"select * from read_json('{RESULTS_FILE}'), marts.fct_sync_runs",
+        A_RESULTS_QUERY.replace("status varchar", "status varchar, message varchar"),
+        A_RESULTS_QUERY.replace(
+            "'metadata': 'struct(generated_at varchar)'",
+            "'metadata': 'struct(generated_at varchar)', 'args': 'json'",
+        ),
+        A_RESULTS_QUERY.replace("'})", "'}, filename = true)"),
+        A_RESULTS_QUERY.replace("columns = ", "columns := "),
+        # The read twice, and the read beside another function or another schema's table.
+        f"select * from {RESULTS_READ}, {RESULTS_READ}, marts.fct_sync_runs",
+        f"select * from {RESULTS_READ}, read_parquet('plays.parquet'), marts.fct_sync_runs",
+        f"select * from {RESULTS_READ}, range(3) t(i), marts.fct_sync_runs",
+        f"select * from {RESULTS_READ}, raw.plays_api",
+        f"select * from {RESULTS_READ}, staging.stg_plays",
+        # A second statement after it.
+        f"{A_RESULTS_QUERY}; select * from raw.plays_api",
+    ],
+)
+def test_the_results_query_may_read_that_one_file_with_that_one_function_and_nothing_else(sql):
+    assert _source_query_problems(sql, RESULTS_QUERY) != [], sql
+
+
+@pytest.mark.parametrize(
+    "name", ["", "freshness.sql", "plays.sql", "build_results", "BUILD_RESULTS.SQL", "results.sql"]
+)
+def test_the_same_read_in_another_source_query_is_caught(name):
+    assert _source_query_problems(A_RESULTS_QUERY, name) != [], name
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select * from marts.dim_date",
+        "select * from marts.fct_sync_runs join marts.dim_date on true",
+        "with runs as (select * from marts.fct_sync_runs) select * from runs",
+    ],
+)
+def test_the_results_query_is_still_held_to_marts_for_every_table(sql):
+    # Under its name a read of `marts` alone passes, and every case the rule refuses for
+    # any query is refused for it too (the next test runs them all under its name).
+    assert _source_query_problems(sql, RESULTS_QUERY) == [], sql
 
 
 @pytest.mark.parametrize(
@@ -457,6 +649,9 @@ def test_no_source_query_names_a_schema_other_than_marts():
 )
 def test_a_source_query_that_reads_anything_but_marts_is_caught(sql):
     assert _source_query_problems(sql) != [], sql
+    # The query that may read dbt's results file is refused each of these too: its name
+    # lets that one read through and nothing else.
+    assert _source_query_problems(sql, RESULTS_QUERY) != [], sql
 
 
 @pytest.mark.parametrize(
@@ -640,6 +835,18 @@ def test_a_query_file_outside_the_sources_folder_is_found_and_held_to_the_pages_
         "select * from backtrack.freshness join other.thing using (day)",
         "select * from freshness",
         "select * from read_parquet('static/data/backtrack/freshness/freshness.parquet')",
+        # A file read on a page, dbt's results file included: the one read a source query
+        # may make (RESULTS_QUERY) is never a page's, alone or beside the source.
+        A_RESULTS_QUERY,
+        f"select * from {RESULTS_READ}",
+        f"select * from backtrack.build_results, {RESULTS_READ}",
+        f"select * from backtrack.freshness where last_day in (select 1 from {RESULTS_READ})",
+        f"select * from read_json('{RESULTS_FILE}')",
+        f"select * from read_json_auto('{RESULTS_FILE}')",
+        f"select * from read_text('{RESULTS_FILE}')",
+        f"select * from '{RESULTS_FILE}'",
+        "select * from read_csv('static/data/plays.csv')",
+        "select * from backtrack.freshness, read_json('https://example.com/rows.json')",
         # A comma join to another source, and a table read deeper in.
         "select * from backtrack.freshness, other.thing",
         "select * from backtrack.freshness f, other.thing t",

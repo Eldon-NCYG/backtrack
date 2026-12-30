@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 import duckdb
 import pytest
 from dbt_runs import (
+    RAW_TABLES,
     TRANSFORM,
     duckdb_files_under,
     manifest,
@@ -1195,8 +1196,9 @@ def test_no_main_staging_schema_is_made(built):
     assert not [name for name in schemas if "main_" in name]
 
 
-def test_the_build_makes_the_seven_views_the_eleven_tables_and_nothing_else(built):
-    # Ten tables until phase 4 added the eleventh, mart_track_first_play.
+def test_the_build_makes_the_nine_views_the_fifteen_tables_and_nothing_else(built):
+    # Ten tables until phase 4 added the eleventh, mart_track_first_play. Seven views and
+    # eleven tables until the sync's runs added two views and three tables (ADR 0037).
     assert relations(built["warehouse"]) == [
         ("intermediate", "int_sessions", "VIEW"),
         ("marts", "bridge_album_artist", "BASE TABLE"),
@@ -1207,19 +1209,27 @@ def test_the_build_makes_the_seven_views_the_eleven_tables_and_nothing_else(buil
         ("marts", "dim_playlist", "BASE TABLE"),
         ("marts", "dim_track", "BASE TABLE"),
         ("marts", "fct_plays", "BASE TABLE"),
+        ("marts", "fct_possible_gaps", "BASE TABLE"),
         ("marts", "fct_sessions", "BASE TABLE"),
+        ("marts", "fct_sync_runs", "BASE TABLE"),
         ("marts", "mart_monthly_top", "BASE TABLE"),
+        ("marts", "mart_playlist_answers", "BASE TABLE"),
+        ("marts", "mart_sync_days", "BASE TABLE"),
         ("marts", "mart_track_first_play", "BASE TABLE"),
         ("raw", "playlists_api", "BASE TABLE"),
         ("raw", "plays_api", "BASE TABLE"),
         # The loader's, since phase 3, step 5. The build makes nothing from it yet.
         ("raw", "plays_export", "BASE TABLE"),
+        # The loader's, since phase 4: one row per saved response (ADR 0037).
+        ("raw", "responses_api", "BASE TABLE"),
         # The loader's too, since phase 3, step 7. The build makes nothing from it yet.
         ("raw", "tracks", "BASE TABLE"),
         ("staging", "stg_album_artists", "VIEW"),
         ("staging", "stg_albums", "VIEW"),
         ("staging", "stg_playlists", "VIEW"),
         ("staging", "stg_plays", "VIEW"),
+        ("staging", "stg_response_plays", "VIEW"),
+        ("staging", "stg_sync_runs", "VIEW"),
         ("staging", "stg_track_artists", "VIEW"),
         ("staging", "stg_tracks", "VIEW"),
     ]
@@ -1227,9 +1237,9 @@ def test_the_build_makes_the_seven_views_the_eleven_tables_and_nothing_else(buil
 
 def test_the_build_leaves_the_raw_tables_rows_unchanged(built, crafted):
     for case in (built, crafted):
-        # The export's raw table is the third since phase 3, step 5, and the track
-        # lookups' the fourth since step 7. No model reads either yet.
-        assert set(case["raw_before"]) == {"plays_api", "playlists_api", "plays_export", "tracks"}
+        # The export's raw table is the third since phase 3, step 5, the track lookups'
+        # the fourth since step 7, and the table of responses the fifth since phase 4.
+        assert set(case["raw_before"]) == RAW_TABLES
         assert raw_snapshot(case["warehouse"]) == case["raw_before"]
 
 
@@ -1290,14 +1300,20 @@ def test_every_model_and_every_model_column_has_a_description(built):
         "dim_playlist",
         "dim_track",
         "fct_plays",
+        "fct_possible_gaps",
         "fct_sessions",
+        "fct_sync_runs",
         "int_sessions",
         "mart_monthly_top",
+        "mart_playlist_answers",
+        "mart_sync_days",
         "mart_track_first_play",
         "stg_album_artists",
         "stg_albums",
         "stg_playlists",
         "stg_plays",
+        "stg_response_plays",
+        "stg_sync_runs",
         "stg_track_artists",
         "stg_tracks",
     ]
