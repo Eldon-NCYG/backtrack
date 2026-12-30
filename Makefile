@@ -158,8 +158,14 @@ dashboard/node_modules/.package-lock.json: dashboard/package.json dashboard/pack
 #    make's shell has no `pipefail`. No such file fails the target, and so does the
 #    marker in the output. Either way dashboard/build/ is removed first, so a build
 #    that failed never leaves a site behind, whole or half written. The scratch folder
-#    is removed on every path. It is made under TMPDIR by a template that names the
-#    place: `mktemp -d` with no template ignores TMPDIR on a Mac
+#    is removed on every path the recipe runs to its end, pass or fail. A build that is
+#    interrupted (Ctrl-C) stops before that: once the build step has started, the folder
+#    stays under TMPDIR, holding what the build had printed and no rows. It leaves no
+#    site: the last one is removed before the source step, and Evidence copies the new
+#    one into dashboard/build/ only when its build has finished. A build interrupted
+#    during that copy would leave a site half written, which the next build removes
+#    first. The folder is made under TMPDIR by a template that names the place:
+#    `mktemp -d` with no template ignores TMPDIR on a Mac
 # Both Evidence commands run with usage statistics off, and offline to npm: Evidence
 # starts its build through npx, which may then run only what is installed.
 dashboard-build: ## build the dashboard's static site in dashboard/build from the warehouse `make load` fills

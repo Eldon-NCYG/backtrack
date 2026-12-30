@@ -12,14 +12,21 @@ both with Python's DuckDB, on a small warehouse made up for the test:
 Python's DuckDB keeps a DATE a DATE and the browser does not, so this never replaces a look
 at the built page in a real browser. It holds the logic: what a query counts, on plays whose
 answer is worked out by hand.
+
+`strict_build` is the one helper that does need Node: it builds the site with Evidence
+itself, on a crafted warehouse, for the few things only a real build shows.
 """
 
+import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD = ROOT / "dashboard"
@@ -53,7 +60,12 @@ def crafted_warehouse(
     artists: dict[str, list[str]] | None = None,
     artist_names: dict[str, str] | None = None,
     track_names: dict[str, str | None] | None = None,
+    albums: dict[str, str | None] | None = None,
+    album_names: dict[str, str | None] | None = None,
+    album_artists: dict[str, list[str]] | None = None,
+    covers: dict[str, str | None] | None = None,
     playlists: dict[str, str | None] | None = None,
+    playlist_owners: dict[str, str | None] | None = None,
     first_day: str | None = None,
     time_zone: str = "UTC",
     path: Path | None = None,
@@ -66,14 +78,37 @@ def crafted_warehouse(
     after the track when it is not listed. An empty list is a track with no artist, as a
     track only the export has. An artist's name is its ID in title case unless
     `artist_names` gives another, so two IDs can share a name, as two tracks can through
-    `track_names`. A session is one day's plays unless a play names its own:
-    it belongs to its first play's day, and `tracks_played` is how many of its plays count.
-    `mart_track_first_play` is each track's first counted play.
+    `track_names`.
+
+    A track's album is `albums[track]`, and an album of its own, named after it, when it is
+    not listed. `None` is a track with no album yet, again as a track only the export has.
+    Only `dim_track` says which album a track is on: `fct_plays.album_id` is left empty, so
+    a query that read the play's own album would find none. An album's name is its ID in
+    title case unless `album_names` gives another. Its artists are `album_artists[album]`,
+    in credit order, and the artists of the first of its tracks when it is not listed. Its
+    cover is `covers[album]`, and a made-up address when it is not listed; `None` is an
+    album with no image.
+
+    A playlist's name is its ID in title case unless `playlists` gives another; `None` is a
+    playlist Spotify made, which the sync can't read. Its owner is
+    `playlist_owners[playlist]` and its cover `covers[playlist]`, and it has neither when
+    it is not listed.
+
+    A session is one day's plays unless a play names its own: it belongs to its first
+    play's day, and `tracks_played` is how many of its plays count.
+    `mart_track_first_play` is each track's first counted play, and `mart_monthly_top`
+    ranks each month's tracks by their counted plays as the dbt model does: the month is
+    the day's own in `dim_date`, and tracks that tie share a rank.
     """
     artists = artists or {}
     artist_names = artist_names or {}
     track_names = track_names or {}
+    albums = albums or {}
+    album_names = album_names or {}
+    album_artists = album_artists or {}
+    covers = covers or {}
     playlists = playlists or {}
+    playlist_owners = playlist_owners or {}
     con = duckdb.connect(str(path)) if path else duckdb.connect()
     # A table that isn't there is an error, never a Python variable of the same name.
     con.execute("set python_enable_replacements = false")
@@ -100,15 +135,14 @@ def crafted_warehouse(
         )
         """
     )
+    rows = []
     for position, play in enumerate(plays):
         day = date.fromisoformat(play.day)
         played_at = datetime(day.year, day.month, day.day, play.hour, tzinfo=UTC) + timedelta(
             seconds=position
         )
         context = play.context or ("playlist" if play.playlist else None)
-        con.execute(
-            "insert into marts.fct_plays values (1, ?, ?, ?, ?, null, ?, ?, null, ?, 'export', "
-            "?, ?, null, ?)",
+        rows.append(
             [
                 played_at,
                 day,
@@ -120,7 +154,13 @@ def crafted_warehouse(
                 play.ms_played,
                 play.skipped,
                 play.counted,
-            ],
+            ]
+        )
+    if rows:
+        con.executemany(
+            "insert into marts.fct_plays values (1, ?, ?, ?, ?, null, ?, ?, null, ?, 'export', "
+            "?, ?, null, ?)",
+            rows,
         )
 
     start = first_day or min((play.day for play in plays), default=last_day)
@@ -151,23 +191,55 @@ def crafted_warehouse(
         "create table marts.bridge_track_artist (track_id varchar, artist_id varchar, "
         "artist_position integer)"
     )
+    con.execute(
+        "create table marts.dim_album (album_id varchar, album_name varchar, "
+        "album_type varchar, release_year integer, total_tracks integer, "
+        "album_image_url varchar)"
+    )
+    con.execute(
+        "create table marts.bridge_album_artist (album_id varchar, artist_id varchar, "
+        "artist_position integer)"
+    )
     known_artists = set()
+
+    def know(artist: str) -> None:
+        if artist not in known_artists:
+            known_artists.add(artist)
+            con.execute(
+                "insert into marts.dim_artist values (?, ?)",
+                [artist, artist_names.get(artist, artist.replace("-", " ").title())],
+            )
+
+    known_albums = set()
     for track in sorted({play.track for play in plays}):
         name = track_names.get(track, track.replace("-", " ").title())
+        album = albums.get(track, f"{track}-album")
         con.execute(
-            "insert into marts.dim_track values (?, ?, null, ?, null, null)",
-            [track, f"spotify:track:{track}", name],
+            "insert into marts.dim_track values (?, ?, null, ?, ?, null)",
+            [track, f"spotify:track:{track}", name, album],
         )
-        for position, artist in enumerate(artists.get(track, [f"{track}-artist"])):
+        credited = artists.get(track, [f"{track}-artist"])
+        for position, artist in enumerate(credited):
             con.execute(
                 "insert into marts.bridge_track_artist values (?, ?, ?)", [track, artist, position]
             )
-            if artist not in known_artists:
-                known_artists.add(artist)
-                con.execute(
-                    "insert into marts.dim_artist values (?, ?)",
-                    [artist, artist_names.get(artist, artist.replace("-", " ").title())],
-                )
+            know(artist)
+        if album is None or album in known_albums:
+            continue
+        known_albums.add(album)
+        con.execute(
+            "insert into marts.dim_album values (?, ?, 'album', null, null, ?)",
+            [
+                album,
+                album_names.get(album, album.replace("-", " ").title()),
+                covers.get(album, f"https://covers.example/{album}.jpg"),
+            ],
+        )
+        for position, artist in enumerate(album_artists.get(album, credited)):
+            con.execute(
+                "insert into marts.bridge_album_artist values (?, ?, ?)", [album, artist, position]
+            )
+            know(artist)
 
     con.execute(
         "create table marts.dim_playlist (playlist_id varchar, playlist_name varchar, "
@@ -176,8 +248,13 @@ def crafted_warehouse(
     )
     for playlist in sorted({play.playlist for play in plays if play.playlist}):
         con.execute(
-            "insert into marts.dim_playlist values (?, ?, null, null, null, null, null, null)",
-            [playlist, playlists.get(playlist, playlist.replace("-", " ").title())],
+            "insert into marts.dim_playlist values (?, ?, null, ?, null, null, ?, null)",
+            [
+                playlist,
+                playlists.get(playlist, playlist.replace("-", " ").title()),
+                playlist_owners.get(playlist),
+                covers.get(playlist),
+            ],
         )
 
     con.execute(
@@ -206,6 +283,37 @@ def crafted_warehouse(
         from marts.fct_plays
         where is_counted
         group by track_id
+        """
+    )
+    con.execute(
+        """
+        create table marts.mart_monthly_top as
+        with counted as (
+            select
+                plays.user_id,
+                days.year_month,
+                plays.track_id,
+                cast(count(*) as integer) as plays
+            from marts.fct_plays as plays
+            inner join marts.dim_date as days
+                on plays.date_nz = days.date_day
+            where plays.is_counted
+            group by
+                plays.user_id,
+                days.year_month,
+                plays.track_id
+        )
+
+        select
+            user_id,
+            year_month,
+            track_id,
+            plays,
+            cast(rank() over (
+                partition by user_id, year_month
+                order by plays desc
+            ) as integer) as rank
+        from counted
         """
     )
     return con
@@ -298,6 +406,7 @@ def picked(
     custom_from: str = "",
     custom_to: str = "",
     grain: str = "day",
+    tab: str = "songs",
 ) -> dict[str, object]:
     """The pickers' values as a page's queries read them: `${inputs.period}` and so on.
 
@@ -306,6 +415,8 @@ def picked(
     TextInput component, unless the box is marked `unsafe`, which the page's are not). The
     same is done here. Without it a typed quote would end the text in this harness and
     break the query, which it does not do in the browser.
+
+    `tab` is the Charts page's own picker: which kind its three cards rank.
     """
     return {
         "period": period,
@@ -313,4 +424,125 @@ def picked(
         "custom_from": custom_from.replace("'", "''"),
         "custom_to": custom_to.replace("'", "''"),
         "grain": grain,
+        "tab": tab,
     }
+
+
+# A history whose figures reach the thousands, for the rule that a count is shown as a whole
+# number with separators. A custom period of 1,201 days ends on the last day, with 1,201 days
+# before it in the warehouse. 1,100 songs have one play in each. Two more sort after them
+# by name, which is what orders a tie: one goes from 1 play to 3 (from place 1,102 to 2, up
+# 1,100), the other from 2 plays to 1 (from the top to place 1,103, down 1,102). A new song
+# has 1,500 plays on its first day and is the period's number one. No ID or name holds a
+# digit, so a run of four digits in a sentence is a figure or a year.
+THOUSANDS_LAST_DAY = "2026-11-08"
+THOUSANDS_FIRST_DAY = "2019-01-01"
+THOUSANDS_FROM = "2023-07-27"
+THOUSANDS_NEW_DAY = "2026-10-10"
+
+
+def thousands_of_plays() -> list[Play]:
+    letters = "abcdefghijk"
+    steady = [f"song-{a}{b}{c}" for a in letters for b in letters for c in letters][:1100]
+    before, now = "2023-07-01", "2026-11-01"
+    plays = [Play(day, song) for day in (before, now) for song in steady]
+    plays += [Play(before, "zz-riser")] + [Play(now, "zz-riser")] * 3
+    plays += [Play(before, "zz-faller")] * 2 + [Play(now, "zz-faller")]
+    plays += [Play(THOUSANDS_NEW_DAY, "fresh")] * 1500
+    return plays
+
+
+def thousands_picked(**more) -> dict[str, object]:
+    """The custom period of 1,201 days that ends on the last day."""
+    return picked("custom", custom_from=THOUSANDS_FROM, custom_to=THOUSANDS_LAST_DAY, **more)
+
+
+def bare_figures(
+    con: duckdb.DuckDBPyConnection, page: str, inputs: dict[str, object]
+) -> list[str]:
+    """Every text a page's queries give with four digits in a row that are not a year.
+
+    A number a query glues into a sentence is text by the time a component has it, so no
+    format on the component reaches it: the query writes the separators itself. Markup and
+    addresses are not sentences and are passed over.
+    """
+    found = set()
+    for name in page_queries(page):
+        for row in run_page_query(con, page, name, inputs):
+            for column, value in row.items():
+                if not isinstance(value, str) or value.startswith(("<", "http")):
+                    continue
+                runs = re.findall(r"\d{4,}", value)
+                if any(not re.fullmatch(r"(19|20)\d\d", run) for run in runs):
+                    found.add(f"{name}.{column}: {value}")
+    return sorted(found)
+
+
+# The real builds, with Evidence itself, on crafted warehouses. They need Node and the
+# installed packages (`make dashboard-build` installs them), so they run on the laptop and
+# are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
+# from the default fake data.
+EVIDENCE = DASHBOARD / "node_modules" / ".bin" / "evidence"
+needs_node = pytest.mark.skipif(
+    not EVIDENCE.exists() or shutil.which("node") is None,
+    reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
+)
+# What Evidence prints when a page's query fails, as the Makefile has it: the text
+# `make dashboard-build` looks for in the build's output.
+(QUERY_FAILED,) = re.findall(
+    r"^QUERY_FAILED := (.+)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE
+)
+
+
+def strict_build(folder, plays, last_day, *, change_page=None, page="index.md", **more):
+    """`evidence sources --strict` then `evidence build:strict`, as the Makefile runs them.
+
+    The dashboard's own files are copied to `folder`, with the installed packages linked
+    in, and the warehouse is a crafted one in a file beside them. `change_page` is handed
+    the text of `page` and gives the text to build in its place.
+    """
+    warehouse = folder / "listening.duckdb"
+    crafted_warehouse(plays, last_day, path=warehouse, **more).close()
+    return build_site(folder, warehouse, change_page=change_page, page=page)
+
+
+def build_site(folder, warehouse, *, change_page=None, page="index.md"):
+    """The two steps of `strict_build`, on a warehouse that is already a file."""
+    site = folder / "dashboard"
+    site.mkdir()
+    for name in ("pages", "sources"):
+        shutil.copytree(DASHBOARD / name, site / name)
+    for name in ("evidence.config.yaml", "package.json", "package-lock.json", ".npmrc"):
+        shutil.copy(DASHBOARD / name, site / name)
+    (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
+    if change_page:
+        file = site / "pages" / page
+        file.write_text(change_page(file.read_text(encoding="utf-8")), encoding="utf-8")
+    home = folder / "home"
+    home.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "SEND_ANONYMOUS_USAGE_STATS": "no",
+        "npm_config_offline": "true",
+        "EVIDENCE_SOURCE__backtrack__filename": os.path.relpath(
+            warehouse, site / "sources" / "backtrack"
+        ),
+    }
+    for step in (["sources", "--strict"], ["build:strict"]):
+        result = subprocess.run(
+            [str(site / "node_modules" / ".bin" / "evidence"), *step],
+            cwd=site,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            break
+    return result, site / "build"
+
+
+def built_text(build, page=""):
+    """What a built page says, with its tags taken out."""
+    html = (build / page / "index.html").read_text(encoding="utf-8")
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))

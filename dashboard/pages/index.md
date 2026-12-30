@@ -120,8 +120,12 @@ numbers as (
                     when custom_picked.end_number = custom_picked.start_number then 'the day before'
                     else
                         'the '
-                        || cast(
-                            custom_picked.end_number - custom_picked.start_number + 1 as integer
+                        || format(
+                            '{:,}',
+                            cast(
+                                custom_picked.end_number - custom_picked.start_number + 1
+                                as integer
+                            )
                         )
                         || ' days before'
                 end
@@ -300,7 +304,7 @@ worded as (
             when changed.percent = 0 then 'About the same as ' || period.compared_with
             else
                 case when changed.amount > changed.amount_before then '▲ ' else '▼ ' end
-                || changed.percent
+                || format('{:,}', changed.percent)
                 || '% vs '
                 || period.compared_with
         end as change
@@ -469,7 +473,7 @@ select
     || case
         when plays is null then 'still to come'
         when plays = 1 then '1 play'
-        else plays || ' plays'
+        else format('{:,}', cast(plays as bigint)) || ' plays'
     end as title
 from bars
 order by
@@ -754,19 +758,19 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 {#if inputs.period === 'all'}
 
-<BigValue data={totals} value=plays title="Plays" />
-<BigValue data={totals} value=songs title="Different songs" />
-<BigValue data={totals} value=artists title="Different artists" />
-<BigValue data={totals} value=new_songs title="Songs new to me" />
-<BigValue data={totals} value=sessions title="Sessions" />
+<BigValue data={totals} value=plays title="Plays" fmt=num0 />
+<BigValue data={totals} value=songs title="Different songs" fmt=num0 />
+<BigValue data={totals} value=artists title="Different artists" fmt=num0 />
+<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 />
+<BigValue data={totals} value=sessions title="Sessions" fmt=num0 />
 
 {:else}
 
-<BigValue data={totals} value=plays title="Plays" comparison=plays_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=songs title="Different songs" comparison=songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=artists title="Different artists" comparison=artists_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=new_songs title="Songs new to me" comparison=new_songs_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={totals} value=sessions title="Sessions" comparison=sessions_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=plays title="Plays" fmt=num0 comparison=plays_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=songs title="Different songs" fmt=num0 comparison=songs_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=artists title="Different artists" fmt=num0 comparison=artists_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=new_songs title="Songs new to me" fmt=num0 comparison=new_songs_change comparisonDelta=false comparisonTitle="" />
+<BigValue data={totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
 
 {/if}
 
@@ -779,10 +783,10 @@ Songs first played in this period, ranked by their plays in the 14 days from tha
 <Grid cols=5>
 {#each new_favourites as song}
 <div class="rounded-md border border-base-300 p-3">
-<div class="text-xs text-base-content-muted">#{song.rank}</div>
+<div class="text-xs text-base-content-muted">#{fmt(song.rank, 'num0')}</div>
 <div class="font-medium">{song.song}</div>
 <div class="text-xs text-base-content-muted">{song.artist}</div>
-<div class="mt-2 text-xl font-medium">{song.plays}</div>
+<div class="mt-2 text-xl font-medium">{fmt(song.plays, 'num0')}</div>
 <div class="text-xs text-base-content-muted">{song.plays_label}</div>
 <div class="mt-2 flex h-10 items-end gap-px">
 {#each new_favourite_days.filter((day) => day.track_id === song.track_id) as day}
@@ -811,16 +815,16 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 <Grid cols=2>
 
 <DataTable data={top_songs} title="Top songs" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=song title="Song" wrap=true />
     <Column id=artist title="Artist" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 <DataTable data={top_artists} title="Top artists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=artist title="Artist" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 <div>
@@ -834,9 +838,9 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 {:else}
 
 <DataTable data={top_playlists} title="Top playlists" rows=10 downloadable=false emptySet=pass emptyMessage="No plays from a playlist in this period.">
-    <Column id=rank title="#" align=left />
+    <Column id=rank title="#" align=left fmt=num0 />
     <Column id=playlist title="Playlist" wrap=true />
-    <Column id=plays title="Plays" />
+    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 
 {#if playlist_state[0]?.state === 'partly'}
@@ -853,8 +857,8 @@ An artist's plays are the plays of the songs they are the primary artist of. A f
 
 ## Plays over time
 
-<BarChart data={plays_over_time} x=label y=plays sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" emptySet=pass emptyMessage="No days in this period." />
+<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
 
 ## Listening clock
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />

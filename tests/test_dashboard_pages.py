@@ -9,30 +9,39 @@ the zone must change nothing.
 None of this needs Node. The five real builds at the end do, and are skipped without it.
 """
 
-import os
 import re
 import shutil
-import subprocess
 
 import duckdb
 import pytest
 from dashboard_pages import (
-    DASHBOARD,
     PAGES,
-    ROOT,
+    QUERY_BLOCK,
+    QUERY_FAILED,
+    THOUSANDS_FIRST_DAY,
+    THOUSANDS_LAST_DAY,
     ZONES,
     Play,
+    _is_a_number,
+    bare_figures,
+    built_text,
+    compiled,
     crafted_warehouse,
     load_sources,
+    needs_node,
     page_queries,
     picked,
     run_page_query,
     source_queries,
+    strict_build,
+    thousands_of_plays,
+    thousands_picked,
 )
 from test_dashboard import Table, _reads
 
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
+CHARTS = "charts.md"
 
 
 @pytest.fixture(params=ZONES)
@@ -63,6 +72,7 @@ PLAY_COLUMNS = [
     "day_of_week",
     "track_id",
     "track_name",
+    "album_id",
     "artist_id",
     "artist_name",
     "session_id",
@@ -94,14 +104,15 @@ def test_the_play_grain_query_has_exactly_the_rows_of_fct_plays(zone):
     assert len(rows) == _count(con, "select count(*) from marts.fct_plays") == 4
     assert rows == [
         # date_nz is text, hour_nz a whole number, and Saturday is day 6 of a Monday week.
-        ("2026-11-07", 23, 6, "trio", "Trio", "first", "First", "session-2026-11-07", None)
-        + (None, True, False, 200_000),
-        ("2026-11-08", 0, 7, "trio", "Trio", "first", "First", "session-2026-11-08", None)
-        + (None, False, True, 2_000),
-        ("2026-11-08", 7, 7, "solo", "Solo", "solo-artist", "Solo Artist", "session-2026-11-08")
-        + ("road-trip", "playlist", True, None, None),
-        ("2026-11-08", 8, 7, "nameless", "Nameless", None, None, "session-2026-11-08", None)
-        + ("album", True, None, None),
+        # The album is the track's own in dim_track (the Charts page ranks albums by it).
+        ("2026-11-07", 23, 6, "trio", "Trio", "trio-album", "first", "First")
+        + ("session-2026-11-07", None, None, True, False, 200_000),
+        ("2026-11-08", 0, 7, "trio", "Trio", "trio-album", "first", "First")
+        + ("session-2026-11-08", None, None, False, True, 2_000),
+        ("2026-11-08", 7, 7, "solo", "Solo", "solo-album", "solo-artist", "Solo Artist")
+        + ("session-2026-11-08", "road-trip", "playlist", True, None, None),
+        ("2026-11-08", 8, 7, "nameless", "Nameless", "nameless-album", None, None)
+        + ("session-2026-11-08", None, "album", True, None, None),
     ]
 
 
@@ -244,8 +255,12 @@ def test_the_other_source_queries_carry_the_first_plays_the_sessions_and_the_pla
     assert rows("first_plays") == [("song-a", "2026-11-07")]
     # A session is on the day it started, with how many of its plays count.
     assert rows("sessions") == [("late", "2026-11-07", 2), ("skipped-only", "2026-11-06", 0)]
-    # A playlist Spotify made has no name the sync could read.
-    assert rows("playlists") == [("mine", "Mine", True), ("theirs", "Spotify-made playlist", False)]
+    # A playlist Spotify made has no name the sync could read. Each row ends with the
+    # playlist's owner and cover, which the Charts page shows and neither playlist has here.
+    assert rows("playlists") == [
+        ("mine", "Mine", True, None, None),
+        ("theirs", "Spotify-made playlist", False, None, None),
+    ]
 
 
 def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_play(zone):
@@ -255,7 +270,7 @@ def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_pla
 
     for name in source_queries():
         assert _count(con, f"select count(*) from backtrack.{name}") >= 1, name
-    assert con.execute("select * from backtrack.playlists").fetchall() == [(None, None, None)]
+    assert con.execute("select * from backtrack.playlists").fetchall() == [(None,) * 5]
     assert con.execute("select * from backtrack.first_plays").fetchall() == [(None, None)]
 
     # The stand-in rows are no playlist and no song: every figure is still zero.
@@ -1410,6 +1425,22 @@ def test_plays_per_week_start_on_monday_and_per_month_follow_the_calendar(zone):
     ]
 
 
+def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
+    # A count of plays is a whole number. Left alone, a chart of two or three plays a day
+    # steps in halves and rounds their labels, so the scale reads 0, 1, 1, 2, 2, 3, 3, 4.
+    # `minInterval` is the chart library's own setting for the smallest step, handed on by
+    # Evidence's `echartsOptions`. The Charts page's line chart has the same.
+    text = (PAGES / OVERVIEW).read_text(encoding="utf-8")
+    assert text.count("<BarChart ") == 1
+    assert (
+        "<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false "
+        'showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" '
+        "echartsOptions={{yAxis: {minInterval: 1}}} "
+        'emptySet=pass emptyMessage="No days in this period." />\n'
+    ) in text
+    assert "yAxis: {minInterval: 1}}}" in (PAGES / CHARTS).read_text(encoding="utf-8")
+
+
 def test_the_listening_clock_has_all_168_cells_in_order_whatever_was_played(zone):
     weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     in_order = [(weekday, f"{hour:02}") for weekday in weekdays for hour in range(24)]
@@ -1569,7 +1600,9 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    assert sorted(path.name for path in PAGES.rglob("*.md")) == [DATA_HEALTH, OVERVIEW]
+    # The Charts page's queries are run by tests/test_dashboard_charts.py, which has the
+    # same test of its own. No other page is there to go unchecked.
+    assert sorted(path.name for path in PAGES.rglob("*.md")) == [CHARTS, DATA_HEALTH, OVERVIEW]
 
 
 # What the pages' own text holds: the pickers, the freshness line and the empty states.
@@ -1673,14 +1706,17 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     def drawn(branch):
         return [line for line in branch.splitlines() if line]
 
+    # Each is a count, shown whole (`fmt=num0`): left alone, Evidence gives a figure from
+    # 5,000 to 99,999 a decimal.
     assert drawn(all_time) == [
-        f'<BigValue data={{totals}} value={name} title="{title}" />' for name, title in FIVE_TOTALS
+        f'<BigValue data={{totals}} value={name} title="{title}" fmt=num0 />'
+        for name, title in FIVE_TOTALS
     ]
     # The words are the query's own (`comparisonDelta=false`): Evidence draws no arrow or
     # colour of its own beside them, and gives them no title.
     assert drawn(compared) == [
-        f'<BigValue data={{totals}} value={name} title="{title}" comparison={name}_change '
-        'comparisonDelta=false comparisonTitle="" />'
+        f'<BigValue data={{totals}} value={name} title="{title}" fmt=num0 '
+        f'comparison={name}_change comparisonDelta=false comparisonTitle="" />'
         for name, title in FIVE_TOTALS
     ]
     # No other big value, and each column they read is one the query gives.
@@ -1765,21 +1801,26 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         Table("", "marts", "fct_plays"),
         Table("", "marts", "fct_sessions"),
     }
-    # On the pages, only the top playlists list reads the playlists' names, and only the
-    # new favourites and the totals read the first plays.
+    # On the pages, only the Overview's top playlists list and the Charts page's list of
+    # items read the playlists' names, and only the new favourites and the totals read the
+    # first plays. The Charts page counts its plays before it joins that list of items
+    # (tests/test_dashboard_charts.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
             for table in _reads(re.sub(r"\$\{[^}]*\}", "a_value", sql))[0]:
                 if table.name in reading:
-                    reading[table.name].add(name)
-    assert reading == {"playlists": {"top_playlists"}, "first_plays": {"new_favourites", "totals"}}
+                    reading[table.name].add((page, name))
+    assert reading == {
+        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items")},
+        "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
+    }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
 # need no empty state. Every other component that takes rows has one.
-ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months")
+ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months", "notes")
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
 
@@ -1810,6 +1851,9 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert len(run_page_query(con, OVERVIEW, "months")) == 1
     assert len(run_page_query(con, OVERVIEW, "freshness")) == 1
     assert len(run_page_query(con, DATA_HEALTH, "checks")) == 3
+    # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
+    # row, on every tab.
+    assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1817,9 +1861,34 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert run_page_query(con, OVERVIEW, "plays_over_time", nothing) == []
 
 
-def test_only_the_new_favourites_cards_are_written_by_hand():
+# The two wrappers that keep the month and the custom range's two boxes on a page while they
+# are hidden: a query whose picker is not on the page never runs.
+PICKER_WRAPPERS = [
+    "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
+    "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
+]
+# The Charts page's covers: the one piece of markup it writes, as text in its `items`
+# query, which Evidence's table then shows. An image in a link to Spotify, or a plain
+# square when there is no image. tests/test_dashboard_charts.py holds what goes into them.
+COVER_TAGS = [
+    '<span title="No cover" style="display: block; width: 40px; height: 40px; '
+    'background: rgba(128, 128, 128, 0.25)">',
+    "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\" "
+    'target="_blank" rel="noopener noreferrer" title="Open on Spotify" '
+    'aria-label="Cover: open on Spotify" '
+    'style="display: block; width: 40px; height: 40px; '
+    "background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') "
+    'center / contain no-repeat">',
+]
+# The covers' request for a picture is the one thing a page asks another server for, and
+# one tag on the Charts page keeps the site's address out of it.
+COVER_REFERRER_POLICY = ['<meta name="referrer" content="no-referrer" />']
+
+
+def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
     # Every other part of a page is one of Evidence's own components. The cards are the
-    # one piece of hand-written markup, between the heading and the next one.
+    # one piece of hand-written markup on the Overview, between the heading and the next
+    # one, and the covers the one piece on the Charts page.
     for page in _all_pages():
         text = _page_text(page)
         assert "<script" not in text and "<style" not in text, page
@@ -1831,83 +1900,237 @@ def test_only_the_new_favourites_cards_are_written_by_hand():
             outside = before + after
         assert "{#each" not in outside, page
         assert "class=" not in outside, page
-        # Outside the cards, the only plain tags are three wrappers: two keep the month and
-        # the custom range's two boxes on the page while they are hidden (a query whose
-        # picker is not on the page never runs), and one holds the playlists' list.
+        # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
+        # two, and one that holds the playlists' list. The Charts page has the covers' two
+        # tags, in the one query that writes them, the one tag that goes with them, and the
+        # pickers' two wrappers.
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
-        assert plain_tags == (
-            [
-                "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
-                "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
-                "<div>",
-            ]
-            if page == OVERVIEW
-            else []
-        ), page
+        assert plain_tags == {
+            OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
+            CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
+        }.get(page, []), page
+    # The covers' tags are all in the Charts page's `items` query, and only there.
+    for name, sql in page_queries(CHARTS).items():
+        assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
+
+
+# A count is shown as a whole number with separators, at any size. Left alone, Evidence
+# picks a format from a column's own values: a big figure from 5,000 to 99,999 gains a
+# decimal ("13,138.0"), and a table column or an axis is cut to thousands once its middle
+# value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
+# held on the pages' text: every number a component or the cards show names its format.
+# `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
+COUNT_PAGES = (OVERVIEW, CHARTS)
+FORMATS = ("num0", "pct1")
+# The components that draw numbers along an axis or in cells, and the setting that formats
+# them. Another kind of chart is a problem until it is listed here with its own.
+CHART_FORMAT = {"BarChart": "yFmt", "Chart": "yFmt", "Heatmap": "valueFmt"}
+TAG = re.compile(r"<([A-Z]\w*)\b([^>]*)>")
+WRITTEN_OUT = re.compile(r"\{([^{}#:/@][^{}]*)\}")
+
+
+def _number_columns(con, page, inputs):
+    """Each of a page's queries with the columns of it that are numbers."""
+    queries = page_queries(page)
+    numbers = {}
+    for name in queries:
+        columns = con.execute(
+            f"describe select * from (\n{compiled(queries, name, inputs)}\n)"
+        ).fetchall()
+        numbers[name] = {column for column, kind, *_ in columns if _is_a_number(kind)}
+    return numbers
+
+
+def _setting(attributes, name):
+    found = re.search(rf"\b{name}=(\S+)", attributes)
+    return found.group(1).strip("{}") if found else None
+
+
+def _numbers_shown(markup, numbers):
+    """(every number a page's markup shows, those of them with no format).
+
+    `markup` is the page without its queries and `numbers` its queries' number columns.
+    """
+    shown, bare = [], []
+
+    def figure(what, format_given):
+        shown.append(what)
+        if format_given not in FORMATS:
+            bare.append(what)
+
+    table = None
+    for component, attributes in TAG.findall(markup):
+        query = _setting(attributes, "data")
+        if component == "DataTable":
+            table = query
+        elif component == "Column":
+            column = _setting(attributes, "id")
+            if column in numbers[table]:
+                figure(f"<Column {table}.{column}>", _setting(attributes, "fmt"))
+        elif component == "Value":
+            column = _setting(attributes, "column")
+            if column in numbers[query]:
+                figure(f"<Value {query}.{column}>", _setting(attributes, "fmt"))
+        elif component == "BigValue":
+            for column, setting in (("value", "fmt"), ("comparison", "comparisonFmt")):
+                column = _setting(attributes, column)
+                if column in numbers[query]:
+                    figure(f"<BigValue {query}.{column}>", _setting(attributes, setting))
+        elif component in CHART_FORMAT:
+            figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
+        elif query and component != "Dropdown":
+            figure(f"<{component} {query}>", None)
+
+    # What the cards write out themselves: `{song.plays}` is a number as the browser has
+    # it, so Evidence's own `fmt` is called on it. A number inside a style is not shown.
+    each = {
+        variable: re.match(r"\w+", source).group()
+        for source, variable in re.findall(r"\{#each (.+?) as (\w+)\}", markup)
+    }
+    for found in WRITTEN_OUT.finditer(markup):
+        expression = found.group(1)
+        if re.search(r'style="[^"]*$', markup[: found.start()].rsplit("\n", 1)[-1]):
+            continue
+        read = [
+            (f"{variable}.{column}", each.get(variable), column)
+            for variable, column in re.findall(r"\b(\w+)\.(\w+)\b", expression)
+        ] + [
+            (f"{query}[{row}].{column}", query, column)
+            for query, row, column in re.findall(r"\b(\w+)\[(\d+)\]\??\.(\w+)\b", expression)
+        ]
+        for written, query, column in read:
+            if column in numbers.get(query, ()):
+                formatted = f"fmt({written}, 'num0')" in expression
+                figure(f"{{{written}}}", "num0" if formatted else None)
+    return shown, bare
+
+
+def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
+    con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
+    shown = {}
+    for page in COUNT_PAGES:
+        markup = QUERY_BLOCK.sub("", _page_text(page))
+        shown[page], bare = _numbers_shown(markup, _number_columns(con, page, picked("all")))
+        assert bare == [], page
+    # What was looked at, so a rule that saw nothing does not pass: the Overview's five
+    # totals twice over (with and without a comparison), a card's rank and plays, the rank
+    # and the plays of its three tables, and its two charts. The Charts page's table, its
+    # chart, and the plays of its number ones.
+    totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
+    assert sorted(shown[OVERVIEW]) == sorted(
+        [
+            *totals,
+            *totals,
+            "{song.rank}",
+            "{song.plays}",
+            *(
+                f"<Column {table}.{column}>"
+                for table in ("top_songs", "top_artists", "top_playlists")
+                for column in ("rank", "plays")
+            ),
+            "<BarChart plays_over_time>",
+            "<Heatmap listening_clock>",
+        ]
+    )
+    assert shown[CHARTS] == [
+        "<Column top.rank>",
+        "<Column top.plays>",
+        "<Column top.share>",
+        "<Chart top_over_time>",
+        "<Column number_ones.plays>",
+    ]
+    # One format is not `num0`: the share, to one decimal.
+    formats = {
+        page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
+        for page in COUNT_PAGES
+    }
+    assert set(formats[OVERVIEW]) == {"num0"}
+    assert sorted(formats[CHARTS]) == ["num0", "num0", "num0", "num0", "pct1"]
+    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
+
+
+@pytest.mark.parametrize(
+    ("markup", "bare"),
+    [
+        ('<BigValue data={top} value=plays title="Plays" />', ["<BigValue top.plays>"]),
+        ("<BigValue data={top} value=plays fmt=num0 comparison=rank />", ["<BigValue top.rank>"]),
+        ("<Value data={top} column=plays />", ["<Value top.plays>"]),
+        ("<DataTable data={top}>\n<Column id=plays />\n</DataTable>", ["<Column top.plays>"]),
+        # A format that keeps a decimal, or cuts to thousands, is not one of the two.
+        ("<DataTable data={top}>\n<Column id=plays fmt=num1 />\n", ["<Column top.plays>"]),
+        ("<DataTable data={top}>\n<Column id=plays fmt=num0k />\n", ["<Column top.plays>"]),
+        ("<BarChart data={top} x=name y=plays />", ["<BarChart top>"]),
+        ("<Chart data={top} x=name y=plays>", ["<Chart top>"]),
+        ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
+        # A chart the rule has no setting for is refused, format or not.
+        ("<AreaChart data={top} x=name y=plays yFmt=num0 />", ["<AreaChart top>"]),
+        ("{#each top as row}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
+        ("{#each top as row}\n<b title={row.plays}></b>\n{/each}", ["{row.plays}"]),
+        ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
+        ("{#each top.filter((row) => row.rank < 3) as row}\n#{row.rank}\n{/each}", ["{row.rank}"]),
+        ("<b>{top[0].plays}</b>", ["{top[0].plays}"]),
+    ],
+)
+def test_a_number_shown_with_no_format_is_caught(markup, bare):
+    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == bare
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<BigValue data={top} value=plays title="Plays" fmt=num0 comparison=name />',
+        "<Value data={top} column=name />",
+        "<DataTable data={top}>\n<Column id=name />\n<Column id=plays fmt=num0 />\n</DataTable>",
+        "<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n</DataTable>",
+        "<BarChart data={top} x=name y=plays yFmt=num0 />",
+        "<Heatmap data={top} x=name y=name value=plays valueFmt=num0 />",
+        "<Dropdown data={top} name=month value=name />",
+        "{#each top as row}\n<b>{fmt(row.plays, 'num0')}</b> {row.name}\n{/each}",
+        # A number in a style is a size, and one in a condition is not written out.
+        '{#each top as row}\n<div style="height: {row.plays}%" title={row.name}></div>\n{/each}',
+        "{#each top as row}\n{#if row.plays === null}\nNone\n{/if}\n{/each}",
+    ],
+)
+def test_a_number_shown_with_its_format_and_a_text_are_let_through(markup):
+    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == []
+
+
+def test_a_change_of_a_thousand_percent_has_its_thousands_separated(zone):
+    # One play in the 7 days before and 15 in the last 7: 14 more, which is 1,400% of one.
+    plays = [Play("2026-10-31"), *[Play(LAST_DAY)] * 15]
+    totals = _one(_site(plays, LAST_DAY, zone, first_day="2026-10-01"), "totals", picked("7d"))
+    assert (totals["plays"], totals["plays_change"]) == (15, "▲ 1,400% vs the 7 days before")
+
+
+def test_a_figure_in_one_of_the_overviews_sentences_has_its_thousands_separated():
+    # A number a query glues into a sentence is text when the page has it, so the query
+    # writes the separators: DuckDB's `format('{:,}', ...)`. tests/dashboard_pages.py says
+    # what these plays are: a period of 1,201 days, 2,604 plays against 1,103 before, and
+    # a new song with 1,500 plays on its first day. One zone: the crafted warehouse takes
+    # seconds to make, and the tests of the period hold its days under all three.
+    con = _site(thousands_of_plays(), THOUSANDS_LAST_DAY, "UTC", first_day=THOUSANDS_FIRST_DAY)
+    inputs = thousands_picked()
+    assert _one(con, "period", inputs)["compared_with"] == "the 1,201 days before"
+    totals = _one(con, "totals", inputs)
+    assert (totals["plays"], totals["plays_change"]) == (
+        2604,
+        "▲ 136% vs the 1,201 days before",
+    )
+    card = _one(con, "new_favourites", inputs)
+    assert (card["song"], card["rank"], card["plays"]) == ("Fresh", 1, 1500)
+    first_day, *rest = run_page_query(con, OVERVIEW, "new_favourite_days", inputs)
+    assert first_day["title"] == "Day 1: 1,500 plays"
+    assert len(rest) == 13
+    # And no other text of the page's queries holds a bare run of four digits.
+    assert bare_figures(con, OVERVIEW, inputs) == []
+    assert bare_figures(con, OVERVIEW, thousands_picked(grain="month")) == []
 
 
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
 # are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
-# from the default fake data.
-EVIDENCE = DASHBOARD / "node_modules" / ".bin" / "evidence"
-needs_node = pytest.mark.skipif(
-    not EVIDENCE.exists() or shutil.which("node") is None,
-    reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
-)
-# What Evidence prints when a page's query fails, as the Makefile has it: the text
-# `make dashboard-build` looks for in the build's output.
-(QUERY_FAILED,) = re.findall(
-    r"^QUERY_FAILED := (.+)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE
-)
-
-
-def _strict_build(folder, plays, last_day, *, change_page=None, **more):
-    """`evidence sources --strict` then `evidence build:strict`, as the Makefile runs them.
-
-    The dashboard's own files are copied to `folder`, with the installed packages linked
-    in, and the warehouse is a crafted one in a file beside them.
-    """
-    warehouse = folder / "listening.duckdb"
-    crafted_warehouse(plays, last_day, path=warehouse, **more).close()
-    site = folder / "dashboard"
-    site.mkdir()
-    for name in ("pages", "sources"):
-        shutil.copytree(DASHBOARD / name, site / name)
-    for name in ("evidence.config.yaml", "package.json", "package-lock.json", ".npmrc"):
-        shutil.copy(DASHBOARD / name, site / name)
-    (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
-    if change_page:
-        page = site / "pages" / OVERVIEW
-        page.write_text(change_page(page.read_text(encoding="utf-8")), encoding="utf-8")
-    home = folder / "home"
-    home.mkdir()
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(home),
-        "SEND_ANONYMOUS_USAGE_STATS": "no",
-        "npm_config_offline": "true",
-        "EVIDENCE_SOURCE__backtrack__filename": os.path.relpath(
-            warehouse, site / "sources" / "backtrack"
-        ),
-    }
-    for step in (["sources", "--strict"], ["build:strict"]):
-        result = subprocess.run(
-            [str(site / "node_modules" / ".bin" / "evidence"), *step],
-            cwd=site,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            break
-    return result, site / "build"
-
-
-def _built_text(build, page=""):
-    """What a built page says, with its tags taken out."""
-    html = (build / page / "index.html").read_text(encoding="utf-8")
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+# from the default fake data. `strict_build` is in tests/dashboard_pages.py, where the
+# Charts page's real builds find it too.
 
 
 # Nothing was played in the 30 days before 8 November 2026, no play says where it was
@@ -1917,12 +2140,12 @@ QUIET_PLAYS = [Play(f"2026-0{month}-01", "song-a") for month in range(1, 9)]
 
 @needs_node
 def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
-    result, build = _strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
+    result, build = strict_build(tmp_path, QUIET_PLAYS, LAST_DAY)
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     # No query of either page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
-    overview = _built_text(build)
+    overview = built_text(build)
     # The page as it first loads: the last 30 days, with zeros and each empty state.
     # A table's rows and a chart are drawn in the browser, so the built file holds a table
     # only when it is empty.
@@ -1934,7 +2157,7 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
     # The Data health page is built too.
-    health = _built_text(build, "data-health").replace("&#39;", "'")
+    health = built_text(build, "data-health").replace("&#39;", "'")
     assert "Data as of 8 November 2026" in health
     for sentence in WHAT_THE_CHECK_PROVES:
         assert sentence in health, sentence
@@ -1953,12 +2176,12 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
         *[Play("2026-11-06", "song-seven")] * 7,
     ]
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, plays, LAST_DAY, playlists={"road-trip": "Road trip", "made-by-spotify": None}
     )
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
-    overview = _built_text(build)
+    overview = built_text(build)
     cards = overview.split("New favourites", 2)[-1].split("Most played")[0]
     assert "#1 Song Done Song Done Artist 9 plays in its first two weeks" in cards
     assert "#2 Song Fresh Song Fresh Artist 8 plays in its first 4 days" in cards
@@ -2006,7 +2229,7 @@ def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(
         assert f"{table} emptySet=pass" in page
         return page.replace(f"{table} emptySet=pass", table)
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state
     )
 
@@ -2033,7 +2256,7 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
         assert page.count(last_column) == 1
         return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
     )
 
@@ -2061,7 +2284,7 @@ def test_evidences_strict_build_fails_when_a_query_a_value_reads_fails(tmp_path)
         assert "<Value data={period} column=range_label />" in page
         return page.replace(columns, columns.replace("days,", "days_held,"))
 
-    result, build = _strict_build(
+    result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
     )
 
