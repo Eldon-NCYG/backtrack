@@ -1175,11 +1175,19 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
 def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_credentials_live():
     readme = _read("README.md")
     running = _read(RUNNING)
-    assert 'SCHED["EventBridge Scheduler<br/>every 30 min"]' in readme
-    assert 'SYNC["Sync<br/>Lambda function"]' in readme
+    assert 'SCHED["EventBridge Scheduler<br/>every 30 minutes"]' in readme
+    assert 'SYNC["Lambda<br/>collects new plays"]' in readme
     assert "SCHED --> SYNC" in readme
-    # The lookups' answers never reach the bucket (ADR 0031), so no arrow says they do.
-    assert "ENRJ --> R\n" in readme and "ENRJ --> RAW" not in readme
+    assert "| AWS Lambda and EventBridge Scheduler | Run the collection on a schedule" in readme
+    # The README's diagram leaves the track lookups out. Their answers never reach the
+    # bucket (ADR 0031), so only the sync and the export have an arrow to it. Every line
+    # that names the bucket is listed, so no other kind of arrow gets past.
+    assert [line.strip() for line in readme.splitlines() if re.search(r"\bRAW\b", line)] == [
+        'RAW[("S3<br/>raw files")]',
+        "API --> SYNC --> RAW",
+        "EXP --> RAW",
+        "RAW --> DB",
+    ]
     assert "EventBridge Scheduler starts the sync every 30 minutes" in running
     # GitHub Actions is named once, for CI, and never as what runs the sync.
     assert re.findall(r"GitHub Actions.*", readme) == [
@@ -1625,11 +1633,10 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     headings = re.findall(r"^## (.+)$", readme, re.MULTILINE)
     assert headings == [
         "What it shows",
-        "How it works",
+        "How it works (Architecture)",
         "Built with",
         "Under the hood",
         "Data model",
-        "What I learned",
         "Privacy",
     ]
     unwanted = re.compile(
@@ -1646,14 +1653,16 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     ):
         assert unwanted.search(said), said
     assert not unwanted.search(readme)
+    # The owner took this section out, so it stays out at any heading level.
+    assert "what i learned" not in readme.lower()
     # The only code blocks are the two diagrams, so no command came back in any shell's.
     assert re.findall(r"^```(\S+)", readme, re.MULTILINE) == ["mermaid", "mermaid"]
     # The parked pieces are in the architecture doc, not here: it shows what exists.
     for parked in ("MotherDuck", "Dagster", "Open-Meteo", "MusicBrainz", "Public site"):
         assert parked not in readme, parked
         assert parked in _read("docs/architecture.md"), parked
-    # Somebody who wants to run it is told where to look.
-    assert f"({RUNNING})" in readme
+    # How to run it is one line away for an agent or a contributor, in CLAUDE.md.
+    assert f"`{RUNNING}`" in _read("CLAUDE.md")
 
 
 def test_the_rules_the_readme_gives_are_the_ones_the_adrs_decided():
@@ -1675,9 +1684,10 @@ def test_every_link_and_image_in_the_readme_and_the_running_guide_is_a_tracked_f
             ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.splitlines()
     )
-    for doc in ("README.md", RUNNING):
+    # The README links one doc, the data model. The count proves the search finds links.
+    for doc, fewest in (("README.md", 1), (RUNNING, 3)):
         links = _links(_read(doc))
-        assert len(links) >= 3, doc
+        assert len(links) >= fewest, doc
         for link in links:
             target = ((ROOT / doc).parent / link).resolve().relative_to(ROOT.resolve())
             assert str(target) in tracked, f"{doc}: {link}"
@@ -8693,7 +8703,7 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # The two diagrams draw `make enrich` into the raw zone's box, which says S3. They
     # are left as they are, and each has the note right beside it: the first paragraph
     # under the diagram in the architecture, and the line that links the editable one. The
-    # README's simpler diagram draws the lookups straight to the warehouse.
+    # README's simpler diagram leaves the lookups out.
     for rel, note in (
         (
             "docs/architecture.md",

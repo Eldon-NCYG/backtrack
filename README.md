@@ -24,7 +24,7 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 - **Detail pages:** the full story of one artist, song or playlist.
 - **Data health:** whether the data behind it all is complete and up to date.
 
-## How it works
+## How it works (Architecture)
 
 1. **Collect.** A small job on AWS saves my recent plays every 30 minutes, pausing overnight. Spotify's lifetime export fills in everything older.
 2. **Store.** The original play files are kept in private storage, so the history can always be rebuilt from them.
@@ -33,42 +33,31 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 
 ```mermaid
 flowchart LR
-    subgraph SRC["Spotify"]
-        API["Web API<br/>last 50 plays"]
-        EXP["Lifetime export<br/>every older play"]
+    subgraph SPOTIFY["Spotify"]
+        API["Web API<br/>recent plays"]
+        EXP["Lifetime export<br/>older plays"]
     end
 
     subgraph AWS["AWS, set up with Terraform"]
-        SCHED["EventBridge Scheduler<br/>every 30 min"]
-        SYNC["Sync<br/>Lambda function"]
-        RAW[("Raw files<br/>private S3 bucket")]
+        SCHED["EventBridge Scheduler<br/>every 30 minutes"]
+        SYNC["Lambda<br/>collects new plays"]
+        RAW[("S3<br/>raw files")]
     end
 
-    UPLOAD["Export upload<br/>drops the IP address"]
-    ENRJ["Track lookups<br/>albums and artists"]
-    PING["Heartbeat<br/>emails me if the sync stops"]
-
-    subgraph WH["Warehouse: DuckDB, built and tested by dbt"]
-        R["raw<br/>as Spotify sent it"]
-        S["staging<br/>cleaned, one row per play"]
-        I["intermediate<br/>listening sessions"]
-        M["marts<br/>plays, sessions, songs, albums,<br/>artists, playlists, dates"]
-        R --> S --> I --> M
-        S --> M
+    subgraph LOCAL["Local"]
+        DB[("DuckDB<br/>the warehouse")]
+        DBT["dbt<br/>cleans, joins and tests"]
+        DASH["Evidence<br/>the dashboard"]
     end
 
-    DASH["Evidence dashboard<br/>on my laptop"]
-
+    API ~~~ SCHED
     SCHED --> SYNC
     API --> SYNC --> RAW
-    SYNC -.-> PING
-    EXP --> UPLOAD --> RAW
-    API --> ENRJ --> R
-    RAW -->|Python loaders| R
-    M --> DASH
+    EXP --> RAW
+    RAW --> DB
+    DB <--> DBT
+    DB --> DASH
 ```
-
-More detail in [Architecture](docs/architecture.md). To run it yourself, on made-up data or your own, see [Run Backtrack](docs/runbooks/running.md).
 
 ## Built with
 
@@ -122,13 +111,6 @@ A few choices behind it:
 - **The common questions are worked out ahead.** Small summary tables hold the top songs of each month and the first time I played each song.
 
 Every key and every link in the diagram is tested each time the data is built. The tables and their rules are in [Data model](docs/data-model.md).
-
-## What I learned
-
-- **Keep the original data.** Every later step can be thrown away and rebuilt, so changing my mind is cheap.
-- **Make every step safe to run twice.** Things fail halfway, and running them again should be the fix, not a new problem.
-- **Two sources never quite agree.** Most of the work in merging them was deciding when two records are the same play.
-- **Decide what one row means first.** Once a row in each table had a clear meaning, the dashboard's questions became simple.
 
 ## Privacy
 
