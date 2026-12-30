@@ -1656,7 +1656,6 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
         "Built with",
         "Under the hood",
         "Data model",
-        "What I learned",
         "Privacy",
     ]
     unwanted = re.compile(

@@ -100,15 +100,6 @@ A few choices behind it:
 
 Every key and every link in the diagram is tested each time the data is built. The columns are in [Data model](docs/data-model.md).
 
-## What I learned
-
-- **Keep raw data raw.** Store the source untouched and do the cleaning afterwards, so any later step can be fixed and rebuilt.
-- **Make pipelines idempotent.** Running a step twice should give the same result as running it once, so a failed run is safe to repeat.
-- **Start a data model with the grain.** Decide what one row means before choosing columns, then keep facts and dimensions apart.
-- **Test the data, not just the code.** Code can run perfectly and still produce duplicates, gaps or broken links between tables.
-- **Automate, then monitor.** A scheduled job needs a way to say it has stopped, because a silent failure looks just like success.
-- **Treat infrastructure as code.** Cloud resources belong in version control, where changes can be reviewed and repeated.
-
 ## Privacy
 
 Listening history is personal, so none of mine is in this repo. Real data stays on my laptop and in private storage, and everything here runs on fake data.
