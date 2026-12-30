@@ -42,6 +42,7 @@ from test_dashboard import Table, _reads
 OVERVIEW = "index.md"
 DATA_HEALTH = "data-health.md"
 CHARTS = "charts.md"
+HABITS = "habits.md"
 
 
 @pytest.fixture(params=ZONES)
@@ -253,8 +254,13 @@ def test_the_other_source_queries_carry_the_first_plays_the_sessions_and_the_pla
 
     # The first play is the first counted one, and its day is the mart's own.
     assert rows("first_plays") == [("song-a", "2026-11-07")]
-    # A session is on the day it started, with how many of its plays count.
-    assert rows("sessions") == [("late", "2026-11-07", 2), ("skipped-only", "2026-11-06", 0)]
+    # A session is on the day it started, with how many of its plays count and how many
+    # whole minutes it ran: 23:00 to midnight is 60, and one play alone is 0. The Habits
+    # page reads the minutes (tests/test_dashboard_habits.py).
+    assert rows("sessions") == [
+        ("late", "2026-11-07", 2, 60),
+        ("skipped-only", "2026-11-06", 0, 0),
+    ]
     # A playlist Spotify made has no name the sync could read. Each row ends with the
     # playlist's owner and cover, which the Charts page shows and neither playlist has here.
     assert rows("playlists") == [
@@ -1600,9 +1606,15 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "totals",
     ]
     assert sorted(page_queries(DATA_HEALTH)) == ["checks", "freshness"]
-    # The Charts page's queries are run by tests/test_dashboard_charts.py, which has the
-    # same test of its own. No other page is there to go unchecked.
-    assert sorted(path.name for path in PAGES.rglob("*.md")) == [CHARTS, DATA_HEALTH, OVERVIEW]
+    # The Charts page's queries are run by tests/test_dashboard_charts.py and the Habits
+    # page's by tests/test_dashboard_habits.py, each with the same test of its own. No
+    # other page is there to go unchecked.
+    assert sorted(path.name for path in PAGES.rglob("*.md")) == [
+        CHARTS,
+        DATA_HEALTH,
+        HABITS,
+        OVERVIEW,
+    ]
 
 
 # What the pages' own text holds: the pickers, the freshness line and the empty states.
@@ -1801,10 +1813,12 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         Table("", "marts", "fct_plays"),
         Table("", "marts", "fct_sessions"),
     }
-    # On the pages, only the Overview's top playlists list and the Charts page's list of
-    # items read the playlists' names, and only the new favourites and the totals read the
-    # first plays. The Charts page counts its plays before it joins that list of items
-    # (tests/test_dashboard_charts.py).
+    # On the pages, only the Overview's top playlists list, the Charts page's list of items
+    # and the Habits page's starting places read the playlists' names, and only the new
+    # favourites and the totals read the first plays. The Charts page counts its plays
+    # before it joins that list of items (tests/test_dashboard_charts.py), and the Habits
+    # page looks a play's playlist up in a list that has each one once
+    # (tests/test_dashboard_habits.py).
     reading = {"playlists": set(), "first_plays": set()}
     for page in _all_pages():
         for name, sql in page_queries(page).items():
@@ -1812,15 +1826,28 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
                 if table.name in reading:
                     reading[table.name].add((page, name))
     assert reading == {
-        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items")},
+        "playlists": {(OVERVIEW, "top_playlists"), (CHARTS, "items"), (HABITS, "starts")},
         "first_plays": {(OVERVIEW, "new_favourites"), (OVERVIEW, "totals")},
     }
 
 
 # A component handed no rows is an error in the strict build unless it says what to show
 # then. These queries always give a row, whatever the warehouse holds, so their components
-# need no empty state. Every other component that takes rows has one.
-ALWAYS_A_ROW = ("freshness", "period", "totals", "playlist_state", "months", "notes")
+# need no empty state. Every other component that takes rows has one. The last five are
+# the Habits page's.
+ALWAYS_A_ROW = (
+    "freshness",
+    "period",
+    "totals",
+    "playlist_state",
+    "months",
+    "notes",
+    "session_totals",
+    "busiest",
+    "year_note",
+    "start_state",
+    "skips",
+)
 COMPONENT = re.compile(r"<([A-Z]\w*)\b([^>]*?)data=\{(\w+)\}([^>]*)>")
 
 
@@ -1854,6 +1881,11 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
+    # The last five are the Habits page's alone: tests/test_dashboard_habits.py shows each
+    # always gives one row, whichever period is picked.
+    for name in ALWAYS_A_ROW[6:]:
+        assert name in page_queries(HABITS), name
+        assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
     nothing = picked("month", month="1999-01")
     assert _one(con, "period", nothing)["start_day"] is None
@@ -1903,11 +1935,13 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
         # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
         # two, and one that holds the playlists' list. The Charts page has the covers' two
         # tags, in the one query that writes them, the one tag that goes with them, and the
-        # pickers' two wrappers.
+        # pickers' two wrappers. The Habits page has the pickers' two wrappers and nothing
+        # else.
         plain_tags = re.findall(r"<[a-z][^>]*>", outside)
         assert plain_tags == {
             OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
             CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
+            HABITS: [*PICKER_WRAPPERS],
         }.get(page, []), page
     # The covers' tags are all in the Charts page's `items` query, and only there.
     for name, sql in page_queries(CHARTS).items():
@@ -1920,7 +1954,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
 # value reaches 5,000 ("6.00k"). The fake week is too small to show either, so the rule is
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
-COUNT_PAGES = (OVERVIEW, CHARTS)
+COUNT_PAGES = (OVERVIEW, CHARTS, HABITS)
 FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
@@ -2005,7 +2039,7 @@ def _numbers_shown(markup, numbers):
     return shown, bare
 
 
-def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
+def test_every_number_a_page_shows_names_its_format():
     con = _site([Play(LAST_DAY)], LAST_DAY, "UTC")
     shown = {}
     for page in COUNT_PAGES:
@@ -2039,6 +2073,21 @@ def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
         "<Chart top_over_time>",
         "<Column number_ones.plays>",
     ]
+    # The Habits page: the sessions and the skipped plays, each twice over as the totals
+    # are, its two grids, the starting places' plays and share, and the lengths' sessions.
+    # Its other figures (a length, plays per session, the skips' share, a comparison) are
+    # text its queries have already put in the form they show.
+    assert shown[HABITS] == [
+        "<BigValue session_totals.sessions>",
+        "<BigValue session_totals.sessions>",
+        "<Heatmap listening_clock>",
+        "<Heatmap year_days>",
+        "<Column starts.plays>",
+        "<Column starts.share>",
+        "<BarChart session_lengths>",
+        "<BigValue skips.skipped>",
+        "<BigValue skips.skipped>",
+    ]
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -2047,6 +2096,8 @@ def test_every_number_the_overview_and_the_charts_page_show_names_its_format():
     assert set(formats[OVERVIEW]) == {"num0"}
     assert sorted(formats[CHARTS]) == ["num0", "num0", "num0", "num0", "pct1"]
     assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
+    assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
+    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
 
 
 @pytest.mark.parametrize(

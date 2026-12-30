@@ -51,6 +51,10 @@ class Play:
     playlist: str | None = None
     context: str | None = None
     session: str | None = None
+    # The play's exact time of day, such as "09:15:00", for a session whose length matters.
+    # Without it the time is the play's hour, plus one second for each play before it in
+    # the list. It does not set `hour`: no page reads a play's own instant.
+    at: str | None = None
 
 
 def crafted_warehouse(
@@ -95,7 +99,9 @@ def crafted_warehouse(
     it is not listed.
 
     A session is one day's plays unless a play names its own: it belongs to its first
-    play's day, and `tracks_played` is how many of its plays count.
+    play's day, and `tracks_played` is how many of its plays count. It runs from its
+    earliest play's time to its latest, counted or not, as `fct_sessions` has it, so a
+    play's `at` sets how long its session is.
     `mart_track_first_play` is each track's first counted play, and `mart_monthly_top`
     ranks each month's tracks by their counted plays as the dbt model does: the month is
     the day's own in `dim_date`, and tracks that tie share a rank.
@@ -138,9 +144,12 @@ def crafted_warehouse(
     rows = []
     for position, play in enumerate(plays):
         day = date.fromisoformat(play.day)
-        played_at = datetime(day.year, day.month, day.day, play.hour, tzinfo=UTC) + timedelta(
-            seconds=position
-        )
+        if play.at:
+            played_at = datetime.fromisoformat(f"{play.day}T{play.at}+00:00")
+        else:
+            played_at = datetime(day.year, day.month, day.day, play.hour, tzinfo=UTC) + timedelta(
+                seconds=position
+            )
         context = play.context or ("playlist" if play.playlist else None)
         rows.append(
             [
