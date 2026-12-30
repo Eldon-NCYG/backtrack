@@ -88,7 +88,8 @@ def _covers(con):
 # same. Dan's own album has no image, Eve's an empty address, and Fay's song has no album.
 # Gus is credited second, and Hal's only play was a skip. Ivy has two albums, and the one
 # played more is the one whose name and ID sort last. Jo has five played the same, all of one
-# name, so only their IDs tell them apart.
+# name, so only their IDs tell them apart. Kim is the second artist of Lee's album, and has one
+# of their own that is played less.
 TWINS = {
     "jo-1": "twin-d",
     "jo-2": "twin-b",
@@ -109,6 +110,8 @@ COVER_PLAYS = [
     *[Play(LAST_DAY, "ivy-more")] * 2,
     Play(LAST_DAY, "ivy-less"),
     *[Play(LAST_DAY, song) for song in TWINS],
+    *[Play(LAST_DAY, "kim-guest")] * 2,
+    Play(LAST_DAY, "kim-solo"),
 ]
 COVER_CATALOGUE = {
     "artists": {
@@ -124,6 +127,8 @@ COVER_CATALOGUE = {
         "ivy-more": ["ivy"],
         "ivy-less": ["ivy"],
         **{song: ["jo"] for song in TWINS},
+        "kim-guest": ["kim"],
+        "kim-solo": ["kim"],
     },
     "albums": {
         "ada-hit": "compilation",
@@ -138,6 +143,8 @@ COVER_CATALOGUE = {
         "ivy-more": "played-more",
         "ivy-less": "played-less",
         **TWINS,
+        "kim-guest": "joint",
+        "kim-solo": "kims-own",
     },
     # The tie goes to the name that sorts first, which is not the ID that does.
     "album_names": {
@@ -147,7 +154,7 @@ COVER_CATALOGUE = {
         "played-less": "Alpha",
         **dict.fromkeys(TWINS.values(), "Twin"),
     },
-    "album_artists": {"compilation": ["various"]},
+    "album_artists": {"compilation": ["various"], "joint": ["lee", "kim"]},
     "covers": {
         "no-image": None,
         "empty-image": "",
@@ -201,6 +208,7 @@ def test_each_items_cover_is_the_one_the_charts_page_picks(zone):
     assert compared[("artist", "cat")] == "album-2"
     assert compared[("artist", "ivy")] == "played-more"
     assert compared[("artist", "jo")] == "twin-a"
+    assert compared[("artist", "kim")] == "kims-own"
     assert covers[("song", "fay-song")] == ("album", None, None)
     assert covers[("song", "dan-song")] == ("album", "no-image", None)
     assert covers[("album", "empty-image")] == ("album", "empty-image", None)
@@ -211,7 +219,7 @@ def test_each_items_cover_is_the_one_the_charts_page_picks(zone):
     assert covers[("artist", "gus")] == covers[("artist", "hal")] == ("album", None, None)
     assert covers[("song", "hal-song")][1] == "skipped"
     counts = {kind: sum(1 for found, _ in covers if found == kind) for kind in KINDS.values()}
-    assert counts == {"song": 16, "artist": 11, "album": 14, "playlist": 3}
+    assert counts == {"song": 18, "artist": 13, "album": 16, "playlist": 3}
 
 
 def test_a_warehouse_with_nothing_to_show_still_gives_a_row():
@@ -262,6 +270,8 @@ def test_a_cover_is_square_and_has_a_link_only_with_something_to_open():
     (box,) = re.findall(r"\$: box = `([^`]*)`;", text)
     assert box.startswith("width: ${size}px; height: ${size}px; ")
     assert markup.count("style={box}") == 2
+    # And it stays so beside a long name, which would squeeze it.
+    assert "flex: none;" in _rule(file, ".cover")
     # The image is as Spotify gives it: nothing makes it fainter or changes its colours.
     drawn = markup + " ".join(body for *_, body in _styles(file))
     for change in ("opacity", "filter", "blend", "transform"):
@@ -403,6 +413,11 @@ def test_the_header_is_as_wide_as_the_page_whose_content_is_1280_px():
     (padding,) = re.findall(r"^padding: \d+px (\d+)px;$", _rule(header, ".inner", WIDE))
     assert int(padding) == 48
     assert int(width) - 2 * int(padding) == 1280
+    # And nothing of ours narrows the page inside that.
+    for file in STYLED:
+        for _, selector, body in _styles(file):
+            if selector.split(",")[0].split()[-1] in ("#evidence-main-article", "article", "main"):
+                assert "width" not in body and "padding" not in body, selector
 
 
 WIDE = "(min-width: 768px)"
