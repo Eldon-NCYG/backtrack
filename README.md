@@ -44,7 +44,7 @@ flowchart LR
         RAW[("S3<br/>original files")]
     end
 
-    subgraph LAPTOP["My laptop"]
+    subgraph LOCAL["Local"]
         DB[("DuckDB<br/>the warehouse")]
         DBT["dbt<br/>cleans, joins and tests"]
         DASH["Evidence<br/>the dashboard"]
@@ -58,8 +58,6 @@ flowchart LR
     DB <--> DBT
     DB --> DASH
 ```
-
-More detail in [Architecture](docs/architecture.md). To run it yourself, on made-up data or your own, see [Run Backtrack](docs/runbooks/running.md).
 
 ## Built with
 
