@@ -47,6 +47,7 @@ Until now a page could use nothing but stock components, with two exceptions: th
 - The dashboard plan's rule on stock components is narrower: our own components are for the frame, the cards and the covers.
 - The layout and the styles lean on names inside Evidence that it does not promise to keep. The versions are pinned ([ADR 0030](0030-legacy-evidence-pinned.md)), so they move only in a change of their own, and that change has to look at every page again.
 - If the layout did not reach a build, Evidence would use its own and the build would pass. So the tests that build the site look for our header on every page.
-- A query that fails in the layout stops the build, as one behind a `<Value>` does.
+- A query that fails in the layout stops the build, as one behind a `<Value>` does. What the build prints then is "Internal Error", with no word of which query.
 - The frame, the width and the colours are on every page. Only the Overview is laid out in cards so far, and only it takes its covers from the new query. The Charts page and the detail pages still write theirs in their own queries, and a test holds the Charts page's picks and the new query's equal.
+- One thing differs for now. An item whose album or playlist has no image keeps its link on the Overview, where the cover shows its initials. The Charts page draws a plain square with no link.
 - The site still asks no other server for a font, a script or a style. A cover's image and DuckDB's Parquet reader are the only requests that leave it, as before.

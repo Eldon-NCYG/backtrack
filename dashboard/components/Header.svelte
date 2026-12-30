@@ -72,6 +72,7 @@
 
 	nav {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 4px;
 	}
 

@@ -958,18 +958,19 @@ def frame_problems(html, route, last_day):
     head, body = html.split("</head>", 1)
     headers = re.findall(r'<header class="site-header[^"]*">(.*?)</header>', body, re.DOTALL)
     if len(headers) != 1:
-        return [f"{len(headers)} headers of ours, not one"]
-    links = [
-        (href, re.sub(r"<[^>]+>|\s+", " ", text).strip(), 'aria-current="page"' in rest)
-        for href, rest, text in re.findall(
-            r'<a [^>]*?href="([^"]*)"([^>]*)>(.*?)</a>', headers[0], re.DOTALL
-        )
-    ]
-    wanted = [(href, label, label == MARKED[route]) for href, label in HEADER_LINKS]
-    if links != [("/", "Backtrack", False), *wanted]:
-        problems.append(f"the header's links are {links}")
-    if f">Data to {last_day}</p>" not in headers[0]:
-        problems.append("the header does not say the last day")
+        problems.append(f"{len(headers)} headers of ours, not one")
+    for header in headers:
+        links = [
+            (href, re.sub(r"<[^>]+>|\s+", " ", text).strip(), 'aria-current="page"' in rest)
+            for href, rest, text in re.findall(
+                r'<a [^>]*?href="([^"]*)"([^>]*)>(.*?)</a>', header, re.DOTALL
+            )
+        ]
+        wanted = [(href, label, label == MARKED[route]) for href, label in HEADER_LINKS]
+        if links != [("/", "Backtrack", False), *wanted]:
+            problems.append(f"the header's links are {links}")
+        if f">Data to {last_day}</p>" not in header:
+            problems.append("the header does not say the last day")
     if head.count('<meta name="referrer" content="no-referrer"') != 1 or 'name="referrer"' in body:
         problems.append("the no-referrer tag is not in the head once")
     if body.count('src="/spotify-logo.svg"') != 1:

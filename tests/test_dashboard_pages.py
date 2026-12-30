@@ -1970,6 +1970,25 @@ def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
         assert page.count(query) == cards[1].count(query) == 1, query
 
 
+def test_a_period_before_the_first_sync_has_a_sentence_in_place_of_the_top_playlists():
+    # No play says where it was started from until the sync began, so a list of none, or a
+    # sentence that says none was played, would be wrong.
+    before, since = _if_block(
+        _page_text(OVERVIEW), "{#if playlist_state[0]?.state === 'before'}"
+    )
+    assert before[1] == (
+        '<Card title="Top playlists"> <Value data={playlist_state} column=note /> </Card>'
+    )
+    assert since[0] == "{:else}"
+    assert since[1].startswith("<RankedList data={top_playlists} ")
+    # A period that starts before that day has the list, and under it since when it counts.
+    assert since[1].endswith(
+        "{#if playlist_state[0]?.state === 'partly'} "
+        '<div class="list-note"><Value data={playlist_state} column=note /></div> '
+        "{/if} </RankedList>"
+    )
+
+
 # The warning on every page: the last dbt build had a failure, so what the page shows may
 # be wrong. Its query and its block are written once here and in tests/dashboard_pages.py,
 # and every page's copy is held to them.
@@ -2986,6 +3005,28 @@ def test_a_mistake_in_the_warnings_query_is_named_by_the_build_for_every_page(tm
         "outcome_song",
         "outcome_playlist",
     }, printed[-3000:]
+
+
+@needs_node
+def test_a_header_query_that_fails_stops_the_build_and_leaves_no_page(tmp_path):
+    # The layout runs the header's query itself, so no component stands between a mistake in
+    # it and the build. tests/test_dashboard_look.py holds the query with no Node.
+    def with_a_column_that_is_not_there(layout):
+        assert layout.count("'select last_day_long from backtrack.freshness'") == 1
+        return layout.replace("select last_day_long from", "select last_day_longg from")
+
+    result, build = strict_build(
+        tmp_path,
+        QUIET_PLAYS,
+        LAST_DAY,
+        change_page=with_a_column_that_is_not_there,
+        page="+layout.svelte",
+    )
+
+    assert result.returncode != 0
+    # Evidence's words for it, which don't name the query.
+    assert "Internal Error | / " in result.stdout + result.stderr
+    assert not list(build.rglob("*.html"))
 
 
 @needs_node

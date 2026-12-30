@@ -12878,6 +12878,12 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
         assert f"`{path}`" in how, path
         assert (ROOT / "dashboard" / path).is_file(), path
     assert '<Details title="How this is counted">' in _read("dashboard/pages/index.md")
+    # A cover with no image is linked on one page and not on the other, which a reader could
+    # take for a mistake. tests/test_dashboard_look.py holds both.
+    assert "has no image keeps its link on the Overview" in _section(adr, "## Consequences")
+    assert "An album or a playlist that has no image keeps its link here" in _bullet(
+        how, "A cover with no image shows the item's initials."
+    )
     # Nothing here points at the mockup's address or at private notes.
     for text in (adr, how):
         for word in ("notion", "claude.ai", "~/.claude", "/users/", "scratch"):
