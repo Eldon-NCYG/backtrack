@@ -1201,7 +1201,9 @@ def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync
 def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_credentials_live():
     readme = _read("README.md")
     running = _read(RUNNING)
-    assert 'SYNC["AWS Lambda<br/>every 30 minutes"]' in readme
+    assert 'SCHED["EventBridge Scheduler<br/>every 30 minutes"]' in readme
+    assert 'SYNC["Lambda<br/>collects new plays"]' in readme
+    assert "SCHED --> SYNC" in readme
     assert "API --> SYNC --> RAW" in readme
     assert "| AWS Lambda and EventBridge Scheduler | Run the collection on a schedule" in readme
     # The README's diagram leaves the track lookups out. Their answers never reach the
@@ -1652,7 +1654,7 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     headings = re.findall(r"^## (.+)$", readme, re.MULTILINE)
     assert headings == [
         "What it shows",
-        "How it works",
+        "How it works (Architecture)",
         "Built with",
         "Under the hood",
         "Data model",

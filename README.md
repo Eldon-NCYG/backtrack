@@ -24,7 +24,7 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 - **Detail pages:** the full story of one artist, song or playlist.
 - **Data health:** whether the data behind it all is complete and up to date.
 
-## How it works
+## How it works (Architecture)
 
 1. **Collect.** A small job on AWS saves my recent plays every 30 minutes, pausing overnight. Spotify's lifetime export fills in everything older.
 2. **Store.** The original play files are kept in private storage, so the history can always be rebuilt from them.
@@ -33,16 +33,30 @@ The dashboard answers the questions Spotify Wrapped only gets to once a year, fo
 
 ```mermaid
 flowchart LR
-    API["Spotify API<br/>recent plays"]
-    EXP["Spotify export<br/>older plays"]
-    SYNC["AWS Lambda<br/>every 30 minutes"]
-    RAW[("Amazon S3<br/>original files")]
-    WH[("DuckDB + dbt<br/>clean, tested tables")]
-    DASH["Evidence<br/>dashboard"]
+    subgraph SPOTIFY["Spotify"]
+        API["Web API<br/>recent plays"]
+        EXP["Lifetime export<br/>older plays"]
+    end
 
+    subgraph AWS["AWS, set up with Terraform"]
+        SCHED["EventBridge Scheduler<br/>every 30 minutes"]
+        SYNC["Lambda<br/>collects new plays"]
+        RAW[("S3<br/>original files")]
+    end
+
+    subgraph LAPTOP["My laptop"]
+        DB[("DuckDB<br/>the warehouse")]
+        DBT["dbt<br/>cleans, joins and tests"]
+        DASH["Evidence<br/>the dashboard"]
+    end
+
+    API ~~~ SCHED
+    SCHED --> SYNC
     API --> SYNC --> RAW
     EXP --> RAW
-    RAW --> WH --> DASH
+    RAW --> DB
+    DB <--> DBT
+    DB --> DASH
 ```
 
 More detail in [Architecture](docs/architecture.md). To run it yourself, on made-up data or your own, see [Run Backtrack](docs/runbooks/running.md).
