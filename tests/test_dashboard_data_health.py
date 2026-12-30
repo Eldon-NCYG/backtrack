@@ -1069,15 +1069,14 @@ def page_text():
 
 
 def test_every_query_of_the_page_is_one_this_file_runs():
-    # A query added to the page with no test would count unchecked. `checks` and
-    # `freshness` are run by tests/test_dashboard_pages.py.
+    # A query added to the page with no test would count unchecked. `checks` is run by
+    # tests/test_dashboard_pages.py.
     assert sorted(page_queries(PAGE)) == [
         "answers",
         "build",
         "build_warning",
         "checks",
         "expected_line",
-        "freshness",
         "gap_rows",
         "gap_totals",
         "nameless",
@@ -1089,14 +1088,13 @@ def test_every_query_of_the_page_is_one_this_file_runs():
         "sync",
     ]
     this_file = (ROOT / "tests" / "test_dashboard_data_health.py").read_text(encoding="utf-8")
-    for name in set(page_queries(PAGE)) - {"checks", "freshness"}:
+    for name in set(page_queries(PAGE)) - {"checks"}:
         assert f'(con, "{name}")' in this_file, name
 
 
-def test_the_page_has_no_picker_keeps_the_freshness_line_and_says_its_times_are_new_zealands():
+def test_the_page_has_no_picker_and_says_its_times_are_new_zealands():
     text = page_text()
 
-    assert "\nData as of <Value data={freshness} column=last_day_long />\n" in text
     for picker in ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "inputs."):
         assert picker not in text, picker
     assert (
@@ -1200,15 +1198,15 @@ def test_every_query_is_read_by_a_component_outside_any_if():
     # A query read only inside an {#if} that is off is not run by the strict build, and a
     # mistake in it would pass. `expected_line` is read by the {#if} itself.
     # What the page draws starts with the warning every page holds, whose {#if} reads its
-    # query (tests/test_dashboard_pages.py), and then the freshness line.
+    # query (tests/test_dashboard_pages.py), and then the page's first sentence.
     drawn_text = page_text().rpartition("\n```\n")[2]
-    assert drawn_text.startswith(f"\n{WARNING_BLOCK}\nData as of ")
+    assert drawn_text.startswith(f"\n{WARNING_BLOCK}\nThis page is about the pipeline")
     read = set(re.findall(r"data=\{(\w+)\}", drawn_text))
     read |= set(re.findall(r"\{#if (\w+)\[0\]", drawn_text))
     assert read == set(page_queries(PAGE))
     # Two {#if}s on the page, the warning's and the one around the line at the expected
     # runs, and no {:else}.
-    text = drawn_text.split("\nData as of ", 1)[1]
+    text = drawn_text.split(WARNING_BLOCK, 1)[1]
     assert drawn_text.count("{#if ") == 2 and text.count("{#if ") == 1
     assert "{:else" not in drawn_text
     # A <Value> outside any {#if} reads each of these, so a mistake in one stops the
@@ -1241,9 +1239,8 @@ TILES = [
     f"{WORDS} />",
 ]
 VALUE_LINES = [
-    # The warning every page holds, above the freshness line.
+    # The warning every page holds, above everything else.
     WARNING_BLOCK.splitlines()[4],
-    "Data as of <Value data={freshness} column=last_day_long />",
     "Sync status: <Value data={sync} column=sentence />",
     "What the bars are: <Value data={runs_note} column=bars />",
     "What a verdict is: <Value data={runs_note} column=verdicts />",
@@ -1390,7 +1387,7 @@ def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
     # tiles and nine lines, the first of them the warning every page holds.
     read = [tuple(re.findall(r"data=\{(\w+)\} (?:value|column)=(\w+)", line)[0]) for line in TILES]
     read += [tuple(re.findall(r"data=\{(\w+)\} column=(\w+)", line)[0]) for line in VALUE_LINES]
-    assert len(read) == len(set(read)) == 15
+    assert len(read) == len(set(read)) == 14
     assert read[len(TILES)] == (WARNING, "what_failed")
 
 
@@ -1626,15 +1623,15 @@ def test_the_queries_read_with_no_empty_state_give_one_row_whatever_is_there(zon
             assert len(run_page_query(con, PAGE, query)) == 1, f"{name}: {query}"
         # The counts of the build's results are four rows, one for each outcome.
         assert len(run_page_query(con, PAGE, "result_counts")) == 4, name
-    # Every other query of the page but the check and the freshness line can give no
+    # Every other query of the page but the check can give no
     # rows, and its component says what to show then.
-    can_be_empty = set(page_queries(PAGE)) - set(ONE_ROW) - {"checks", "freshness"}
+    can_be_empty = set(page_queries(PAGE)) - set(ONE_ROW) - {"checks"}
     assert can_be_empty == {"run_days", "short_days", "gap_rows", "result_counts", "not_passed"}
     for query in ("short_days", "gap_rows", "not_passed"):
         assert run_page_query(sites["no play and no run"], PAGE, query) == [], query
 
 
-VALUES = {"freshness", "sync", "runs_note", "nameless", "answers", "build"}
+VALUES = {"sync", "runs_note", "nameless", "answers", "build"}
 # The queries no <Value> reads: a table, a chart, a tile or the {#if} reads each.
 PLANTED = [
     "expected_line",
@@ -1701,7 +1698,7 @@ def _planted(page: str, names) -> str:
     return page
 
 
-@pytest.mark.parametrize("name", sorted(VALUES - {"freshness"}) + sorted(PLANTED))
+@pytest.mark.parametrize("name", sorted(VALUES) + sorted(PLANTED))
 def test_each_planted_column_breaks_its_query_and_no_other(zone, tmp_path, monkeypatch, name):
     # The planted mistakes are real ones: with one in, that query fails here too.
     con = busy(zone, tmp_path)
@@ -2429,7 +2426,7 @@ def test_the_strict_build_passes_with_nothing_to_list_and_shows_each_empty_state
     assert QUERY_FAILED not in result.stdout + result.stderr
     text = _text(build)
     for said in (
-        "Data as of 10 January 2027",
+        "Data to 10 January 2027 Data health",
         "Sync, as of the last load ✓ On schedule last run 10 January 2027, 14:00",
         "Runs in the last 30 days No day to judge no day in the last 30 has a verdict",
         "Last build ✓ Passed finished 1 January 2030, 13:00",
@@ -2522,7 +2519,7 @@ def test_a_bad_column_in_any_query_no_value_reads_is_named_by_the_build(tmp_path
 
 
 @needs_node
-@pytest.mark.parametrize("name", sorted(VALUES - {"freshness"}))
+@pytest.mark.parametrize("name", sorted(VALUES))
 def test_a_bad_column_in_a_query_a_value_reads_stops_the_strict_build(tmp_path, name):
     result, _ = strict_build(
         tmp_path,

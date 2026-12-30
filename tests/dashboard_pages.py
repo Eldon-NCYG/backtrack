@@ -828,7 +828,7 @@ def bare_figures(
 
 # The warning every page shows when the last dbt build had a failure: one query and one
 # block, the same on every page. The query counts the failures in the build's results. The
-# block is above the freshness line, where each page's own text starts, so it is inside no
+# block is the first thing a page draws, straight after its queries, so it is inside no
 # other block of the page. tests/test_dashboard_pages.py holds the seven copies equal, runs
 # the query on every page, and builds the site with and without a failure.
 WARNING = "build_warning"
@@ -892,8 +892,11 @@ def build_site(folder, warehouse, *, change_page=None, page="index.md", results=
     site = folder / "dashboard"
     site.mkdir()
     (results or write_results)(folder / "transform" / "target" / "run_results.json")
-    for name in ("pages", "sources"):
-        shutil.copytree(DASHBOARD / name, site / name)
+    # Every folder of ours Evidence reads. `static` is there only when a file is served as it
+    # is, such as a logo.
+    for name in ("pages", "sources", "components", "static"):
+        if name != "static" or (DASHBOARD / name).is_dir():
+            shutil.copytree(DASHBOARD / name, site / name)
     for name in ("evidence.config.yaml", "package.json", "package-lock.json", ".npmrc"):
         shutil.copy(DASHBOARD / name, site / name)
     (site / "node_modules").symlink_to(DASHBOARD / "node_modules")
@@ -923,6 +926,58 @@ def build_site(folder, warehouse, *, change_page=None, page="index.md", results=
         if result.returncode != 0:
             break
     return result, site / "build"
+
+
+# The four pages the header links to, in order, and the one that is marked on each page: a
+# detail page has no link of its own and is marked under Charts.
+HEADER_LINKS = [
+    ("/", "Overview"),
+    ("/charts/", "Charts"),
+    ("/habits/", "Habits"),
+    ("/data-health/", "Data health"),
+]
+MARKED = {
+    "": "Overview",
+    "charts": "Charts",
+    "habits": "Habits",
+    "data-health": "Data health",
+    "artist": "Charts",
+    "song": "Charts",
+    "playlist": "Charts",
+}
+
+
+def frame_problems(html, route, last_day):
+    """What is wrong with the frame round a built page. Empty when it is ours and whole.
+
+    Evidence's template has a layout of its own. If dashboard/pages/+layout.svelte or the
+    components did not reach a build, the build would still pass, in Evidence's look.
+    `last_day` is the day as the header writes it: "8 November 2026".
+    """
+    problems = []
+    head, body = html.split("</head>", 1)
+    headers = re.findall(r'<header class="site-header[^"]*">(.*?)</header>', body, re.DOTALL)
+    if len(headers) != 1:
+        return [f"{len(headers)} headers of ours, not one"]
+    links = [
+        (href, re.sub(r"<[^>]+>|\s+", " ", text).strip(), 'aria-current="page"' in rest)
+        for href, rest, text in re.findall(
+            r'<a [^>]*?href="([^"]*)"([^>]*)>(.*?)</a>', headers[0], re.DOTALL
+        )
+    ]
+    wanted = [(href, label, label == MARKED[route]) for href, label in HEADER_LINKS]
+    if links != [("/", "Backtrack", False), *wanted]:
+        problems.append(f"the header's links are {links}")
+    if f">Data to {last_day}</p>" not in headers[0]:
+        problems.append("the header does not say the last day")
+    if head.count('<meta name="referrer" content="no-referrer"') != 1 or 'name="referrer"' in body:
+        problems.append("the no-referrer tag is not in the head once")
+    if body.count('src="/spotify-logo.svg"') != 1:
+        problems.append("Spotify's logo is not under the page once")
+    for theirs in ("Built with Evidence", "On this page", "<aside", "evidence.dev"):
+        if theirs in body:
+            problems.append(f"Evidence's own frame is there: {theirs}")
+    return problems
 
 
 def built_text(build, page=""):

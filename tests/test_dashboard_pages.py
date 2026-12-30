@@ -15,6 +15,7 @@ import shutil
 import duckdb
 import pytest
 from dashboard_pages import (
+    DASHBOARD,
     PAGES,
     QUERY_BLOCK,
     QUERY_FAILED,
@@ -30,6 +31,7 @@ from dashboard_pages import (
     built_text,
     compiled,
     crafted_warehouse,
+    frame_problems,
     load_sources,
     needs_node,
     page_queries,
@@ -982,6 +984,9 @@ def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
         "first_day_label": "1 Oct 2026",
         "still_counting": False,
         "first_number": october[0]["first_number"],
+        "cover_kind": "album",
+        "cover_id": "song-hit-album",
+        "cover_image": "https://covers.example/song-hit-album.jpg",
     }
 
 
@@ -1158,19 +1163,96 @@ def _top(zone, name, inputs):
         zone,
         artists=TOP_ARTISTS,
         playlists=TOP_PLAYLISTS,
+        playlist_owners={"road-trip": "Someone"},
         track_names={"song-d": None},
     )
     return run_page_query(con, OVERVIEW, name, inputs)
 
 
 def _unlinked(rows):
-    """A list's rows without their links, each of which is made from the row's ID."""
+    """A list's rows without their IDs, their links and their covers.
+
+    Each link is made from the row's ID. The covers have a test of their own below.
+    """
     for row in rows:
         assert [column for column in row if column.endswith("_link")], row
+        assert [column for column in row if column.startswith("cover_")] == COVER_COLUMNS, row
     return [
-        {column: value for column, value in row.items() if not column.endswith("_link")}
+        {
+            column: value
+            for column, value in row.items()
+            if not column.endswith(("_link", "_id")) and not column.startswith("cover_")
+        }
         for row in rows
     ]
+
+
+# What the Overview's component draws a cover from, in each query that has covers.
+COVER_COLUMNS = ["cover_kind", "cover_id", "cover_image"]
+
+
+def test_each_song_artist_and_playlist_on_the_overview_has_its_own_cover(zone):
+    plays = [
+        *[Play("2026-11-01", "song-a", playlist="mine")] * 9,
+        *[Play("2026-11-02", "song-b", playlist="made")] * 8,
+        Play("2026-11-03", "song-c"),
+    ]
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        artists={"song-c": []},
+        albums={"song-b": "bare", "song-c": None},
+        covers={"bare": None, "mine": "https://covers.example/mine.jpg"},
+        playlists={"made": None},
+        playlist_owners={"mine": "Me"},
+    )
+
+    def covers(name, *also):
+        return [
+            tuple(row[column] for column in (*also, *COVER_COLUMNS))
+            for row in run_page_query(con, OVERVIEW, name, picked("all"))
+        ]
+
+    a_cover = ("album", "song-a-album", "https://covers.example/song-a-album.jpg")
+    songs = [
+        ("song-a", *a_cover),
+        # An album with no image is still what the cover opens, and a song with no album
+        # opens nothing.
+        ("song-b", "album", "bare", None),
+        ("song-c", "album", None, None),
+    ]
+    assert covers("top_songs", "track_id") == songs
+    # A song has the same cover on its card.
+    assert covers("new_favourites", "track_id") == songs[:2]
+    # No album of song-b's artist has an image, so there is none to show.
+    assert covers("top_artists", "artist_id") == [
+        ("song-a-artist", *a_cover),
+        ("song-b-artist", "album", None, None),
+    ]
+    # A playlist Spotify made has no owner and no image the sync could read.
+    assert covers("top_playlists", "playlist_id", "owner") == [
+        ("mine", "Me", "playlist", "mine", "https://covers.example/mine.jpg"),
+        ("made", "", "playlist", "made", None),
+    ]
+
+
+def test_no_cover_is_joined_before_the_plays_are_counted_and_ranked():
+    # Each query that has covers counts and ranks in its own steps, and joins the covers in
+    # its last select, to the rows it will show. So no cover can add, drop or move a row.
+    with_covers = {
+        name: sql for name, sql in page_queries(OVERVIEW).items() if "backtrack.covers" in sql
+    }
+    assert sorted(with_covers) == ["new_favourites", "top_artists", "top_playlists", "top_songs"]
+    for name, sql in with_covers.items():
+        steps, last = sql.rsplit("\n)\n\nselect\n", 1)
+        assert "covers" not in "\n".join(
+            line for line in steps.splitlines() if not line.startswith("--")
+        ), name
+        assert "row_number() over (" in steps and "count(*)" in steps, name
+        assert "\nfrom ranked\nleft join " in last, name
+        assert "count(" not in last and "over (" not in last and "distinct" not in last, name
+        assert last.count("left join backtrack.covers as covers\n    on covers.kind = '") == 1, name
 
 
 def test_top_songs_rank_the_periods_counted_plays(zone):
@@ -1240,12 +1322,12 @@ def test_a_tie_in_the_top_songs_goes_to_the_name_that_sorts_first_and_not_to_the
 def test_top_playlists_count_the_plays_started_from_a_playlist(zone):
     # The 9 skips from the road trip playlist don't count, nor do plays from an album.
     assert _unlinked(_top(zone, "top_playlists", picked("7d"))) == [
-        {"rank": 1, "playlist": "Road trip", "plays": 3},
-        {"rank": 2, "playlist": "Spotify-made playlist", "plays": 3},
+        {"rank": 1, "playlist": "Road trip", "owner": "Someone", "plays": 3},
+        {"rank": 2, "playlist": "Spotify-made playlist", "owner": "", "plays": 3},
     ]
     one_day = picked("custom", custom_from="2026-11-05", custom_to="2026-11-05")
     assert _unlinked(_top(zone, "top_playlists", one_day)) == [
-        {"rank": 1, "playlist": "Road trip", "plays": 1},
+        {"rank": 1, "playlist": "Road trip", "owner": "Someone", "plays": 1},
     ]
 
 
@@ -1463,10 +1545,13 @@ def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
     assert text.count("<BarChart ") == 1
     assert (
         "<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false "
-        'showAllXAxisLabels=false title="Plays per {inputs.grain}" yAxisTitle="Plays" '
-        "echartsOptions={{yAxis: {minInterval: 1}}} "
+        'showAllXAxisLabels=false yAxisTitle="Plays" '
+        "echartsOptions={{backgroundColor: 'transparent', yAxis: {minInterval: 1, "
+        "nameTextStyle: {backgroundColor: 'transparent'}}}} "
         'emptySet=pass emptyMessage="No days in this period." />\n'
     ) in text
+    # Its card says what a bar is.
+    assert '<Card title="Plays over time" note="Plays per {inputs.grain}">\n' in text
     assert "yAxis: {minInterval: 1}}}" in (PAGES / CHARTS).read_text(encoding="utf-8")
 
 
@@ -1616,7 +1701,6 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
     # A query added to a page with no test here would count unchecked.
     assert sorted(page_queries(OVERVIEW)) == [
         "build_warning",
-        "freshness",
         "listening_clock",
         "months",
         "new_favourite_days",
@@ -1629,9 +1713,9 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "top_songs",
         "totals",
     ]
-    # The Data health page has more queries than these two since it was finished. The
+    # The Data health page has more queries than this one since it was finished. The
     # rest are run by tests/test_dashboard_data_health.py, which lists every one.
-    assert {"checks", "freshness"} <= set(page_queries(DATA_HEALTH))
+    assert "checks" in page_queries(DATA_HEALTH)
     assert "test_every_query_of_the_page_is_one_this_file_runs" in (
         PAGES.parents[1] / "tests" / "test_dashboard_data_health.py"
     ).read_text(encoding="utf-8")
@@ -1649,7 +1733,7 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
     ]
 
 
-# What the pages' own text holds: the pickers, the freshness line and the empty states.
+# What the pages' own text holds: the pickers and the empty states.
 
 
 def _page_text(page):
@@ -1747,8 +1831,13 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     )
     ((all_time, compared),) = branches
 
+    # Five cards in one row, each with one figure in it.
     def drawn(branch):
-        return [line for line in branch.splitlines() if line]
+        lines = [line for line in branch.splitlines() if line]
+        assert (lines[0], lines[-1]) == ('<div class="stat-cards">', "</div>")
+        for line in lines[1:-1]:
+            assert line.startswith("<Card><BigValue ") and line.endswith("</Card>"), line
+        return [line.removeprefix("<Card>").removesuffix("</Card>") for line in lines[1:-1]]
 
     # Each is a count, shown whole (`fmt=num0`): left alone, Evidence gives a figure from
     # 5,000 to 99,999 a decimal.
@@ -1771,19 +1860,54 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     ]
 
     # The new favourites' rule, as the page says it and as the query has it.
-    assert "A song needs 8 plays to make the list.\n" in page
+    assert " A song needs 8 plays to make the list.\n" in page
     assert "\nNo song first played in this period reached 8 plays in its first 14 days.\n" in page
     assert "    where first_14_days.plays >= 8\n" in page_queries(OVERVIEW)["new_favourites"]
 
 
-def test_every_page_shows_the_freshness_line():
-    for page in _all_pages():
-        text = _page_text(page)
-        assert re.search(
-            r"^Data as of <Value data=\{freshness\} column=last_day_long\s*/>", text, re.M
-        ), page
-        tables, refused = _reads(page_queries(page)["freshness"])
-        assert (tables, refused) == ([Table("", "backtrack", "freshness")], []), page
+def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
+    page = _page_text(OVERVIEW)
+    # Evidence's own section, which opens on a click, and is not open to begin with.
+    ((attributes, inside),) = re.findall(r"<Details\b([^>]*)>\n(.*?)</Details>", page, re.DOTALL)
+    assert attributes == ' title="How this is counted"'
+    # It holds every sentence that says how a figure is worked out.
+    for said in (
+        "Every figure counts plays in New Zealand days, and a skipped or a short play is not one.",
+        "New favourites are the songs first played in this period, ranked by their plays in the "
+        "14 days from that first play. A song needs 8 plays to make the list.",
+        "An artist's plays are the plays of the songs they are the primary artist of. A featured "
+        "artist gets no play for the feature.",
+        "An artist's cover is the cover of one of their albums: the warehouse holds no photo of "
+        "an artist.",
+    ):
+        assert inside.count(said) == page.count(said) == 1, said
+    # What changes how the figures on screen are read stays in sight: the days shown, the
+    # playlists' note on the first sync, and what each part says when it is empty.
+    in_sight = page.replace(inside, "")
+    assert in_sight.count("Showing **<Value data={period} column=range_label />**") == 1
+    assert in_sight.count("<Value data={playlist_state} column=note />") == 2
+    for empty in (
+        "\nNo song first played in this period reached 8 plays in its first 14 days.\n",
+        'empty="No plays in this period."',
+        'empty="No plays from a playlist in this period."',
+        'emptyMessage="No days in this period."',
+        'emptyMessage="No plays in this period."',
+    ):
+        assert empty in in_sight, empty
+
+
+def test_the_number_one_is_always_the_first_of_the_top_songs():
+    # The banner reads the first row of the list it stands over, and nothing else, so the
+    # two can't disagree. With no row there is no banner.
+    page = _page_text(OVERVIEW)
+    (banner,) = re.findall(
+        r"^\{#if top_songs\.length > 0\}\n(.*?)^\{/if\}\n", page, re.MULTILINE | re.DOTALL
+    )
+    assert "Most played song" in banner and "size={200}" in banner
+    reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\.", banner))
+    assert reads == {("top_songs", "0")}
+    assert "data={" not in banner
+    assert "top_songs[" not in page.replace(banner, "")
 
 
 # The warning on every page: the last dbt build had a failure, so what the page shows may
@@ -1802,7 +1926,6 @@ select
         || printf('%,d', cast(results as integer)) || ' models and tests failed.'
         as what_failed
 from counted"""
-FRESHNESS_LINE = "Data as of <Value data={freshness} column=last_day_long />"
 WARNING_SAYS = (
     "⚠ The last dbt build failed: {} What this page shows may be wrong or out of date. Data "
     "health names what failed."
@@ -1818,7 +1941,7 @@ ROUTES = {
 }
 
 
-def test_every_page_holds_the_same_warning_above_its_freshness_line():
+def test_every_page_holds_the_same_warning_above_everything_else_it_draws():
     assert _all_pages() == sorted(ROUTES) and len(ROUTES) == 7
     for page in _all_pages():
         text = _page_text(page)
@@ -1826,12 +1949,11 @@ def test_every_page_holds_the_same_warning_above_its_freshness_line():
         assert page_queries(page)[WARNING].strip() == WARNING_QUERY, page
         assert text.count(WARNING_BLOCK) == 1, page
         # The block is the first thing the page draws: straight after the page's last
-        # query and straight before the freshness line. So it is above every figure and
-        # inside no other block: not the pickers, which start at the freshness line, and
+        # query. So it is above every figure and inside no other block: not the pickers, and
         # not a detail page's wrapper or its `{#if}`, which only an item that is found
         # opens. It shows with an item and without one.
         drawn = text.rpartition("\n```\n")[2]
-        assert drawn.startswith(f"\n{WARNING_BLOCK}\n{FRESHNESS_LINE}\n"), page
+        assert drawn.startswith(f"\n{WARNING_BLOCK}\n"), page
         # Nothing else on the page reads the query: its name is in its own block's first
         # line, in the `{#if}` and in the `<Value>`.
         assert text.count(WARNING) == 3, page
@@ -1971,6 +2093,14 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         Table("", "marts", "dim_artist"),
     }
     assert sources["playlists"] == {Table("", "marts", "dim_playlist")}
+    # The covers read it too, for a playlist's image, and hand a page no count: a page joins
+    # them to rows it has counted and ranked.
+    assert "plays" not in {
+        column[0]
+        for column in load_sources(crafted_warehouse([], LAST_DAY))
+        .execute("describe backtrack.covers")
+        .fetchall()
+    }
     assert sources["check_totals"] == {
         Table("", "marts", "fct_plays"),
         Table("", "marts", "fct_sessions"),
@@ -2025,7 +2155,6 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
 # The last is every page's: the warning's query counts the build's results, and a count
 # is one row whatever there is to count.
 ALWAYS_A_ROW = (
-    "freshness",
     "period",
     "totals",
     "playlist_state",
@@ -2061,6 +2190,10 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
             if query in ALWAYS_A_ROW:
                 continue
             attributes = before + after
+            if component == "RankedList":
+                # Our own list, whose `empty` is the sentence it shows then.
+                assert re.search(r' empty="[^"]+"', attributes), f"{page}: {component} {query}"
+                continue
             assert "emptySet=pass" in attributes, f"{page}: <{component} data={{{query}}}>"
             assert re.search(r'emptyMessage="[^"]+"', attributes), f"{page}: {component} {query}"
         # No other setting than `pass`: `warn` and `error` are for a build that should stop.
@@ -2076,31 +2209,30 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
         assert len(run_page_query(con, OVERVIEW, "totals", inputs)) == 1, period
         assert len(run_page_query(con, OVERVIEW, "playlist_state", inputs)) == 1, period
     assert len(run_page_query(con, OVERVIEW, "months")) == 1
-    assert len(run_page_query(con, OVERVIEW, "freshness")) == 1
     assert len(run_page_query(con, DATA_HEALTH, "checks")) == 3
     # `notes` is the Charts page's: tests/test_dashboard_charts.py shows it always gives a
     # row, on every tab.
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
     # Five are the Habits page's alone: tests/test_dashboard_habits.py shows each always
     # gives one row, whichever period is picked.
-    for name in ALWAYS_A_ROW[6:11]:
+    for name in ALWAYS_A_ROW[5:10]:
         assert name in page_queries(HABITS), name
         assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
     # The next three are the detail pages' alone: tests/test_dashboard_details.py shows
     # each gives one row whatever the address asks for, and with nothing to show.
-    for name in ALWAYS_A_ROW[11:14]:
+    for name in ALWAYS_A_ROW[10:13]:
         assert any(name in page_queries(page) for page in DETAILS), name
         for page in (OVERVIEW, CHARTS, HABITS, DATA_HEALTH):
             assert name not in page_queries(page), f"{page}: {name}"
     # The next seven are the Data health page's alone: tests/test_dashboard_data_health.py
     # shows each gives one row whatever the warehouse and the results file hold.
-    assert len(ALWAYS_A_ROW) == 22
-    for name in ALWAYS_A_ROW[14:21]:
+    assert len(ALWAYS_A_ROW) == 21
+    for name in ALWAYS_A_ROW[13:20]:
         assert name in page_queries(DATA_HEALTH), name
         for other in (OVERVIEW, CHARTS, HABITS, *DETAILS):
             assert name not in page_queries(other), f"{other}: {name}"
     # The last is the warning's, on every page, and it gives its one row here too.
-    assert ALWAYS_A_ROW[21] == WARNING
+    assert ALWAYS_A_ROW[20] == WARNING
     for page in _all_pages():
         assert len(run_page_query(con, page, WARNING)) == 1, page
     # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
@@ -2129,39 +2261,50 @@ COVER_TAGS = [
     "background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') "
     'center / contain no-repeat">',
 ]
-# The covers' request for a picture is the one thing a page asks another server for, and
-# one tag on the Charts page keeps the site's address out of it.
-COVER_REFERRER_POLICY = ['<meta name="referrer" content="no-referrer" />']
+# The components of ours a page may use, and what draws each: dashboard/components/.
+OUR_COMPONENTS = {"Card", "Cover", "Header", "RankedList"}
 
 
-def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
-    # Every other part of a page is one of Evidence's own components. The cards are the
-    # one piece of hand-written markup on the Overview, between the heading and the next
-    # one, and the covers the one piece on the Charts page.
+def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
+    # Every other part of a page is one of Evidence's own components (ADR 0038). The
+    # Overview is laid out by hand, in our cards. The covers are the one piece of
+    # hand-written markup on the Charts page and the detail pages.
+    assert {path.stem for path in (DASHBOARD / "components").glob("*.svelte")} == OUR_COMPONENTS
     for page in _all_pages():
         text = _page_text(page)
         assert "<script" not in text and "<style" not in text, page
-        outside = text
         if page == OVERVIEW:
-            before, cards = text.split("## New favourites\n", 1)
-            cards, after = cards.split("## Most played\n", 1)
-            assert cards.count("{#each") == 2
-            outside = before + after
-        assert "{#each" not in outside, page
-        assert "class=" not in outside, page
-        # Outside the cards, the Overview's only plain tags are three wrappers: the pickers'
-        # two, and one that holds the playlists' list. The Charts page has the covers' two
-        # tags, in the one query that writes them, the one tag that goes with them, and the
-        # pickers' two wrappers. The Habits page has the pickers' two wrappers and nothing
-        # else. A detail page has the same tag that goes with the covers, the covers' two
+            # Its only loops are the new favourites and the days of each. Its plain tags are
+            # boxes, words and links: nothing that runs or that asks for a file.
+            assert text.count("{#each") == 2
+            assert "{@html" not in text
+            markup = QUERY_BLOCK.sub("", text)
+            assert set(re.findall(r"<([a-z]\w*)", markup)) == {"div", "span", "a", "b"}
+            assert [tag for tag in PICKER_WRAPPERS if markup.count(tag) == 1] == PICKER_WRAPPERS
+            # A name reaches the page as text, and an address only from a column that is a
+            # link to one of the site's own pages.
+            assert set(re.findall(r"href=(\S+?)>", markup)) == {
+                "{top_songs[0].song_link}",
+                "{top_songs[0].artist_link}",
+                "{song.song_link}",
+                "{song.artist_link}",
+            }
+            continue
+        used = {component for component, _ in TAG.findall(QUERY_BLOCK.sub("", text))}
+        assert not used & OUR_COMPONENTS, page
+        assert "{#each" not in text, page
+        assert "class=" not in text, page
+        # The Charts page has the covers' two tags, in the one query that writes them, and
+        # the pickers' two wrappers. The Habits page has the pickers' two wrappers and
+        # nothing else. A detail page has the covers' two
         # tags, in the one query that writes them, and the one wrapper that keeps its
         # figures out of sight until they are for its address
         # (tests/test_dashboard_details.py holds what that wrapper waits for).
-        plain_tags = re.findall(r"<[a-z][^>]*>", outside)
+        plain_tags = re.findall(r"<[a-z][^>]*>", text)
         if page in DETAILS:
-            assert plain_tags[:3] == [*COVER_REFERRER_POLICY, *COVER_TAGS], page
-            assert len(plain_tags) == 4, page
-            assert plain_tags[3].startswith(
+            assert plain_tags[:2] == COVER_TAGS, page
+            assert len(plain_tags) == 3, page
+            assert plain_tags[2].startswith(
                 '<div style="display: {chosen.error || (chosen[0]?.stamp && '
             ), page
             # The cover in the page's header is that query's markup, shown as it is: the
@@ -2170,8 +2313,7 @@ def test_only_the_new_favourites_cards_and_the_covers_are_written_by_hand():
             continue
         assert "{@html" not in text, page
         assert plain_tags == {
-            OVERVIEW: [*PICKER_WRAPPERS, "<div>"],
-            CHARTS: [*COVER_REFERRER_POLICY, *COVER_TAGS, *PICKER_WRAPPERS],
+            CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],
             HABITS: [*PICKER_WRAPPERS],
         }.get(page, []), page
     # The covers' tags are all in the Charts page's `items` query, and only there. A detail
@@ -2246,6 +2388,12 @@ def _numbers_shown(markup, numbers):
                 column = _setting(attributes, column)
                 if column in numbers[query]:
                     figure(f"<BigValue {query}.{column}>", _setting(attributes, setting))
+        elif component == "RankedList":
+            # Our own list writes the rank and the plays. What it writes them with is read
+            # from the component itself, below.
+            for column in ("rank", "plays"):
+                if column in numbers[query]:
+                    figure(f"<RankedList {query}.{column}>", "num0")
         elif component in CHART_FORMAT:
             figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
         elif component == "ReferenceLine":
@@ -2262,7 +2410,7 @@ def _numbers_shown(markup, numbers):
     # it, so Evidence's own `fmt` is called on it. A number inside a style is not shown.
     each = {
         variable: re.match(r"\w+", source).group()
-        for source, variable in re.findall(r"\{#each (.+?) as (\w+)\}", markup)
+        for source, variable in re.findall(r"\{#each (.+?) as (\w+)(?: \([^)]*\))?\}", markup)
     }
     for found in WRITTEN_OUT.finditer(markup):
         expression = found.group(1)
@@ -2292,18 +2440,19 @@ def test_every_number_a_page_shows_names_its_format():
         shown[page], bare = _numbers_shown(markup, _number_columns(con, page, inputs))
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
-    # totals twice over (with and without a comparison), a card's rank and plays, the rank
-    # and the plays of its three tables, and its two charts. The Charts page's table, its
-    # chart, and the plays of its number ones.
+    # totals twice over (with and without a comparison), the banner's plays, a card's rank
+    # and plays, the rank and the plays of its three lists, and its two charts. The Charts
+    # page's table, its chart, and the plays of its number ones.
     totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
     assert sorted(shown[OVERVIEW]) == sorted(
         [
             *totals,
             *totals,
+            "{top_songs[0].plays}",
             "{song.rank}",
             "{song.plays}",
             *(
-                f"<Column {table}.{column}>"
+                f"<RankedList {table}.{column}>"
                 for table in ("top_songs", "top_artists", "top_playlists")
                 for column in ("rank", "plays")
             ),
@@ -2381,6 +2530,15 @@ def test_every_number_a_page_shows_names_its_format():
         "<Column matches.place>",
         "<Column matches.plays>",
     ]
+    # The components: the list writes a row's rank and plays with their format, and no other
+    # component of ours is handed a number to write.
+    for component in sorted((DASHBOARD / "components").glob("*.svelte")):
+        markup = component.read_text(encoding="utf-8").rsplit("</script>", 1)[1]
+        shown_by_it, bare = _numbers_shown(markup, {"loaded": {"rank", "plays"}})
+        assert bare == [], component.name
+        assert shown_by_it == (
+            ["{row.rank}", "{row.plays}"] if component.stem == "RankedList" else []
+        ), component.name
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -2429,6 +2587,7 @@ def test_every_number_a_page_shows_names_its_format():
         ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
         ("{#each top.filter((row) => row.rank < 3) as row}\n#{row.rank}\n{/each}", ["{row.rank}"]),
         ("<b>{top[0].plays}</b>", ["{top[0].plays}"]),
+        ("{#each top as row (row[id])}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
     ],
 )
 def test_a_number_shown_with_no_format_is_caught(markup, bare):
@@ -2508,18 +2667,22 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert QUERY_FAILED not in result.stdout + result.stderr
     overview = built_text(build)
     # The page as it first loads: the last 30 days, with zeros and each empty state.
-    # A table's rows and a chart are drawn in the browser, so the built file holds a table
-    # only when it is empty.
-    assert "Data as of 8 November 2026" in overview
+    # A chart is drawn in the browser, so the built file holds one only when it is empty.
+    assert "Data to 8 November 2026 Overview" in overview
     assert "Showing 10 Oct 2026 to 8 Nov 2026" in overview
     for total in ("Plays", "Different songs", "Different artists", "Songs new to me", "Sessions"):
         assert f"{total} 0 Same as the 30 days before" in overview, total
     assert "No song first played in this period reached 8 plays in its first 14 days." in overview
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
+    # No song was played, so none is the most played one.
+    assert "Most played song" not in overview
+    # The explanations are a closed section: its title is there and what it holds is not.
+    assert "How this is counted" in overview
+    assert "A featured artist gets no play" not in overview
     # The Data health page is built too.
     health = built_text(build, "data-health").replace("&#39;", "'")
-    assert "Data as of 8 November 2026" in health
+    assert "Data to 8 November 2026 Data health" in health
     for sentence in WHAT_THE_CHECK_PROVES:
         assert sentence in health, sentence
     assert "Can the other pages be trusted?" not in health
@@ -2537,17 +2700,31 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
         *[Play("2026-11-06", "song-seven")] * 7,
     ]
+    # Two names a browser would read as markup, and an address that would end the style it
+    # is put in.
     result, build = strict_build(
-        tmp_path, plays, LAST_DAY, playlists={"road-trip": "Road trip", "made-by-spotify": None}
+        tmp_path,
+        plays,
+        LAST_DAY,
+        playlists={"road-trip": "Road trip", "made-by-spotify": None},
+        playlist_owners={"road-trip": "<i>Me</i>"},
+        track_names={"song-seven": "<b>Seven</b> \"&'"},
+        covers={"song-seven-album": "https://covers.example/a (1)'\"<x>\\5.jpg?a=1&b=2"},
     )
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     overview = built_text(build)
-    cards = overview.split("New favourites", 2)[-1].split("Most played")[0]
-    assert "#1 Song Done Song Done Artist 9 plays in its first two weeks" in cards
-    assert "#2 Song Fresh Song Fresh Artist 8 plays in its first 4 days" in cards
+    cards = overview.split("New favourites", 1)[1].split("Top songs")[0]
+    # Each with its cover's initials, which lie behind the image.
+    assert "SD Song Done Song Done Artist #1 9 plays in its first two weeks" in cards
+    assert "SF Song Fresh Song Fresh Artist #2 8 plays in its first 4 days" in cards
     assert cards.count("Still counting") == 1
-    assert "Song Seven" not in cards
+    assert "Seven" not in cards
+    # The banner is the first of the top songs, and the lists' rows are in the file.
+    assert "SD Most played song Song Done Song Done Artist 9 plays in this period" in overview
+    assert "Top songs 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
+    assert "Top artists 1 SA Song Done Artist 9 plays" in overview.replace("SD Song Done A", "SA "
+                                                                           "Song Done A", 1)
     assert "First played 19 Oct 2026" in cards and "First played 5 Nov 2026" in cards
     # The dot stands between two spaces, and not against the year. The built file has it
     # so either way. The browser then draws the card again from the page's script, where
@@ -2574,7 +2751,23 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         "Day 4: 0 plays",
         *[f"Day {day}: still to come" for day in range(5, 15)],
     ]
-    # The playlists' rows are drawn in the browser. The note beside them is in the file:
+    # Every cover opens its album or playlist, holds no image element, and has the image's
+    # address in its style with nothing in it that could end it there.
+    covers = re.findall(r'<a class="cover[^"]*" (.*?)</a>', html, re.DOTALL)
+    assert len(covers) == 1 + 2 + 4 + 4 + 2
+    for cover in covers:
+        assert re.match(r'href="https://open\.spotify\.com/(album|playlist)/[\w-]+" ', cover), cover
+        assert "<img" not in cover
+    assert html.count("<img ") == 1  # Spotify's logo, under the page.
+    (written,) = set(re.findall(r"background-image: ?url\('([^']*covers\.example/a[^']*)'\)", html))
+    assert written.replace("&amp;", "&") == (
+        "https://covers.example/a%20%281%29%27%22%3Cx%3E%5C5.jpg?a=1&b=2"
+    )
+    # A name is text wherever it is written, its cover's label included.
+    in_the_page = html.split("<article", 1)[1].split("</article>", 1)[0]
+    assert "<b>Seven" not in in_the_page and "<i>Me" not in in_the_page
+    assert "&lt;b>Seven&lt;/b>" in in_the_page and "&lt;i>Me&lt;/i>" in in_the_page
+    # The note beside the playlists says since when they count:
     # the period starts before the first play that says where it was started from.
     assert (
         "Counted since the first play that says where it was started from, on 19 Oct 2026. "
@@ -2584,17 +2777,14 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
 
 @needs_node
 def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(tmp_path):
-    # The same quiet warehouse, with the top songs table's empty state taken away.
+    # The same quiet warehouse, with the empty state of the Charts page's table taken away.
     def without_the_empty_state(page):
-        table = (
-            '<DataTable data={top_songs} title="Top songs" rows=10 downloadable=false '
-            "sortable=false"
-        )
-        assert f"{table} emptySet=pass" in page
-        return page.replace(f"{table} emptySet=pass", table)
+        (table,) = re.findall(r"<DataTable data=\{top\} [^>]*>", page)
+        assert " emptySet=pass" in table
+        return page.replace(table, table.replace(" emptySet=pass", ""))
 
     result, build = strict_build(
-        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state
+        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state, page=CHARTS
     )
 
     assert result.returncode != 0
@@ -2641,14 +2831,15 @@ def test_a_real_build_after_a_dbt_build_with_a_failure_warns_on_every_page(tmp_p
     for page, route in ROUTES.items():
         # One alert, with the icon, the words and what failed, and its link to Data health.
         assert _alerts(build, route) == [(said, ["/data-health/"])], page
-        # It is above the day the data ends, and so above every figure.
+        # It is the first thing under the header and the page's title, above every figure.
         text = built_text(build, route)
         assert text.count(said) == 1, page
-        assert text.index(said) < text.index("Data as of "), page
+        (title,) = re.findall(r"^title: (.+)$", _page_text(page), re.MULTILINE)
+        assert f"Data to 8 November 2026 {title} {said}" in text, page
     # Each detail page was built with an item to show: the alert is there above it.
-    assert "Data as of 8 November 2026 Song A On the album " in built_text(build, "song")
-    assert "Data as of 8 November 2026 Song A Artist First played " in built_text(build, "artist")
-    assert "Data as of 8 November 2026 Mine Counted since " in built_text(build, "playlist")
+    assert f"{said} Song A On the album " in built_text(build, "song")
+    assert f"{said} Song A Artist First played " in built_text(build, "artist")
+    assert f"{said} Mine Counted since " in built_text(build, "playlist")
 
 
 @needs_node
@@ -2673,7 +2864,15 @@ def test_a_real_build_after_a_dbt_build_with_no_failure_warns_on_no_page(tmp_pat
         assert _alerts(build, route) == [], page
         text = built_text(build, route)
         assert "The last dbt build failed" not in text, page
-        assert "Data as of 8 November 2026" in text, page
+        assert "Data to 8 November 2026" in text, page
+        # The frame round it is ours. The build passes without it, in Evidence's own look.
+        html = (build / route / "index.html").read_text(encoding="utf-8")
+        assert frame_problems(html, route, "8 November 2026") == [], page
+        # The one outside address on the page is a cover's link: no font, script or style
+        # comes from another server, and no image but a cover's, which is in its style.
+        asked_for = re.findall(r'<(?:script|link|img|iframe)\b[^>]*?(?:src|href)="([^"]*)"', html)
+        assert [address for address in asked_for if re.match(r"(https?:)?//", address)] == [], page
+    assert (build / "spotify-logo.svg").is_file()
     # The Data health page says of the same build that it passed and that one warned.
     assert "passed: no model or test failed, and 1 warned." in built_text(build, "data-health")
 
@@ -2726,22 +2925,20 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
 
     Evidence's strict build stops for a component that shows an error: an empty one with
     no empty state (the test above), or a `<Value>` whose query failed. A query that fails
-    behind a table, a chart, a big value, a dropdown or an `{#each}` only draws an error
-    box: Evidence exits 0 and writes the site. All it does is print a line that names the
-    query, with the marker the Makefile looks for. The marker is read out of the Makefile
-    here, so if Evidence ever words the line another way this test fails, and not the
+    behind a table, a list of ours, a chart, a big value, a dropdown or an `{#each}` only
+    draws an error box: Evidence exits 0 and writes the site. All it does is print a line
+    that names the query, with the marker the Makefile looks for. The marker is read out of
+    the Makefile here, so if Evidence ever words the line another way this test fails, and not the
     Makefile's check quietly.
     """
 
     def with_a_column_that_is_not_there(page):
-        # The top songs query, which only a DataTable reads.
-        last_column = (
-            "    '/artist/?id=' || url_encode(artist_id) as artist_link,\n"
-            "    cast(plays as integer) as plays\nfrom counted\norder by rank\nlimit 10\n```\n\n"
-            "```sql top_artists\n"
-        )
-        assert page.count(last_column) == 1
-        return page.replace(last_column, last_column.replace("(plays ", "(plays_played "))
+        # The top artists query, which only our own list reads.
+        column = "    '/artist/?id=' || url_encode(ranked.artist_id) as artist_link,\n"
+        before, query = page.split("```sql top_artists\n", 1)
+        assert query.split("\n```\n", 1)[0].count(column) == 1
+        return before + "```sql top_artists\n" + query.replace(column, column.replace(
+            "ranked.artist_id", "ranked.artist_idd"), 1)
 
     result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there
@@ -2751,7 +2948,7 @@ def test_evidences_strict_build_passes_a_query_that_fails_behind_a_table(tmp_pat
     assert (build / "index.html").is_file()
     printed = (result.stdout + result.stderr).splitlines()
     named = [line for line in printed if QUERY_FAILED in line]
-    assert named and all("top_songs" in line for line in named), printed[-40:]
+    assert named and all("top_artists" in line for line in named), printed[-40:]
 
 
 @needs_node

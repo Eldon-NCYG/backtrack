@@ -203,15 +203,15 @@ def test_the_calendar_goes_back_to_the_28th_when_the_first_day_is_a_29_february(
 
 # The period picker: the Overview's own, word for word, and no grain picker.
 
-SHARED_QUERIES = ["freshness", "months", "period"]
+SHARED_QUERIES = ["months", "period"]
 GRAIN_PICKER = '<ButtonGroup name=grain title="Group by">'
 SHOWING = "Showing **<Value data={period} column=range_label />**"
 
 
 def _period_picker(page):
-    """A page's period picker: from the freshness line to the custom range's note."""
+    """A page's period picker: from the period's buttons to the custom range's note."""
     text = _page_text(page)
-    start = text.index("Data as of <Value data={freshness}")
+    start = text.index("<ButtonGroup name=period ")
     note = text.index("{#if inputs.period === 'custom'}", start)
     return text[start : text.index("{/if}\n", note) + len("{/if}\n")]
 
@@ -1803,9 +1803,16 @@ def test_the_busiest_hour_and_day_stand_above_the_overviews_clock():
     ]
     assert sentence.strip() == "No plays in this period."
     # The clock is outside the `{#if}`: it is drawn, and its query run, whatever the period
-    # holds. It is drawn as the Overview draws it.
+    # holds. It is drawn as the Overview draws it, where the title is the card's and the
+    # chart has the card's colour behind it.
     assert section.endswith("{/if}\n\n" + CLOCK + "\n")
-    assert _page_text(OVERVIEW).rstrip("\n").endswith(CLOCK.rstrip("\n"))
+    title = ' title="Plays by weekday and hour, New Zealand time"'
+    on_a_card = " echartsOptions={{backgroundColor: 'transparent'}}"
+    in_the_card = CLOCK.replace(title, "").replace(" emptySet", on_a_card + " emptySet")
+    assert (
+        '<Card title="Listening clock" note="Plays by weekday and hour, New Zealand time">\n\n'
+        f"{in_the_card}\n</Card>\n"
+    ) in _page_text(OVERVIEW)
     assert _page_text(HABITS).count("<Heatmap ") == 2
 
 
@@ -1926,10 +1933,10 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     # and a mistake in it would pass. Each query here is read by a component or by an
     # `{#if}` that is outside every other `{#if}`: at the top level of the page.
     # What the page draws starts with the warning every page holds, whose `{#if}` reads
-    # its query, and then the freshness line.
+    # its query, and then the period picker.
     text = _page_text(HABITS).rpartition("\n```\n")[2]
     assert text.startswith("\n{#if build_warning[0]?.failed > 0}\n")
-    assert "{/if}\n\nData as of <Value data={freshness} " in text
+    assert "{/if}\n\n<ButtonGroup name=period " in text
     depth = 0
     read_at_top = set()
     values_at_top = set()
@@ -1945,38 +1952,15 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     assert depth == 0
     # `year` is the one query no component reads: the two queries that draw the year do.
     assert read_at_top == set(page_queries(HABITS)) - {"year"}
-    # A `<Value>` reads the day the data ends and the period there, so a mistake in either
-    # of those two queries stops the strict build by itself: they are the two the build of
-    # planted mistakes below leaves out.
-    assert {"freshness", "period"} <= values_at_top
+    # A `<Value>` reads the period there, so a mistake in that query stops the strict build
+    # by itself: it is the one the build of planted mistakes below leaves out.
+    assert "period" in values_at_top
     # The warning's query gets its planted mistake on every page at once, in
     # tests/test_dashboard_pages.py.
     planted = set(PLANTED) | set(PLANTED_IN_THE_MONTH_LIST)
-    assert set(page_queries(HABITS)) - planted == {"build_warning", "freshness", "period", "year"}
+    assert set(page_queries(HABITS)) - planted == {"build_warning", "period", "year"}
     assert "${year}" in page_queries(HABITS)["year_days"]
     assert "${year}" in page_queries(HABITS)["year_note"]
-
-
-def test_the_nav_lists_habits_after_charts_and_before_data_health():
-    def front_matter(page):
-        _, front, _ = _page_text(page).split("---\n", 2)
-        return dict(line.split(": ", 1) for line in front.splitlines())
-
-    # Evidence's nav has the index page first and then the others by `sidebar_position`.
-    # The three detail pages are not in it (tests/test_dashboard_details.py).
-    assert sorted(path.name for path in PAGES.glob("*.md")) == [
-        "artist.md",
-        "charts.md",
-        "data-health.md",
-        HABITS,
-        OVERVIEW,
-        "playlist.md",
-        "song.md",
-    ]
-    assert front_matter(OVERVIEW) == {"title": "Overview"}
-    assert front_matter("charts.md") == {"title": "Charts", "sidebar_position": "1"}
-    assert front_matter(HABITS) == {"title": "Habits", "sidebar_position": "2"}
-    assert front_matter("data-health.md") == {"title": "Data health", "sidebar_position": "3"}
 
 
 # Nothing on the page can be handed no rows without something to show for it.
@@ -1995,7 +1979,6 @@ def test_the_queries_behind_a_figure_or_a_sentence_always_give_one_row(zone):
                 for name in ONE_ROW:
                     assert len(_q(con, name, inputs)) == 1, (name, period, month)
                 assert len(_q(con, "listening_clock", inputs)) == 168, (period, month)
-    assert len(_q(con, "freshness", {})) == 1
     # The warning every page holds: one row, and no failure in the default results file.
     assert _q(con, "build_warning", {})[0]["failed"] == 0
     assert len(_q(con, "months", {})) >= 1
@@ -2164,7 +2147,6 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
     assert queries == [
         "build_warning",
         "busiest",
-        "freshness",
         "listening_clock",
         "months",
         "period",
@@ -2196,7 +2178,6 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
     }
     assert reads - {"a_value"} == {
         "build_results",
-        "freshness",
         "days",
         "calendar",
         "plays",
@@ -2229,7 +2210,7 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     habits = built_text(build, "habits").replace("&#39;", "'").replace("&quot;", '"')
     # The page as it first loads, on the last 30 days: a sentence in every section. A chart
     # is drawn in the browser, so the built file holds a card only when it is empty.
-    assert "Data as of 8 November 2026" in habits
+    assert "Data to 8 November 2026 Habits" in habits
     assert "Showing 10 Oct 2026 to 8 Nov 2026" in habits
     # Sessions, and how long they last: the sentence, and the chart's own.
     assert habits.count("No session started in this period.") == 2
@@ -2255,19 +2236,6 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     for title in ("Typical session", "Busiest hour", "Skipped plays", "Share skipped"):
         assert title not in habits, title
 
-    # The nav lists the four pages in order. Evidence names the first after its place and
-    # not after its title: the Overview is "Home" there.
-    home = (build / "index.html").read_text(encoding="utf-8")
-    links = re.findall(
-        r'<a [^>]*href="(/|/charts|/habits|/data-health)"[^>]*>\s*([^<]*?)\s*</a>', home
-    )
-    assert list(dict.fromkeys(links)) == [
-        ("/", "Home"),
-        ("/charts", "Charts"),
-        ("/habits", "Habits"),
-        ("/data-health", "Data health"),
-    ]
-
 
 # A column that is not there, planted in each query of the page's own. `year` is read by
 # the two queries that draw the year, so its mistake is theirs.
@@ -2288,8 +2256,8 @@ PLANTED = {
 PLANTED_IN_THE_MONTH_LIST = {
     "months": ("    month_label\nfrom backtrack.days", "    month_labell\nfrom backtrack.days"),
 }
-# The two queries left are `freshness` and `period`. A `<Value>` reads each, and a failed
-# query a Value reads stops Evidence's strict build by itself (tests/test_dashboard_pages.py).
+# The query left is `period`. A `<Value>` reads it, and a failed query a Value reads stops
+# Evidence's strict build by itself (tests/test_dashboard_pages.py).
 
 
 @needs_node
