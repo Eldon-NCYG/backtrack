@@ -121,7 +121,7 @@ A few choices behind it:
 - **Some plays have no playlist.** A song played from an album or a search leaves that link empty, and so do the older plays, because Spotify's export doesn't say where they started.
 - **The common questions are worked out ahead.** Small summary tables hold the top songs of each month and the first time I played each song.
 
-Every key and every link in the diagram is tested each time the data is built. The columns are in [Data model](docs/data-model.md).
+Every key and every link in the diagram is tested each time the data is built. The tables and their rules are in [Data model](docs/data-model.md).
 
 ## What I learned
 

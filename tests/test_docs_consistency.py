@@ -5515,7 +5515,7 @@ def _data_model_problems(text: str) -> list[str]:
         if sorted(names) != sorted(columns.get(name, [])):
             problems.append(f"columns: {name}")
 
-    # The convention names every table with a user_id, and no other.
+    # LISTENING_TABLES, which the ADR 0025 test holds the page's list to, is what is built.
     with_user = sorted(name for name, names in columns.items() if "user_id" in names)
     if with_user != sorted(LISTENING_TABLES):
         problems.append("user_id")
@@ -5554,6 +5554,35 @@ def test_the_data_model_is_short_and_agrees_with_what_dbt_builds():
         assert old in text, old
         assert _data_model_problems(text.replace(old, new, 1)), old
 
+    # What one row is, for the tables where getting it wrong would give a wrong count.
+    tables = _section(text, "## Tables")
+    for name, grain in {
+        "fct_plays": "One play",
+        "fct_sessions": "One listening session",
+        "dim_track": "One track",
+        "dim_album": "One album release",
+        "dim_artist": "One artist",
+        "bridge_track_artist": "One track–artist pair",
+        "bridge_album_artist": "One album–artist pair",
+        "dim_playlist": "One playlist played from",
+        "dim_date": "One NZ calendar day",
+        "mart_monthly_top": "One track per user per NZ month, ranked",
+        "raw.plays_api": "One play per saved response, repeats included",
+        "stg_plays": "One music play",
+        "stg_response_plays": "One play in one response, every copy",
+        "int_sessions": "One play, with the session it is in",
+    }.items():
+        assert _table_row(tables, f"`{name}`") == [f"`{name}`", grain], name
+    # The one key column each table has in the diagram. The rest have a key of several.
+    assert re.findall(r"^ {8}(\w+ \w+) PK$", _er_diagram(text), re.MULTILINE) == [
+        "string session_id",
+        "string track_id",
+        "string album_id",
+        "string artist_id",
+        "date date_day",
+        "string playlist_id",
+    ]
+
     # Zero or one album: a play of a track no lookup has answered has none.
     assert sorted(_er_joins(text)) == sorted(
         [
@@ -5577,7 +5606,7 @@ def test_the_data_model_is_short_and_agrees_with_what_dbt_builds():
         ("ran 30 seconds or more and wasn't skipped", ADR_0032, "30 seconds or more"),
         ("after more than 30 minutes without a play", ADR_0026, "more than 30 minutes after"),
         ("Details come from the API first, then from a track lookup.", ADR_0033, "API's copy"),
-        ("staging removes them", ADR_0021, "`stg_plays` removes the repeats"),
+        ("`stg_plays` removes them", ADR_0021, "`stg_plays` removes the repeats"),
         ("A song's first play is its first counted play", ADR_0035, "first counted play"),
     ):
         (line,) = [line for line in rules.splitlines() if said in line]
@@ -5862,7 +5891,7 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
     )
 
 
-def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_built():
+def test_the_catalogue_marts_are_built_and_the_architecture_names_them():
     named = (
         "`dim_track`, `dim_album`, `dim_artist`, `bridge_track_artist` and `bridge_album_artist`"
     )
@@ -5906,7 +5935,7 @@ def test_the_catalogue_marts_are_built_and_the_docs_name_them_with_the_columns_b
     assert not _said_to_be_built("`mart_monthly_top` is built from the star.", "mart_monthly_top")
 
 
-def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
+def test_dim_date_is_built_with_its_columns_and_the_architecture_names_it():
     # The .yml lists the eight columns built, and no user_id (ADR 0025).
     assert _marts_columns("dim_date") == DIM_DATE_COLUMNS
     assert len(DIM_DATE_COLUMNS) == 8
@@ -5967,7 +5996,7 @@ def test_dim_date_is_built_and_the_docs_name_it_with_the_columns_built():
                 assert "dim_date" not in listed, path.relative_to(ROOT)
 
 
-def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_the_columns_built():
+def test_the_sessions_and_the_two_facts_are_built_and_the_architecture_names_them():
     named = "`int_sessions`, `fct_sessions` and `fct_plays`"
     assert _names_in(named) == SESSION_MODELS
 
@@ -6028,7 +6057,7 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_docs_name_them_with_th
                     assert f"`{model}`" not in listed, f"{path.relative_to(ROOT)}: {model}"
 
 
-def test_the_last_three_models_are_built_and_the_docs_name_them_with_the_columns_built():
+def test_the_last_three_models_are_built_and_the_architecture_names_them():
     # mart_monthly_top's plays add up: the test, with its file.
     totals_test = "assert_mart_monthly_top_plays_add_up_to_fct_plays"
     assert (ROOT / "transform" / "tests" / f"{totals_test}.sql").is_file()

@@ -166,7 +166,7 @@ erDiagram
 - The API and the export are merged in `stg_plays`. The same track within 1 second is the same play. The export gives its time and how long it ran, and the API gives its album and playlist ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
 - A play is counted (`is_counted`) when it ran 30 seconds or more and wasn't skipped. The API only lists plays like that, so its plays all count. Every count of plays on the dashboard uses this column ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
 - `ms_played`, `skipped` and `is_stream` are null for a play the export doesn't have, because the API never says.
-- `raw` keeps every repeat of a play, and staging removes them ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Podcasts and audiobooks are left out there too.
+- `raw` keeps every repeat of a play, and `stg_plays` removes them ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). Podcasts and audiobooks are left out there too.
 
 **Sessions**
 
@@ -182,18 +182,18 @@ erDiagram
 **Playlists and days**
 
 - `playlist_id` is null when a play wasn't started from a playlist, and for a play only the export has. A playlist Spotify made has a row and no name ([ADR 0010](adr/0010-playlist-as-its-own-dimension.md)).
-- `dim_date` has every day from the first play to the last sync loaded, so a day with no plays shows as zero.
+- `dim_date` has every day from the first play to the last sync that held a play, so a day with no plays shows as zero.
 - A song's first play is its first counted play ([ADR 0035](adr/0035-a-songs-first-play-is-its-first-counted-play.md)).
 
 ## Conventions
 
 - `user_id` on the tables about my listening, even with one user: `stg_plays`, `stg_playlists`, `int_sessions`, `fct_plays`, `fct_sessions`, `mart_monthly_top` and `mart_track_first_play`, and on the tables about my sync: `stg_sync_runs`, `stg_response_plays`, `fct_sync_runs`, `fct_possible_gaps`, `mart_sync_days` and `mart_playlist_answers`. The catalogue (the track, album and artist models and both bridges), `dim_date` and `dim_playlist` have none ([ADR 0025](adr/0025-listening-tables-carry-user-id.md)).
-- Timestamps are in UTC, with no local-time timestamp columns. `date_nz` and `hour_nz` are the New Zealand day and hour, worked out once, in staging.
+- Timestamps are in UTC, with no local-time timestamp columns. `date_nz` and `hour_nz` are the New Zealand day and hour, worked out once, in staging. Other time zones wait until there's more than one user.
 - Provider IDs (Spotify URI, ISRC) are columns, never table names.
 - dbt tests every key and every join in the diagram, because DuckDB isn't asked to enforce them.
 
 ## Known limits
 
 - One track longer than 30 minutes splits a session in two.
-- When the export has two records of one track within a second, the playlist can land on the wrong one. The count is still right ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
+- When one API play has two export records of its track within a second of it, the playlist can land on the wrong one. The count is still right ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
 - More than 50 plays between two syncs loses some, until an export fills the gap ([ADR 0006](adr/0006-sync-keeps-no-cursor.md)).
