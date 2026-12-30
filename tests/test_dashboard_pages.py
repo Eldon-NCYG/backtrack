@@ -2736,7 +2736,7 @@ def test_a_figure_in_one_of_the_overviews_sentences_has_its_thousands_separated(
 
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
-# are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
+# are skipped in CI's unit tests, which have neither. CI's `dashboard` job builds the site
 # from the default fake data. `strict_build` is in tests/dashboard_pages.py, where the
 # Charts page's real builds find it too.
 

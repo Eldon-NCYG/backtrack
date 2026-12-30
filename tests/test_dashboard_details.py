@@ -2138,7 +2138,7 @@ def test_a_share_that_lands_on_a_half_rounds_up_on_each_page(zone):
 
 # Real builds, with Evidence itself, on crafted warehouses. They need Node and the
 # installed packages (`make dashboard-build` installs them), so they run on the laptop and
-# are skipped in CI's `test` job, which has neither. CI's `dashboard` job builds the site
+# are skipped in CI's unit tests, which have neither. CI's `dashboard` job builds the site
 # from the default fake data.
 #
 # A built page holds the most played item's rows, out of sight behind the wrapper until the

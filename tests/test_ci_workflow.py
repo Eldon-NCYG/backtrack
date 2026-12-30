@@ -10,7 +10,6 @@ way into AWS. The last tests here check that no workflow brings either back.
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -105,10 +104,33 @@ def test_has_only_the_python_terraform_and_dashboard_jobs():
 
 
 def test_runs_setup_lint_and_tests_and_fails_on_a_stale_lockfile():
-    runs = re.findall(r"run:\s*(.+)", _jobs()["checks"])
-    assert runs == ["make setup", "make lint", "make fake", "make all"]
-    runs = re.findall(r"run:\s*(.+)", _jobs()["unit-tests"])
-    assert runs == ["make setup", "make test"]
+    # Each step after the actions is its name and its command, whole: a key more, such as an
+    # `env` that has pytest list the tests or make print its commands, would run nothing.
+    named = {
+        "checks": [
+            "name: Install\n        run: make setup",
+            "name: Lint\n        run: make lint",
+            "name: Fake data\n        run: make fake",
+            "name: Load and build\n        run: make all",
+        ],
+        "unit-tests": [
+            "name: Install\n        run: make setup",
+            "name: Unit tests\n        run: make test",
+        ],
+    }
+    # The checkout, actionlint and uv in the first, and the checkout and uv in the second.
+    for (name, commands), actions in zip(named.items(), (3, 2), strict=True):
+        steps = [step.strip() for step in _steps(_jobs()[name])]
+        assert steps[actions:] == commands, name
+        assert steps[0].split()[2:] == ["with:", "persist-credentials:", "false"], name
+        assert steps[actions - 1].split()[2:] == ["with:", "enable-cache:", "true"], name
+        assert not any("run:" in step for step in steps[:actions]), name
+    # It waits for nothing: a part that failed would have it skipped.
+    assert _settings(_jobs()["checks"]) == {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "10",
+        "env": {"UV_LOCKED": '"1"'},
+    }
     # CI has no .env, so the build must not be pointed anywhere: no variable that picks a
     # raw zone, a warehouse, a bucket or the fake zone is set in the workflow.
     for name in ("RAW_ROOT", "WAREHOUSE", "RAW_BUCKET", "FAKE"):
@@ -281,21 +303,22 @@ def test_the_unit_tests_run_as_three_parts_and_one_failing_does_not_stop_the_oth
         "timeout-minutes": "20",
         "env": {"UV_LOCKED": '"1"', "TESTS": "${{ matrix.tests }}"},
     }
-    assert re.search(r"^\s+persist-credentials: false$", job, re.MULTILINE)
 
 
 def test_every_test_file_is_in_exactly_one_part():
-    # Asked of pytest itself, through the target CI runs: a file in no part would never run
-    # on a pull request, and nothing would say so. A file with a new name is in the last part,
-    # which names what it leaves out and not what it holds.
+    # Asked of pytest itself, with the shell opening the patterns out as it does in the
+    # recipe: a file in no part would never run on a pull request, and nothing would say so.
+    # Not asked through `make test`: a TESTS given to an outer `make test` reaches one started
+    # in here and beats this one's, so this test would run itself, without end.
+    # tests/test_makefile.py holds the recipe.
     ran = []
     for part, tests in _parts().items():
         result = subprocess.run(
-            ["make", "-s", "--no-print-directory", "test", f"PY={sys.executable}"],
+            ["sh", "-c", f'"$0" -m pytest -q --collect-only -p no:cacheprovider {tests}']
+            + [sys.executable],
             cwd=ROOT,
             capture_output=True,
             text=True,
-            env={**os.environ, "TESTS": f"{tests} --collect-only -p no:cacheprovider"},
         )
         assert result.returncode == 0, (part, result.stdout[-2000:], result.stderr[-2000:])
         files = set(re.findall(r"^(tests/[\w/]+\.py)::", result.stdout, re.MULTILINE))
@@ -321,11 +344,15 @@ def test_the_last_job_keeps_the_name_mains_rules_require_and_runs_every_time():
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "5",
     }
+    # The one step, whole. A key more, such as a `shell` of its own, or a second line under
+    # `run`, could have it pass whatever the results are.
     (step,) = _steps(job)
-    assert step.split("\n")[:3] == [
+    assert step.strip().split("\n") == [
         "name: Every job above passed",
         "        env:",
         "          RESULTS: ${{ join(needs.*.result, ' ') }}",
+        '        run: echo "checks and unit-tests - $RESULTS" '
+        '&& test "$RESULTS" = "success success"',
     ]
 
 
@@ -466,12 +493,12 @@ def test_the_clean_up_changed_only_the_header_comment():
     before, added, dashboard_job = ("on:\n" + body).partition("\n\n  # The dashboard: ")
     assert added and dashboard_job.count("\n  dashboard:\n") == 1
     unchanged = hashlib.sha256((before + "\n").encode("utf-8")).hexdigest()
-    assert unchanged == "940e8c04c8664618df65c38f22d22dfe45081a1dab9c4ccff922b95733e74496", (
-        "The triggers, the permissions or the test or terraform job changed. "
+    assert unchanged == "e5915ff45dd913d11800a2b3fc07142434f5f6c6c8c6f485d71ede415dd93afe", (
+        "The triggers, the permissions, a Python job or the terraform job changed. "
         f"The fingerprint of what stands above the dashboard's job is now {unchanged}."
     )
     now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
-    assert now == "3f898b7683f27c4acd7cfcb0870325843acabddfa51ee7a2ed44658b84bdee59", (
+    assert now == "a07fb3b6b8351bebd17dc88bc3bfdc5ebfa5a4030b6a351f56291f72d8a49e87", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
         "change to CI's steps should update it or delete it on purpose. "
         f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."

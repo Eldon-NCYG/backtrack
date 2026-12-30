@@ -2,7 +2,7 @@
 
 Every test here reads files, and reads the SQL in them with Python's DuckDB. None needs
 Node or the installed packages, so the suite passes on a checkout where
-dashboard/node_modules does not exist: CI's `test` job never installs them. The
+dashboard/node_modules does not exist: CI's `unit-tests` job never installs them. The
 Makefile's two targets are tested in tests/test_dashboard_make.py and the CI job in
 tests/test_ci_workflow.py.
 

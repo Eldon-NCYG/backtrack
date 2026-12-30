@@ -2169,7 +2169,7 @@ def test_every_query_of_the_charts_page_is_one_this_file_runs():
 
 
 # Real builds, with Evidence itself, on crafted warehouses. They need Node and the installed
-# packages, so they run on the laptop and are skipped in CI's `test` job, which has neither.
+# packages, so they run on the laptop and are skipped in CI's unit tests, which have neither.
 
 # Nothing was played in the 30 days before 8 November 2026, and no play says where it was
 # started from.

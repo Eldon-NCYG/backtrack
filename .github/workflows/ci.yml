@@ -59,7 +59,7 @@ jobs:
       fail-fast: false
       matrix:
         # Parts are chosen by file name. The last one names what it leaves out, not what it
-        # holds, so a new test file always runs. A new part's pattern goes in both places.
+        # holds, so a new file in tests/ always runs. A new part's pattern goes in both places.
         include:
           - part: dashboard
             tests: tests/test_dashboard*.py
