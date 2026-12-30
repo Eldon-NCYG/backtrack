@@ -93,7 +93,10 @@ More detail in [Architecture](docs/architecture.md). To run it yourself, on made
 
 ## Data model
 
-Every play is one row, linked to the song, album, playlist, day and listening session it belongs to.
+This is a star schema: the things that happened sit in the middle, and the things that describe them sit around the outside.
+
+- **Facts:** `fct_plays` has one row per play, and `fct_sessions` has one row per listening session.
+- **Dimensions:** songs, albums, artists, playlists and dates, each stored once and shared by every play.
 
 ```mermaid
 erDiagram
@@ -109,7 +112,16 @@ erDiagram
     dim_artist ||--o{ bridge_album_artist : artist_id
 ```
 
-The columns are in [Data model](docs/data-model.md).
+A few choices behind it:
+
+- **Songs can have several artists.** The two bridge tables link them, so a collaboration is still one play and not two. The first artist listed is the main one.
+- **Albums stand on their own.** A play links straight to its album, so album charts don't have to go through the song.
+- **Every day is there, even the quiet ones.** The date table has a row for each day, so a day with no music shows as zero instead of disappearing.
+- **Days are New Zealand days.** Times are stored in UTC, and the local day and hour are worked out once, so a late-night play lands on the right date.
+- **Some plays have no playlist.** A song played from an album or a search leaves that link empty.
+- **The common questions are worked out ahead.** Small summary tables hold the top songs of each month and the first time I played each song.
+
+Every key and every link in the diagram is tested each time the data is built. The columns are in [Data model](docs/data-model.md).
 
 ## What I learned
 
