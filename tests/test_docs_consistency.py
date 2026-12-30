@@ -12099,7 +12099,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "All five bars are there whenever the period has a session, and they add up to the "
             "Sessions total.",
             "The axis that counts them steps in whole sessions: the chart is handed that one "
-            "option through its own `echartsOptions`, the only one on the page.",
+            "option through its own `echartsOptions`.",
         ),
         "Skips.": (
             "How many of the period's plays were skipped, and their share of the plays that say "
@@ -12169,9 +12169,13 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "'Not compared: not every play in ' || period.compared_with || ' says'",
     ):
         assert words in page, words
-    # The one chart option the plan names is the only one the page hands a chart.
-    assert page.count("echartsOptions=") == 1
+    # The plan names the two options the page hands a chart, and there is no third.
+    assert page.count("echartsOptions=") == 2
     assert " echartsOptions={{xAxis: {minInterval: 1}}} " in page
+    assert page.count("splitArea: {show: false}") == 2
+    assert "they are switched off so that the gap is dark." in _bullet(
+        so_far, "A gap sets the period's days apart."
+    )
     # The five groups and the five lengths, in the page's order.
     for names in (
         ("Playlists", "Albums", "Artist pages", "Spotify-made playlists", "Not recorded"),

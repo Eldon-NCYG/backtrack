@@ -1050,7 +1050,7 @@ No plays in this period.
 
 <Value data={year_note} column=note />
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} emptySet=pass emptyMessage="No days in this period." />
 
 ## Where plays start
 

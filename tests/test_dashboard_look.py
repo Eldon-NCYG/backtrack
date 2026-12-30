@@ -261,10 +261,16 @@ def test_links_are_in_the_text_colour_and_underlined_on_hover_and_focus():
     }
     link = rules["#evidence-main-article a"]
     assert "color: hsl(var(--twc-base-content)) !important;" in link
+    # A cover is a link too. One with no image shows letters, and those are not underlined.
     marked = rules[
-        "#evidence-main-article a[href]:hover, #evidence-main-article a[href]:focus-visible"
+        "#evidence-main-article a[href]:not(.cover):hover, "
+        "#evidence-main-article a[href]:not(.cover):focus-visible"
     ]
     assert "text-decoration: underline !important;" in marked
+    assert re.search(r'<a\s+class="cover"', _read(COMPONENTS / "Cover.svelte"))
+    underlined = [selector for selector, body in rules.items() if "underline " in body]
+    # The third is a link inside a sentence, where no cover is.
+    assert len(underlined) == 2 and "p.markdown a.markdown" in underlined[1]
     # Nothing is fetched from another server: no font, no image, no other stylesheet.
     assert "@import" not in text
     assert "url(" not in text

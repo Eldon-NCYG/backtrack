@@ -34,9 +34,9 @@ html {
 }
 
 /* A stock table writes a name with no page as a link with no address: it is no link, so it
-   gets no underline. */
-#evidence-main-article a[href]:hover,
-#evidence-main-article a[href]:focus-visible {
+   gets no underline. Nor does a cover, whose initials show when it has no image. */
+#evidence-main-article a[href]:not(.cover):hover,
+#evidence-main-article a[href]:not(.cover):focus-visible {
 	text-decoration: underline !important;
 	text-decoration-color: currentColor !important;
 	text-underline-offset: 3px;
@@ -171,6 +171,12 @@ html {
 /* Wide enough to sit beside the cover, or to go under it on a phone. */
 #evidence-main-article .number-one {
 	flex-basis: 220px;
+}
+
+/* The banner's and the favourites' space while a new period's rows are on their way. It is as
+   high as the banner's cover, so the page under the banner doesn't jump. */
+#evidence-main-article .waiting {
+	min-height: 200px;
 }
 
 #evidence-main-article .mini-bar {

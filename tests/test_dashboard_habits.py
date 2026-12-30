@@ -1684,8 +1684,11 @@ YEAR = (
     "\n"
     "<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order "
     "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 "
-    'cellHeight=20 leftPadding=24 title="Plays on each day" emptySet=pass '
-    'emptyMessage="No days in this period." />\n'
+    'cellHeight=20 leftPadding=24 title="Plays on each day" '
+    # Evidence draws light bands behind a heatmap, brighter than its cells. The first and the
+    # last week have days with no cell, where the bands would show.
+    "echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} "
+    'emptySet=pass emptyMessage="No days in this period." />\n'
 )
 STARTS = (
     "<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass "

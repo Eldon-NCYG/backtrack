@@ -1896,18 +1896,78 @@ def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
         assert empty in in_sight, empty
 
 
+def _if_block(page, first_line):
+    """The branches of the one `{#if}` block with this first line: each its condition, and
+    what it draws. A line of the block's own is at the start of its line, and an `{#if}`
+    inside a line of markup is part of the branch."""
+    depth, branches = 0, []
+    after = page.split(f"\n{first_line}\n")
+    assert len(after) == 2, first_line
+    for line in f"{first_line}\n{after[1]}".splitlines():
+        if line.startswith("{#if ") and not line.endswith("{/if}"):
+            depth += 1
+        if depth == 1 and re.match(r"\{(#if |:else)", line):
+            branches.append([line, ""])
+            continue
+        if line == "{/if}":
+            depth -= 1
+            if depth == 0:
+                return [(condition, " ".join(drawn.split())) for condition, drawn in branches]
+        branches[-1][1] += line + "\n"
+    raise AssertionError(f"{first_line} is never closed")
+
+
+WAITING = '<div class="waiting"></div>'
+
+
 def test_the_number_one_is_always_the_first_of_the_top_songs():
     # The banner reads the first row of the list it stands over, and nothing else, so the
-    # two can't disagree. With no row there is no banner.
+    # two can't disagree.
     page = _page_text(OVERVIEW)
-    (banner,) = re.findall(
-        r"^\{#if top_songs\.length > 0\}\n(.*?)^\{/if\}\n", page, re.MULTILINE | re.DOTALL
+    waiting, banner = _if_block(
+        page, "{#if !top_songs.error && !(top_songs.dataLoaded && top_songs.lengthLoaded)}"
     )
-    assert "Most played song" in banner and "size={200}" in banner
-    reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\.", banner))
+    # A query's count of rows can come before its rows, and its rows before the count. So
+    # while a new period loads the banner is a space of its own height, not a song named
+    # "undefined", and the page under it stays where it is.
+    assert waiting[1] == f"<Card> {WAITING} </Card>"
+    # With no row there is no banner, and with a failed query none either: the list under it
+    # says so.
+    assert banner[0] == "{:else if !top_songs.error && top_songs.length > 0}"
+    assert "Most played song" in banner[1] and "size={200}" in banner[1]
+    reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\.", banner[1]))
     assert reads == {("top_songs", "0")}
-    assert "data={" not in banner
-    assert "top_songs[" not in page.replace(banner, "")
+    assert "data={" not in banner[1]
+    assert page.count("top_songs[") == banner[1].count("top_songs[") > 0
+    look = (PAGES.parent / "components" / "look.css").read_text(encoding="utf-8")
+    assert "#evidence-main-article .waiting {\n\tmin-height: 200px;\n}\n" in look
+
+
+def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
+    page = _page_text(OVERVIEW)
+    failed, waiting, cards, none = _if_block(
+        page, "{#if new_favourites.error || new_favourite_days.error}"
+    )
+    # A query that failed has answered too, with no rows, and "no song reached 8 plays" would
+    # be a wrong answer. So the failure comes first, in the words of the top lists.
+    (sentence,) = re.findall(r'<p [^>]*role="alert">([^<]+)</p>', failed[1])
+    assert sentence == "These figures could not be read."
+    lists = (PAGES.parent / "components" / "RankedList.svelte").read_text(encoding="utf-8")
+    assert f'role="alert">{sentence}</p>' in lists
+    assert waiting == (
+        "{:else if !(new_favourites.dataLoaded && new_favourites.lengthLoaded "
+        "&& new_favourite_days.dataLoaded)}",
+        WAITING,
+    )
+    assert cards[0] == "{:else if new_favourites.length > 0}"
+    assert cards[1].startswith("<Grid ") and cards[1].endswith("</Grid>")
+    assert none == (
+        "{:else}",
+        "No song first played in this period reached 8 plays in its first 14 days.",
+    )
+    # Nowhere else does the page draw from either query.
+    for query in ("new_favourites as song", "new_favourite_days.filter("):
+        assert page.count(query) == cards[1].count(query) == 1, query
 
 
 # The warning on every page: the last dbt build had a failure, so what the page shows may
@@ -2263,6 +2323,9 @@ COVER_TAGS = [
 ]
 # The components of ours a page may use, and what draws each: dashboard/components/.
 OUR_COMPONENTS = {"Card", "Cover", "Header", "RankedList"}
+# Script written into a page's markup: a handler such as `on:click={...}` or `onclick="..."`,
+# or Svelte's other ways to hand an element a function or a variable.
+HANDLER = re.compile(r"\son:?\w+=|\s(?:on|bind|use):\w+")
 
 
 def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
@@ -2273,13 +2336,19 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
     for page in _all_pages():
         text = _page_text(page)
         assert "<script" not in text and "<style" not in text, page
+        assert HANDLER.findall(QUERY_BLOCK.sub("", text)) == [], page
         if page == OVERVIEW:
             # Its only loops are the new favourites and the days of each. Its plain tags are
             # boxes, words and links: nothing that runs or that asks for a file.
             assert text.count("{#each") == 2
             assert "{@html" not in text
             markup = QUERY_BLOCK.sub("", text)
-            assert set(re.findall(r"<([a-z]\w*)", markup)) == {"div", "span", "a", "b"}
+            assert set(re.findall(r"<([a-z]\w*)", markup)) == {"div", "span", "a", "b", "p"}
+            # And they have these attributes and no other.
+            tags = re.findall(r"<[a-z]\w*((?:\s+[\w:-]+=(?:\"[^\"]*\"|\{[^}]*\}))*)\s*>", markup)
+            assert len(tags) == len(re.findall(r"<[a-z]", markup))
+            names = {name for tag in tags for name in re.findall(r"([\w:-]+)=[\"{]", tag)}
+            assert names == {"class", "style", "title", "href", "role"}
             assert [tag for tag in PICKER_WRAPPERS if markup.count(tag) == 1] == PICKER_WRAPPERS
             # A name reaches the page as text, and an address only from a column that is a
             # link to one of the site's own pages.

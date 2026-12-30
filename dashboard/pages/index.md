@@ -878,7 +878,13 @@ Showing **<Value data={period} column=range_label />**
 
 <div class="flex flex-col gap-6">
 
-{#if top_songs.length > 0}
+{#if !top_songs.error && !(top_songs.dataLoaded && top_songs.lengthLoaded)}
+
+<Card>
+<div class="waiting"></div>
+</Card>
+
+{:else if !top_songs.error && top_songs.length > 0}
 
 <Card>
 <div class="flex flex-wrap items-center gap-6">
@@ -918,7 +924,15 @@ Showing **<Value data={period} column=range_label />**
 
 <Card title="New favourites" note="Songs first played in this period, by their plays in the 14 days from that first play">
 
-{#if new_favourites.length > 0}
+{#if new_favourites.error || new_favourite_days.error}
+
+<p class="text-[13px] text-base-content-muted" role="alert">These figures could not be read.</p>
+
+{:else if !(new_favourites.dataLoaded && new_favourites.lengthLoaded && new_favourite_days.dataLoaded)}
+
+<div class="waiting"></div>
+
+{:else if new_favourites.length > 0}
 
 <Grid cols=5 gapSize=md>
 {#each new_favourites as song}
@@ -947,7 +961,7 @@ Showing **<Value data={period} column=range_label />**
 {/each}
 </Grid>
 
-{:else if new_favourites.dataLoaded}
+{:else}
 
 No song first played in this period reached 8 plays in its first 14 days.
 
