@@ -1205,11 +1205,16 @@ def test_readme_and_the_running_guide_say_what_runs_the_sync_and_where_the_crede
     assert 'SCHED["EventBridge Scheduler<br/>every 30 minutes"]' in readme
     assert 'SYNC["Lambda<br/>collects new plays"]' in readme
     assert "SCHED --> SYNC" in readme
-    assert "API --> SYNC --> RAW" in readme
     assert "| AWS Lambda and EventBridge Scheduler | Run the collection on a schedule" in readme
     # The README's diagram leaves the track lookups out. Their answers never reach the
-    # bucket (ADR 0031), so only the sync and the export have an arrow to it.
-    assert re.findall(r"(\w+) --> RAW\n", readme) == ["SYNC", "EXP"]
+    # bucket (ADR 0031), so only the sync and the export have an arrow to it. Every line
+    # that names the bucket is listed, so no other kind of arrow gets past.
+    assert [line.strip() for line in readme.splitlines() if re.search(r"\bRAW\b", line)] == [
+        'RAW[("S3<br/>raw files")]',
+        "API --> SYNC --> RAW",
+        "EXP --> RAW",
+        "RAW --> DB",
+    ]
     assert "EventBridge Scheduler starts the sync every 30 minutes" in running
     # GitHub Actions is named once, for CI, and never as what runs the sync.
     assert re.findall(r"GitHub Actions.*", readme) == [
@@ -1675,6 +1680,8 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     ):
         assert unwanted.search(said), said
     assert not unwanted.search(readme)
+    # The owner took this section out, so it stays out at any heading level.
+    assert "what i learned" not in readme.lower()
     # The only code blocks are the two diagrams, so no command came back in any shell's.
     assert re.findall(r"^```(\S+)", readme, re.MULTILINE) == ["mermaid", "mermaid"]
     # The parked pieces are in the architecture doc, not here: it shows what exists.

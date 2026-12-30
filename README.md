@@ -41,7 +41,7 @@ flowchart LR
     subgraph AWS["AWS, set up with Terraform"]
         SCHED["EventBridge Scheduler<br/>every 30 minutes"]
         SYNC["Lambda<br/>collects new plays"]
-        RAW[("S3<br/>original files")]
+        RAW[("S3<br/>raw files")]
     end
 
     subgraph LOCAL["Local"]
