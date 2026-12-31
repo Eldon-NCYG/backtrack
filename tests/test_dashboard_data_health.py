@@ -1095,11 +1095,12 @@ def test_every_query_of_the_page_is_one_this_file_runs():
 def test_the_page_has_no_picker_and_says_its_times_are_new_zealands():
     text = page_text()
 
-    for picker in ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "inputs."):
+    pickers = ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "PeriodFilter")
+    for picker in (*pickers, "inputs."):
         assert picker not in text, picker
     assert (
         "\nThis page is about the pipeline and not about a period, so it has no period "
-        "picker. Every time on it is New Zealand time.\n"
+        "filter. Every time on it is New Zealand time.\n"
     ) in text
     # The check block's first count is named for what it is counted from.
     assert '<Column id=from_the_sites_rows fmt=num0 title="From the site\'s rows" />' in text
