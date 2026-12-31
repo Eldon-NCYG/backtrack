@@ -21,7 +21,7 @@ from dashboard_pages import (
     Play,
     crafted_warehouse,
     load_sources,
-    needs_node,
+    needs_only_node,
     page_queries,
     picked,
     run_page_query,
@@ -166,6 +166,12 @@ def test_an_unfinished_period_compares_with_as_many_days_of_the_one_before(zone)
         ("2026-01-05", "2026", ("2025-01-01", "2025-01-05", "1 to 5 Jan 2025")),
         # An unfinished range across New Year.
         ("2026-02-10", "2026-01_2026-02", ("2025-11-01", "2025-12-11", "1 Nov to 11 Dec 2025")),
+        # One set against days that cross New Year themselves: both years are said.
+        (
+            "2026-04-20",
+            "2026-02_2026-04",
+            ("2025-11-01", "2026-01-18", "1 Nov 2025 to 18 Jan 2026"),
+        ),
         # A whole leap year against 365 days, and a year less one day of it: it stops too.
         ("2024-12-30", "2024", ("2023-01-01", "2023-12-31", "1 Jan to 31 Dec 2023")),
     ],
@@ -281,7 +287,7 @@ def _clicks(start, *clicks):
     )
 
 
-@needs_node
+@needs_only_node
 @pytest.mark.parametrize(
     ("start", "clicks", "ends"),
     [
@@ -321,7 +327,7 @@ def test_what_a_click_picks(start, clicks, ends):
     assert _clicks(start, *clicks) == ends
 
 
-@needs_node
+@needs_only_node
 def test_only_an_exact_form_comes_out_of_an_address():
     forms = ["2025", "2025-06", "2025-01_2025-06", "7d", "30d", "12m", "all"]
     forms += ["custom&from=2025-11&to=2026-02", "custom&from=&to=2025-06-09", "custom&from=&to="]
@@ -359,7 +365,7 @@ def test_only_an_exact_form_comes_out_of_an_address():
     assert (stamps["state"], stamps["badState"]) == ("period=2024", "")
 
 
-@needs_node
+@needs_only_node
 def test_the_buttons_and_the_query_agree_on_what_an_address_picks():
     # The filter marks its buttons by period.js and the figures follow the query. Each reads
     # the address for itself, so every address has to mean one thing to both.
@@ -397,7 +403,7 @@ def test_the_buttons_and_the_query_agree_on_what_an_address_picks():
             assert row["start_day"][:4] == row["end_day"][:4] == choice["year"], address
 
 
-@needs_node
+@needs_only_node
 def test_a_typed_range_that_cannot_be_shown_says_why():
     assert _node(
         "return g.ranges.map(([from, to]) => p.customProblem(from, to, g.held));",
@@ -411,7 +417,17 @@ def test_a_typed_range_that_cannot_be_shown_says_why():
     ]
 
 
-@needs_node
+@needs_only_node
+def test_the_years_offered_are_the_ones_held_newest_first():
+    assert _node("return p.yearsOf(g.held);") == ["2026", "2025", "2024"]
+    assert _node("return p.RECENT;") == [
+        {"kind": "7d", "label": "Last 7 days"},
+        {"kind": "30d", "label": "Last 30 days"},
+        {"kind": "12m", "label": "Last 12 months"},
+    ]
+
+
+@needs_only_node
 def test_the_visits_last_period_is_checked_when_it_is_read_back():
     assert _node(
         """
@@ -491,6 +507,40 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
     assert "disabled={!heldMonths.has(`${year}-${number}`)}" in filters
     assert ">Click another month to make a range</p>" in filters
     assert "class:unseen={!isOneMonth(choice)}" in filters
+    # Which rule each button follows, and when it says it is picked.
+    for one, picked_when, click in (
+        ("All time", "choice?.kind === 'all'", "pick({ kind: 'all' })"),
+        ("{one}", "year === one", "pick(clickYear(choice, one, held))"),
+        ("Whole year", "choice.kind === 'year'", "pick({ kind: 'year', year })"),
+        (
+            "{label}",
+            "isPicked(`${year}-${number}`, choice)",
+            "pick(clickMonth(choice, `${year}-${number}`, held))",
+        ),
+        ("{label}", "choice?.kind === kind", "pick({ kind })"),
+    ):
+        assert re.search(
+            rf"<button\s+type=\"button\"\s+aria-pressed=\{{{re.escape(picked_when)}\}}\s+"
+            rf"(?:disabled=\{{[^\n]+\}}\s+)?on:click=\{{\(\) => {re.escape(click)}\}}>"
+            rf"{re.escape(one)}</button\s*>",
+            filters,
+        ), one
+    assert "aria-pressed={choice?.kind === 'custom'} on:click={startCustom}" in filters
+    assert "month >= picked.first && month <= picked.last;" in filters
+    # The years held, newest first, and the months in the order period.js takes them.
+    assert "{#each yearsOf(held) as one (one)}" in filters
+    assert ".sort((a, b) => (a.month < b.month ? -1 : 1));" in filters
+    # A range that can't be shown is not picked, and Custom waits for a recent period's days.
+    assert "if (!problem) pick({ kind: 'custom', from, to });" in filters
+    assert "if (period[0]?.kind !== choice.kind) return;" in filters
+    # Picked shows by a bar under the word too, and the hint goes with a second month. On a
+    # phone a row scrolls inside itself.
+    for rule in (
+        r"button\[aria-pressed='true'\]::after \{\n\t\tcontent: '';",
+        r"\.unseen \{\n\t\tvisibility: hidden;",
+        r"\.row \{[^}]*\n\t\toverflow-x: auto;",
+    ):
+        assert re.search(rf"\n\t{rule}", filters), rule
     # A click replaces the entry, and is no move to another page: Evidence takes the page
     # away during a move, and with it the keyboard's focus.
     assert "replaceState(`?${period}`, { period })" in filters
@@ -503,6 +553,19 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
     assert "if (months?.length > 0) {\n\t\theld = months" in filters
     settled = (COMPONENTS / "Settled.svelte").read_text(encoding="utf-8")
     assert "$: if (answered) {\n\t\tshown = queries;\n\t\topen = true;\n\t}" in settled
+    # A query has answered when it is of this address and all its rows are there, or it failed.
+    # Until all of them have, the page stays on the last figures, or shut when it has none.
+    for line in (
+        "Boolean(query?.originalText?.includes(asked)) &&\n"
+        "\t\tBoolean(query.error || (query.dataLoaded && query.lengthLoaded));",
+        "$: answered = mounted && "
+        "Object.values(queries).every((query) => hasAnswered(query, asked));",
+        "let open = false;",
+        'class:closed={!open} class:waiting={!answered} aria-busy={!answered}>',
+        "<slot {...shown} />",
+        ".closed {\n\t\tdisplay: none;\n\t}",
+    ):
+        assert settled.count(line) == 1, line
     # The text it looks for is the one the pages' queries hold.
     assert "as stamp`" in settled
     for page in FILTERED:
@@ -515,3 +578,12 @@ def test_the_header_carries_the_period_between_the_pages_that_have_one():
     assert "$: stamp = !mounted ? '' : hasPeriod ? stampAt($page) : recall();" in header
     assert "$: if (mounted && hasPeriod) remember(stamp);" in header
     assert "<a href={withPeriod(href, stamp)}" in header
+    assert "<a class=\"home\" href={withPeriod('/', stamp)}>" in header
+    assert "carried && WITH_A_PERIOD.includes(href) ? `${href}?${carried}` : href;" in header
+    # The one other link to a page with a period, on a detail page with nothing to show.
+    back = (COMPONENTS / "BackToCharts.svelte").read_text(encoding="utf-8")
+    assert "onMount(() => (stamp = recall()));" in back
+    assert "<a href={stamp ? `/charts/?${stamp}` : '/charts/'}>Back to Charts</a>" in back
+    plain = re.compile(r"""\]\(/(?:charts/|habits/)?\)|href=["']/(?:charts/|habits/)?["']""")
+    for page in PAGES.glob("*.md"):
+        assert not plain.search(page.read_text(encoding="utf-8")), page

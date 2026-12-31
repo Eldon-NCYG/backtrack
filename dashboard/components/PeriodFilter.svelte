@@ -66,14 +66,17 @@
 	}
 
 	// Custom starts on what is picked: a year or months as they are written, a recent period
-	// by its first and last day, and all time as two empty boxes.
+	// by its first and last day, and all time as two empty boxes. A recent period has no days
+	// until its query has answered: a click before that does nothing.
 	function startCustom() {
 		if (choice?.kind === 'custom' || !held.length) return;
 		let ends = { from: '', to: '' };
 		if (choice.kind === 'year') ends = { from: choice.year, to: choice.year };
 		else if (choice.kind === 'months') ends = { from: choice.first, to: choice.last };
-		else if (choice.kind !== 'all' && period[0]?.kind === choice.kind)
+		else if (choice.kind !== 'all') {
+			if (period[0]?.kind !== choice.kind) return;
 			ends = { from: period[0].start_day, to: period[0].end_day };
+		}
 		pick({ kind: 'custom', ...ends });
 	}
 
@@ -93,9 +96,10 @@
 		for (const row of rows?.querySelectorAll('.row') ?? []) {
 			const picked = [...row.querySelectorAll('[aria-pressed="true"]')];
 			if (!picked.length || row.scrollWidth <= row.clientWidth) continue;
-			const left = picked[0].offsetLeft - row.offsetLeft;
+			// A button's place is counted from its row, which is `position: relative`.
+			const left = picked[0].offsetLeft;
 			const right = picked[picked.length - 1].offsetLeft + picked[picked.length - 1].offsetWidth;
-			if (left < row.scrollLeft || right - row.offsetLeft > row.scrollLeft + row.clientWidth) {
+			if (left < row.scrollLeft || right > row.scrollLeft + row.clientWidth) {
 				row.scrollLeft = left - 24;
 			}
 		}

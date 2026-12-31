@@ -515,7 +515,7 @@ def test_all_text_stands_out_from_what_is_behind_it():
                 pairs.append((f"{file.name} {selector}", colour_of(said["color"]), one))
     assert {file for file in STYLED if any(where.startswith(file.name) for where, *_ in pairs)} == {
         *STYLED
-    } - {COMPONENTS / "Cover.svelte", COMPONENTS / "Settled.svelte"}
+    } - {COMPONENTS / name for name in ("BackToCharts.svelte", "Cover.svelte", "Settled.svelte")}
     # A cover's initials, on the tile of every hue an ID can give.
     cover = _read(COMPONENTS / "Cover.svelte")
     (saturation, lightness) = re.findall(r"return `hsl\(\$\{hash\}, (\d+)%, (\d+)%\)`;", cover)[0]

@@ -104,6 +104,7 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/sources/backtrack/check_totals.sql",
         "dashboard/sources/backtrack/calendar.sql",
         "dashboard/sources/backtrack/covers.sql",
+        "dashboard/components/BackToCharts.svelte",
         "dashboard/components/Card.svelte",
         "dashboard/components/Cover.svelte",
         "dashboard/components/Header.svelte",

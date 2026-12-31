@@ -868,8 +868,10 @@ order by top.rank
 
 ```sql notes
 -- The sentences under the cards: what the tab counts, what a move is compared with, what
--- a share is out of, and what the number ones are. Always one row.
+-- a share is out of, and what the number ones are. Always one row. It names its tab too: the
+-- cards read it from here, so the last tab's rows never stand under the next one's name.
 select
+    '${inputs.tab}' as tab,
     case '${inputs.tab}'
         when 'songs' then 'A song''s plays are its counted plays in the period.'
         when 'artists' then
@@ -1173,7 +1175,7 @@ order by months.year_month desc
 
 Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
-{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'before'}
+{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'before'}
 
 <Value data={playlist_state} column=note />
 
@@ -1183,17 +1185,17 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=rule />
 
-{#key inputs.tab}
-<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
+{#key notes[0]?.tab}
+<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {notes[0]?.tab} to rank in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
-{#if inputs.tab === 'albums'}
+{#if notes[0]?.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
 {:else}
     <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
 {/if}
-{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+{#if notes[0]?.tab === 'songs' || notes[0]?.tab === 'albums'}
     <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
 {:else}
     <Column id=detail title="By" wrap=true />
@@ -1206,7 +1208,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=moves /> <Value data={notes} column=share />
 
-{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'partly'}
+{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'partly'}
 
 <Value data={playlist_state} column=note />
 
@@ -1214,7 +1216,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {period[0]?.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {notes[0]?.tab}, plays per {period[0]?.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
 

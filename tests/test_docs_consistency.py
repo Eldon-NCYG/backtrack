@@ -11047,7 +11047,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         assert "<TextInput name=find " in page and "search=" not in page, kind
         assert "\nsidebar_link: false\n" in page, kind
         assert "sidebar_position" not in page, kind
-        assert "[Back to Charts](/charts/)" in page, kind
+        assert "<BackToCharts />" in page, kind
     # The rule for every page says the detail pages have no filter.
     rules = _section(plan, "## Rules for every page")
     assert (
@@ -11124,11 +11124,12 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
         assert "'(no name)'" in page
     assert "contentType=link" in charts and charts.count("sortable=false") == 2
     assert overview.count("<RankedList ") == 3
-    assert charts.count("{#key inputs.tab}") == 2
-    plain_on_albums = (
-        "{#if inputs.tab === 'albums'}\n" '    <Column id=name title="Name" wrap=true />'
-    )
-    assert charts.count(plain_on_albums) == 2
+    assert charts.count("{#key inputs.tab}") == charts.count("{#key notes[0]?.tab}") == 1
+    for tab in ("inputs.tab", "notes[0]?.tab"):
+        plain_on_albums = (
+            f"{{#if {tab} === 'albums'}}\n" '    <Column id=name title="Name" wrap=true />'
+        )
+        assert charts.count(plain_on_albums) == 1, tab
     assert "{#if song.artist_link}<a href={song.artist_link}>" in overview
 
 
@@ -11163,9 +11164,17 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     config = _read("dashboard/evidence.config.yaml")
     assert "default: dark" in config and "switcher: false" in config
     components = sorted(path.stem for path in (ROOT / "dashboard/components").glob("*.svelte"))
-    assert components == ["Card", "Cover", "Header", "PeriodFilter", "RankedList", "Settled"]
+    assert components == [
+        "BackToCharts",
+        "Card",
+        "Cover",
+        "Header",
+        "PeriodFilter",
+        "RankedList",
+        "Settled",
+    ]
     for name in components:
-        assert f"`{name}` is " in _bullet(how, "Six components of our own,"), name
+        assert f"`{name}` is " in _bullet(how, "Seven components of our own,"), name
     for path in (
         "pages/+layout.svelte",
         "components/look.css",

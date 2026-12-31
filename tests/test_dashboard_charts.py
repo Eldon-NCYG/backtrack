@@ -1940,7 +1940,7 @@ def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
 # it in the link's colour. A column put in by an `{#if}` after the table is drawn would
 # go to the table's far end, so each table is inside a `{#key}` on the tab: picking a tab
 # draws it afresh, with its columns in the order written.
-NAME_COLUMNS = """{#if inputs.tab === 'albums'}
+ONES_NAME_COLUMNS = """{#if inputs.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
 {:else}
     <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
@@ -1951,10 +1951,14 @@ NAME_COLUMNS = """{#if inputs.tab === 'albums'}
     <Column id=detail title="By" wrap=true />
 {/if}
 """
+# The cards of the period keep the last tab's rows until the next one's have come, so they
+# take the tab from the rows they show and not from the button. The number ones don't wait.
+HELD_TAB = "notes[0]?.tab"
+NAME_COLUMNS = ONES_NAME_COLUMNS.replace("inputs.tab", HELD_TAB)
 TOP_TABLE = (
-    "{#key inputs.tab}\n"
+    "{#key notes[0]?.tab}\n"
     "<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass "
-    'emptyMessage="No {inputs.tab} to rank in this period.">'
+    'emptyMessage="No {notes[0]?.tab} to rank in this period.">'
     """
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
@@ -1984,9 +1988,9 @@ CHART_OPTIONS = (
 )
 CHART = (
     "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true "
-    'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per '
-    f'{{period[0]?.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
-    'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">\n'
+    'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {notes[0]?.tab}, '
+    f'plays per {{period[0]?.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
+    'emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period.">\n'
     "    <Line markers=true />\n"
     "</Chart>\n"
 )
@@ -2000,14 +2004,14 @@ ONES_TABLE = (
     <Column id=month_label title="Month" />
     <Column id=cover title="Cover" contentType=html />
 """
-    + NAME_COLUMNS
+    + ONES_NAME_COLUMNS
     + """    <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 {/key}
 """
 )
 BEFORE_THE_FIRST_SYNC = (
-    "{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'before'}\n"
+    "{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'before'}\n"
     "\n"
     "<Value data={playlist_state} column=note />\n"
     "\n"
@@ -2056,7 +2060,16 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     assert "{#if" not in around and "{/if}" not in around and "{:else}" not in around
     assert ONES_TABLE.count("{#if") == TOP_TABLE.count("{#if") == NAME_COLUMNS.count("{#if") == 2
     # A `{#key}` holds each table and nothing else, and no other is on the page.
-    assert text.count("{#key ") == text.count("{#key inputs.tab}\n<DataTable ") == 2
+    assert text.count("{#key ") == len(re.findall(r"\{#key [^}]+\}\n<DataTable ", text)) == 2
+    assert "inputs.tab" not in showing.partition("## The number one of every month")[0]
+    for tab in ("songs", "artists", "albums", "playlists"):
+        (notes,) = run_page_query(
+            load_sources(crafted_warehouse([Play("2026-03-01")], "2026-03-02")),
+            CHARTS,
+            "notes",
+            picked("all", tab=tab),
+        )
+        assert notes["tab"] == tab
     assert text.count("{/key}") == text.count("</DataTable>\n{/key}\n") == 2
     assert ONES_TABLE not in of_the_period
     assert "The number one of every month" not in of_the_period
@@ -2064,7 +2077,7 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     assert text.count("<DataTable ") == 2
     # A period that starts before the first sync day says since when the tab counts.
     assert (
-        "{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'partly'}\n"
+        "{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'partly'}\n"
         "\n"
         "<Value data={playlist_state} column=note />\n"
         "\n"

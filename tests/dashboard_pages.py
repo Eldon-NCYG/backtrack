@@ -864,6 +864,11 @@ needs_node = pytest.mark.skipif(
     not EVIDENCE.exists() or shutil.which("node") is None,
     reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
 )
+# components/period.js needs node and no package, so its own tests run in CI too, whose
+# machines come with a node.
+needs_only_node = pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node: install Node 24"
+)
 # What Evidence prints when a page's query fails, as the Makefile has it: the text
 # `make dashboard-build` looks for in the build's output.
 (QUERY_FAILED,) = re.findall(
