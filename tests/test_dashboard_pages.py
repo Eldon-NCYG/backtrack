@@ -3205,9 +3205,9 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     # and the album's has no page to open.
     assert (
         "This time last year 10 to 30 Nov 2025 "
-        "UT &lt;u>Then&lt;/u> Song · &lt;s>Them&lt;/s> 2 plays "
-        "ST &lt;s>Them&lt;/s> Artist 2 plays "
-        "QT &lt;q>Those&lt;/q> Album 2 plays Top songs Plays 1 "
+        "U &lt;u>Then&lt;/u> Song · &lt;s>Them&lt;/s> 2 plays "
+        "S &lt;s>Them&lt;/s> Artist 2 plays "
+        "Q &lt;q>Those&lt;/q> Album 2 plays Top songs Plays 1 "
     ) in overview
     for tag in ("<u>", "<s>", "<q>"):
         assert tag not in in_the_page, tag

@@ -992,34 +992,34 @@ with picked as materialized (
     from ${period}
 ),
 
--- A year or a run of months is the whole of last year's, also when this one is not over.
--- Any other period is the same dates, which the warehouse has counted back. When its last
--- day a year back is not before its first day, it is longer than a year.
-span as (
+-- What the period's own days say, read in one pass: a join for its first day and one for its
+-- last took the browser's DuckDB half a second on a history of 12 years.
+ends as materialized (
     select
-        picked.kind in ('year', 'months') as is_whole,
+        picked.kind,
+        min(days.day_number) as first_number,
         case
-            when picked.kind = 'year' then first_days.january_number
-            else first_days.month_number
-        end - 12 as first_month,
+            when picked.kind = 'year' then min(days.january_number)
+            else min(days.month_number)
+        end as first_month,
         case
-            when picked.kind = 'year' then first_days.january_number + 11
-            else last_days.month_number
-        end - 12 as last_month,
-        first_days.year_before_number as first_number,
-        last_days.year_before_number as last_number
-    from picked
-    inner join backtrack.days as first_days
-        on picked.start_day = first_days.day
-    inner join backtrack.days as last_days
-        on picked.end_day = last_days.day
+            when picked.kind = 'year' then max(days.january_number) + 11
+            else max(days.month_number)
+        end as last_month,
+        min(days.year_before_number) as first_before,
+        max(days.year_before_number) as last_before
+    from backtrack.days as days
+    cross join picked
     where
-        picked.kind <> 'all'
-        and last_days.year_before_number < first_days.day_number
+        days.day between picked.start_day and picked.end_day
+        and picked.kind <> 'all'
+    group by picked.kind
 ),
 
--- Of those days, the ones the warehouse holds. The card names them as the page names the
--- period's own.
+-- The days a year earlier that the warehouse holds. A year or a run of months is the whole
+-- of last year's, also when this one is not over. Any other period is the same dates, which
+-- the warehouse has counted back: when its last day a year back is not before its first
+-- day, it is longer than a year. The card names the days as the page names the period's own.
 held as materialized (
     select
         min(days.day) as start_day,
@@ -1027,12 +1027,13 @@ held as materialized (
         arg_min(days.day_label, days.day) as start_label,
         arg_max(days.day_label, days.day) as end_label
     from backtrack.days as days
-    cross join span
+    cross join ends
     where
-        case
-            when span.is_whole
-                then days.month_number between span.first_month and span.last_month
-            else days.day_number between span.first_number and span.last_number
+        ends.last_before < ends.first_number
+        and case
+            when ends.kind in ('year', 'months')
+                then days.month_number between ends.first_month - 12 and ends.last_month - 12
+            else days.day_number between ends.first_before and ends.last_before
         end
 ),
 
