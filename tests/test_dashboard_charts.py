@@ -1622,12 +1622,13 @@ def test_a_name_reaches_the_page_as_its_own_text_and_is_in_no_markup(zone):
 # owner is no artist, so those rows have none and the list draws plain text.
 #
 # Everything here reads the tab from the rows shown and not from the button: the last tab's
-# rows stay until the next one's have come.
+# rows stay until the next one's have come. When that query fails after a click it has no row,
+# and the words are plain ones: "Top 15", and never "Top 15 undefined".
 HELD_TAB = "notes[0]?.tab"
 TOP_LIST = (
-    '<RankedList data={top} title="Top 15 {notes[0]?.tab}" id=item_id name=name '
+    "<RankedList data={top} title=\"Top 15 {notes[0]?.tab ?? ''}\" id=item_id name=name "
     "link=name_link detail=detail detailLink=detail_link size={48} share=share trend=trend "
-    'empty="No {notes[0]?.tab} to rank in this period.">\n'
+    "empty=\"No {notes[0]?.tab ?? 'plays'} to rank in this period.\">\n"
     "\n"
     "{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'partly'}\n"
     "\n"
@@ -1665,7 +1666,7 @@ CHART = (
     "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true "
     f'showAllXAxisLabels=false chartType="Line Chart" '
     'chartAreaHeight=200 leftPadding=30 rightPadding=46 emptySet=pass '
-    'emptyMessage="No {notes[0]?.tab} to draw in this period." '
+    "emptyMessage=\"No {notes[0]?.tab ?? 'plays'} to draw in this period.\" "
     f'echartsOptions={CHART_OPTIONS}>\n'
     "    <Line markers=true />\n"
     "</Chart>\n"
@@ -1743,6 +1744,20 @@ An artist's cover is the cover of one of their albums: the warehouse holds no ph
 
 </Details>
 """
+
+
+def test_the_tabs_name_has_plain_words_in_its_place_when_its_query_fails():
+    # Every place that writes the tab's name into words, and none without a fallback.
+    written = re.findall(r"[^\"{}]*\{notes\[0\]\?\.tab[^}]*\}[^\"]*\"", _page_text(CHARTS))
+    assert [words for words in written if words.startswith(("Top", "No"))] == [
+        "Top 15 {notes[0]?.tab ?? ''}\"",
+        "No {notes[0]?.tab ?? 'plays'} to rank in this period.\"",
+        "No {notes[0]?.tab ?? 'plays'} to draw in this period.\"",
+    ]
+    # Everywhere else it is only compared, or is the key that shuts the list again.
+    rest = re.sub(r"\{notes\[0\]\?\.tab \?\? '\w*'\}", "", _page_text(CHARTS))
+    assert re.findall(r"notes\[0\]\?\.tab(?! === ')", rest) == ["notes[0]?.tab"]
+    assert rest.count("{#key notes[0]?.tab}") == 1
 
 
 def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
