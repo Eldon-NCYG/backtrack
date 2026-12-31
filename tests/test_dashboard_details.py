@@ -2580,6 +2580,7 @@ HOLES = {
 }
 LINK_QUERIES = [
     (OVERVIEW, "new_favourites"),
+    (OVERVIEW, "last_year"),
     (OVERVIEW, "top_songs"),
     (OVERVIEW, "top_artists"),
     (OVERVIEW, "top_playlists"),
@@ -2752,11 +2753,12 @@ def test_the_overview_and_the_charts_page_draw_each_name_as_a_link_in_its_own_pl
     rows = "\n".join(line.strip() for line in rows.splitlines()) + "\n"
     assert ROW_NAMES in rows
     assert rows.count("<a ") == 2
-    # The banner and the cards are written by hand, so their links are too: the only four on
-    # the page, each to an address a query made.
+    # The banner, the cards and last year's three are written by hand, so their links are
+    # too: the only six on the page, each to an address a query made. tests/
+    # test_dashboard_pages.py holds last year's two.
     for names in (*NUMBER_ONE_NAMES, CARD_NAMES):
         assert overview.count(names) == 1, names
-    assert len(re.findall(r"<a [^>]*>", overview)) == 4
+    assert len(re.findall(r"<a [^>]*>", overview)) == 6
     assert re.findall(r"<a [^>]*>", QUERY_BLOCK.sub("", charts)) == []
     # Each opens in the same tab, so Back returns to the list.
     for text in (overview, charts, rows):

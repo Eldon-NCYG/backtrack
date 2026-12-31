@@ -11,6 +11,8 @@ None of this needs Node. The eight real builds at the end do, and are skipped wi
 
 import re
 import shutil
+from datetime import date, timedelta
+from urllib.parse import quote
 
 import duckdb
 import pytest
@@ -1223,7 +1225,13 @@ def test_no_cover_is_joined_before_the_plays_are_counted_and_ranked():
     with_covers = {
         name: sql for name, sql in page_queries(OVERVIEW).items() if "backtrack.covers" in sql
     }
-    assert sorted(with_covers) == ["new_favourites", "top_artists", "top_playlists", "top_songs"]
+    assert sorted(with_covers) == [
+        "last_year",
+        "new_favourites",
+        "top_artists",
+        "top_playlists",
+        "top_songs",
+    ]
     for name, sql in with_covers.items():
         steps, last = sql.rsplit("\n)\n\nselect\n", 1)
         assert "covers" not in "\n".join(
@@ -1232,7 +1240,10 @@ def test_no_cover_is_joined_before_the_plays_are_counted_and_ranked():
         assert "row_number() over (" in steps and "count(*)" in steps, name
         assert "\nfrom ranked\nleft join " in last, name
         assert "count(" not in last and "over (" not in last and "distinct" not in last, name
-        assert last.count("left join backtrack.covers as covers\n    on covers.kind = '") == 1, name
+        # A list has one kind of thing, and last year's three rows are of three.
+        kind = "ranked.kind\n" if name == "last_year" else "'"
+        joined = f"left join backtrack.covers as covers\n    on covers.kind = {kind}"
+        assert last.count(joined) == 1, name
 
 
 def test_top_songs_rank_the_periods_counted_plays(zone):
@@ -1599,6 +1610,273 @@ def test_twelve_years_of_months_are_a_bar_each():
     assert [bars[0]["plays"], bars[-1]["plays"]] == [1, 1]
 
 
+# This time last year: the number one song, artist and album of the period a year earlier.
+
+
+def _last_year(con, inputs):
+    """(the days the card names, its rows as (what, name, the song's artist, plays))."""
+    rows = run_page_query(con, OVERVIEW, "last_year", inputs)
+    labels = {row["range_label"] for row in rows}
+    assert len(labels) == (1 if rows else 0)
+    return (
+        labels.pop() if rows else None,
+        [(row["label"], row["name"], row["artist"], row["plays"]) for row in rows],
+    )
+
+
+def test_last_year_has_the_number_one_song_artist_and_album_of_the_same_days(zone):
+    plays = [
+        # Before and after November 2025.
+        *[Play("2025-10-31", "song-out")] * 20,
+        *[Play("2025-12-01", "song-out")] * 20,
+        # Its first and last day. Two songs of one artist and one album beat every other
+        # artist and album, and neither is the number one song.
+        *[Play("2025-11-01", "duo-1")] * 3,
+        *[Play("2025-11-30", "duo-2")] * 3,
+        *[Play("2025-11-20", "solo", playlist="mix")] * 4,
+        # The most played of all has no artist and no album yet: it is a song and no more.
+        *[Play("2025-11-20", "bare")] * 7,
+        # Skipped more than any other is played.
+        *[Play("2025-11-20", "skipped", counted=False, skipped=True)] * 30,
+        # This year's plays are no part of it.
+        *[Play("2026-11-03", "song-now")] * 40,
+    ]
+    con = _site(
+        plays,
+        LAST_DAY,
+        zone,
+        artists={"duo-1": ["duo", "guest"], "duo-2": ["duo"], "bare": []},
+        albums={"duo-1": "pair", "duo-2": "pair", "bare": None},
+        covers={"pair": "https://covers.example/pair.jpg"},
+    )
+
+    rows = run_page_query(con, OVERVIEW, "last_year", picked(""))
+
+    pair = ("album", "pair", "https://covers.example/pair.jpg")
+    assert [tuple(row.values()) for row in rows] == [
+        ("song", "Song", "bare", "Bare", "(no artist yet)", "/song/?id=bare", None, 7)
+        + ("1 to 30 Nov 2025", "album", None, None),
+        ("artist", "Artist", "duo", "Duo", "", "/artist/?id=duo", None, 6)
+        + ("1 to 30 Nov 2025", *pair),
+        ("album", "Album", "pair", "Pair", "", None, None, 6) + ("1 to 30 Nov 2025", *pair),
+    ]
+    # A song nobody is named for yet leaves the two other places empty when it is alone.
+    alone = _site(
+        [Play("2025-11-05", "bare")],
+        LAST_DAY,
+        zone,
+        artists={"bare": []},
+        albums={"bare": None},
+    )
+    assert _last_year(alone, picked("")) == (
+        "5 to 30 Nov 2025",
+        [("Song", "Bare", "(no artist yet)", 1)],
+    )
+
+
+def test_last_years_ties_go_to_the_name_that_sorts_first_and_not_to_the_id():
+    # Every ID sorts the other way round from its name, and each pair ties.
+    con = _site(
+        [Play("2025-11-05", "a"), Play("2025-11-06", "z")],
+        LAST_DAY,
+        "UTC",
+        track_names={"a": "Zulu", "z": "Alpha"},
+        artist_names={"a-artist": "Zed", "z-artist": "Abe"},
+        album_names={"a-album": "Zoo", "z-album": "Ark"},
+    )
+    assert _last_year(con, picked(""))[1] == [
+        ("Song", "Alpha", "Abe", 1),
+        ("Artist", "Abe", "", 1),
+        ("Album", "Ark", "", 1),
+    ]
+    # One name twice: the ID decides. A missing name is ordered as "(no name)", before the
+    # letters, and an empty one before it: both show the word.
+    con = _site(
+        [Play("2025-11-05", song) for song in ("s-b", "s-a", "s-none")],
+        LAST_DAY,
+        "UTC",
+        track_names={"s-b": "Same", "s-a": "Same", "s-none": None},
+        album_names={"s-b-album": "", "s-a-album": "Same"},
+    )
+    rows = run_page_query(con, OVERVIEW, "last_year", picked(""))
+    assert [(row["item_id"], row["name"]) for row in rows] == [
+        ("s-none", "(no name)"),
+        ("s-a-artist", "S A Artist"),
+        ("s-b-album", "(no name)"),
+    ]
+
+
+# The day before each period's twin, its days and the day after are all played: one song,
+# once a day, so its plays are the days counted.
+EVERY_DAY = "every-day"
+
+
+def _every_day(first_day, last_day, zone="UTC"):
+    first, last = date.fromisoformat(first_day), date.fromisoformat(last_day)
+    days = [first + timedelta(days=after) for after in range((last - first).days + 1)]
+    return _site([Play(day.isoformat(), EVERY_DAY) for day in days], last_day, zone)
+
+
+def _days_counted(con, period, **ends):
+    label, rows = _last_year(con, picked(period, **ends))
+    return (label, rows[0][3]) if rows else None
+
+
+def test_last_year_is_the_whole_month_or_year_or_the_same_dates(zone):
+    con = _every_day("2022-01-01", LAST_DAY, zone)
+    for period, wanted in {
+        # Whole, though this November and this year are not over.
+        "": ("1 to 30 Nov 2025", 30),
+        "2026-11": ("1 to 30 Nov 2025", 30),
+        "2026-09_2026-11": ("1 Sep to 30 Nov 2025", 91),
+        "2026": ("1 Jan to 31 Dec 2025", 365),
+        "2026-10": ("1 to 31 Oct 2025", 31),
+        "2025-02": ("1 to 29 Feb 2024", 29),
+        "2024-02": ("1 to 28 Feb 2023", 28),
+        "2025": ("1 Jan to 31 Dec 2024", 366),
+        # The same dates.
+        "7d": ("2 to 8 Nov 2025", 7),
+        "30d": ("10 Oct to 8 Nov 2025", 30),
+        "12m": ("9 Nov 2024 to 8 Nov 2025", 365),
+        # The first year held has none before it, and all time has none ever.
+        "2022": None,
+        "2022-03": None,
+        "all": None,
+    }.items():
+        assert _days_counted(con, period) == wanted, period
+
+
+def test_last_year_of_a_custom_range_is_its_dates_unless_it_is_longer_than_a_year():
+    con = _every_day("2022-01-01", LAST_DAY)
+    for (custom_from, custom_to), wanted in {
+        # Across New Year, one day, and a month typed as one: its dates, as far as it goes.
+        ("2025-12-20", "2026-01-05"): ("20 Dec 2024 to 5 Jan 2025", 17),
+        (LAST_DAY, LAST_DAY): ("8 Nov 2025", 1),
+        ("2026-11", ""): ("1 to 8 Nov 2025", 8),
+        # 29 February takes the 28th, at either end.
+        ("2024-02-29", "2024-02-29"): ("28 Feb 2023", 1),
+        ("2024-02-29", "2024-03-02"): ("28 Feb to 2 Mar 2023", 3),
+        ("2024-02-20", "2024-02-29"): ("20 to 28 Feb 2023", 9),
+        # A year to the day, a leap one too, and then one day more.
+        ("2025-01-01", "2025-12-31"): ("1 Jan to 31 Dec 2024", 366),
+        ("2024-01-01", "2024-12-31"): ("1 Jan to 31 Dec 2023", 365),
+        ("2025-01-01", "2026-01-01"): None,
+        ("2024-02-29", "2025-02-28"): ("28 Feb 2023 to 28 Feb 2024", 366),
+        ("2024-02-28", "2025-02-28"): None,
+        ("", ""): None,
+    }.items():
+        ends = {"custom_from": custom_from, "custom_to": custom_to}
+        assert _days_counted(con, "custom", **ends) == wanted, ends
+
+
+@pytest.mark.parametrize(
+    ("last_day", "wanted"),
+    [
+        (
+            "2026-03-31",
+            {
+                "": ("1 to 31 Mar 2025", 31),
+                "30d": ("2 to 31 Mar 2025", 30),
+                "12m": ("1 Apr 2024 to 31 Mar 2025", 365),
+            },
+        ),
+        (
+            "2024-02-29",
+            {
+                "": ("1 to 28 Feb 2023", 28),
+                "7d": ("23 to 28 Feb 2023", 6),
+                "12m": ("1 Mar 2022 to 28 Feb 2023", 365),
+            },
+        ),
+        # The first day of a month and of a year: the whole of both.
+        (
+            "2026-01-01",
+            {
+                "": ("1 to 31 Jan 2025", 31),
+                "2026": ("1 Jan to 31 Dec 2025", 365),
+                "7d": ("26 Dec 2024 to 1 Jan 2025", 7),
+            },
+        ),
+    ],
+)
+def test_last_year_follows_the_last_day_held(last_day, wanted):
+    con = _every_day("2022-01-01", last_day)
+    assert {period: _days_counted(con, period) for period in wanted} == wanted
+
+
+def test_last_year_names_only_the_days_held_and_is_empty_with_no_counted_play():
+    # The data starts partway through last November.
+    con = _every_day("2025-11-20", LAST_DAY)
+    assert _days_counted(con, "") == ("20 to 30 Nov 2025", 11)
+    assert _days_counted(con, "2026") == ("20 Nov to 31 Dec 2025", 42)
+    assert _days_counted(con, "7d") is None
+    assert _days_counted(con, "2026-10") is None
+    # The days are held, and nothing counted was played on them.
+    quiet = [
+        *[Play("2025-11-08", "song-a", counted=False, skipped=True)] * 5,
+        Play(LAST_DAY, "song-a"),
+    ]
+    con = _site(quiet, LAST_DAY, "UTC", first_day="2025-01-01")
+    for period in ("", "7d", "12m", "2026"):
+        assert _days_counted(con, period) is None, period
+
+
+def test_last_year_agrees_with_the_lists_when_that_period_is_picked():
+    # The card ranks for itself, so its three are held to the first rows of the Overview's
+    # lists and of the Charts page's Albums tab for the same days, with plenty of ties.
+    songs = [(number * 7919) % 40 for number in range(700)]
+    plays = [
+        Play(
+            (date(2024, 1, 1) + timedelta(days=(number * 37) % 1043)).isoformat(),
+            f"song-{song:02}",
+            counted=number % 6 != 0,
+        )
+        for number, song in enumerate(songs)
+    ]
+    con = _site(
+        sorted(plays, key=lambda play: play.day),
+        LAST_DAY,
+        "UTC",
+        first_day="2024-01-01",
+        artists={f"song-{n:02}": [f"artist-{n % 9}"] if n % 5 else [] for n in range(40)},
+        albums={f"song-{n:02}": f"album-{n % 13}" if n % 7 else None for n in range(40)},
+        track_names={f"song-{n:02}": f"Name {40 - n:02}" for n in range(40)},
+    )
+    twins = {"2026": "2025", "2025": "2024", "2026-02_2026-06": "2025-02_2025-06"}
+    twins |= {f"2026-{month:02}": f"2025-{month:02}" for month in range(1, 12)}
+    twins |= {f"2025-{month:02}": f"2024-{month:02}" for month in range(1, 13)}
+    for period, twin in twins.items():
+        first = {}
+        for name in ("top_songs", "top_artists"):
+            first[name] = run_page_query(con, OVERVIEW, name, picked(twin))[0]
+        album = run_page_query(con, CHARTS, "top", picked(twin, tab="albums"))[0]
+        song, artist = first["top_songs"], first["top_artists"]
+        rows = run_page_query(con, OVERVIEW, "last_year", picked(period))
+        assert [(row["name"], row["artist"], row["plays"]) for row in rows] == [
+            (song["song"], song["artist"], song["plays"]),
+            (artist["artist"], "", artist["plays"]),
+            (album["name"], "", album["plays"]),
+        ], period
+        for row, listed, link in ((rows[0], song, "song_link"), (rows[1], artist, "artist_link")):
+            assert row["name_link"] == listed[link], period
+            assert [row[name] for name in COVER_COLUMNS] == [listed[name] for name in COVER_COLUMNS]
+        assert rows[0]["artist_link"] == song["artist_link"], period
+        assert rows[2]["cover_id"] == rows[2]["item_id"], period
+
+
+def test_last_years_links_are_made_from_the_ids_and_an_album_has_none():
+    song, artist = "s 1&b=2#c+d%", "a/1?x='y'"
+    con = _site(
+        [Play("2025-11-05", song)], LAST_DAY, "UTC", artists={song: [artist]}, albums={song: "al"}
+    )
+    rows = run_page_query(con, OVERVIEW, "last_year", picked(""))
+    assert [(row["name_link"], row["artist_link"]) for row in rows] == [
+        (f"/song/?id={quote(song, safe='')}", f"/artist/?id={quote(artist, safe='')}"),
+        (f"/artist/?id={quote(artist, safe='')}", None),
+        (None, None),
+    ]
+
+
 # The Data health page's check block.
 
 
@@ -1715,6 +1993,7 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
     assert sorted(page_queries(OVERVIEW)) == [
         "asked",
         "build_warning",
+        "last_year",
         "months",
         "new_favourite_days",
         "new_favourites",
@@ -1962,6 +2241,44 @@ def test_a_period_before_the_first_sync_has_a_sentence_in_place_of_the_top_playl
         '<div class="list-note"><Value data={playlist_state} column=note /></div> '
         "{/if} </RankedList>"
     )
+
+
+def test_last_year_is_one_slim_card_above_the_lists_and_is_not_there_when_it_has_no_rows():
+    page = _page_text(OVERVIEW)
+    failed, card = _if_block(page, "{#if last_year.error}")
+    # With no rows there is no card: no other branch says anything.
+    assert card[0] == "{:else if last_year.length > 0}"
+    # A failed query has no rows either, so it says so, in the words of the top lists.
+    assert failed[1] == (
+        '<Card title="This time last year"> '
+        '<p class="text-[13px] text-base-content-muted" role="alert">'
+        "These figures could not be read.</p> </Card>"
+    )
+    # Its title and the days it is of, then the three: a cover, a name, what it is with the
+    # song's artist, and its plays. No comparison and no other words.
+    assert card[1] == (
+        '<div class="last-year"> '
+        '<Card title="This time last year" note={last_year[0].range_label}> '
+        '<div class="three"> {#each last_year as item} <div class="one"> '
+        "<Cover id={item.item_id} name={item.name} linkKind={item.cover_kind} "
+        "linkId={item.cover_id} image={item.cover_image} /> "
+        '<div class="names"> '
+        '<div class="two-lines font-medium" title={item.name}>{#if item.name_link}'
+        "<a href={item.name_link}>{item.name}</a>{:else}{item.name}{/if}</div> "
+        '<div class="one-line second-line" title={item.artist}>{item.label}'
+        "{#if item.artist}{' · '}{#if item.artist_link}"
+        "<a href={item.artist_link}>{item.artist}</a>{:else}{item.artist}{/if}{/if}</div> "
+        '</div> <div class="flex-none">{fmt(item.plays, \'num0\')} '
+        "{#if item.plays === 1}play{:else}plays{/if}</div> "
+        "</div> {/each} </div> </Card> </div>"
+    )
+    # Straight above the three lists, which are outside it: hiding it changes none of them.
+    lists = '<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">\n\n<RankedList data={top_songs} '
+    assert f"</Card>\n</div>\n\n{{/if}}\n\n{lists}" in page
+    # Nowhere else does the page draw from it, but for the list of what is held together.
+    drawn = failed[0] + card[0] + card[1]
+    outside = re.sub(r"<Settled [^>]*>", "", QUERY_BLOCK.sub("", page))
+    assert outside.count("last_year") == drawn.count("last_year") == 4
 
 
 def test_the_overview_has_no_chart_of_all_the_plays_and_no_listening_clock():
@@ -2365,9 +2682,10 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
         assert "<script" not in text and "<style" not in text, page
         assert HANDLER.findall(QUERY_BLOCK.sub("", text)) == [], page
         if page == OVERVIEW:
-            # Its only loops are the new favourites and the days of each. Its plain tags are
-            # boxes, words and links: nothing that runs or that asks for a file.
-            assert text.count("{#each") == 2
+            # Its only loops are the new favourites, the days of each, and last year's three.
+            # Its plain tags are boxes, words and links: nothing that runs or that asks for a
+            # file.
+            assert text.count("{#each") == 3
             assert "{@html" not in text
             markup = QUERY_BLOCK.sub("", text)
             assert set(re.findall(r"<([a-z]\w*)", markup)) == {"div", "span", "a", "b", "p"}
@@ -2383,6 +2701,8 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
                 "{top_songs[0].artist_link}",
                 "{song.song_link}",
                 "{song.artist_link}",
+                "{item.name_link}",
+                "{item.artist_link}",
             }
             continue
         used = {component for component, _ in TAG.findall(QUERY_BLOCK.sub("", text))}
@@ -2534,7 +2854,8 @@ def test_every_number_a_page_shows_names_its_format():
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
     # totals twice over (with and without a comparison), the banner's plays, share, biggest
-    # day and chart, a card's rank and plays, and the rank and the plays of its three lists.
+    # day and chart, a card's rank and plays, the plays of last year's three, and the rank
+    # and the plays of its three lists.
     # The Charts
     # page's table, its chart, and the plays of its number ones.
     totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
@@ -2548,6 +2869,7 @@ def test_every_number_a_page_shows_names_its_format():
             "<BarChart number_one_over_time>",
             "{song.rank}",
             "{song.plays}",
+            "{item.plays}",
             *(
                 f"<RankedList {table}.{column}>"
                 for table in ("top_songs", "top_artists", "top_playlists")
@@ -2772,6 +3094,8 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert "Top playlists No playlist figures yet." in overview
     # No song was played, so none is the most played one.
     assert "Most played song" not in overview and "New to you" not in overview
+    # The warehouse holds no day of last November, so there is nothing to say of it.
+    assert "This time last year" not in overview
     # And no list has a title over numbers that are not there.
     assert "Top songs No plays in this period." in overview
     assert "Top artists No plays in this period." in overview
@@ -2791,6 +3115,8 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     # The page as it first loads is on the month of the last day, so all of it is in November.
     last_day = "2026-11-28"
     plays = [
+        # Two plays a year earlier, from ten days into that November.
+        *[Play("2025-11-10", "song-then")] * 2,
         # An older play, from before any play said where it was started from.
         Play("2026-11-01", "song-old"),
         # Found 20 days before the last day: its two weeks are over.
@@ -2808,7 +3134,9 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         last_day,
         playlists={"road-trip": "Road trip", "made-by-spotify": None},
         playlist_owners={"road-trip": "<i>Me</i>"},
-        track_names={"song-two": "<b>Two</b> \"&'"},
+        track_names={"song-two": "<b>Two</b> \"&'", "song-then": "<u>Then</u>"},
+        artist_names={"song-then-artist": "<s>Them</s>"},
+        album_names={"song-then-album": "<q>Those</q>"},
         covers={"song-two-album": "https://covers.example/a (1)'\"<x>\\5.jpg?a=1&b=2"},
     )
 
@@ -2860,7 +3188,7 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     # Every cover opens its album or playlist, holds no image element, and has the image's
     # address in its style with nothing in it that could end it there.
     covers = re.findall(r'<a class="cover[^"]*" (.*?)</a>', html, re.DOTALL)
-    assert len(covers) == 1 + 2 + 4 + 4 + 2
+    assert len(covers) == 1 + 2 + 3 + 4 + 4 + 2
     for cover in covers:
         assert re.match(r'href="https://open\.spotify\.com/(album|playlist)/[\w-]+" ', cover), cover
         assert "<img" not in cover
@@ -2873,6 +3201,18 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     in_the_page = html.split("<article", 1)[1].split("</article>", 1)[0]
     assert "<b>Two" not in in_the_page and "<i>Me" not in in_the_page
     assert "&lt;b>Two&lt;/b>" in in_the_page and "&lt;i>Me&lt;/i>" in in_the_page
+    # Last year's card, between the new favourites and the lists. Its three names are text,
+    # and the album's has no page to open.
+    assert (
+        "This time last year 10 to 30 Nov 2025 "
+        "UT &lt;u>Then&lt;/u> Song · &lt;s>Them&lt;/s> 2 plays "
+        "ST &lt;s>Them&lt;/s> Artist 2 plays "
+        "QT &lt;q>Those&lt;/q> Album 2 plays Top songs Plays 1 "
+    ) in overview
+    for tag in ("<u>", "<s>", "<q>"):
+        assert tag not in in_the_page, tag
+    assert '<a href="/song/?id=song-then">' in in_the_page
+    assert in_the_page.count('<a href="/artist/?id=song-then-artist">') == 2
     # The note beside the playlists says since when they count:
     # the period starts before the first play that says where it was started from.
     assert (
