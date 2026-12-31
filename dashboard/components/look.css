@@ -56,9 +56,8 @@ html {
 	text-underline-offset: 3px;
 }
 
-/* The pickers: Evidence's joined buttons, and its row of tabs, as separate pills. The one
-   picked has no attribute that says so: a button has the class text-primary, and a tab has
-   border-b-2. */
+/* Evidence's row of tabs, as separate pills. The one picked has no attribute that says so: it
+   has the class border-b-2. */
 #evidence-main-article [role='group'] {
 	display: flex;
 	flex-wrap: wrap;
@@ -86,25 +85,22 @@ html {
 	color: #efefef;
 }
 
-#evidence-main-article [role='group'] > button.text-primary,
 #evidence-main-article [role='group'] > button.border-b-2 {
 	border-color: #efefef;
 	background: #efefef;
 	color: #0b0b0b;
 }
 
-/* Inside the pill: the picker's own box cuts off what is outside it. */
+/* Inside the pill: the tabs' own box cuts off what is outside it. */
 #evidence-main-article [role='group'] > button:focus-visible {
 	outline-offset: -4px;
 }
 
-#evidence-main-article [role='group'] > button.text-primary:focus-visible,
 #evidence-main-article [role='group'] > button.border-b-2:focus-visible {
 	outline-color: #0f4a96;
 }
 
-/* The month list's button and the text boxes, at the pills' height. */
-#evidence-main-article button[role='combobox'],
+/* The text boxes, at the pills' height. */
 #evidence-main-article input:not(.page-input) {
 	height: 40px;
 	border-color: #333333;
@@ -171,12 +167,6 @@ html {
 /* Wide enough to sit beside the cover, or to go under it on a phone. */
 #evidence-main-article .number-one {
 	flex-basis: 220px;
-}
-
-/* The banner's and the favourites' space while a new period's rows are on their way. It is as
-   high as the banner's cover, so the page under the banner doesn't jump. */
-#evidence-main-article .waiting {
-	min-height: 200px;
 }
 
 #evidence-main-article .mini-bar {

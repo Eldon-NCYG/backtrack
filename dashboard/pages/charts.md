@@ -2,6 +2,10 @@
 title: Charts
 ---
 
+<script>
+	import { stampAt } from '$lib/period.js';
+</script>
+
 ```sql build_warning
 with counted as (
     select
@@ -19,138 +23,211 @@ from counted
 ```
 
 ```sql months
-select distinct
+select
     year_month,
-    month_label
+    min(day) as first_day,
+    max(day) as last_day
 from backtrack.days
+group by year_month
 order by year_month desc
+```
+
+```sql asked
+-- Which period the address asks for: the one place this page reads its address, and the one
+-- piece of JavaScript in its queries.
+--
+-- The stamp is the address's period in one of the exact forms components/period.js takes,
+-- such as 'period=2025-06', written out again and never copied. It is empty when the address
+-- has none or anything else, and until the page has read its address, as while the site is
+-- built. Every query that reads the period holds this text, so components/Settled.svelte can
+-- tell the rows of this address from the rows of the last one.
+select '${_mounted ? stampAt($page) : ''}' as stamp
 ```
 
 ```sql period
 with edges as (
     select
         min(day_number) as first_number,
-        max(day_number) as last_number
+        max(day_number) as last_number,
+        max(year_month) as last_month,
+        arg_max(year_before_number, day_number) as year_before_number,
+        arg_max(two_years_before_number, day_number) as two_years_before_number
     from backtrack.days
 ),
 
-last_day as (
+-- The period asked for. A stamp in none of the forms has no kind here, whatever the page let
+-- through, and its text is only ever compared. A year, a month and a range of months are two
+-- texts to compare each day with, like the two ends of a custom range. A range is two
+-- different months of one year, the earlier one first. An end of a custom range is a year, a
+-- month, a day or nothing. A day its month does not have, such as '2026-02-31', is well
+-- formed and is compared as text like any day. The digits are written out, so the patterns
+-- have no curly bracket for the page's own markup to read. It is materialized, which is worked
+-- out once: the patterns are the dear part, and every query of the page holds this one.
+asked_for as materialized (
     select
-        days.year_before_number,
-        days.two_years_before_number
+        case
+            when stamp in ('period=7d', 'period=30d', 'period=12m', 'period=all')
+                then substr(stamp, 8)
+            when regexp_full_match(stamp, 'period=[0-9][0-9][0-9][0-9]') then 'year'
+            when
+                regexp_full_match(stamp, 'period=[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])')
+                then 'months'
+            when
+                regexp_full_match(
+                    stamp,
+                    'period=[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])'
+                    || '_[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])'
+                )
+                and substr(stamp, 8, 4) = substr(stamp, 16, 4)
+                and substr(stamp, 8, 7) < substr(stamp, 16, 7)
+                then 'months'
+            when
+                regexp_full_match(
+                    stamp,
+                    'period=custom'
+                    || '&from=([0-9][0-9][0-9][0-9]'
+                    || '(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?'
+                    || '&to=([0-9][0-9][0-9][0-9]'
+                    || '(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?'
+                )
+                then 'custom'
+        end as kind,
+        case
+            when stamp like 'period=custom&%'
+                then split_part(split_part(stamp, '&from=', 2), '&to=', 1)
+            else substr(stamp, 8, 7)
+        end as from_text,
+        case
+            when stamp like 'period=custom&%' then split_part(stamp, '&to=', 2)
+            else split_part(substr(stamp, 8), '_', -1)
+        end as to_text
+    from ${asked}
+),
+
+-- The days between two texts. A month or a year in place of a day is all of it ('~' sorts
+-- after every digit), and an empty text is the first or the last day.
+asked_days as (
+    select count(*) as days
     from backtrack.days as days
-    inner join edges
-        on days.day_number = edges.last_number
+    cross join asked_for
+    where
+        asked_for.kind in ('7d', '30d', '12m', 'all')
+        or (
+            asked_for.kind in ('year', 'months', 'custom')
+            and days.day >= asked_for.from_text
+            and (asked_for.to_text = '' or days.day <= asked_for.to_text || '~')
+        )
 ),
 
--- The month before a calendar month is the whole of it, from its first day to its last,
--- as the warehouse worked them out: not the days of it the warehouse happens to hold.
-month_picked as (
+-- With no kind, or no day of it held, the period is the month of the last day held.
+choice as (
     select
-        min(day_number) as start_number,
-        max(day_number) as end_number,
-        min(month_before_start_number) as before_start_number,
-        min(month_before_end_number) as before_end_number,
-        min(month_before_label) as before_label
-    from backtrack.days
-    where year_month = '${inputs.month.value}'
+        case when asked_days.days > 0 then asked_for.kind else 'months' end as kind,
+        case when asked_days.days > 0 then asked_for.from_text else edges.last_month end
+            as from_text,
+        case when asked_days.days > 0 then asked_for.to_text else edges.last_month end
+            as to_text
+    from asked_for
+    cross join asked_days
+    cross join edges
 ),
 
--- A custom range's two ends are typed, and compared with each day as text. A month or a
--- year in place of a day is all of it ('~' sorts after every digit), and an empty box is
--- the first or the last day. Each box takes those four forms only: nothing, YYYY, YYYY-MM
--- or YYYY-MM-DD, with a month from 01 to 12 and a day from 01 to 31. Anything else picks
--- no days: as text, a day half typed such as '2026-12-5' would sort after every day of
--- its month and pick them all, and so would month 13 after every day of its year. A day
--- its month does not have, such as '2026-02-31', is well formed and is compared as text
--- like any day. The digits are written out, so the pattern has no curly bracket for the
--- page's own markup to read.
-custom_typed as (
-    select
-        '${inputs.custom_from}' as from_text,
-        '${inputs.custom_to}' as to_text
-),
-
-custom_picked as (
+-- What the two texts pick: the first and last day held, and for a year or months the whole of
+-- them, from the calendar and not from the days held. The months of a range that are not held
+-- are cut from it.
+picked as (
     select
         min(days.day_number) as start_number,
-        max(days.day_number) as end_number
+        max(days.day_number) as end_number,
+        case
+            when choice.kind = 'year' then min(days.year_start_number)
+            else min(days.month_start_number)
+        end as whole_start_number,
+        case
+            when choice.kind = 'year' then max(days.year_end_number)
+            else max(days.month_end_number)
+        end as whole_end_number,
+        case
+            when choice.kind = 'year' then min(days.january_number)
+            else min(days.month_number)
+        end as first_month_number,
+        case
+            when choice.kind = 'year' then 12
+            else max(days.month_number) - min(days.month_number) + 1
+        end as months
     from backtrack.days as days
-    cross join custom_typed
+    cross join choice
     where
-        regexp_matches(
-            custom_typed.from_text,
-            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
-        )
-        and regexp_matches(
-            custom_typed.to_text,
-            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
-        )
-        and days.day >= custom_typed.from_text
-        and (custom_typed.to_text = '' or days.day <= custom_typed.to_text || '~')
+        days.day >= choice.from_text
+        and (choice.to_text = '' or days.day <= choice.to_text || '~')
+    group by choice.kind
 ),
 
+-- The first day of as many months just before. It is null when the warehouse holds no day of
+-- the first of them, and nothing is compared then.
+months_before as (
+    select min(days.month_start_number) as start_number
+    from backtrack.days as days
+    inner join picked
+        on days.month_number = picked.first_month_number - picked.months
+),
+
+-- A year, a month or a range that runs past the last day held is not over. It is compared
+-- with as many days from the start of the one before, and never past that one's end.
 numbers as (
     select
-        case '${inputs.period}'
+        choice.kind,
+        picked.months,
+        choice.kind in ('year', 'months') and picked.whole_end_number > edges.last_number
+            as is_unfinished,
+        case choice.kind
             when '7d' then edges.last_number - 6
             when '30d' then edges.last_number - 29
-            when '12m' then last_day.year_before_number + 1
-            when 'month' then month_picked.start_number
-            when 'custom' then custom_picked.start_number
-            else edges.first_number
+            when '12m' then edges.year_before_number + 1
+            when 'all' then edges.first_number
+            else picked.start_number
         end as start_number,
-        case '${inputs.period}'
-            when 'month' then month_picked.end_number
-            when 'custom' then custom_picked.end_number
-            else edges.last_number
+        case
+            when choice.kind in ('7d', '30d', '12m', 'all') then edges.last_number
+            else picked.end_number
         end as end_number,
-        case '${inputs.period}'
+        case choice.kind
             when '7d' then edges.last_number - 13
             when '30d' then edges.last_number - 59
-            when '12m' then last_day.two_years_before_number + 1
-            when 'month' then month_picked.before_start_number
-            when 'custom' then 2 * custom_picked.start_number - custom_picked.end_number - 1
+            when '12m' then edges.two_years_before_number + 1
+            when 'custom' then 2 * picked.start_number - picked.end_number - 1
+            when 'year' then months_before.start_number
+            when 'months' then months_before.start_number
         end as previous_start_number,
-        case '${inputs.period}'
-            when '7d' then edges.last_number - 7
-            when '30d' then edges.last_number - 30
-            when '12m' then last_day.year_before_number
-            when 'month' then month_picked.before_end_number
-            when 'custom' then custom_picked.start_number - 1
-        end as previous_end_number,
-        case '${inputs.period}'
-            when '7d' then 'the 7 days before'
-            when '30d' then 'the 30 days before'
-            when '12m' then 'the 12 months before'
-            when 'month' then month_picked.before_label
-            when 'custom' then
-                case
-                    when custom_picked.end_number = custom_picked.start_number then 'the day before'
-                    else
-                        'the '
-                        || format(
-                            '{:,}',
-                            cast(
-                                custom_picked.end_number - custom_picked.start_number + 1
-                                as integer
-                            )
-                        )
-                        || ' days before'
-                end
-        end as compared_with
-    from edges
-    cross join last_day
-    cross join month_picked
-    cross join custom_picked
+        case
+            when choice.kind = 'all' then null
+            when choice.kind = '7d' then edges.last_number - 7
+            when choice.kind = '30d' then edges.last_number - 30
+            when choice.kind = '12m' then edges.year_before_number
+            when choice.kind = 'custom' then picked.start_number - 1
+            when picked.whole_end_number > edges.last_number then
+                least(
+                    picked.whole_start_number - 1,
+                    months_before.start_number + edges.last_number - picked.whole_start_number
+                )
+            else picked.whole_start_number - 1
+        end as previous_end_number
+    from choice
+    cross join edges
+    cross join months_before
+    left join picked
+        on true
 ),
 
 marked as (
     select
         days.day,
         days.day_label,
+        days.month_label,
         days.day_number,
-        numbers.compared_with,
+        numbers.kind,
+        numbers.months,
+        numbers.is_unfinished,
         numbers.previous_end_number - numbers.previous_start_number + 1 as previous_length,
         coalesce(
             days.day_number between numbers.start_number and numbers.end_number, false
@@ -163,38 +240,77 @@ marked as (
     cross join numbers
 ),
 
--- A period is compared only with a whole period before it: every day of the days before
--- must be in the warehouse. Seven days against the three the warehouse happens to hold
--- would show as a rise.
+-- A period is compared only with a whole one: every day of the days before must be in the
+-- warehouse. Seven days against the three the warehouse happens to hold would show as a
+-- rise.
 found as (
     select
+        kind,
+        months,
+        is_unfinished,
         min(day) filter (where in_period) as start_day,
         max(day) filter (where in_period) as end_day,
+        arg_min(day_label, day) filter (where in_period) as start_label,
+        arg_max(day_label, day) filter (where in_period) as end_label,
         cast(count(*) filter (where in_period) as integer) as days,
-        coalesce(
-            arg_min(day_label, day_number) filter (where in_period)
-            || ' to '
-            || arg_max(day_label, day_number) filter (where in_period),
-            'no days'
-        ) as range_label,
         min(day) filter (where in_previous) as previous_start_day,
         max(day) filter (where in_previous) as previous_end_day,
+        arg_min(day_label, day) filter (where in_previous) as previous_start_label,
+        arg_max(day_label, day) filter (where in_previous) as previous_end_label,
+        arg_min(month_label, day) filter (where in_previous) as previous_first_month,
+        arg_max(month_label, day) filter (where in_previous) as previous_last_month,
         coalesce(count(*) filter (where in_previous) = min(previous_length), false)
-            as has_comparison,
-        min(compared_with) as compared_with
+            as has_comparison
     from marked
+    group by
+        kind,
+        months,
+        is_unfinished
 )
 
+-- Two days are written as short as they can be: "1 to 30 Jun 2025", "1 Jan to 5 Nov 2025" or
+-- "20 Dec 2025 to 5 Jan 2026". The first day leaves out the month and the year it shares with
+-- the last one, and so does the first of two months. A chart over time draws up to 92 days by
+-- day, and more by month.
 select
-    '${inputs.period}' as period,
+    kind,
     start_day,
     end_day,
     days,
-    range_label,
+    case
+        when start_day = end_day then ''
+        when left(start_day, 7) = left(end_day, 7) then split_part(start_label, ' ', 1) || ' to '
+        when left(start_day, 4) = left(end_day, 4) then left(start_label, -5) || ' to '
+        else start_label || ' to '
+    end
+    || end_label as range_label,
+    case when days <= 92 then 'day' else 'month' end as grain,
     case when has_comparison then previous_start_day end as previous_start_day,
     case when has_comparison then previous_end_day end as previous_end_day,
     has_comparison,
-    case when has_comparison then compared_with end as compared_with
+    case
+        when not has_comparison then null
+        when kind = '7d' then 'the 7 days before'
+        when kind = '30d' then 'the 30 days before'
+        when kind = '12m' then 'the 12 months before'
+        when kind = 'custom' and days = 1 then 'the day before'
+        when kind = 'custom' then 'the ' || format('{:,}', days) || ' days before'
+        when is_unfinished then
+            case
+                when previous_start_day = previous_end_day then ''
+                when left(previous_start_day, 7) = left(previous_end_day, 7)
+                    then split_part(previous_start_label, ' ', 1) || ' to '
+                when left(previous_start_day, 4) = left(previous_end_day, 4)
+                    then left(previous_start_label, -5) || ' to '
+                else previous_start_label || ' to '
+            end
+            || previous_end_label
+        when kind = 'year' then left(previous_start_day, 4)
+        when months = 1 then previous_last_month
+        when left(previous_start_day, 4) = left(previous_end_day, 4)
+            then left(previous_first_month, -5) || ' to ' || previous_last_month
+        else previous_first_month || ' to ' || previous_last_month
+    end as compared_with
 from found
 ```
 
@@ -276,7 +392,11 @@ left join backtrack.days as days
 --
 -- All four kinds are named in the one query, whichever tab is picked, so a column that is
 -- not there fails the build behind every tab and not only on the tab that reads it.
+--
+-- It names its tab, as items and notes do. Every query of the tab holds the text of one of
+-- them, so components/Settled.svelte can tell the rows of this tab from those of the last.
 select
+    '${inputs.tab}' as tab,
     date_nz,
     case '${inputs.tab}'
         when 'songs' then track_id
@@ -477,6 +597,7 @@ pictured as (
 --
 -- The link holds no text, so its title and its label say what it is.
 select
+    '${inputs.tab}' as tab,
     item_id,
     name,
     detail,
@@ -752,8 +873,10 @@ order by top.rank
 
 ```sql notes
 -- The sentences under the cards: what the tab counts, what a move is compared with, what
--- a share is out of, and what the number ones are. Always one row.
+-- a share is out of, and what the number ones are. Always one row. It names its tab too: the
+-- cards read it from here, so the last tab's rows never stand under the next one's name.
 select
+    '${inputs.tab}' as tab,
     case '${inputs.tab}'
         when 'songs' then 'A song''s plays are its counted plays in the period.'
         when 'artists' then
@@ -766,7 +889,7 @@ select
         else 'A playlist''s plays are the plays started from it.'
     end as rule,
     case
-        when period.period = 'all' then
+        when period.kind = 'all' then
             'All time has no period before it, so no row is compared with an earlier rank.'
         when not period.has_comparison then
             'No whole period before this one, so no row shows how far it moved.'
@@ -813,7 +936,7 @@ cross join ${first_sync} as first_sync
 ```
 
 ```sql top_over_time
--- The table's first four rows across the period, one line each, by the grain picked.
+-- The table's first four rows across the period, one line each, by day or by month.
 -- Every bucket of the period is there for every line, with 0 where it had no play.
 with top_four as (
     select
@@ -827,16 +950,8 @@ with top_four as (
 buckets as (
     select
         days.day,
-        case '${inputs.grain}'
-            when 'week' then days.week_start
-            when 'month' then days.year_month
-            else days.day
-        end as bucket,
-        case '${inputs.grain}'
-            when 'week' then days.week_label
-            when 'month' then days.month_label
-            else days.day_label
-        end as label
+        case when period.grain = 'month' then days.year_month else days.day end as bucket,
+        case when period.grain = 'month' then days.month_label else days.day_label end as label
     from backtrack.days as days
     cross join ${period} as period
     where days.day between period.start_day and period.end_day
@@ -897,7 +1012,7 @@ order by
 
 ```sql number_ones
 -- The most played item of each New Zealand month, newest first. It does not read the
--- period picker.
+-- period filter.
 with play_edges as (
     select
         min(date_nz) as first_day,
@@ -1052,37 +1167,7 @@ order by months.year_month desc
 
 {/if}
 
-<ButtonGroup name=period title="Period">
-    <ButtonGroupItem valueLabel="Last 7 days" value="7d" />
-    <ButtonGroupItem valueLabel="Last 30 days" value="30d" default />
-    <ButtonGroupItem valueLabel="A month" value="month" />
-    <ButtonGroupItem valueLabel="Last 12 months" value="12m" />
-    <ButtonGroupItem valueLabel="All time" value="all" />
-    <ButtonGroupItem valueLabel="Custom range" value="custom" />
-</ButtonGroup>
-
-<div style="display: {inputs.period === 'month' ? 'contents' : 'none'}">
-<Dropdown name=month title="Month" data={months} value=year_month label=month_label order="year_month desc" />
-</div>
-
-<div style="display: {inputs.period === 'custom' ? 'contents' : 'none'}">
-<TextInput name=custom_from title="From" placeholder="2026-12-25" defaultValue="" />
-<TextInput name=custom_to title="To" placeholder="2026-12-25" defaultValue="" />
-</div>
-
-{#if inputs.period === 'custom'}
-
-Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands for all of it, and an empty box is the first or the last day. Anything else, such as a day half typed, picks no days.
-
-{/if}
-
-<ButtonGroup name=grain title="Group by">
-    <ButtonGroupItem valueLabel="Days" value="day" default />
-    <ButtonGroupItem valueLabel="Weeks" value="week" />
-    <ButtonGroupItem valueLabel="Months" value="month" />
-</ButtonGroup>
-
-Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**
+<PeriodFilter {months} {period} />
 
 <ButtonGroup name=tab display=tabs>
     <ButtonGroupItem valueLabel="Songs" value="songs" default />
@@ -1091,7 +1176,11 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
     <ButtonGroupItem valueLabel="Playlists" value="playlists" />
 </ButtonGroup>
 
-{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'before'}
+<Settled queries={{period, playlist_state, top, notes, top_over_time}} tab={inputs.tab} let:period let:playlist_state let:top let:notes let:top_over_time>
+
+Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
+
+{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'before'}
 
 <Value data={playlist_state} column=note />
 
@@ -1101,17 +1190,17 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=rule />
 
-{#key inputs.tab}
-<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {inputs.tab} to rank in this period.">
+{#key notes[0]?.tab}
+<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {notes[0]?.tab} to rank in this period.">
     <Column id=rank title="#" align=left fmt=num0 />
     <Column id=moved title="Moved" />
     <Column id=cover title="Cover" contentType=html />
-{#if inputs.tab === 'albums'}
+{#if notes[0]?.tab === 'albums'}
     <Column id=name title="Name" wrap=true />
 {:else}
     <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
 {/if}
-{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
+{#if notes[0]?.tab === 'songs' || notes[0]?.tab === 'albums'}
     <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
 {:else}
     <Column id=detail title="By" wrap=true />
@@ -1124,7 +1213,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 <Value data={notes} column=moves /> <Value data={notes} column=share />
 
-{#if inputs.tab === 'playlists' && playlist_state[0]?.state === 'partly'}
+{#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'partly'}
 
 <Value data={playlist_state} column=note />
 
@@ -1132,7 +1221,7 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
 
 ## The top 4 over time
 
-<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per {inputs.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {notes[0]?.tab}, plays per {period[0]?.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period.">
     <Line markers=true />
 </Chart>
 
@@ -1159,3 +1248,5 @@ Every figure counts plays in New Zealand days, and a skipped or a short play is 
     <Column id=plays title="Plays" fmt=num0 />
 </DataTable>
 {/key}
+
+</Settled>

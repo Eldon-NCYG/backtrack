@@ -781,7 +781,7 @@ Spotify gives no starting place for Liked Songs, radio, search or the queue, so 
 
 <Value data={chosen} column=note />
 
-[Back to Charts](/charts/)
+<BackToCharts />
 
 {/if}
 

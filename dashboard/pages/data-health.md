@@ -461,7 +461,7 @@ order by position
 
 {/if}
 
-This page is about the pipeline and not about a period, so it has no period picker. Every time on it is New Zealand time.
+This page is about the pipeline and not about a period, so it has no period filter. Every time on it is New Zealand time.
 
 <BigValue data={sync} value=word title="Sync, as of the last load" comparison=last_run comparisonDelta=false comparisonTitle="" />
 <BigValue data={sync} value=expected_runs title="Runs in the last 30 days" comparison=expected_note comparisonDelta=false comparisonTitle="" />

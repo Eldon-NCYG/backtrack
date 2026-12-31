@@ -180,47 +180,42 @@ def test_no_source_query_hands_a_page_a_date_or_a_timestamp(zone, tmp_path):
     assert saved == [("BOOLEAN",), ("DOUBLE",), ("VARCHAR",)]
 
 
-def test_the_days_query_gives_each_day_as_text_with_its_week_month_and_number(zone):
+def test_the_days_query_gives_each_day_as_text_with_its_month_and_number(zone):
     con = _site([], "2027-01-03", zone, first_day="2026-12-27")
 
     rows = con.execute(
-        "select day, day_label, day_number, week_start, week_label, year_month, month_label, "
-        "month_before_label, day_of_week, month_before_start_number, month_before_end_number "
+        "select day, day_label, day_number, year_month, month_label, day_of_week "
         "from backtrack.days order by day"
     ).fetchall()
 
-    assert rows[0] == (
-        "2026-12-27",
-        "27 Dec 2026",
-        20814,
-        "2026-12-21",
-        "Week of 21 Dec 2026",
-        "2026-12",
-        "December 2026",
-        # The calendar month before, whole, whether or not the warehouse holds it: 1 to
-        # 30 November 2026 are 26 and 55 days before the 27th of December.
-        "November 2026",
-        7,
-        20814 - 26 - 30,
-        20814 - 27,
-    )
-    # A week starts on Monday: Monday the 28th starts its own, and Sunday the 3rd is in it.
-    assert [(day, week, weekday) for day, _, _, week, _, _, _, _, weekday, _, _ in rows] == [
-        ("2026-12-27", "2026-12-21", 7),
-        ("2026-12-28", "2026-12-28", 1),
-        ("2026-12-29", "2026-12-28", 2),
-        ("2026-12-30", "2026-12-28", 3),
-        ("2026-12-31", "2026-12-28", 4),
-        ("2027-01-01", "2026-12-28", 5),
-        ("2027-01-02", "2026-12-28", 6),
-        ("2027-01-03", "2026-12-28", 7),
-    ]
+    assert rows[0] == ("2026-12-27", "27 Dec 2026", 20814, "2026-12", "December 2026", 7)
+    assert rows[-1] == ("2027-01-03", "3 Jan 2027", 20821, "2027-01", "January 2027", 7)
     # Day numbers count days, so they run on across the year's end with no gap.
     assert [number for _, _, number, *_ in rows] == list(range(20814, 20822))
-    # January's month before is December of the year before: all 31 days of it, from the
-    # 1st, though this warehouse starts on the 27th.
-    assert rows[-1][5:8] == ("2027-01", "January 2027", "December 2026")
-    assert rows[-1][9:] == (20814 - 26, 20814 + 4)
+
+
+def test_the_days_query_gives_the_calendars_own_month_and_year_whatever_is_held(zone):
+    # This warehouse starts on 27 December and ends on 3 January. Its months and years are
+    # whole all the same: a page has to know that a month is not over.
+    con = _site([], "2027-01-03", zone, first_day="2026-12-27")
+    rows = con.execute(
+        "select day, day_number - month_start_number, month_end_number - day_number, "
+        "day_number - year_start_number, year_end_number - day_number, "
+        "month_number - january_number from backtrack.days order by day"
+    ).fetchall()
+    assert rows[0] == ("2026-12-27", 26, 4, 360, 4, 11)
+    assert rows[-1] == ("2027-01-03", 2, 28, 2, 362, 0)
+    # Month numbers run on across the year's end.
+    ((months,),) = con.execute(
+        "select max(month_number) - min(month_number) from backtrack.days"
+    ).fetchall()
+    assert months == 1
+    # February of a leap year ends on the 29th, and the year has 366 days.
+    con = _site([], "2024-02-29", zone, first_day="2024-02-28")
+    assert con.execute(
+        "select month_end_number - month_start_number + 1, year_end_number - year_start_number + 1 "
+        "from backtrack.days limit 1"
+    ).fetchall() == [(29, 366)]
 
 
 def test_the_days_query_counts_a_year_back_to_the_same_date(zone):
@@ -237,19 +232,6 @@ def test_the_days_query_counts_a_year_back_to_the_same_date(zone):
         ("2024-02-28", 365, 730),
         ("2024-02-29", 366, 731),
         ("2024-03-01", 366, 731),
-    ]
-    # The month before a day of February is January, 31 days. Before the 1st of March it
-    # is February, which has 29 days that year and ends the day before.
-    months_before = con.execute(
-        "select day, month_before_label, "
-        "month_before_end_number - month_before_start_number + 1, "
-        "day_number - month_before_end_number "
-        "from backtrack.days order by day"
-    ).fetchall()
-    assert months_before == [
-        ("2024-02-28", "January 2024", 31, 28),
-        ("2024-02-29", "January 2024", 31, 29),
-        ("2024-03-01", "February 2024", 29, 1),
     ]
 
 
@@ -305,7 +287,8 @@ def test_every_source_query_gives_a_row_even_with_no_playlist_and_no_counted_pla
     assert [row["result"] for row in run_page_query(con, DATA_HEALTH, "checks")] == ["✓ Same"] * 3
 
 
-# The period picker.
+# The period, for each kind the filter has. The address, its bad forms and the months' rules
+# are in tests/test_dashboard_filter.py.
 
 # 8 November 2026 is a Sunday. The warehouse starts on 1 January 2025.
 LAST_DAY = "2026-11-08"
@@ -383,13 +366,14 @@ def test_a_calendar_month_is_exactly_its_days_and_is_compared_with_the_month_bef
     assert _period(
         zone, picked("month", month="2024-02"), first_day="2023-01-01", last_day="2024-03-05"
     )[:2] == ("2024-02-01", "2024-02-29")
-    # The month still running holds the days so far, and is compared with a whole month.
+    # The month still running holds the days so far, and is compared with as many days
+    # (tests/test_dashboard_filter.py has every case of it).
     assert _period(zone, picked("month", month="2026-11")) == (
         "2026-11-01",
         "2026-11-08",
         "2026-10-01",
-        "2026-10-31",
-        "October 2026",
+        "2026-10-08",
+        "1 to 8 Oct 2026",
     )
     # The warehouse's first month has no month before it.
     assert _period(zone, picked("month", month="2025-01")) == (
@@ -399,6 +383,10 @@ def test_a_calendar_month_is_exactly_its_days_and_is_compared_with_the_month_bef
         None,
         None,
     )
+
+
+# The month of the last day held: what a period with no form, or with no day held, gives.
+CURRENT_MONTH = ("2026-12-01", "2026-12-31")
 
 
 def _custom(zone, custom_from, custom_to):
@@ -422,8 +410,7 @@ def test_a_custom_range_is_two_typed_days_compared_with_the_same_number_just_bef
         "2026-02-28",
         "the day before",
     )
-    # A month or a year typed in place of a day is all of it, at either end. A day half
-    # typed is none of the three, and picks no days until the rest is typed.
+    # A month or a year typed in place of a day is all of it, at either end.
     assert _custom(zone, "2026-02", "2026-03") == (
         "2026-02-01",
         "2026-03-31",
@@ -431,7 +418,6 @@ def test_a_custom_range_is_two_typed_days_compared_with_the_same_number_just_bef
         "2026-01-31",
     )
     assert _custom(zone, "2026", "2026")[:2] == ("2026-01-01", "2026-11-08")
-    assert _custom(zone, "2026-03-1", "2026-03-1")[:2] == (None, None)
     assert _custom(zone, "2025-12-30", "2026")[:2] == ("2025-12-30", "2026-11-08")
     # An empty box is the warehouse's first day, or its last. Both empty is every day.
     assert _custom(zone, "", "2025-01-03") == ("2025-01-01", "2025-01-03", None, None)
@@ -466,13 +452,14 @@ def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_
 
     # In the From box, text that is no whole form and sorts before some of the warehouse's
     # days would pick every day after it, if it were compared: a day half typed in an
-    # earlier year, a month half typed, and digits with no dashes. Each picks none.
+    # earlier year, a month half typed, and digits with no dashes. Each is no range, and
+    # gives the current month.
     sorts_before = ("2025-12-5", "2025-1", "20251205")
     assert {custom_from: typed(custom_from, "") for custom_from in sorts_before} == dict.fromkeys(
-        sorts_before, (None, None, "no days")
+        sorts_before, (*CURRENT_MONTH, "1 to 31 Dec 2026")
     )
 
-    # Anything else in either box picks no days, whatever the other box holds. As text,
+    # Anything else in either box is no range, whatever the other box holds. As text,
     # `2026-12-5` in the To box would sort after every day of December and pick them all.
     for not_whole in ("2026-12-5", "2026-1", "20261205", "2026-12-05x", "-"):
         for custom_from, custom_to in (
@@ -481,16 +468,13 @@ def test_a_custom_range_takes_a_whole_day_month_or_year_in_each_box_and_nothing_
             (not_whole, "2026-12-31"),
             ("2025-01-01", not_whole),
         ):
-            assert typed(custom_from, custom_to) == (None, None, "no days"), (
-                custom_from,
-                custom_to,
-            )
+            assert typed(custom_from, custom_to)[:2] == CURRENT_MONTH, (custom_from, custom_to)
     # The line under the two boxes says so.
+    boxes = (DASHBOARD / "components" / "PeriodFilter.svelte").read_text(encoding="utf-8")
     assert (
-        "Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands "
-        "for all of it, and an empty box is the first or the last day. Anything else, such "
-        "as a day half typed, picks no days.\n"
-    ) in _page_text(OVERVIEW)
+        "Type each end as a day, like 2026-12-25, and press Enter. A month (2026-12) or a year "
+        "(2026) stands for all of it, and an empty box is the first or the last day."
+    ) in " ".join(boxes.split())
 
 
 def test_a_custom_range_refuses_a_month_or_a_day_that_no_calendar_has(zone):
@@ -510,7 +494,7 @@ def test_a_custom_range_refuses_a_month_or_a_day_that_no_calendar_has(zone):
             (no_such, "2026-12-31"),
             ("2025-01-01", no_such),
         ):
-            assert typed(custom_from, custom_to) == (None, None), (custom_from, custom_to)
+            assert typed(custom_from, custom_to) == CURRENT_MONTH, (custom_from, custom_to)
     # The first and the last month and day there are do pick.
     assert typed("2026-01", "2026-12") == ("2026-01-01", "2026-12-31")
     assert typed("2026-10-01", "2026-10-31") == ("2026-10-01", "2026-10-31")
@@ -525,35 +509,31 @@ def test_a_custom_range_refuses_a_month_or_a_day_that_no_calendar_has(zone):
     assert typed("2026-02-27", "2026-02-31") == ("2026-02-27", "2026-02-28")
 
 
-def test_a_quote_typed_in_either_box_of_the_custom_range_picks_no_days(zone):
-    # Evidence's text box doubles a single quote before it puts the text in a query, and
-    # `picked` does the same. So a typed quote is a character of the text, never the end of
-    # it, and text with a quote in it is no day, month or year.
-    assert picked("custom", custom_from="2026'", custom_to="'")["custom_from"] == "2026''"
-    assert picked("custom", custom_from="2026'", custom_to="'")["custom_to"] == "''"
-    # Evidence leaves the quote alone in a box marked `unsafe`. Neither box is.
-    assert "unsafe" not in _page_text(OVERVIEW)
-    con = _site([Play("2026-11-08")], LAST_DAY, zone, first_day="2025-01-01")
+def test_a_quote_in_either_end_of_a_custom_range_gives_the_current_month(zone):
+    # components/period.js lets no quote through. `picked` hands the query one all the same,
+    # doubled so that it stays a character of the text, and that text is no range.
+    assert picked("custom", custom_from="2026'")["stamp"] == "period=custom&from=2026''&to="
+    con = _site([Play("2026-10-08")], LAST_DAY, zone, first_day="2025-01-01")
 
     for custom_from, custom_to in (
         ("2026'", ""),
         ("", "2026'"),
         ("'", "'"),
-        ("2026-11-01' or '1' = '1", ""),
+        ("2026-10-01' or '1' = '1", ""),
     ):
         inputs = picked("custom", custom_from=custom_from, custom_to=custom_to)
         period = _one(con, "period", inputs)
         assert (period["start_day"], period["end_day"], period["range_label"]) == (
-            None,
-            None,
-            "no days",
+            "2026-11-01",
+            "2026-11-08",
+            "1 to 8 Nov 2026",
         ), (custom_from, custom_to)
         assert _one(con, "totals", inputs)["plays"] == 0
-    # The same boxes with no quote hold the play.
+    # The same range with no quote holds the play.
     assert _one(con, "totals", picked("custom", custom_from="2026", custom_to=""))["plays"] == 1
 
 
-def test_a_custom_range_that_holds_no_day_picks_none_and_says_so(zone):
+def test_a_custom_range_that_holds_no_day_gives_the_current_month(zone):
     # Ends the wrong way round, text that is no day, and days the warehouse doesn't hold.
     for custom_from, custom_to in (
         ("2026-03-19", "2026-03-10"),
@@ -563,20 +543,19 @@ def test_a_custom_range_that_holds_no_day_picks_none_and_says_so(zone):
         ("", "2024"),
         ("2026-02-30", "2026-02-31"),
     ):
-        assert _custom(zone, custom_from, custom_to) == (None, None, None, None), custom_from
+        assert _custom(zone, custom_from, custom_to) == _custom(zone, "x", "x"), custom_from
     con = _site([Play("2026-03-12")], LAST_DAY, zone, first_day="2025-01-01")
     nothing = picked("custom", custom_from="2026-03-19", custom_to="2026-03-10")
     period = _one(con, "period", nothing)
-    assert (period["days"], period["range_label"], period["has_comparison"]) == (
-        0,
-        "no days",
-        False,
+    assert (period["kind"], period["days"], period["range_label"]) == (
+        "months",
+        8,
+        "1 to 8 Nov 2026",
     )
     assert _one(con, "totals", nothing)["plays"] == 0
-    assert run_page_query(con, OVERVIEW, "top_songs", nothing) == []
     # The same range typed the right way round holds the play.
     found = picked("custom", custom_from="2026-03-10", custom_to="2026-03-19")
-    assert _one(con, "period", found)["range_label"] == "10 Mar 2026 to 19 Mar 2026"
+    assert _one(con, "period", found)["range_label"] == "10 to 19 Mar 2026"
     assert _one(con, "totals", found)["plays"] == 1
 
 
@@ -591,7 +570,7 @@ def test_all_time_is_every_day_the_warehouse_holds_and_has_no_period_before(zone
     assert row["days"] == _count(con, "select count(*) from marts.dim_date") == 677
     # Any other period that has days before it is compared.
     assert _one(con, "period", picked("7d"))["has_comparison"] is True
-    assert _one(con, "period", picked("7d"))["range_label"] == "2 Nov 2026 to 8 Nov 2026"
+    assert _one(con, "period", picked("7d"))["range_label"] == "2 to 8 Nov 2026"
     assert _one(con, "period", picked("7d"))["days"] == 7
 
 
@@ -705,15 +684,15 @@ def test_a_month_is_compared_only_with_a_whole_calendar_month_before(zone):
     november = picked("month", month="2026-11")
 
     # The warehouse starts on 15 September: September is not whole, so October is compared
-    # with nothing. October is whole, so November is compared with it: 3 against 2.
+    # with nothing. November so far is 8 days, and 1 to 8 October are all held: 3 against 2.
     assert _compared(plays, zone, october, "2026-09-15") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
     assert _compared(plays, zone, november, "2026-09-15") == (
         True,
         "2026-10-01",
-        "2026-10-31",
-        "October 2026",
+        "2026-10-08",
+        "1 to 8 Oct 2026",
         3,
-        "▲ 50% vs October 2026",
+        "▲ 50% vs 1 to 8 Oct 2026",
     )
     # A warehouse that lacks only 1 September still has no whole September.
     assert _compared(plays, zone, october, "2026-09-02") == (*NOT_COMPARED, 2, NO_WHOLE_PERIOD)
@@ -732,13 +711,13 @@ def test_a_month_is_compared_only_with_a_whole_calendar_month_before(zone):
     assert _compared(plays, zone, september, "2026-09-01") == (*NOT_COMPARED, 4, NO_WHOLE_PERIOD)
 
 
-def test_the_month_picker_lists_every_month_the_warehouse_holds_newest_first(zone):
+def test_the_filter_is_handed_every_month_the_warehouse_holds_with_its_days(zone):
     con = _site([], "2027-01-03", zone, first_day="2026-11-29")
 
     assert run_page_query(con, OVERVIEW, "months") == [
-        {"year_month": "2027-01", "month_label": "January 2027"},
-        {"year_month": "2026-12", "month_label": "December 2026"},
-        {"year_month": "2026-11", "month_label": "November 2026"},
+        {"year_month": "2027-01", "first_day": "2027-01-01", "last_day": "2027-01-03"},
+        {"year_month": "2026-12", "first_day": "2026-12-01", "last_day": "2026-12-31"},
+        {"year_month": "2026-11", "first_day": "2026-11-29", "last_day": "2026-11-30"},
     ]
 
 
@@ -1509,7 +1488,7 @@ def _over_time(zone, inputs):
 
 
 def test_plays_per_day_has_a_bar_for_every_day_of_the_period(zone):
-    assert _over_time(zone, picked("7d", grain="day")) == [
+    assert _over_time(zone, picked("7d")) == [
         ("2026-11-02", "2 Nov 2026", 2),
         ("2026-11-03", "3 Nov 2026", 0),
         ("2026-11-04", "4 Nov 2026", 0),
@@ -1520,20 +1499,19 @@ def test_plays_per_day_has_a_bar_for_every_day_of_the_period(zone):
     ]
 
 
-def test_plays_per_week_start_on_monday_and_per_month_follow_the_calendar(zone):
-    last_10_days = picked("custom", custom_from="2026-10-30", custom_to="2026-11-08", grain="week")
-    # Friday 30 October to Sunday 8 November: the end of one Monday week and all of the next.
-    assert _over_time(zone, last_10_days) == [
-        ("2026-10-26", "Week of 26 Oct 2026", 1),
-        ("2026-11-02", "Week of 2 Nov 2026", 3),
-    ]
-    assert _over_time(zone, {**last_10_days, "grain": "month"}) == [
+def test_plays_per_month_follow_the_calendar(zone):
+    # More than 92 days, so by month: the two at the ends hold only their days of the period.
+    con = _site(OVER_TIME_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    inputs = picked("custom", custom_from="2026-07-20", custom_to="2026-11-07")
+    assert [
+        (row["bucket"], row["label"], row["plays"])
+        for row in run_page_query(con, OVERVIEW, "plays_over_time", inputs)
+    ] == [
+        ("2026-07", "July 2026", 0),
+        ("2026-08", "August 2026", 0),
+        ("2026-09", "September 2026", 0),
         ("2026-10", "October 2026", 1),
-        ("2026-11", "November 2026", 3),
-    ]
-    assert _over_time(zone, picked("all", grain="month")) == [
-        ("2026-10", "October 2026", 1),
-        ("2026-11", "November 2026", 3),
+        ("2026-11", "November 2026", 2),
     ]
 
 
@@ -1552,7 +1530,9 @@ def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
         'emptySet=pass emptyMessage="No days in this period." />\n'
     ) in text
     # Its card says what a bar is.
-    assert '<Card title="Plays over time" note="Plays per {inputs.grain}">\n' in text
+    assert (
+        '<Card title="Plays per {period[0]?.grain}" note="Counted plays over the period">\n' in text
+    )
     assert "yAxis: {minInterval: 1}}}" in (PAGES / CHARTS).read_text(encoding="utf-8")
 
 
@@ -1693,14 +1673,15 @@ def test_on_the_fake_warehouse_the_pages_figures_are_the_marts_own(built, tmp_pa
     cells = run_page_query(con, OVERVIEW, "listening_clock", picked("all"))
     assert len(cells) == 168
     assert sum(cell["plays"] for cell in cells) == counted
-    days = run_page_query(con, OVERVIEW, "plays_over_time", picked("all", grain="day"))
-    assert len(days) == _count(con, "select count(*) from marts.dim_date")
+    days = run_page_query(con, OVERVIEW, "plays_over_time", picked("all"))
+    assert len(days) == _count(con, "select count(distinct year_month) from marts.dim_date")
     assert sum(day["plays"] for day in days) == counted
 
 
 def test_every_query_of_both_pages_is_one_this_file_runs():
     # A query added to a page with no test here would count unchecked.
     assert sorted(page_queries(OVERVIEW)) == [
+        "asked",
         "build_warning",
         "listening_clock",
         "months",
@@ -1734,7 +1715,7 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
     ]
 
 
-# What the pages' own text holds: the pickers and the empty states.
+# What the pages' own text holds, and the empty states.
 
 
 def _page_text(page):
@@ -1743,72 +1724,6 @@ def _page_text(page):
 
 def _all_pages():
     return sorted(path.name for path in PAGES.glob("*.md"))
-
-
-def _buttons(page, name):
-    """A button group's (label, value, is the default) in the order written."""
-    (group,) = re.findall(
-        rf"<ButtonGroup name={name} [^>]*>\n(.*?)</ButtonGroup>", _page_text(page), re.DOTALL
-    )
-    return [
-        (label, value, default == " default")
-        for label, value, default in re.findall(
-            r'<ButtonGroupItem valueLabel="([^"]+)" value="([^"]+)"( default)? />', group
-        )
-    ]
-
-
-def test_the_period_picker_offers_six_periods_and_the_grain_picker_three(zone):
-    periods = _buttons(OVERVIEW, "period")
-    assert periods == [
-        ("Last 7 days", "7d", False),
-        ("Last 30 days", "30d", True),
-        ("A month", "month", False),
-        ("Last 12 months", "12m", False),
-        ("All time", "all", False),
-        ("Custom range", "custom", False),
-    ]
-    assert _buttons(OVERVIEW, "grain") == [
-        ("Days", "day", True),
-        ("Weeks", "week", False),
-        ("Months", "month", False),
-    ]
-    # Each button's value is one the period query knows: it picks its own days, and no two
-    # buttons pick the same ones here.
-    con = _site([], LAST_DAY, zone, first_day="2024-01-01")
-    inputs = {"month": "2026-03", "custom_from": "2026-05-01", "custom_to": "2026-05-02"}
-    ranges = {
-        value: _one(con, "period", picked(value, **inputs))["range_label"]
-        for _, value, _ in periods
-    }
-    assert ranges == {
-        "7d": "2 Nov 2026 to 8 Nov 2026",
-        "30d": "10 Oct 2026 to 8 Nov 2026",
-        "month": "1 Mar 2026 to 31 Mar 2026",
-        "12m": "9 Nov 2025 to 8 Nov 2026",
-        "all": "1 Jan 2024 to 8 Nov 2026",
-        "custom": "1 May 2026 to 2 May 2026",
-    }
-    # The month is picked from the warehouse's own months, newest first, so the newest is
-    # the one picked at first. The two ends of a custom range are typed, and start empty:
-    # a box with no value at all would leave every query waiting.
-    page = _page_text(OVERVIEW)
-    for picker in (
-        '<Dropdown name=month title="Month" data={months} value=year_month label=month_label '
-        'order="year_month desc" />',
-        '<TextInput name=custom_from title="From" placeholder="2026-12-25" defaultValue="" />',
-        '<TextInput name=custom_to title="To" placeholder="2026-12-25" defaultValue="" />',
-    ):
-        assert picker in page, picker
-    # The page reads each picker the way its component gives it: a button group and a text
-    # box as the value itself, a dropdown under `.value`.
-    assert sorted(set(re.findall(r"\$\{inputs\.([\w.]+)\}", page))) == [
-        "custom_from",
-        "custom_to",
-        "grain",
-        "month.value",
-        "period",
-    ]
 
 
 FIVE_TOTALS = [
@@ -1826,7 +1741,7 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     # with its own line of words otherwise.
     page = _page_text(OVERVIEW)
     branches = re.findall(
-        r"^\{#if inputs\.period === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
+        r"^\{#if period\[0\]\?\.kind === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
         page,
         re.MULTILINE | re.DOTALL,
     )
@@ -1918,35 +1833,23 @@ def _if_block(page, first_line):
     raise AssertionError(f"{first_line} is never closed")
 
 
-WAITING = '<div class="waiting"></div>'
-
-
 def test_the_number_one_is_always_the_first_of_the_top_songs():
     # The banner reads the first row of the list it stands over, and nothing else, so the
-    # two can't disagree.
+    # two can't disagree. With no row there is no banner, and with a failed query none
+    # either: the list under it says so. It needs no word for "on its way": a page draws a
+    # period's figures only once every query has answered (components/Settled.svelte).
     page = _page_text(OVERVIEW)
-    waiting, banner = _if_block(
-        page, "{#if !top_songs.error && !(top_songs.dataLoaded && top_songs.lengthLoaded)}"
-    )
-    # A query's count of rows can come before its rows, and its rows before the count. So
-    # while a new period loads the banner is a space of its own height, not a song named
-    # "undefined", and the page under it stays where it is.
-    assert waiting[1] == f"<Card> {WAITING} </Card>"
-    # With no row there is no banner, and with a failed query none either: the list under it
-    # says so.
-    assert banner[0] == "{:else if !top_songs.error && top_songs.length > 0}"
+    (banner,) = _if_block(page, "{#if !top_songs.error && top_songs.length > 0}")
     assert "Most played song" in banner[1] and "size={200}" in banner[1]
     reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\.", banner[1]))
     assert reads == {("top_songs", "0")}
     assert "data={" not in banner[1]
     assert page.count("top_songs[") == banner[1].count("top_songs[") > 0
-    look = (PAGES.parent / "components" / "look.css").read_text(encoding="utf-8")
-    assert "#evidence-main-article .waiting {\n\tmin-height: 200px;\n}\n" in look
 
 
-def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
+def test_new_favourites_say_when_they_failed_and_when_there_are_none():
     page = _page_text(OVERVIEW)
-    failed, waiting, cards, none = _if_block(
+    failed, cards, none = _if_block(
         page, "{#if new_favourites.error || new_favourite_days.error}"
     )
     # A query that failed has answered too, with no rows, and "no song reached 3 plays" would
@@ -1955,11 +1858,6 @@ def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
     assert sentence == "These figures could not be read."
     lists = (PAGES.parent / "components" / "RankedList.svelte").read_text(encoding="utf-8")
     assert f'role="alert">{sentence}</p>' in lists
-    assert waiting == (
-        "{:else if !(new_favourites.dataLoaded && new_favourites.lengthLoaded "
-        "&& new_favourite_days.dataLoaded)}",
-        WAITING,
-    )
     assert cards[0] == "{:else if new_favourites.length > 0}"
     assert cards[1].startswith("<Grid ") and cards[1].endswith("</Grid>")
     assert none == (
@@ -2238,7 +2136,6 @@ ALWAYS_A_ROW = (
     "period",
     "totals",
     "playlist_state",
-    "months",
     "notes",
     "session_totals",
     "busiest",
@@ -2295,39 +2192,30 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert "notes" not in page_queries(OVERVIEW) and "notes" in page_queries(CHARTS)
     # Five are the Habits page's alone: tests/test_dashboard_habits.py shows each always
     # gives one row, whichever period is picked.
-    for name in ALWAYS_A_ROW[5:10]:
+    for name in ALWAYS_A_ROW[4:9]:
         assert name in page_queries(HABITS), name
         assert name not in page_queries(OVERVIEW) and name not in page_queries(CHARTS), name
     # The next three are the detail pages' alone: tests/test_dashboard_details.py shows
     # each gives one row whatever the address asks for, and with nothing to show.
-    for name in ALWAYS_A_ROW[10:13]:
+    for name in ALWAYS_A_ROW[9:12]:
         assert any(name in page_queries(page) for page in DETAILS), name
         for page in (OVERVIEW, CHARTS, HABITS, DATA_HEALTH):
             assert name not in page_queries(page), f"{page}: {name}"
     # The next seven are the Data health page's alone: tests/test_dashboard_data_health.py
     # shows each gives one row whatever the warehouse and the results file hold.
-    assert len(ALWAYS_A_ROW) == 21
-    for name in ALWAYS_A_ROW[13:20]:
+    assert len(ALWAYS_A_ROW) == 20
+    for name in ALWAYS_A_ROW[12:19]:
         assert name in page_queries(DATA_HEALTH), name
         for other in (OVERVIEW, CHARTS, HABITS, *DETAILS):
             assert name not in page_queries(other), f"{other}: {name}"
     # The last is the warning's, on every page, and it gives its one row here too.
-    assert ALWAYS_A_ROW[20] == WARNING
+    assert ALWAYS_A_ROW[19] == WARNING
     for page in _all_pages():
         assert len(run_page_query(con, page, WARNING)) == 1, page
-    # A month or a range the warehouse doesn't hold picks no days: still a row, of nothing.
-    nothing = picked("month", month="1999-01")
-    assert _one(con, "period", nothing)["start_day"] is None
-    assert _one(con, "totals", nothing)["plays"] == 0
-    assert run_page_query(con, OVERVIEW, "plays_over_time", nothing) == []
+    # A month the warehouse doesn't hold gives the current one: still a row.
+    assert _one(con, "period", picked("1999-01"))["start_day"] == LAST_DAY
 
 
-# The two wrappers that keep the month and the custom range's two boxes on a page while they
-# are hidden: a query whose picker is not on the page never runs.
-PICKER_WRAPPERS = [
-    "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
-    "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
-]
 # The Charts page's covers: the one piece of markup it writes, as text in its `items`
 # query, which Evidence's table then shows. An image in a link to Spotify, or a plain
 # square when there is no image. tests/test_dashboard_charts.py holds what goes into them.
@@ -2342,7 +2230,20 @@ COVER_TAGS = [
     'center / contain no-repeat">',
 ]
 # The components of ours a page may use, and what draws each: dashboard/components/.
-OUR_COMPONENTS = {"Card", "Cover", "Header", "RankedList"}
+OUR_COMPONENTS = {
+    "BackToCharts",
+    "Card",
+    "Cover",
+    "Header",
+    "PeriodFilter",
+    "RankedList",
+    "Settled",
+}
+# The two every page with a period has: the filter, and what holds its figures together.
+PERIOD_COMPONENTS = {"PeriodFilter", "Settled"}
+# The one script a page may hold: the import of the function that reads the address, and
+# nothing that runs.
+IMPORT = "<script>\n\timport { stampAt } from '$lib/period.js';\n</script>\n"
 # Script written into a page's markup: a handler such as `on:click={...}` or `onclick="..."`,
 # or Svelte's other ways to hand an element a function or a variable.
 HANDLER = re.compile(r"\son:?\w+=|\s(?:on|bind|use):\w+")
@@ -2355,6 +2256,9 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
     assert {path.stem for path in (DASHBOARD / "components").glob("*.svelte")} == OUR_COMPONENTS
     for page in _all_pages():
         text = _page_text(page)
+        with_a_period = page in (OVERVIEW, CHARTS, HABITS)
+        assert text.count(IMPORT) == with_a_period, page
+        text = text.replace(IMPORT, "")
         assert "<script" not in text and "<style" not in text, page
         assert HANDLER.findall(QUERY_BLOCK.sub("", text)) == [], page
         if page == OVERVIEW:
@@ -2369,7 +2273,6 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             assert len(tags) == len(re.findall(r"<[a-z]", markup))
             names = {name for tag in tags for name in re.findall(r"([\w:-]+)=[\"{]", tag)}
             assert names == {"class", "style", "title", "href", "role"}
-            assert [tag for tag in PICKER_WRAPPERS if markup.count(tag) == 1] == PICKER_WRAPPERS
             # A name reaches the page as text, and an address only from a column that is a
             # link to one of the site's own pages.
             assert set(re.findall(r"href=(\S+?)>", markup)) == {
@@ -2380,14 +2283,15 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             }
             continue
         used = {component for component, _ in TAG.findall(QUERY_BLOCK.sub("", text))}
-        assert not used & OUR_COMPONENTS, page
+        # A detail page has the way back, and Data health has none of ours.
+        own = {"BackToCharts"} if page in ("artist.md", "song.md", "playlist.md") else set()
+        assert used & OUR_COMPONENTS == (PERIOD_COMPONENTS if with_a_period else own), page
         assert "{#each" not in text, page
         assert "class=" not in text, page
-        # The Charts page has the covers' two tags, in the one query that writes them, and
-        # the pickers' two wrappers. The Habits page has the pickers' two wrappers and
-        # nothing else. A detail page has the covers' two
-        # tags, in the one query that writes them, and the one wrapper that keeps its
-        # figures out of sight until they are for its address
+        # The Charts page has the covers' two tags, in the one query that writes them, and the
+        # Habits page has none. A detail page has the covers' two tags, in the one query that
+        # writes them, and the one wrapper that keeps its figures out of sight until they are
+        # for its address
         # (tests/test_dashboard_details.py holds what that wrapper waits for).
         plain_tags = re.findall(r"<[a-z][^>]*>", text)
         if page in DETAILS:
@@ -2401,10 +2305,7 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text
             continue
         assert "{@html" not in text, page
-        assert plain_tags == {
-            CHARTS: [*COVER_TAGS, *PICKER_WRAPPERS],
-            HABITS: [*PICKER_WRAPPERS],
-        }.get(page, []), page
+        assert plain_tags == (COVER_TAGS if page == CHARTS else []), page
     # The covers' tags are all in the Charts page's `items` query, and only there. A detail
     # page's are all in its `covers` query.
     for name, sql in page_queries(CHARTS).items():
@@ -2732,7 +2633,6 @@ def test_a_figure_in_one_of_the_overviews_sentences_has_its_thousands_separated(
     assert len(rest) == 13
     # And no other text of the page's queries holds a bare run of four digits.
     assert bare_figures(con, OVERVIEW, inputs) == []
-    assert bare_figures(con, OVERVIEW, thousands_picked(grain="month")) == []
 
 
 # Five real builds, with Evidence itself, on crafted warehouses. They need Node and the
@@ -2755,12 +2655,12 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     # No query of either page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
     overview = built_text(build)
-    # The page as it first loads: the last 30 days, with zeros and each empty state.
+    # The page as it first loads: the month of the last day, with zeros and each empty state.
     # A chart is drawn in the browser, so the built file holds one only when it is empty.
     assert "Data to 8 November 2026 Overview" in overview
-    assert "Showing 10 Oct 2026 to 8 Nov 2026" in overview
+    assert "Showing 1 to 8 Nov 2026" in overview
     for total in ("Plays", "Different songs", "Different artists", "Songs new to me", "Sessions"):
-        assert f"{total} 0 Same as the 30 days before" in overview, total
+        assert f"{total} 0 Same as 1 to 8 Oct 2026" in overview, total
     assert "No song first played in this period reached 3 plays in its first 14 days." in overview
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
@@ -2779,22 +2679,24 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
 
 @needs_node
 def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_path):
+    # The page as it first loads is on the month of the last day, so all of it is in November.
+    last_day = "2026-11-28"
     plays = [
         # An older play, from before any play said where it was started from.
-        Play("2026-10-12", "song-old"),
+        Play("2026-11-01", "song-old"),
         # Found 20 days before the last day: its two weeks are over.
-        *[Play("2026-10-19", "song-done", playlist="road-trip")] * 9,
+        *[Play("2026-11-08", "song-done", playlist="road-trip")] * 9,
         # Found 3 days before the last day, and already at 3: two that day and one the next.
-        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 2,
-        Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
-        *[Play("2026-11-06", "song-two")] * 2,
+        *[Play("2026-11-25", "song-fresh", playlist="made-by-spotify")] * 2,
+        Play("2026-11-26", "song-fresh", playlist="made-by-spotify"),
+        *[Play("2026-11-26", "song-two")] * 2,
     ]
     # Two names a browser would read as markup, and an address that would end the style it
     # is put in.
     result, build = strict_build(
         tmp_path,
         plays,
-        LAST_DAY,
+        last_day,
         playlists={"road-trip": "Road trip", "made-by-spotify": None},
         playlist_owners={"road-trip": "<i>Me</i>"},
         track_names={"song-two": "<b>Two</b> \"&'"},
@@ -2814,12 +2716,12 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     assert "Top songs 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
     assert "Top artists 1 SA Song Done Artist 9 plays" in overview.replace("SD Song Done A", "SA "
                                                                            "Song Done A", 1)
-    assert "First played 19 Oct 2026" in cards and "First played 5 Nov 2026" in cards
+    assert "First played 8 Nov 2026" in cards and "First played 25 Nov 2026" in cards
     # The dot stands between two spaces, and not against the year. The built file has it
     # so either way. The browser then draws the card again from the page's script, where
     # a space that opens an {#if} is dropped, and "2026· Still counting" is what shows.
     # So the script must hold the dot with both its spaces.
-    assert "First played 5 Nov 2026 · Still counting" in cards
+    assert "First played 25 Nov 2026 · Still counting" in cards
     scripts = [
         script.read_text(encoding="utf-8")
         for script in sorted((build / "_app").rglob("*.js"))
@@ -2859,7 +2761,7 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     # The note beside the playlists says since when they count:
     # the period starts before the first play that says where it was started from.
     assert (
-        "Counted since the first play that says where it was started from, on 19 Oct 2026. "
+        "Counted since the first play that says where it was started from, on 8 Nov 2026. "
         "Older plays don't say which playlist they came from."
     ) in overview.replace("&#39;", "'")
 
@@ -3074,10 +2976,10 @@ def test_evidences_strict_build_fails_when_a_query_a_value_reads_fails(tmp_path)
 
     def with_a_column_that_is_not_there(page):
         # The last select of the period query.
-        columns = "    days,\n    range_label,\n"
-        assert page.count(columns) == 1
+        grain = "    case when days <= 92 then 'day' else 'month' end as grain,\n"
+        assert page.count(grain) == 1
         assert "<Value data={period} column=range_label />" in page
-        return page.replace(columns, columns.replace("days,", "days_held,"))
+        return page.replace(grain, grain.replace("when days <=", "when days_held <="))
 
     result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there

@@ -474,7 +474,7 @@ GONE_DRAWN = [
     "",
     "<Value data={chosen} column=note />",
     "",
-    "[Back to Charts](/charts/)",
+    "<BackToCharts />",
     "",
     "{/if}",
 ]
@@ -1128,7 +1128,7 @@ def test_a_page_opens_on_the_most_played_and_an_unknown_id_is_not_found(zone):
             assert _q(con, page, name, "nope") == [], f"{page}: {name}"
         # The page says so and gives a way back, and neither is an empty state of a table.
         text = _page_text(page)
-        assert "<Value data={chosen} column=note />\n\n[Back to Charts](/charts/)\n" in text
+        assert "<Value data={chosen} column=note />\n\n<BackToCharts />\n" in text
 
 
 def test_a_warehouse_with_nothing_to_show_says_so(zone):

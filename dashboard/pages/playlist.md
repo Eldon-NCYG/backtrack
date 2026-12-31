@@ -538,7 +538,7 @@ The 7 most played from this playlist. A tie goes to the name that sorts first.
 
 <Value data={chosen} column=note />
 
-[Back to Charts](/charts/)
+<BackToCharts />
 
 {/if}
 
