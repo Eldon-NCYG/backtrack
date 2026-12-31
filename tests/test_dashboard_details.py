@@ -213,6 +213,10 @@ ADDRESSES = [
     ("?id=", ""),
     ("", ""),
     ("?other=ada", ""),
+    # Two IDs: the first. Percent signs that are no code are the text they are.
+    ("?id=ada&id=bob", "ada"),
+    ("?id=&id=bob", ""),
+    ("?id=%ZZ", "%ZZ"),
 ]
 RUN_ADDRESS = """
 import { readFileSync } from 'node:fs';
@@ -355,6 +359,7 @@ def test_no_other_word_of_script_is_on_the_page():
         | {
             "{chosen[0].track_id}",
             "{chosen[0].name}",
+            "{#if !figures.error}",
             "{#if figures[0]?.artist_link}",
             "{figures[0].artist_link}",
             "{figures[0].artist}",
@@ -369,6 +374,7 @@ def test_no_other_word_of_script_is_on_the_page():
             "{chosen[0].name}",
             "{#if chosen[0].owner}",
             "{chosen[0].owner}",
+            "{#if !figures.error}",
             "{figures[0]?.since_label}",
             "{chosen[0]?.state === 'found' ? 'lg:grid-cols-2' : ''}",
         },
@@ -651,9 +657,9 @@ DRAWN = {
             "track_id",
             "name",
             (
-                '<div class="mt-1 text-base">{#if figures[0]?.artist_link}'
+                '{#if !figures.error}<div class="mt-1 text-base">{#if figures[0]?.artist_link}'
                 "<a href={figures[0].artist_link}>{figures[0].artist}</a>"
-                "{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>"
+                "{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>{/if}"
             ),
             _plays(", all time"),
             *_facts(),
@@ -694,7 +700,8 @@ DRAWN = {
             "playlist_id",
             "name",
             '{#if chosen[0].owner}<div class="mt-1 text-base">By {chosen[0].owner}</div>{/if}',
-            _plays(" since {figures[0]?.since_label}"),
+            # Svelte drops a space that starts an `{#if}`, so this one is in quotes.
+            _plays("{#if !figures.error}{' since '}{figures[0]?.since_label}{/if}"),
             *_facts(
                 '<div class="list-note"><Value data={figures} column=since_note /></div>',
             ),
@@ -789,6 +796,52 @@ def test_what_each_page_draws_is_pinned_word_for_word():
             "</Settled>",
             "",
         ], page
+
+
+# A figure written out by hand, and the parts of an `{#if}`.
+FIGURE_OR_BRANCH = re.compile(
+    r"\{#if ([^{}]*)\}|(\{:else\})|(\{/if\})|(<Cover [^>]*>)"
+    r"|(\{figures\[0\][^{}]*\}|<Value data=\{figures\}[^>]*>)"
+)
+
+
+def _figures_unguarded(markup):
+    """Each figure drawn where nothing says the query of the figures has answered.
+
+    It has when it did not fail, or when one of its values is there. A cover with no
+    address shows the initials, and a `<BigValue>` says by itself that its query failed.
+    """
+    branches, unguarded = [], []
+    for condition, other, end, _, figure in FIGURE_OR_BRANCH.findall(markup):
+        if condition:
+            answered = condition == "!figures.error" or condition.startswith("figures[0]?.")
+            # Whether this branch, and its `{:else}`, is one where the query has answered.
+            branches.append((answered, condition == "figures.error"))
+        elif other:
+            branches[-1] = (branches[-1][1], False)
+        elif end:
+            branches.pop()
+        elif figure and not any(answered for answered, _ in branches):
+            unguarded.append(figure)
+    assert branches == []
+    return unguarded
+
+
+def test_no_figure_is_drawn_when_the_query_of_the_figures_failed():
+    # In the browser `figures` can fail while `chosen` answers. A value of it written out
+    # would then read "undefined", so each is behind a test that the query answered.
+    for page in DETAILS:
+        markup = _page_text(page).rpartition("\n```\n")[2]
+        assert markup.count("{figures[0]") >= 2, page
+        assert _figures_unguarded(markup) == [], page
+    # What the rule sees: a figure on its own, in the branch for a failure, and in the branch
+    # for a value that is not there.
+    drawn = "{figures[0]?.album}"
+    assert _figures_unguarded(drawn) == [drawn]
+    assert _figures_unguarded("{#if figures.error}" + drawn + "{:else}x{/if}") == [drawn]
+    assert _figures_unguarded("{#if figures[0]?.link}x{:else}" + drawn + "{/if}") == [drawn]
+    assert _figures_unguarded("{#if !figures.error}x{/if}" + drawn) == [drawn]
+    assert _figures_unguarded("{#if !figures.error}{#if a}x{/if}" + drawn + "{/if}") == []
 
 
 def test_every_column_a_page_draws_is_one_its_query_gives(zone):
@@ -1141,7 +1194,7 @@ def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
         (2, NO_NAME, "1 song", 2),
     ]
     assert _one(con, ARTIST, "figures", "ada")["no_album_note"] == (
-        "1 more play is of a song with no album yet."
+        "1 more play has no album yet."
     )
     # The other songs beside one of hers: every name and every album is a word.
     more = _q(con, SONG, "more", "s-album")
@@ -1543,14 +1596,14 @@ def test_an_artists_albums_and_songs_with_none_add_up_to_the_artists_plays(zone)
     )
     assert _albums(bare, "ada") == [(1, "Night", "1 song", 1)]
     assert _one(bare, ARTIST, "figures", "ada")["no_album_note"] == (
-        "3 more plays are of songs with no album yet."
+        "3 more plays have no album yet."
     )
     none = _site(
         zone, plays=plays, artists={"x1": ["ada"], "x2": ["ada"]}, albums={"x1": None, "x2": None}
     )
     assert _albums(none, "ada") == []
     assert _one(none, ARTIST, "figures", "ada")["no_album_note"] == (
-        "4 plays are of songs with no album yet."
+        "4 plays have no album yet."
     )
 
 

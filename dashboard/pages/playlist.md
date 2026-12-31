@@ -262,7 +262,7 @@ order by months.year_month
 ```
 
 ```sql figures
--- The header and the four totals, as one row whatever the address says: every figure is
+-- The header and the five totals, as one row whatever the address says: every figure is
 -- empty when there is no playlist to show.
 --
 -- Only a counted play is in any figure, and a play is the playlist's when it was started
@@ -447,7 +447,7 @@ order by ranked.place
 <div class="text-[13px] text-base-content-muted">Playlist</div>
 <h2 class="mt-1 text-3xl font-semibold leading-tight"><Value data={chosen} column=name /></h2>
 {#if chosen[0].owner}<div class="mt-1 text-base">By {chosen[0].owner}</div>{/if}
-<div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(chosen[0].plays, 'num0')}</span> {#if chosen[0].plays === 1}play{:else}plays{/if} since {figures[0]?.since_label}</div>
+<div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(chosen[0].plays, 'num0')}</span> {#if chosen[0].plays === 1}play{:else}plays{/if}{#if !figures.error}{' since '}{figures[0]?.since_label}{/if}</div>
 
 {#if figures.error}
 

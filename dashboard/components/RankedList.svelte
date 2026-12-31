@@ -38,6 +38,12 @@
 	let start = 0;
 	$: asked = data?.originalText;
 	$: asked, (start = 0);
+
+	// To the page that starts at `to`, when the list has one. A button that leads nowhere can
+	// still be pressed, and does nothing: a disabled one would lose the keyboard's place.
+	const go = (to, count) => {
+		if (to >= 0 && to < count) start = to;
+	};
 </script>
 
 <Card {title} {note}>
@@ -129,26 +135,27 @@
 					<button
 						type="button"
 						class="more"
-						disabled={start === 0}
-						on:click={() => (start = 0)}>First</button
+						aria-disabled={start === 0}
+						on:click={() => go(0, loaded.length)}>First</button
 					>
 					<button
 						type="button"
 						class="more"
-						disabled={start === 0}
-						on:click={() => (start -= perPage)}>Previous</button
+						aria-disabled={start === 0}
+						on:click={() => go(start - perPage, loaded.length)}>Previous</button
 					>
 					<button
 						type="button"
 						class="more"
-						disabled={start + perPage >= loaded.length}
-						on:click={() => (start += perPage)}>Next</button
+						aria-disabled={start + perPage >= loaded.length}
+						on:click={() => go(start + perPage, loaded.length)}>Next</button
 					>
 					<button
 						type="button"
 						class="more"
-						disabled={start + perPage >= loaded.length}
-						on:click={() => (start = perPage * Math.floor((loaded.length - 1) / perPage))}
+						aria-disabled={start + perPage >= loaded.length}
+						on:click={() =>
+							go(perPage * Math.floor((loaded.length - 1) / perPage), loaded.length)}
 						>Last</button
 					>
 					<span class="shown" role="status">

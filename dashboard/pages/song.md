@@ -595,7 +595,7 @@ order by
 <div class="number-one">
 <div class="text-[13px] text-base-content-muted">Song</div>
 <h2 class="mt-1 text-3xl font-semibold leading-tight"><Value data={chosen} column=name /></h2>
-<div class="mt-1 text-base">{#if figures[0]?.artist_link}<a href={figures[0].artist_link}>{figures[0].artist}</a>{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>
+{#if !figures.error}<div class="mt-1 text-base">{#if figures[0]?.artist_link}<a href={figures[0].artist_link}>{figures[0].artist}</a>{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>{/if}
 <div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(chosen[0].plays, 'num0')}</span> {#if chosen[0].plays === 1}play{:else}plays{/if}, all time</div>
 
 {#if figures.error}

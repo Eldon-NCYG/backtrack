@@ -869,8 +869,8 @@ def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest
         "{#each loaded.slice(start, start + (perPage ?? "
         "(rows && !open ? rows : loaded.length))) as row (row[key])}"
     ) in markup
-    # The rows start at the first, and only a list with pages moves from it.
-    assert markup.count("start = ") == markup.split("{#if perPage && ")[1].count("start = ")
+    # Only a list with pages moves from the first row.
+    assert markup.count("go(") == markup.split("{#if perPage && ")[1].count("go(") == 4
     assert (
         "{#if rows && loaded.length > rows} "
         '<button type="button" class="more" aria-expanded={open} '
@@ -894,23 +894,6 @@ def test_a_list_of_thousands_has_pages_and_says_which_rows_show():
     text = _read(file)
     markup = " ".join(_markup(file).split())
     assert "{#if perPage && loaded.length > perPage} <div class=\"pages\">" in markup
-    # Four real buttons. The two that lead back are off on the first page, and the two that
-    # lead on are off on the last.
-    pages = re.findall(
-        r'<button type="button" class="more" disabled=\{(.*?)\} on:click=\{\(\) => \((.*?)\)\}\s?'
-        r">(\w+)</button",
-        markup,
-    )
-    assert pages == [
-        ("start === 0", "start = 0", "First"),
-        ("start === 0", "start -= perPage", "Previous"),
-        ("start + perPage >= loaded.length", "start += perPage", "Next"),
-        (
-            "start + perPage >= loaded.length",
-            "start = perPage * Math.floor((loaded.length - 1) / perPage)",
-            "Last",
-        ),
-    ]
     # Which rows show is said in words, and to a screen reader when a button is pressed.
     assert (
         '<span class="shown" role="status"> {fmt(start + 1, \'num0\')} to '
@@ -921,8 +904,102 @@ def test_a_list_of_thousands_has_pages_and_says_which_rows_show():
     assert "\t$: asked = data?.originalText;\n\t$: asked, (start = 0);\n" in text
     # What a page puts over the rows is there whatever the query gives.
     assert markup.startswith('<Card {title} {note}> <slot name="before" /> <QueryLoad ')
-    # A button that leads nowhere is told by its edge and not by colour alone.
-    assert "border-style: dashed;" in _rule(LOOK, "#evidence-main-article .more:disabled")
+    # A button that leads nowhere is told by its edge and not by colour alone. Its rule is as
+    # strong as the one for a button under the mouse and comes after it, so it is the one that
+    # holds.
+    nowhere = "#evidence-main-article .more[aria-disabled='true']"
+    assert _rule(LOOK, nowhere) == (
+        "border-color: #333333; border-style: dashed; color: #9c9c9c; cursor: default;"
+    )
+    selectors = [selector for _, selector, _ in _styles(LOOK)]
+    assert selectors.index(nowhere) > selectors.index("#evidence-main-article .more:hover")
+
+
+def _pressed(component, count, presses, **props):
+    """What a list of `count` rows shows when it opens and after each press of a button.
+
+    Node runs the component's own script, the rows its `{#each}` takes and its buttons'
+    handlers, with no Svelte: the `$:` lines, which are for another query, are left out.
+    Each step is the first and last row shown, and each button's words with its state.
+    """
+    text = _read(COMPONENTS / f"{component}.svelte")
+    script = re.search(r"<script>(.*?)</script>", text, re.DOTALL)[1]
+    script = re.sub(r"^\s*(import|\$:) .*$", "", script, flags=re.MULTILINE)
+    script = script.replace("export let", "let")
+    markup = " ".join(_markup(COMPONENTS / f"{component}.svelte").split())
+    (rows,) = re.findall(r"\{#each (loaded\..*?) as row ", markup)
+    buttons = []
+    for state, press, words in re.findall(
+        r'<button type="button" class="more" aria-\w+=\{(.*?)\} on:click=\{(\(\) => .*?)\}\s?>'
+        r" ?(.*?) ?</button",
+        markup,
+    ):
+        words = words[1:-1] if words.startswith("{") else json.dumps(words)
+        buttons.append(f"{{ words: {words}, state: {state}, press: {press} }}")
+    # Every button is one of these, so none is `disabled`, which would lose the focus.
+    assert len(buttons) == markup.count("<button")
+    given = "".join(f"{name} = {json.dumps(value)};" for name, value in props.items())
+    program = f"""
+        const fmt = (value) => String(value);
+        const loaded = Array.from({{ length: {count} }}, (_, index) => index + 1);
+        {script}
+        {given}
+        const look = () => {{
+            const shown = {rows};
+            const buttons = [{", ".join(buttons)}];
+            return {{ shown: [shown[0], shown.at(-1)], buttons }};
+        }};
+        const steps = [look()];
+        for (const words of {json.dumps(presses)}) {{
+            steps.at(-1).buttons.find((button) => button.words === words).press();
+            steps.push(look());
+        }}
+        console.log(JSON.stringify(steps));
+    """
+    done = subprocess.run(
+        ["node", "--input-type=module", "-e", program], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    return [
+        (step["shown"], {button["words"]: button["state"] for button in step["buttons"]})
+        for step in json.loads(done.stdout)
+    ]
+
+
+@needs_only_node
+def test_a_list_opens_closed_and_its_button_gives_the_rest_and_takes_it_back():
+    for component in ("RankedList", "BarList"):
+        steps = _pressed(component, 23, ["Show all 23", "Show the first 8"], rows=8)
+        shown = [(rows, list(buttons.items())[0]) for rows, buttons in steps]
+        assert shown == [
+            ([1, 8], ("Show all 23", False)),
+            ([1, 23], ("Show the first 8", True)),
+            ([1, 8], ("Show all 23", False)),
+        ], component
+        # A list told no number opens with every row.
+        assert _pressed(component, 23, [])[0][0] == [1, 23], component
+
+
+@needs_only_node
+def test_a_list_with_pages_opens_on_the_first_and_its_buttons_stop_at_the_ends():
+    presses = [
+        "First", "Previous", "Next", "Previous", "Next", "Next", "Next", "Last", "Previous",
+        "Last", "First",
+    ]
+    steps = _pressed("RankedList", 120, presses, perPage=50)
+    one, two, three = [1, 50], [51, 100], [101, 120]
+    assert [rows for rows, _ in steps] == [
+        one, one, one, two, one, two, three, three, three, two, three, one,
+    ]
+    # The two that lead back say they are off on the first page, and the two that lead on
+    # say so on the last. Pressed there, they stay where they are and move nothing.
+    for rows, buttons in steps:
+        states = [buttons[words] for words in ("First", "Previous", "Next", "Last")]
+        assert states == [rows == one, rows == one, rows == three, rows == three]
+    # A list that ends with a full page has no empty one after it.
+    steps = _pressed("RankedList", 100, ["Last", "Next"], perPage=50)
+    assert [rows for rows, _ in steps] == [one, two, two]
+    assert (steps[0][1]["Next"], steps[1][1]["Next"], steps[1][1]["Last"]) == (False, True, True)
 
 
 def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():

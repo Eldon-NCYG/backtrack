@@ -124,10 +124,11 @@ html {
 }
 
 /* One that leads nowhere has a dashed edge, like a month with no data. */
-#evidence-main-article .more:disabled {
+#evidence-main-article .more[aria-disabled='true'] {
 	border-color: #333333;
 	border-style: dashed;
 	color: #9c9c9c;
+	cursor: default;
 }
 
 /* The text boxes, at the pills' height. */

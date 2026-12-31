@@ -224,7 +224,7 @@ order by months.year_month
 ```
 
 ```sql figures
--- The header and the four totals, as one row whatever the address says: every figure is
+-- The header and the five totals, as one row whatever the address says: every figure is
 -- empty when there is no artist to show.
 --
 -- A play is the artist's when they are the primary artist of its song, and only a counted
@@ -325,8 +325,8 @@ select
             format('{:,}', no_album.plays)
             || case when no_album.has_others then ' more' else '' end
             || case no_album.plays
-                when 1 then ' play is of a song with no album yet.'
-                else ' plays are of songs with no album yet.'
+                when 1 then ' play has no album yet.'
+                else ' plays have no album yet.'
             end
     end as no_album_note,
     covers.link_kind as cover_kind,
