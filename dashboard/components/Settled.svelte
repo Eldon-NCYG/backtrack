@@ -1,0 +1,54 @@
+<script>
+	// Holds a page's figures together. While the queries of a new period run, the last period's
+	// figures stay on screen, dimmed, and all of them change at once when the last query has
+	// answered. So no figure stands beside another period's, or under another period's name.
+	// Before the page has read its address nothing is shown, so the period it opens on is
+	// never one that was not asked for.
+	//
+	// `queries` is every query that reads the period, by name. The page takes each one back
+	// from here under the same name (`let:totals`), and draws that one.
+	import { onMount } from 'svelte';
+	import { page } from '$app/stores';
+	import { stampAt } from '$lib/period.js';
+
+	export let queries;
+
+	let mounted = false;
+	onMount(() => (mounted = true));
+
+	// Every query holds the text of the page's `asked` query, so its own text says which
+	// address it is for. A query that failed has answered too: Evidence draws its error.
+	const hasAnswered = (query, asked) =>
+		Boolean(query?.originalText?.includes(asked)) &&
+		Boolean(query.error || (query.dataLoaded && query.lengthLoaded));
+
+	$: asked = `'${mounted ? stampAt($page) : ''}' as stamp`;
+	$: answered = mounted && Object.values(queries).every((query) => hasAnswered(query, asked));
+
+	let shown = queries;
+	let open = false;
+	$: if (answered) {
+		shown = queries;
+		open = true;
+	}
+</script>
+
+<div class="settled" class:closed={!open} class:waiting={!answered} aria-busy={!answered}>
+	<slot {...shown} />
+</div>
+
+<style>
+	.closed {
+		display: none;
+	}
+
+	/* A quick answer never dims the page. */
+	.settled {
+		transition: opacity 0.1s;
+	}
+
+	.waiting {
+		opacity: 0.45;
+		transition-delay: 0.25s;
+	}
+</style>
