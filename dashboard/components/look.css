@@ -141,14 +141,29 @@ html {
 
 /* The parts of a page laid out in cards. A row of figures: five of them, or `four`, or a pair
    that stays beside each other on a phone too, which is `two`. A detail page's are `item`,
-   four or five: one of them is a month, which is wider than a count. */
+   four or five: one of them is a month, which is wider than a count. The Data health page's are
+   `six`, whose figures are words, so a phone has room for one in a row. */
 #evidence-main-article .stat-cards {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 20px;
 }
 
+#evidence-main-article .stat-cards.six {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 640px) {
+	#evidence-main-article .stat-cards.six {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
 @media (min-width: 1024px) {
+	#evidence-main-article .stat-cards.six {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
 	#evidence-main-article .stat-cards {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
@@ -260,6 +275,24 @@ html {
 	font-size: 12px;
 	font-weight: 500;
 	white-space: nowrap;
+}
+
+/* What a sentence in a card is about, over it. */
+#evidence-main-article .label {
+	margin: 0 0 4px;
+	color: hsl(var(--twc-base-content-muted));
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.4;
+}
+
+#evidence-main-article .status + .label {
+	margin-top: 16px;
+}
+
+/* A sentence over a list. */
+#evidence-main-article .status + :is(ul, .titles, .message) {
+	margin-top: 16px;
 }
 
 #evidence-main-article .mini-bar {

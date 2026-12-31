@@ -10832,8 +10832,8 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
             f"([ADR 0037](../docs/adr/{ADR_0037}))",
         ),
         "Each count is a whole number.": (
-            'By the rule for every page ("Whole numbers", below), each number a tile, a table '
-            "column or the chart shows names the format `num0`",
+            'By the rule for every page ("Whole numbers", below), each number a tile, a list '
+            "or the chart shows is written with the format `num0`",
             "each number in a sentence is written by `printf` with a separator",
             "The line at the expected runs hides its value, which no setting formats, and the "
             "words under the chart's title name it.",
@@ -11188,9 +11188,12 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
         "PeriodFilter",
         "RankedList",
         "Settled",
+        "Status",
+        "StatusList",
+        "StatusTile",
     ]
     for name in components:
-        assert f"`{name}` is " in _bullet(how, "Eight components of our own,"), name
+        assert f"`{name}` is " in _bullet(how, "Eleven components of our own,"), name
     # The number one's card, whose rules tests/test_dashboard_pages.py runs.
     for lead, pieces in {
         "The number one is row 1 of the top songs.": (
@@ -11218,7 +11221,22 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     ):
         assert f"`{path}`" in how, path
         assert (ROOT / "dashboard" / path).is_file(), path
-    assert '<Details title="How this is counted">' in _read("dashboard/pages/index.md")
+    # Every page has the closed section, and none a stock table, as both files now say.
+    for page in (ROOT / "dashboard" / "pages").glob("*.md"):
+        text = page.read_text(encoding="utf-8")
+        assert text.count('<Details title="How this is counted">') == 1, page.name
+        assert "<DataTable" not in text, page.name
+    assert '"How this is counted", at the end of every page, holds' in how
+    assert "No page has a stock table any more." in how
+    assert "so every page is laid out in cards" in _section(adr, "## Consequences")
+    health = _section(plan, "## Built so far")
+    for lead, piece in {
+        "A status is an icon and its words.": "Each has a shape of its own, so none is told by "
+        "its colour alone.",
+        "Each tile says how its figure stands.": "The three counts have a word beside them",
+        "Laid out in cards too.** Six tiles": "every section in a card",
+    }.items():
+        assert f"- **{lead}" in health and piece in health, lead
     # A cover with no image is linked on one page and not on the other, which a reader could
     # take for a mistake. tests/test_dashboard_look.py holds both.
     assert "has no image keeps its link on the Overview" in _section(adr, "## Consequences")
