@@ -932,7 +932,7 @@ def _pressed(component, count, presses, **props):
     script = re.sub(r"^\s*(import|\$:) .*$", "", script, flags=re.MULTILINE)
     script = script.replace("export let", "let")
     markup = " ".join(_markup(COMPONENTS / f"{component}.svelte").split())
-    (rows,) = re.findall(r"\{#each (loaded\..*?) as row ", markup)
+    (rows,) = re.findall(r"\{#each (loaded\..*?) as row\b", markup)
     buttons = []
     for state, press, words in re.findall(
         r'<button type="button" class="more" aria-\w+=\{(.*?)\} on:click=\{(\(\) => .*?)\}\s?>'
@@ -973,7 +973,7 @@ def _pressed(component, count, presses, **props):
 
 @needs_only_node
 def test_a_list_opens_closed_and_its_button_gives_the_rest_and_takes_it_back():
-    for component in ("RankedList", "BarList"):
+    for component in ("RankedList", "BarList", "StatusList"):
         steps = _pressed(component, 23, ["Show all 23", "Show the first 8"], rows=8)
         shown = [(rows, list(buttons.items())[0]) for rows, buttons in steps]
         assert shown == [
@@ -1017,6 +1017,7 @@ def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():
     assert markup.count("<Sparkline") == 1
 
 
+@needs_only_node
 def test_a_status_is_an_icon_and_its_words_and_each_mark_has_a_shape_of_its_own():
     file = COMPONENTS / "Status.svelte"
     text, markup = _read(file), " ".join(_markup(file).split())
@@ -1041,6 +1042,29 @@ def test_a_status_is_an_icon_and_its_words_and_each_mark_has_a_shape_of_its_own(
     assert len({shape for _, shape in drawn}) == len(kinds)
     assert markup.count('<svg class="icon {kind}" viewBox="0 0 16 16" aria-hidden="true">') == 1
     assert "</svg> {/if} <span>{words}</span>" in markup
+    # The words a mark leaves, and the kind it is, as the component's own code has them. Only a
+    # tile, which always has an icon, gives the dash to words with no mark.
+    script = re.search(r"<script>(.*?)</script>", text, re.DOTALL)[1]
+    script = re.sub(r"^\s*import .*$", "", script, flags=re.MULTILINE)
+    script = script.replace("export let", "let").replace("$: ", "let ")
+    for given, always, wanted in (
+        ("✓ Passed", False, ["good", "Passed"]),
+        ("✗ Late", False, ["bad", "Late"]),
+        ("– Skipped", True, ["none", "Skipped"]),
+        ("Nothing to judge", True, ["none", "Nothing to judge"]),
+        ("some_test_name", False, ["", "some_test_name"]),
+        (None, False, ["", ""]),
+    ):
+        said = script.replace("let text = '';", f"let text = {json.dumps(given)};")
+        said = said.replace("let always = false;", f"let always = {json.dumps(always)};")
+        done = subprocess.run(
+            ["node", "-e", said + "console.log(JSON.stringify([kind, words]))"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout) == wanted, given
     # A drawing of our own, in the page: no file, no letters, and no name as markup.
     for fetched in ("<img", "href=", "url(", "{@html", "<text"):
         assert fetched not in text, fetched
