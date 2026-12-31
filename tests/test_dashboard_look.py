@@ -766,6 +766,58 @@ def test_a_bar_is_as_long_as_its_groups_share_and_in_the_charts_first_blue():
     assert '<p slot="error" class="message" role="alert">These figures could' in markup
 
 
+def test_a_bar_lists_numbers_have_titles_for_the_eye_and_words_for_a_screen_reader():
+    markup = " ".join(_markup(COMPONENTS / "BarList.svelte").split())
+    # The titles are over the rows, only when there are rows, and hidden from a screen reader,
+    # which hears the words after each number.
+    drawn = markup.split("let:loaded>", 1)[1].split('slot="empty"', 1)[0]
+    assert (
+        '<div class="titles row" aria-hidden="true"> <span></span> '
+        '<span class="plays">Plays</span> <span class="share">Share</span> </div> <ul>'
+    ) in drawn
+    assert (
+        "<span class=\"plays\"> {fmt(row.plays, 'num0')} "
+        '<span class="sr-only">{#if row.plays === 1}play{:else}plays{/if}</span> </span>'
+    ) in drawn
+    assert (
+        "<span class=\"share\"> {fmt(row.share, 'pct1')} "
+        '<span class="sr-only">of the plays</span> </span>'
+    ) in drawn
+
+
+def test_a_months_row_has_no_rank_and_a_month_with_nothing_is_muted_and_in_line():
+    file = COMPONENTS / "RankedList.svelte"
+    markup = " ".join(_markup(file).split())
+    # The month stands over the name in place of the rank.
+    assert (
+        "<li> {#if !above} <span class=\"rank\">{fmt(row.rank, 'num0')}</span> {/if} "
+        '<span class="picture">'
+    ) in markup
+    assert markup.count('class="rank"') == 1
+    assert (
+        '<span class="names"> {#if above} <span class="second-line">{row[above]}</span> {/if}'
+    ) in markup
+    # The cover's place is as wide without a cover, so the words line up with the others'.
+    assert _rule(file, ".picture") == "grid-area: cover; flex: none; width: var(--cover);"
+    assert 'style="--cover: {size}px"' in markup
+    # Its words are in the muted colour and not in a name's weight. The rule comes after the
+    # name's, which is as strong, so it is the one that holds.
+    assert _rule(file, ".nothing") == "color: #9c9c9c; font-weight: 400;"
+    selectors = [selector for _, selector, _ in _styles(file)]
+    assert selectors.index(".nothing") > selectors.index(".name")
+
+
+def test_the_button_that_gives_the_rest_shows_the_keyboards_focus():
+    # The stylesheet's ring is on every button of a page, and the list's own style leaves it.
+    ring = _rule(
+        LOOK, "#evidence-main-article a:focus-visible, #evidence-main-article button:focus-visible"
+    )
+    assert ring == "outline: 2px solid #84b9f3; outline-offset: 2px;"
+    styles = _styles(COMPONENTS / "RankedList.svelte")
+    assert ".more" in [selector for _, selector, _ in styles]
+    assert not [selector for _, selector, body in styles if "outline" in body]
+
+
 def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest():
     markup = " ".join(_markup(COMPONENTS / "RankedList.svelte").split())
     # The button says how many there are, is a real one, and tells a screen reader whether

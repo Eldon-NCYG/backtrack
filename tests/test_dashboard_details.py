@@ -1817,7 +1817,7 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         albums={**CATALOGUE["albums"], "a1": "al\"b<u>m&'s"},
         covers={
             **CATALOGUE["covers"],
-            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\",
+            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\\t6\n7\f8\r9",
             "made": "https://img.example/made",
         },
     )
@@ -1847,10 +1847,14 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         '<a href="https://open.spotify.com/album/al&quot;b&lt;u&gt;m&amp;&#39;s" target="_blank" '
     ) in hostile
     assert (
-        "url('https://img.example/x?a=1&amp;b=%222%22%3C3%3E%274%27%20%285%29%5C') "
+        "url('https://img.example/x?a=1&amp;b=%222%22%3C3%3E%274%27%20%285%29%5C%096%0A7%0C8%0D9') "
         'center / contain no-repeat"></a>'
     ) in hostile
     assert len(re.findall(r"<[a-z]", hostile)) == 1
+    # The same from each page's own copy of the block.
+    for page in DETAILS:
+        rows = _q(con, page, "covers")
+        assert {(row["link_kind"], row["item_id"]): row["cover"] for row in rows} == covers, page
     # A song's and a playlist's cover is the one `backtrack.covers` has for it, which every
     # other page draws, for every one of them.
     for page, tab, kind in ((SONG, "songs", "song"), (PLAYLIST, "playlists", "playlist")):
