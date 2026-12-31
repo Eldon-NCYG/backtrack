@@ -41,7 +41,7 @@ Tracks that only appear in the export carry a URI and names only: no ISRC, album
 
 ### Spotify's limits
 
-Checked against Spotify's docs on 2026-11-29, and again on 2026-12-24 ([data-sources.md](../data-sources.md#spotify-web-api-track-lookups-phase-3)).
+Checked against Spotify's docs on 2026-11-29, and again on 2026-12-24 ([data-sources.md](../data-sources.md#track-lookups)).
 
 - One request per track, because development mode removed the batch endpoint (`GET /tracks?ids=`). `GET /tracks/{id}` is still available.
 - Development mode limits are counted per developer account, across endpoint groups Spotify doesn't publish. Going over returns HTTP 429 with `QUOTA_EXCEEDED`, and the lookups back off, honouring `Retry-After`.
