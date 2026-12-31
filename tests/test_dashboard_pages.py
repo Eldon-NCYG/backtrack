@@ -12,6 +12,7 @@ None of this needs Node. The eight real builds at the end do, and are skipped wi
 import re
 import shutil
 from datetime import date, timedelta
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 import duckdb
@@ -3202,13 +3203,19 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     assert "<b>Two" not in in_the_page and "<i>Me" not in in_the_page
     assert "&lt;b>Two&lt;/b>" in in_the_page and "&lt;i>Me&lt;/i>" in in_the_page
     # Last year's card, between the new favourites and the lists. Its three names are text,
-    # and the album's has no page to open.
-    assert (
-        "This time last year 10 to 30 Nov 2025 "
-        "U &lt;u>Then&lt;/u> Song · &lt;s>Them&lt;/s> 2 plays "
-        "S &lt;s>Them&lt;/s> Artist 2 plays "
-        "Q &lt;q>Those&lt;/q> Album 2 plays Top songs Plays 1 "
-    ) in overview
+    # and the album's has no page to open. It is read as a browser reads it: each name is in
+    # a title too, where its ">" would end a tag for `built_text`.
+    words = []
+    reader = HTMLParser()
+    reader.handle_data = words.append
+    reader.feed(in_the_page)
+    said = " ".join(" ".join(words).split())
+    assert said.split("This time last year ")[1].split(" Top songs ")[0] == (
+        "10 to 30 Nov 2025 "
+        "U <u>Then</u> Song · <s>Them</s> 2 plays "
+        "S <s>Them</s> Artist 2 plays "
+        "Q <q>Those</q> Album 2 plays"
+    )
     for tag in ("<u>", "<s>", "<q>"):
         assert tag not in in_the_page, tag
     assert '<a href="/song/?id=song-then">' in in_the_page
