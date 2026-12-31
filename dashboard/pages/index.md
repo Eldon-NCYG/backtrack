@@ -427,7 +427,7 @@ ranked as (
         on first_14_days.track_id = found.track_id
     inner join songs
         on first_14_days.track_id = songs.track_id
-    where first_14_days.plays >= 8
+    where first_14_days.plays >= 3
 )
 
 select
@@ -963,7 +963,7 @@ Showing **<Value data={period} column=range_label />**
 
 {:else}
 
-No song first played in this period reached 8 plays in its first 14 days.
+No song first played in this period reached 3 plays in its first 14 days.
 
 {/if}
 
@@ -1015,7 +1015,7 @@ No song first played in this period reached 8 plays in its first 14 days.
 
 Every figure counts plays in New Zealand days, and a skipped or a short play is not one.
 
-New favourites are the songs first played in this period, ranked by their plays in the 14 days from that first play. A song needs 8 plays to make the list.
+New favourites are the songs first played in this period, ranked by their plays in the 14 days from that first play. A song needs 3 plays to make the list.
 
 An artist's plays are the plays of the songs they are the primary artist of. A featured artist gets no play for the feature.
 

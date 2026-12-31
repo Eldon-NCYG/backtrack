@@ -9799,10 +9799,10 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     ) in compared
     assert "Nothing before this period" not in plan
     favourites = _section(plan, "## New favourites")
-    assert "- It needs at least 8 plays in those 14 days." in favourites.splitlines()
+    assert "- It needs at least 3 plays in those 14 days." in favourites.splitlines()
     assert (
         "- A song first played less than 14 days before the last day of `dim_date` shows as "
-        '"Still counting", with its plays so far. It needs its 8 plays too: a song with fewer '
+        '"Still counting", with its plays so far. It needs its 3 plays too: a song with fewer '
         "gets no card, however new it is."
     ) in favourites.splitlines()
     assert (

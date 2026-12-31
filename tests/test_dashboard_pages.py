@@ -934,27 +934,28 @@ FAVOURITES_PLAYS = [
     # Found long before, and played 20 times in its first two weeks.
     *[Play("2026-09-01", "song-old")] * 20,
     *[Play("2026-09-10", "song-nine")] * 9,
-    *[Play("2026-09-15", "song-eight")] * 8,
-    # Exactly 8: three on its first day, two on the fifth, three on the fourteenth. The
-    # four on its fifteenth day are outside its two weeks.
-    *[Play("2026-10-01", "song-hit")] * 3,
-    *[Play("2026-10-05", "song-hit")] * 2,
-    *[Play("2026-10-14", "song-hit")] * 3,
+    # Exactly 3, all on one day: it's plays that count, not different days.
+    *[Play("2026-09-15", "song-three")] * 3,
+    # Exactly 3: on its first day, its fifth and its fourteenth. The four on its fifteenth
+    # day are outside its two weeks.
+    Play("2026-10-01", "song-hit"),
+    Play("2026-10-05", "song-hit"),
+    Play("2026-10-14", "song-hit"),
     *[Play("2026-10-15", "song-hit")] * 4,
-    # Seven in its two weeks, then five more: never a favourite.
-    *[Play("2026-10-02", "song-seven")] * 7,
-    *[Play("2026-10-16", "song-seven")] * 5,
-    # Seven counted plays and three skips.
-    *[Play("2026-10-03", "song-skipped")] * 7,
+    # Two in its two weeks, then five more from its fifteenth day: never a favourite.
+    *[Play("2026-10-02", "song-two")] * 2,
+    *[Play("2026-10-16", "song-two")] * 5,
+    # Two counted plays and three skips.
+    *[Play("2026-10-03", "song-skipped")] * 2,
     *[Play("2026-10-04", "song-skipped", counted=False, skipped=True)] * 3,
-    # Found on October's last day, with its other seven plays in November.
+    # Found on October's last day, with its other two plays in November.
     Play("2026-10-31", "song-edge"),
-    *[Play("2026-11-01", "song-edge")] * 7,
-    # Found 10 days before the warehouse's last day, and already at 8.
-    *[Play("2026-11-20", "song-new")] * 5,
-    *[Play("2026-11-30", "song-new")] * 3,
-    # Found 5 days before the last day, and at 7 so far.
-    *[Play("2026-11-25", "song-young")] * 7,
+    *[Play("2026-11-01", "song-edge")] * 2,
+    # Found 10 days before the warehouse's last day, and already at 3.
+    *[Play("2026-11-20", "song-new")] * 2,
+    Play("2026-11-30", "song-new"),
+    # Found 5 days before the last day, and at 2 so far.
+    *[Play("2026-11-25", "song-young")] * 2,
 ]
 
 
@@ -963,14 +964,14 @@ def _favourites(zone, inputs):
     return run_page_query(con, OVERVIEW, "new_favourites", inputs)
 
 
-def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
+def test_a_new_favourite_needs_3_plays_in_the_14_days_from_its_first_play(zone):
     october = _favourites(zone, picked("month", month="2026-10"))
 
-    # song-seven and song-skipped stopped at 7. song-edge was found on the period's last
-    # day and its plays after the period count. Both have 8, and the earlier find is first.
+    # song-two and song-skipped stopped at 2. song-edge was found on the period's last
+    # day and its plays after the period count. Both have 3, and the earlier find is first.
     assert [(song["rank"], song["track_id"], song["plays"]) for song in october] == [
-        (1, "song-hit", 8),
-        (2, "song-edge", 8),
+        (1, "song-hit", 3),
+        (2, "song-edge", 3),
     ]
     assert october[0] == {
         "rank": 1,
@@ -979,7 +980,7 @@ def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
         "artist": "Song Hit Artist",
         "song_link": "/song/?id=song-hit",
         "artist_link": "/artist/?id=song-hit-artist",
-        "plays": 8,
+        "plays": 3,
         "plays_label": "plays in its first two weeks",
         "first_day_label": "1 Oct 2026",
         "still_counting": False,
@@ -990,20 +991,20 @@ def test_a_new_favourite_needs_8_plays_in_the_14_days_from_its_first_play(zone):
     }
 
 
-def test_a_song_still_inside_its_14_days_needs_8_plays_too(zone):
+def test_a_song_still_inside_its_14_days_needs_3_plays_too(zone):
     last_30_days = _favourites(zone, picked("30d"))
 
     # song-new and song-young were both found less than 14 days before the last day.
-    # song-new has 8 and is marked. song-young has 7 and shows nowhere.
+    # song-new has 3 and is marked. song-young has 2 and shows nowhere.
     assert [song["track_id"] for song in last_30_days] == ["song-new"]
     (song,) = last_30_days
     assert song["still_counting"] is True
-    assert (song["plays"], song["plays_label"]) == (8, "plays in its first 11 days")
+    assert (song["plays"], song["plays_label"]) == (3, "plays in its first 11 days")
     assert song["first_day_label"] == "20 Nov 2026"
 
 
 def test_a_song_found_exactly_14_days_before_the_last_day_is_no_longer_counting(zone):
-    plays = [Play("2026-11-16", "fourteen")] * 8 + [Play("2026-11-17", "thirteen")] * 8
+    plays = [Play("2026-11-16", "fourteen")] * 3 + [Play("2026-11-17", "thirteen")] * 3
     con = _site(plays, FAVOURITES_LAST_DAY, zone)
 
     songs = run_page_query(con, OVERVIEW, "new_favourites", picked("all"))
@@ -1017,7 +1018,7 @@ def test_a_song_found_exactly_14_days_before_the_last_day_is_no_longer_counting(
     assert songs[1]["plays_label"] == "plays in its first 14 days"
     assert songs[0]["plays_label"] == "plays in its first two weeks"
     # A song found on the last day itself has had one day.
-    con = _site([Play(FAVOURITES_LAST_DAY, "today")] * 8, FAVOURITES_LAST_DAY, zone)
+    con = _site([Play(FAVOURITES_LAST_DAY, "today")] * 3, FAVOURITES_LAST_DAY, zone)
     (today,) = run_page_query(con, OVERVIEW, "new_favourites", picked("7d"))
     assert (today["still_counting"], today["plays_label"]) == (True, "plays in its first day")
 
@@ -1036,7 +1037,7 @@ def test_a_song_found_exactly_14_days_before_the_last_day_is_no_longer_counting(
 def test_a_card_says_two_weeks_only_when_the_song_is_no_longer_counting(
     zone, first_day, label, still_counting
 ):
-    con = _site([Play(first_day, "found")] * 8, FAVOURITES_LAST_DAY, zone)
+    con = _site([Play(first_day, "found")] * 3, FAVOURITES_LAST_DAY, zone)
 
     (song,) = run_page_query(con, OVERVIEW, "new_favourites", picked("all"))
 
@@ -1046,14 +1047,14 @@ def test_a_card_says_two_weeks_only_when_the_song_is_no_longer_counting(
 def test_only_the_top_five_new_favourites_show_in_order(zone):
     all_time = _favourites(zone, picked("all"))
 
-    # Most plays first. Four songs have 8: the earlier find comes first, and song-new, the
+    # Most plays first. Four songs have 3: the earlier find comes first, and song-new, the
     # latest, is the sixth and is left out.
     assert [(song["rank"], song["track_id"], song["plays"]) for song in all_time] == [
         (1, "song-old", 20),
         (2, "song-nine", 9),
-        (3, "song-eight", 8),
-        (4, "song-hit", 8),
-        (5, "song-edge", 8),
+        (3, "song-three", 3),
+        (4, "song-hit", 3),
+        (5, "song-edge", 3),
     ]
 
 
@@ -1072,33 +1073,33 @@ def test_each_card_has_a_bar_for_each_of_its_14_days(zone):
     def bars(track):
         return [(day["day_of_14"], day["plays"]) for day in october if day["track_id"] == track]
 
-    assert bars("song-hit") == list(enumerate([3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3], start=1))
-    assert bars("song-edge") == list(enumerate([1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], start=1))
+    assert bars("song-hit") == list(enumerate([1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1], start=1))
+    assert bars("song-edge") == list(enumerate([1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], start=1))
     assert len(october) == 28
     # One scale for every card: the busiest day of any of them is 100.
     heights = {(day["track_id"], day["day_of_14"]): day["height"] for day in october}
     assert heights[("song-edge", 2)] == 100
-    assert heights[("song-hit", 1)] == 43
+    assert heights[("song-hit", 1)] == 50
     assert heights[("song-hit", 2)] == 0
     # What a bar says when pointed at: one play is "1 play", and never "1 plays".
     titles = {(day["track_id"], day["day_of_14"]): day["title"] for day in october}
     assert titles[("song-edge", 1)] == "Day 1: 1 play"
-    assert titles[("song-edge", 2)] == "Day 2: 7 plays"
+    assert titles[("song-edge", 2)] == "Day 2: 2 plays"
     assert titles[("song-edge", 3)] == "Day 3: 0 plays"
-    assert titles[("song-hit", 14)] == "Day 14: 3 plays"
+    assert titles[("song-hit", 14)] == "Day 14: 1 play"
 
     # A song still counting has no figure for a day that has not happened yet.
     recent = run_page_query(con, OVERVIEW, "new_favourite_days", picked("30d"))
     assert [(day["day_of_14"], day["plays"]) for day in recent] == [
-        (1, 5),
+        (1, 2),
         *[(day, 0) for day in range(2, 11)],
-        (11, 3),
+        (11, 1),
         (12, None),
         (13, None),
         (14, None),
     ]
     assert [day["title"] for day in recent[10:]] == [
-        "Day 11: 3 plays",
+        "Day 11: 1 play",
         "Day 12: still to come",
         "Day 13: still to come",
         "Day 14: still to come",
@@ -1860,9 +1861,9 @@ def test_the_five_totals_are_drawn_with_no_comparison_for_all_time_and_with_word
     ]
 
     # The new favourites' rule, as the page says it and as the query has it.
-    assert " A song needs 8 plays to make the list.\n" in page
-    assert "\nNo song first played in this period reached 8 plays in its first 14 days.\n" in page
-    assert "    where first_14_days.plays >= 8\n" in page_queries(OVERVIEW)["new_favourites"]
+    assert " A song needs 3 plays to make the list.\n" in page
+    assert "\nNo song first played in this period reached 3 plays in its first 14 days.\n" in page
+    assert "    where first_14_days.plays >= 3\n" in page_queries(OVERVIEW)["new_favourites"]
 
 
 def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
@@ -1874,7 +1875,7 @@ def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
     for said in (
         "Every figure counts plays in New Zealand days, and a skipped or a short play is not one.",
         "New favourites are the songs first played in this period, ranked by their plays in the "
-        "14 days from that first play. A song needs 8 plays to make the list.",
+        "14 days from that first play. A song needs 3 plays to make the list.",
         "An artist's plays are the plays of the songs they are the primary artist of. A featured "
         "artist gets no play for the feature.",
         "An artist's cover is the cover of one of their albums: the warehouse holds no photo of "
@@ -1887,7 +1888,7 @@ def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
     assert in_sight.count("Showing **<Value data={period} column=range_label />**") == 1
     assert in_sight.count("<Value data={playlist_state} column=note />") == 2
     for empty in (
-        "\nNo song first played in this period reached 8 plays in its first 14 days.\n",
+        "\nNo song first played in this period reached 3 plays in its first 14 days.\n",
         'empty="No plays in this period."',
         'empty="No plays from a playlist in this period."',
         'emptyMessage="No days in this period."',
@@ -1948,7 +1949,7 @@ def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
     failed, waiting, cards, none = _if_block(
         page, "{#if new_favourites.error || new_favourite_days.error}"
     )
-    # A query that failed has answered too, with no rows, and "no song reached 8 plays" would
+    # A query that failed has answered too, with no rows, and "no song reached 3 plays" would
     # be a wrong answer. So the failure comes first, in the words of the top lists.
     (sentence,) = re.findall(r'<p [^>]*role="alert">([^<]+)</p>', failed[1])
     assert sentence == "These figures could not be read."
@@ -1963,7 +1964,7 @@ def test_new_favourites_are_drawn_once_their_rows_and_their_days_are_there():
     assert cards[1].startswith("<Grid ") and cards[1].endswith("</Grid>")
     assert none == (
         "{:else}",
-        "No song first played in this period reached 8 plays in its first 14 days.",
+        "No song first played in this period reached 3 plays in its first 14 days.",
     )
     # Nowhere else does the page draw from either query.
     for query in ("new_favourites as song", "new_favourite_days.filter("):
@@ -2760,7 +2761,7 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert "Showing 10 Oct 2026 to 8 Nov 2026" in overview
     for total in ("Plays", "Different songs", "Different artists", "Songs new to me", "Sessions"):
         assert f"{total} 0 Same as the 30 days before" in overview, total
-    assert "No song first played in this period reached 8 plays in its first 14 days." in overview
+    assert "No song first played in this period reached 3 plays in its first 14 days." in overview
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
     # No song was played, so none is the most played one.
@@ -2783,10 +2784,10 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         Play("2026-10-12", "song-old"),
         # Found 20 days before the last day: its two weeks are over.
         *[Play("2026-10-19", "song-done", playlist="road-trip")] * 9,
-        # Found 3 days before the last day, and already at 8: seven that day and one the next.
-        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 7,
+        # Found 3 days before the last day, and already at 3: two that day and one the next.
+        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 2,
         Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
-        *[Play("2026-11-06", "song-seven")] * 7,
+        *[Play("2026-11-06", "song-two")] * 2,
     ]
     # Two names a browser would read as markup, and an address that would end the style it
     # is put in.
@@ -2796,8 +2797,8 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
         LAST_DAY,
         playlists={"road-trip": "Road trip", "made-by-spotify": None},
         playlist_owners={"road-trip": "<i>Me</i>"},
-        track_names={"song-seven": "<b>Seven</b> \"&'"},
-        covers={"song-seven-album": "https://covers.example/a (1)'\"<x>\\5.jpg?a=1&b=2"},
+        track_names={"song-two": "<b>Two</b> \"&'"},
+        covers={"song-two-album": "https://covers.example/a (1)'\"<x>\\5.jpg?a=1&b=2"},
     )
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
@@ -2805,9 +2806,9 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     cards = overview.split("New favourites", 1)[1].split("Top songs")[0]
     # Each with its cover's initials, which lie behind the image.
     assert "SD Song Done Song Done Artist #1 9 plays in its first two weeks" in cards
-    assert "SF Song Fresh Song Fresh Artist #2 8 plays in its first 4 days" in cards
+    assert "SF Song Fresh Song Fresh Artist #2 3 plays in its first 4 days" in cards
     assert cards.count("Still counting") == 1
-    assert "Seven" not in cards
+    assert "Two" not in cards
     # The banner is the first of the top songs, and the lists' rows are in the file.
     assert "SD Most played song Song Done Song Done Artist 9 plays in this period" in overview
     assert "Top songs 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
@@ -2833,7 +2834,7 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     bars = re.findall(r'title="(Day \d+: [^"]*)"', html)
     assert len(bars) == 28
     assert bars[14:] == [
-        "Day 1: 7 plays",
+        "Day 1: 2 plays",
         "Day 2: 1 play",
         "Day 3: 0 plays",
         "Day 4: 0 plays",
@@ -2853,8 +2854,8 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     )
     # A name is text wherever it is written, its cover's label included.
     in_the_page = html.split("<article", 1)[1].split("</article>", 1)[0]
-    assert "<b>Seven" not in in_the_page and "<i>Me" not in in_the_page
-    assert "&lt;b>Seven&lt;/b>" in in_the_page and "&lt;i>Me&lt;/i>" in in_the_page
+    assert "<b>Two" not in in_the_page and "<i>Me" not in in_the_page
+    assert "&lt;b>Two&lt;/b>" in in_the_page and "&lt;i>Me&lt;/i>" in in_the_page
     # The note beside the playlists says since when they count:
     # the period starts before the first play that says where it was started from.
     assert (
