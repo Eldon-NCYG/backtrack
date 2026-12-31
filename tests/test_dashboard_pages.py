@@ -2744,6 +2744,9 @@ def test_every_number_a_page_shows_names_its_format():
         # A format that keeps a decimal, or cuts to thousands, is not one of the two.
         ("<DataTable data={top}>\n<Column id=plays fmt=num1 />\n", ["<Column top.plays>"]),
         ("<DataTable data={top}>\n<Column id=plays fmt=num0k />\n", ["<Column top.plays>"]),
+        # Each number has its own of the two: a count is no share, and a share no count.
+        ("<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n", ["<Column top.plays>"]),
+        ("<b>{fmt(top[0].share, 'num0')}</b>", ["{top[0].share}"]),
         ("<BarChart data={top} x=name y=plays />", ["<BarChart top>"]),
         ("<Chart data={top} x=name y=plays>", ["<Chart top>"]),
         ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
@@ -2767,7 +2770,7 @@ def test_every_number_a_page_shows_names_its_format():
     ],
 )
 def test_a_number_shown_with_no_format_is_caught(markup, bare):
-    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == bare
+    assert _numbers_shown(markup, {"top": {"plays", "rank", "share"}})[1] == bare
 
 
 @pytest.mark.parametrize(
@@ -2776,7 +2779,8 @@ def test_a_number_shown_with_no_format_is_caught(markup, bare):
         '<BigValue data={top} value=plays title="Plays" fmt=num0 comparison=name />',
         "<Value data={top} column=name />",
         "<DataTable data={top}>\n<Column id=name />\n<Column id=plays fmt=num0 />\n</DataTable>",
-        "<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n</DataTable>",
+        "<DataTable data={top}>\n<Column id=share fmt=pct1 />\n</DataTable>",
+        "<b>{fmt(top[0].share, 'pct1')}</b>",
         "<BarChart data={top} x=name y=plays yFmt=num0 />",
         "<Heatmap data={top} x=name y=name value=plays valueFmt=num0 />",
         "<ReferenceLine data={top} y=plays label=name hideValue=true />",
@@ -2788,7 +2792,7 @@ def test_a_number_shown_with_no_format_is_caught(markup, bare):
     ],
 )
 def test_a_number_shown_with_its_format_and_a_text_are_let_through(markup):
-    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == []
+    assert _numbers_shown(markup, {"top": {"plays", "rank", "share"}})[1] == []
 
 
 def test_a_change_of_a_thousand_percent_has_its_thousands_separated(zone):
