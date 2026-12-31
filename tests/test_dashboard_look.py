@@ -298,7 +298,11 @@ def test_a_cover_is_square_and_has_a_link_only_with_something_to_open():
 def test_every_cover_is_handed_its_items_own_link_and_image():
     tags = [
         " ".join(tag.split())
-        for path in (PAGES / "index.md", COMPONENTS / "RankedList.svelte")
+        for path in (
+            PAGES / "index.md",
+            COMPONENTS / "RankedList.svelte",
+            *(PAGES / f"{kind}.md" for kind in ("artist", "song", "playlist")),
+        )
         for tag in re.findall(r"<Cover\b(.*?)/>", _read(path), re.DOTALL)
     ]
 
@@ -314,6 +318,15 @@ def test_every_cover_is_handed_its_items_own_link_and_image():
         # Last year's three have a list's cover: 40 px, the component's own size.
         props("item", ".name", ".item_id"),
         props("row", "[name]", "[id]", " {size}"),
+        # A detail page's: the ID and the name are the item's, and the cover is joined beside
+        # its figures.
+        *(
+            f"id={{chosen[0].{key}}} name={{chosen[0].{name}}} linkKind={{figures[0]?.cover_kind}} "
+            "linkId={figures[0]?.cover_id} image={figures[0]?.cover_image} size={200}"
+            for key, name in (
+                ("artist_id", "artist_name"), ("track_id", "name"), ("playlist_id", "name"),
+            )
+        ),
     ]
 
 
@@ -724,6 +737,8 @@ def test_a_chart_and_facts_sit_in_a_card_like_a_list():
         ".card > .body > .chart-container {\n\tmargin-bottom: -12px;",
         "@media (max-width: 1023px) {\n\t#evidence-main-article .stat-cards:is(.four, .two) "
         ":is(.card, .tile) > div > div {\n\t\tfont-size: 26px;",
+        "\n\t#evidence-main-article .stat-cards.item :is(.card, .tile) > div > div {\n"
+        "\t\tfont-size: 23px;",
     ):
         assert css.count(rule) == 1, rule
 
@@ -748,8 +763,11 @@ def test_a_list_links_only_a_name_with_an_address_and_counts_only_an_item():
 def test_a_bar_is_as_long_as_its_groups_share_and_in_the_charts_first_blue():
     file = COMPONENTS / "BarList.svelte"
     markup = " ".join(_markup(file).split())
-    # The rows are the query's, in its order. A name is text, and a link only with an address.
-    assert "{#each loaded as row (row[key])}" in markup
+    # The rows are the query's, in its order, and all of them unless the page says how many show
+    # at first. A name is text, and a link only with an address.
+    each = "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}"
+    assert markup.count("{#each") == markup.count(each) == 1
+    assert "\texport let rows = undefined;\n" in _read(file)
     assert (
         "{#if link && row[link]} <a href={row[link]}>{row[name]}</a> {:else} {row[name]} {/if}"
     ) in markup
@@ -771,8 +789,11 @@ def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest
     # The button says how many there are, is a real one, and tells a screen reader whether
     # the rest are shown. A list told no number shows every row and has no button.
     assert (
-        "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}" in markup
-    )
+        "{#each loaded.slice(start, start + (perPage ?? "
+        "(rows && !open ? rows : loaded.length))) as row (row[key])}"
+    ) in markup
+    # The rows start at the first, and only a list with pages moves from it.
+    assert markup.count("start = ") == markup.split("{#if perPage && ")[1].count("start = ")
     assert (
         "{#if rows && loaded.length > rows} "
         '<button type="button" class="more" aria-expanded={open} '
@@ -784,6 +805,47 @@ def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest
     assert "\texport let rows = undefined;\n" in text and "\tlet open = false;\n" in text
     # A row is known by its item unless the list says by what else.
     assert "\texport let key = id;\n" in text
+    # The starting places have the same button, over the note the page puts under them.
+    bars = " ".join(_markup(COMPONENTS / "BarList.svelte").split())
+    assert "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}" in bars
+    assert "{#if rows && loaded.length > rows} <button" in bars
+    assert bars.index('class="more"') < bars.index("<slot")
+
+
+def test_a_list_of_thousands_has_pages_and_says_which_rows_show():
+    file = COMPONENTS / "RankedList.svelte"
+    text = _read(file)
+    markup = " ".join(_markup(file).split())
+    assert "{#if perPage && loaded.length > perPage} <div class=\"pages\">" in markup
+    # Four real buttons. The two that lead back are off on the first page, and the two that
+    # lead on are off on the last.
+    pages = re.findall(
+        r'<button type="button" class="more" disabled=\{(.*?)\} on:click=\{\(\) => \((.*?)\)\}\s?'
+        r">(\w+)</button",
+        markup,
+    )
+    assert pages == [
+        ("start === 0", "start = 0", "First"),
+        ("start === 0", "start -= perPage", "Previous"),
+        ("start + perPage >= loaded.length", "start += perPage", "Next"),
+        (
+            "start + perPage >= loaded.length",
+            "start = perPage * Math.floor((loaded.length - 1) / perPage)",
+            "Last",
+        ),
+    ]
+    # Which rows show is said in words, and to a screen reader when a button is pressed.
+    assert (
+        '<span class="shown" role="status"> {fmt(start + 1, \'num0\')} to '
+        "{fmt(Math.min(start + perPage, loaded.length), 'num0')} of {fmt(loaded.length, 'num0')} "
+        "</span>"
+    ) in markup
+    # Another query, as when a name is typed, starts at the top.
+    assert "\t$: asked = data?.originalText;\n\t$: asked, (start = 0);\n" in text
+    # What a page puts over the rows is there whatever the query gives.
+    assert markup.startswith('<Card {title} {note}> <slot name="before" /> <QueryLoad ')
+    # A button that leads nowhere is told by its edge and not by colour alone.
+    assert "border-style: dashed;" in _rule(LOOK, "#evidence-main-article .more:disabled")
 
 
 def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():

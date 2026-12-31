@@ -4,7 +4,8 @@
 	// `data` is a page's query, whose rows show in its own order, with `plays` and `share`.
 	// `name`, `link` and `detail` name its columns, and `key` the one that tells rows apart when
 	// two can have the same name. `empty` is the sentence shown when the query has answered with
-	// no rows. What the page puts inside stands under the rows.
+	// no rows. `rows` is how many rows show before a button gives the rest. What the page puts
+	// inside stands under the rows.
 	import { QueryLoad } from '@evidence-dev/core-components';
 	import { fmt } from '@evidence-dev/component-utilities/formatting';
 	import Card from '$lib/Card.svelte';
@@ -17,6 +18,9 @@
 	export let key = name;
 	export let link = undefined;
 	export let detail = undefined;
+	export let rows = undefined;
+
+	let open = false;
 </script>
 
 <Card {title} {note}>
@@ -27,7 +31,7 @@
 			<span class="share">Share</span>
 		</div>
 		<ul>
-			{#each loaded as row (row[key])}
+			{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}
 				<li class="row">
 					<span class="names">
 						{#if link && row[link]}
@@ -53,6 +57,11 @@
 				</li>
 			{/each}
 		</ul>
+		{#if rows && loaded.length > rows}
+			<button type="button" class="more" aria-expanded={open} on:click={() => (open = !open)}>
+				{open ? `Show the first ${rows}` : `Show all ${fmt(loaded.length, 'num0')}`}
+			</button>
+		{/if}
 		<p slot="empty" class="message">{empty}</p>
 		<p slot="error" class="message" role="alert">These figures could not be read.</p>
 	</QueryLoad>

@@ -6,8 +6,10 @@
 	//
 	// More a list can have: `share` and `trend` name a share of the plays and a list of
 	// {part, plays}. `above` names a text column, such as a month, which stands over the name in
-	// place of the rank. `rows` is how many rows show before a button gives the rest. `key` names
-	// the column that tells rows apart, when two can have the same item.
+	// place of the rank. `rows` is how many rows show before a button gives the rest. `perPage` is
+	// how many show at a time, with buttons to the other pages, for a list of thousands. `key`
+	// names the column that tells rows apart, when two can have the same item. What the page puts
+	// in the slot `before` stands over the rows, and what else it puts inside stands under them.
 	import { QueryLoad, Sparkline } from '@evidence-dev/core-components';
 	import { fmt } from '@evidence-dev/component-utilities/formatting';
 	import Card from '$lib/Card.svelte';
@@ -20,7 +22,7 @@
 	export let id;
 	export let key = id;
 	export let name;
-	export let link;
+	export let link = undefined;
 	export let detail = undefined;
 	export let detailLink = undefined;
 	export let above = undefined;
@@ -28,11 +30,18 @@
 	export let share = undefined;
 	export let trend = undefined;
 	export let rows = undefined;
+	export let perPage = undefined;
 
 	let open = false;
+
+	// The first row of the page shown. Another query, as when a name is typed, starts at the top.
+	let start = 0;
+	$: asked = data?.originalText;
+	$: asked, (start = 0);
 </script>
 
 <Card {title} {note}>
+	<slot name="before" />
 	<QueryLoad {data} height={400} let:loaded>
 		<div class:wide={share || trend} style="--cover: {size}px">
 			<div class="titles" aria-hidden="true">
@@ -41,7 +50,7 @@
 				{#if share}<span class="share">Share</span>{/if}
 			</div>
 			<ol>
-				{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}
+				{#each loaded.slice(start, start + (perPage ?? (rows && !open ? rows : loaded.length))) as row (row[key])}
 					<li>
 						{#if !above}
 							<span class="rank">{fmt(row.rank, 'num0')}</span>
@@ -114,6 +123,39 @@
 					on:click={() => (open = !open)}>
 					{open ? `Show the first ${rows}` : `Show all ${fmt(loaded.length, 'num0')}`}
 				</button>
+			{/if}
+			{#if perPage && loaded.length > perPage}
+				<div class="pages">
+					<button
+						type="button"
+						class="more"
+						disabled={start === 0}
+						on:click={() => (start = 0)}>First</button
+					>
+					<button
+						type="button"
+						class="more"
+						disabled={start === 0}
+						on:click={() => (start -= perPage)}>Previous</button
+					>
+					<button
+						type="button"
+						class="more"
+						disabled={start + perPage >= loaded.length}
+						on:click={() => (start += perPage)}>Next</button
+					>
+					<button
+						type="button"
+						class="more"
+						disabled={start + perPage >= loaded.length}
+						on:click={() => (start = perPage * Math.floor((loaded.length - 1) / perPage))}
+						>Last</button
+					>
+					<span class="shown" role="status">
+						{fmt(start + 1, 'num0')} to {fmt(Math.min(start + perPage, loaded.length), 'num0')} of
+						{fmt(loaded.length, 'num0')}
+					</span>
+				</div>
 			{/if}
 		</div>
 		<p slot="empty" class="message">{empty}</p>
@@ -239,19 +281,19 @@
 		}
 	}
 
-	.more {
-		height: 40px;
+	.pages {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
 		margin-top: 16px;
-		padding: 0 16px;
-		border: 1px solid #333333;
-		border-radius: 999px;
-		color: #c2c2c2;
-		font-size: 13px;
 	}
 
-	.more:hover {
-		border-color: #9c9c9c;
-		color: #efefef;
+	.shown {
+		margin-left: auto;
+		color: #9c9c9c;
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.message {

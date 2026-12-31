@@ -2572,11 +2572,8 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
             (CHARTS, "items"),
             (HABITS, "starts"),
             (DATA_HEALTH, "nameless"),
-            ("artist.md", "covers"),
             ("artist.md", "places"),
-            ("song.md", "covers"),
             ("song.md", "places"),
-            ("playlist.md", "covers"),
             ("playlist.md", "playlists"),
         },
         "first_plays": {
@@ -2684,19 +2681,6 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert _one(con, "period", picked("1999-01"))["start_day"] == LAST_DAY
 
 
-# The detail pages' covers: the one piece of markup they write, as text in their `covers`
-# query, which Evidence's table then shows. An image in a link to Spotify, or a plain
-# square when there is no image. tests/test_dashboard_details.py holds what goes into them.
-COVER_TAGS = [
-    '<span title="No cover" style="display: block; width: 40px; height: 40px; '
-    'background: rgba(128, 128, 128, 0.25)">',
-    "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\" "
-    'target="_blank" rel="noopener noreferrer" title="Open on Spotify" '
-    'aria-label="Cover: open on Spotify" '
-    'style="display: block; width: 40px; height: 40px; '
-    "background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') "
-    'center / contain no-repeat">',
-]
 # The components of ours a page may use, and what draws each: dashboard/components/.
 OUR_COMPONENTS = {
     "BackToCharts",
@@ -2712,24 +2696,28 @@ OUR_COMPONENTS = {
 PERIOD_COMPONENTS = {"PeriodFilter", "Settled"}
 # What else of ours the two pages laid out like the Overview are made of.
 OUR_PARTS = {CHARTS: {"Card", "RankedList"}, HABITS: {"Card", "BarList"}}
+# What the detail pages are made of: the same parts, with the way back when there is nothing
+# to show. A playlist's page has no starting places.
+DETAIL_PARTS = {"BackToCharts", "Card", "Cover", "RankedList", "Settled"}
 # The one script a page may hold: the import of the function that reads the address, and
-# nothing that runs.
+# nothing that runs. A detail page's reads an item and not a period.
 IMPORT = "<script>\n\timport { stampAt } from '$lib/period.js';\n</script>\n"
+ITEM_IMPORT = "<script>\n\timport { idAt } from '$lib/item.js';\n</script>\n"
 # Script written into a page's markup: a handler such as `on:click={...}` or `onclick="..."`,
 # or Svelte's other ways to hand an element a function or a variable.
 HANDLER = re.compile(r"\son:?\w+=|\s(?:on|bind|use):\w+")
 
 
 def test_only_our_cards_and_the_covers_are_written_by_hand():
-    # Every other part of a page is one of Evidence's own components (ADR 0038). The
-    # Overview, the Charts and the Habits page are laid out by hand, in our cards. The covers
-    # are the one piece of hand-written markup on the detail pages.
+    # Every other part of a page is one of Evidence's own components (ADR 0038). Every page but
+    # Data health is laid out by hand, in our cards.
     assert {path.stem for path in (DASHBOARD / "components").glob("*.svelte")} == OUR_COMPONENTS
     for page in _all_pages():
         text = _page_text(page)
         with_a_period = page in (OVERVIEW, CHARTS, HABITS)
         assert text.count(IMPORT) == with_a_period, page
-        text = text.replace(IMPORT, "")
+        assert text.count(ITEM_IMPORT) == (page in DETAILS), page
+        text = text.replace(IMPORT, "").replace(ITEM_IMPORT, "")
         assert "<script" not in text and "<style" not in text, page
         assert HANDLER.findall(QUERY_BLOCK.sub("", text)) == [], page
         if page == OVERVIEW:
@@ -2766,35 +2754,30 @@ def test_only_our_cards_and_the_covers_are_written_by_hand():
             boxes = [tag for tag in tags if not re.fullmatch(r'<div class="[\w :.-]+">', tag)]
             assert boxes == (["<span>", "<div>"] * 2 if page == HABITS else []), page
             continue
-        # A detail page has the way back, and Data health has none of ours.
-        own = {"BackToCharts"} if page in ("artist.md", "song.md", "playlist.md") else set()
-        assert used & OUR_COMPONENTS == own, page
-        assert "{#each" not in text, page
-        assert "class=" not in text, page
-        # A detail page has the covers' two tags, in the one query that writes them, and the one
-        # wrapper that keeps its figures out of sight until they are for its address
-        # (tests/test_dashboard_details.py holds what that wrapper waits for).
-        plain_tags = re.findall(r"<[a-z][^>]*>", text)
+        assert "{#each" not in text and "{@html" not in text, page
         if page in DETAILS:
-            assert plain_tags[:2] == COVER_TAGS, page
-            assert len(plain_tags) == 3, page
-            assert plain_tags[2].startswith(
-                '<div style="display: {chosen.error || (chosen[0]?.stamp && '
-            ), page
-            # The cover in the page's header is that query's markup, shown as it is: the
-            # one place a page hands the browser markup outside a table.
-            assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text
+            bars = {"BarList"} if page != "playlist.md" else set()
+            assert used & OUR_COMPONENTS == DETAIL_PARTS | bars, page
+            # Its plain tags are boxes, words and a link, with these attributes and no other.
+            markup = QUERY_BLOCK.sub("", text)
+            tags = {"div", "span", "p", "h2"} | ({"a"} if page == "song.md" else set())
+            assert set(re.findall(r"<([a-z]\w*)", markup)) == tags, page
+            plain = re.findall(r"<[a-z]\w*((?:\s+[\w:-]+=(?:\"[^\"]*\"|\{[^}]*\}))*)\s*>", markup)
+            assert len(plain) == len(re.findall(r"<[a-z]", markup)), page
+            names = {name for tag in plain for name in re.findall(r"([\w:-]+)=[\"{]", tag)}
+            assert names == {"class", "role", "slot"} | ({"href"} if "a" in tags else set()), page
+            # The one address written by hand is the song's artist's page, by ID.
+            links = ["{figures[0].artist_link}"] if page == "song.md" else []
+            assert re.findall(r"href=(\S+?)>", markup) == links, page
             continue
-        assert "{@html" not in text, page
-        assert plain_tags == [], page
-    # No query of the Charts page writes markup. A detail page's tags are all in its `covers`
-    # query.
-    for name, sql in page_queries(CHARTS).items():
-        assert re.findall(r"<[a-z][^>]*>", sql) == [], name
-    for page in DETAILS:
+        # Data health has none of ours.
+        assert used & OUR_COMPONENTS == set(), page
+        assert "class=" not in text, page
+        assert re.findall(r"<[a-z][^>]*>", text) == [], page
+    # No query of a page writes markup.
+    for page in (CHARTS, *DETAILS):
         for name, sql in page_queries(page).items():
-            written = re.findall(r"<[a-z][^>]*>", sql)
-            assert written == (COVER_TAGS if name == "covers" else []), f"{page}: {name}"
+            assert re.findall(r"<[a-z][^>]*>", sql) == [], f"{page}: {name}"
 
 
 # A count is shown as a whole number with separators, at any size. Left alone, Evidence
@@ -2988,37 +2971,24 @@ def test_every_number_a_page_shows_names_its_format():
     assert "<ReferenceLine data={expected_line} y=runs hideValue=true />" in (
         _page_text(DATA_HEALTH)
     )
-    # A detail page: its plays and its different songs, the chart of its months, the place
-    # and the plays of each table and of the list under it, and the share of the starting
-    # places. Its rank, its share of all plays and its most played month are text its
+    # A detail page: the plays under its name, the chart of its months, its plays and its
+    # different songs, the place and the plays of each list, and the plays and the share of the
+    # starting places. Its rank, its share of all plays and its most played month are text its
     # queries have already put in the form they show.
-    places = ["<Column places.plays>", "<Column places.share>"]
-    assert shown["artist.md"] == [
-        "<BigValue figures.plays>",
-        "<BigValue figures.songs>",
-        "<BarChart months>",
-        "<Column songs.place>",
-        "<Column songs.plays>",
-        *places,
-        "<Column matches.place>",
-        "<Column matches.plays>",
-    ]
-    assert shown["song.md"] == [
-        "<BigValue figures.plays>",
-        "<BarChart months>",
-        *places,
-        "<Column matches.place>",
-        "<Column matches.plays>",
-    ]
-    assert shown["playlist.md"] == [
-        "<BigValue figures.plays>",
-        "<BigValue figures.songs>",
-        "<BarChart months>",
-        "<Column songs.place>",
-        "<Column songs.plays>",
-        "<Column matches.place>",
-        "<Column matches.plays>",
-    ]
+    def of_a_list(name):
+        return [f"<RankedList {name}.rank>", f"<RankedList {name}.plays>"]
+
+    top = ["{chosen[0].plays}", "<BarChart months>", "<BigValue figures.plays>"]
+    songs = "<BigValue figures.songs>"
+    places = ["<BarList places.plays>", "<BarList places.share>"]
+    for page, wanted in {
+        "artist.md": [
+            *top, songs, *of_a_list("songs"), *of_a_list("albums"), *places, *of_a_list("matches"),
+        ],
+        "song.md": [*top, *of_a_list("more"), *places, *of_a_list("matches")],
+        "playlist.md": [*top, songs, *of_a_list("songs"), *of_a_list("matches")],
+    }.items():
+        assert sorted(shown[page]) == sorted(wanted), page
     # The components: the list writes a row's rank, plays and share with their format, and no other
     # component of ours is handed a number to write.
     for component in sorted((DASHBOARD / "components").glob("*.svelte")):
@@ -3045,11 +3015,8 @@ def test_every_number_a_page_shows_names_its_format():
     # The Data health page's chart names the format of its bars' labels too.
     assert formats[DATA_HEALTH] == ["num0"] * 10
     assert " yFmt=num0 " in _page_text(DATA_HEALTH) and " labelFmt=num0 " in _page_text(DATA_HEALTH)
-    assert sorted(formats["artist.md"]) == [*["num0"] * 8, "pct1"]
-    assert sorted(formats["song.md"]) == [*["num0"] * 5, "pct1"]
-    assert set(formats["playlist.md"]) == {"num0"} and len(formats["playlist.md"]) == 7
-    for page in ("artist.md", "song.md"):
-        assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(page)
+    assert formats["artist.md"] == formats["playlist.md"] == ["num0"] * 3
+    assert formats["song.md"] == ["num0"] * 2
 
 
 @pytest.mark.parametrize(
@@ -3373,9 +3340,9 @@ def test_a_real_build_after_a_dbt_build_with_a_failure_warns_on_every_page(tmp_p
         (title,) = re.findall(r"^title: (.+)$", _page_text(page), re.MULTILINE)
         assert f"Data to 8 November 2026 {title} {said}" in text, page
     # Each detail page was built with an item to show: the alert is there above it.
-    assert f"{said} Song A On the album " in built_text(build, "song")
-    assert f"{said} Song A Artist First played " in built_text(build, "artist")
-    assert f"{said} Mine Counted since " in built_text(build, "playlist")
+    assert f"{said} SA Song Song A Song A Artist · " in built_text(build, "song")
+    assert f"{said} SA Artist Song A Artist " in built_text(build, "artist")
+    assert f"{said} M Playlist Mine " in built_text(build, "playlist")
 
 
 @needs_node

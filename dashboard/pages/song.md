@@ -3,6 +3,10 @@ title: Song
 sidebar_link: false
 ---
 
+<script>
+	import { idAt } from '$lib/item.js';
+</script>
+
 ```sql build_warning
 with counted as (
     select
@@ -24,17 +28,12 @@ from counted
 -- piece of JavaScript in its queries. Every other query reads this one.
 --
 -- The stamp is empty until the page has read its address: while the site is built, and in
--- the browser until the page is up. After that it is 'id=' and the ID in the address,
--- which is nothing when the address names no song. Every query below hands the stamp it
--- was run with on, so the page can tell rows it worked out for this address from rows
--- saved when the site was built.
---
--- Two characters of the ID are changed on the way in. A single quote is doubled, so it
--- cannot end the text. A NUL is read as a space: the browser's DuckDB cannot take one
--- inside a query, and no ID has either, so such an address is "not found" like any
--- unknown ID.
+-- the browser until the page is up. After that it is what components/item.js gives: 'id='
+-- and the ID in the address, which is nothing when the address names no song. Every query
+-- that shows the song holds this text, so components/Settled.svelte can tell the rows of this
+-- address from the rows of the last one.
 select
-    '${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '').replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}' as stamp
+    '${_mounted ? idAt($page) : ''}' as stamp
 ```
 
 ```sql songs
@@ -100,7 +99,7 @@ order by place
 ```
 
 ```sql matches
--- The list under the figures: every song, or only the ones the text box asks for.
+-- The list to pick from: every song, or only the ones the text box asks for.
 --
 -- The text box's words arrive here and nowhere else on the page. Evidence doubles every
 -- single quote in them, so they stay a text. A song is listed when its name or its
@@ -112,93 +111,24 @@ with typed as (
 )
 
 select
-    everything.place,
+    everything.place as rank,
+    everything.track_id,
     everything.name,
     everything.artist,
     everything.plays,
-    everything.link
+    everything.link,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
 from ${songs} as everything
 cross join typed
+left join backtrack.covers as covers
+    on covers.kind = 'song'
+    and everything.track_id = covers.item_id
 where
     contains(strip_accents(lower(everything.name)), typed.words)
     or contains(strip_accents(lower(everything.artist)), typed.words)
 order by everything.place
-```
-
-```sql covers
--- The cover of every album and every playlist, and one row of the kind 'none' for a song
--- with no album yet. This is the one piece of markup the page writes, and it is the Charts
--- page's, word for word: a square that shows the image and opens its album or playlist on
--- Spotify. Only the image's address and the ID in the link go into it, never a name.
---
--- The ID has the five characters that mean something in markup written out as entities,
--- so it cannot end the attribute it is put in. The address sits in a style, inside
--- url('…'), so it is read twice: as an attribute and then as a style. Its & is written as
--- an entity. Every character that could end the address there, or that a style reads as
--- something else (both quotes, the angle and round brackets, the backslash, a space, a
--- tab and the three line breaks), is written as its percent code, which an address may
--- hold in place of the character. The backslash and the breaks are named by number, as
--- chr() takes them.
-with images as (
-    select
-        'album' as link_kind,
-        album_id as item_id,
-        nullif(image_url, '') as image_url
-    from backtrack.albums
-    where album_id is not null
-    union all
-    select
-        'playlist' as link_kind,
-        playlist_id as item_id,
-        nullif(image_url, '') as image_url
-    from backtrack.playlists
-    where playlist_id is not null
-    union all
-    select
-        'none' as link_kind,
-        null as item_id,
-        null as image_url
-),
-
-escaped as (
-    select
-        link_kind,
-        item_id,
-        replace(replace(replace(replace(replace(
-            item_id,
-            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
-        ) as link_id,
-        replace(replace(replace(replace(replace(replace(replace(replace(replace(
-            replace(replace(replace(replace(
-                image_url,
-                '&', '&amp;'), '"', '%22'), '''', '%27'), '<', '%3C'),
-            '>', '%3E'), chr(92), '%5C'), '(', '%28'), ')', '%29'), ' ', '%20'),
-            chr(9), '%09'), chr(10), '%0A'), chr(12), '%0C'), chr(13), '%0D'
-        ) as image_url
-    from images
-)
-
--- The image is the background of a 40 pixel square, with nothing over it: "contain" scales
--- it to fit the square whole, so it is never cropped, and it is drawn once, in the middle.
--- An item with no image gets the plain grey square and no link.
---
--- The cover is a background and not an image element so that an address that does not
--- load leaves that same grey square, in any browser. A background that fails is not
--- drawn. An image element that fails is: Chrome draws a box with a broken-image icon when
--- it has a size, and WebKit a question-mark icon whatever its size. A playlist's address
--- stops working within a day, so this is how most playlist covers end up.
---
--- The link holds no text, so its title and its label say what it is.
-select
-    link_kind,
-    item_id,
-    case
-        when image_url is null then
-            '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
-        else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" aria-label="Cover: open on Spotify" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') center / contain no-repeat"></a>'
-    end as cover
-from escaped
 ```
 
 ```sql chosen
@@ -272,9 +202,7 @@ left join songs
 -- The song's counted plays in every New Zealand month the warehouse holds, zero included,
 -- so the bars add up to the plays total. A play's month is its day's, as dim_date has it.
 with chosen as (
-    select
-        stamp,
-        track_id
+    select track_id
     from ${chosen}
     where state = 'found'
 ),
@@ -300,7 +228,6 @@ counted as (
 )
 
 select
-    chosen.stamp,
     months.year_month,
     months.month_label,
     cast(coalesce(counted.plays, 0) as integer) as plays
@@ -321,7 +248,6 @@ order by months.year_month
 -- song's primary artist: a song with no artist yet has no page to link to.
 with chosen as (
     select
-        stamp,
         track_id,
         artist,
         artist_id,
@@ -367,8 +293,6 @@ shared as (
 )
 
 select
-    chosen.stamp,
-    coalesce(covers.cover, no_cover.cover) as cover,
     chosen.artist,
     '/artist/?id=' || url_encode(chosen.artist_id) as artist_link,
     -- "Yet" is said only of a song with no album. An album whose name is missing or empty
@@ -383,17 +307,21 @@ select
     cast(floor(shared.tenths / 10) as integer)
     || '.'
     || shared.tenths % 10
-    || '% of all plays' as share_note,
+    || '%' as share,
+    'of all plays' as share_note,
     '#' || format('{:,}', chosen.place) as rank,
     case chosen.songs
         when 1 then 'The only song with a play'
         else 'Among ' || format('{:,}', chosen.songs) || ' songs'
     end as rank_note,
-    top_month.month_label as top_month,
+    left(top_month.month_label, 3) || right(top_month.month_label, 5) as top_month,
     case top_month.plays
         when 1 then '1 play'
         else format('{:,}', top_month.plays) || ' plays'
-    end as top_month_note
+    end as top_month_note,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
 from chosen
 cross join spans
 cross join first_played
@@ -402,16 +330,62 @@ left join top_month
     on true
 left join backtrack.albums as albums
     on chosen.album_id = albums.album_id
-left join ${covers} as covers
-    on
-        covers.link_kind = 'album'
-        and chosen.album_id = covers.item_id
-left join ${covers} as no_cover
-    on no_cover.link_kind = 'none'
+left join backtrack.covers as covers
+    on covers.kind = 'song'
+    and chosen.track_id = covers.item_id
 left join backtrack.days as first_days
     on first_played.first_day = first_days.day
 left join backtrack.days as last_days
     on spans.last_day = last_days.day
+```
+
+```sql more
+-- The 7 most played of the other songs with the same primary artist, each with its counted
+-- plays and its album. They come from the list of every song, so the plays are the ones each
+-- song's own page shows, and the order is the rank's. A song with no artist has none.
+with chosen as (
+    select
+        track_id,
+        artist_id
+    from ${chosen}
+    where state = 'found'
+),
+
+ranked as (
+    select
+        songs.track_id,
+        songs.name,
+        songs.album_id,
+        songs.plays,
+        songs.link,
+        row_number() over (order by songs.place) as place
+    from ${songs} as songs
+    inner join chosen
+        on songs.artist_id = chosen.artist_id
+        and songs.track_id != chosen.track_id
+)
+
+select
+    cast(ranked.place as integer) as rank,
+    ranked.track_id,
+    ranked.name,
+    case
+        when ranked.album_id is null then '(no album yet)'
+        else coalesce(nullif(albums.album_name, ''), '(no name)')
+    end as album,
+    ranked.plays,
+    ranked.link,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
+from ranked
+left join backtrack.albums as albums
+    on ranked.album_id = albums.album_id
+left join backtrack.covers as covers
+    on covers.kind = 'song'
+    and ranked.track_id = covers.item_id
+where ranked.place between 1 and 7
+order by ranked.place
 ```
 
 ```sql place_state
@@ -419,9 +393,7 @@ left join backtrack.days as last_days
 -- address says. Only the sync records it, so the starting places count from the first
 -- sync day: the day of the first play, of anything, that says where it was started from.
 with chosen as (
-    select
-        stamp,
-        track_id
+    select track_id
     from ${chosen}
 ),
 
@@ -443,7 +415,6 @@ own_days as (
 
 states as (
     select
-        chosen.stamp,
         days.day_label as first_sync_label,
         case
             when first_sync.first_day is null then 'never'
@@ -459,7 +430,6 @@ states as (
 )
 
 select
-    stamp,
     state,
     case state
         when 'never' then
@@ -479,19 +449,19 @@ from states
 
 ```sql places
 -- Where the song's counted plays were started from, from the first sync day on. Each
--- playlist the warehouse has a name for is a group of its own, most played first, then
--- four groups that are always listed, zero included: a play started from an album, from
--- an artist's page, from a playlist with no name here, which is one Spotify made, and a
--- play that does not say. A kind of starting place this page has no group for would be
--- under "Not recorded".
+-- playlist the warehouse has a name for is a group of its own, and so are four that are
+-- always listed, zero included: a play started from an album, from an artist's page, from a
+-- playlist with no name here, which is one Spotify made, and a play that does not say. A
+-- kind of starting place this page has no group for would be under "Not recorded". The most
+-- played group is first. A tie goes to a playlist, by its name, and then to these four in
+-- that order.
+-- A playlist listed here has a counted play, so it has a page to link to.
 --
 -- A play's playlist is looked up in a list that has each one once, and never joined to a
 -- list that could drop or repeat the play. Every play is in one group, so the counts add
 -- up to the song's counted plays since the first sync day.
 with chosen as (
-    select
-        stamp,
-        track_id
+    select track_id
     from ${chosen}
     where state = 'found'
 ),
@@ -587,17 +557,18 @@ listed as (
 )
 
 select
-    chosen.stamp,
+    coalesce(listed.playlist_id, '#' || listed.position) as place_id,
     listed.started_from,
     listed.kind,
     cast(listed.plays as integer) as plays,
-    listed.plays / nullif(total.plays, 0) as share
+    listed.plays / nullif(total.plays, 0) as share,
+    '/playlist/?id=' || url_encode(listed.playlist_id) as link
 from listed
 cross join total
 cross join chosen
 order by
-    listed.position,
     listed.plays desc,
+    listed.position,
     listed.started_from,
     listed.playlist_id
 ```
@@ -612,69 +583,121 @@ order by
 
 {/if}
 
-<div style="display: {chosen.error || (chosen[0]?.stamp && (chosen[0].state !== 'found' || ((figures.error || figures[0]?.stamp === chosen[0].stamp) && (months.error || months[0]?.stamp === chosen[0].stamp) && (place_state.error || place_state[0]?.stamp === chosen[0].stamp) && (places.error || places[0]?.stamp === chosen[0].stamp)))) ? 'contents' : 'none'}">
+<Settled stampAt={idAt} queries={{chosen, figures, months, more, place_state, places}} let:chosen let:figures let:months let:more let:place_state let:places>
+
+<div class="flex flex-col gap-6 pt-2">
 
 {#if chosen[0]?.state === 'found'}
 
-## <Value data={chosen} column=name />
+<Card>
+<div class="flex flex-wrap items-center gap-6">
+<Cover id={chosen[0].track_id} name={chosen[0].name} linkKind={figures[0]?.cover_kind} linkId={figures[0]?.cover_id} image={figures[0]?.cover_image} size={200} />
+<div class="number-one">
+<div class="text-[13px] text-base-content-muted">Song</div>
+<h2 class="mt-1 text-3xl font-semibold leading-tight"><Value data={chosen} column=name /></h2>
+<div class="mt-1 text-base">{#if figures[0]?.artist_link}<a href={figures[0].artist_link}>{figures[0].artist}</a>{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>
+<div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(chosen[0].plays, 'num0')}</span> {#if chosen[0].plays === 1}play{:else}plays{/if}, all time</div>
 
-{@html figures[0]?.cover ?? ''}
+{#if figures.error}
 
-On the album <Value data={figures} column=album />. First played on <Value data={figures} column=first_day_label /> and last played on <Value data={figures} column=last_day_label />. Every figure is for all time and counts plays in New Zealand days: a skipped or a short play is not one.
-
-<BigValue data={figures} value=artist title="Artist" link={figures[0]?.artist_link} />
-<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 comparison=share_note comparisonDelta=false comparisonTitle="" />
-<BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note comparisonDelta=false comparisonTitle="" />
-<BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" />
-
-## Plays per month
-
-<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
-
-## Where the plays start
-
-{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}
-
-<Value data={place_state} column=note />
+<p class="mt-4 text-[13px] text-base-content-muted" role="alert">These figures could not be read.</p>
 
 {:else}
 
-<DataTable data={places} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count.">
-    <Column id=started_from title="Started from" wrap=true />
-    <Column id=kind title="Kind" />
-    <Column id=plays title="Plays" fmt=num0 />
-    <Column id=share title="Share" fmt=pct1 />
-</DataTable>
-
-{#if place_state[0]?.state === 'partly'}
-
-<Value data={place_state} column=note />
+<div class="facts">
+<span>First played</span>
+<div>{figures[0]?.first_day_label}</div>
+<span>Last played</span>
+<div>{figures[0]?.last_day_label}</div>
+</div>
 
 {/if}
 
-Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+</div>
+<div class="number-one-chart">
+<div class="text-[13px] text-base-content-muted">Plays per month</div>
 
-{/if}
+<BarChart data={months} x=month_label y=plays yFmt=num0 sort=false showAllXAxisLabels=false chartAreaHeight=150 echartsOptions={{backgroundColor: 'transparent', xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />
+
+</div>
+</div>
+</Card>
+
+<div class="stat-cards four item">
+<Card><BigValue data={figures} value=plays title="Plays" fmt=num0 /></Card>
+<Card><BigValue data={figures} value=rank title="Rank" comparison=rank_note comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={figures} value=share title="Share" comparison=share_note comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={figures} value=top_month title="Most played month" comparison=top_month_note comparisonDelta=false comparisonTitle="" /></Card>
+</div>
 
 {:else}
+
+<Card>
 
 <Value data={chosen} column=note />
 
 <BackToCharts />
 
+</Card>
+
 {/if}
 
-</div>
+<div class="grid grid-cols-1 gap-6 {more.length > 0 ? 'lg:grid-cols-3' : chosen[0]?.state === 'found' ? 'lg:grid-cols-2' : ''}">
 
-## Every song
+{#if chosen[0]?.state === 'found'}
 
-Every song with a counted play, most played first. Type part of a song's or an artist's name to shorten the list, and pick a name to open that song here.
+{#if more.error || more.length > 0}
+
+<RankedList data={more} title="More by this artist" id=track_id name=name link=link detail=album empty="No other song by this artist." />
+
+{/if}
+
+{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}
+
+<Card title="Where the plays start">
+
+<Value data={place_state} column=note />
+
+</Card>
+
+{:else}
+
+<BarList data={places} title="Where the plays start" key=place_id name=started_from link=link detail=kind rows={8} empty="No plays to count.">
+
+{#if place_state[0]?.state === 'partly'}
+
+<div class="list-note"><Value data={place_state} column=note /></div>
+
+{/if}
+
+</BarList>
+
+{/if}
+
+{/if}
+
+<RankedList data={matches} title="Every song" note="With a counted play, most played first" id=track_id name=name link=link detail=artist perPage={10} empty="No song to list.">
+<div slot="before">
 
 <TextInput name=find title="Find a song" placeholder="Part of a name" defaultValue="" />
 
-<DataTable data={matches} rows=10 downloadable=false sortable=false emptySet=pass emptyMessage="No song to list.">
-    <Column id=place title="#" align=left fmt=num0 />
-    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />
-    <Column id=artist title="By" wrap=true />
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
+</div>
+</RankedList>
+
+</div>
+
+<Details title="How this is counted">
+
+Every figure is for all time and counts plays in New Zealand days. A skipped or a short play is not one.
+
+The rank is among every song with a counted play. A tie goes to the name that sorts first, and between two months to the earlier one.
+
+The other songs by this artist are the 7 most played with the same primary artist.
+
+Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+
+</Details>
+
+</div>
+
+</Settled>
