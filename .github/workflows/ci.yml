@@ -14,12 +14,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  # Everything but the unit tests, which run beside it.
+  checks:
     runs-on: ubuntu-latest
-    # About twice the slowest run so far: 16 min 32 s on the Charts page's pull request
-    # (2026-12-29), and each page adds tests. At 10 minutes a slow runner was cancelled in
-    # the unit tests with no test failed.
-    timeout-minutes: 30
+    timeout-minutes: 10
     env:
       # Fail if uv.lock is out of date with pyproject.toml, instead of quietly rewriting it.
       UV_LOCKED: "1"
@@ -44,8 +42,6 @@ jobs:
         run: make setup
       - name: Lint
         run: make lint
-      - name: Unit tests
-        run: make test
       # CI has no .env, so make fake and make all both use the fake raw zone and its own
       # warehouse. Nothing real is read: this proves the loader and every dbt model and
       # test run end to end.
@@ -53,6 +49,54 @@ jobs:
         run: make fake
       - name: Load and build
         run: make all
+
+  # The unit tests, in three parts that run at once, each on a runner of its own. In one job
+  # they took 27 minutes of its 30 (2026-12-31), and each dashboard page adds more.
+  unit-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      # Let the other parts finish when one fails, so one run shows every failure.
+      fail-fast: false
+      matrix:
+        # Parts are chosen by file name. The last one names what it leaves out, not what it
+        # holds, so a new file in tests/ always runs. A new part's pattern goes in both places.
+        include:
+          - part: dashboard
+            tests: tests/test_dashboard*.py
+          - part: marts
+            tests: tests/test_marts_*.py
+          - part: everything else
+            tests: --ignore-glob=tests/test_dashboard*.py --ignore-glob=tests/test_marts_*.py
+    # About twice what the longest part takes on a slow runner.
+    timeout-minutes: 20
+    env:
+      UV_LOCKED: "1"
+      TESTS: ${{ matrix.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: Install
+        run: make setup
+      - name: Unit tests
+        run: make test
+
+  # One result for the two jobs above. The rules on main require a check with this name, so
+  # keep it. Without `if: always()` a failure above would skip this job, and GitHub lets a
+  # skipped check through. A part that was cancelled or skipped is not a pass either.
+  test:
+    needs: [checks, unit-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job above passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: echo "checks and unit-tests - $RESULTS" && test "$RESULTS" = "success success"
 
   # Checks infra/ without signing in anywhere: fmt and validate read only the files.
   # plan and apply need AWS, so they run on the laptop with the admin profile.
@@ -79,8 +123,8 @@ jobs:
         run: terraform -chdir=infra validate
 
   # The dashboard: builds the Evidence site from fake data, so a source query that fails
-  # or a build that breaks fails here. A job of its own: the test job installs no Node
-  # package and takes as long as it did. Nothing is kept from the build or sent anywhere.
+  # or a build that breaks fails here. A job of its own: the jobs above install no Node
+  # package. Nothing is kept from the build or sent anywhere.
   dashboard:
     runs-on: ubuntu-latest
     # About three times a run: a few minutes, most of it the two installs.
@@ -104,7 +148,7 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - name: Install
         run: make setup
-      # The same fake raw zone and warehouse as the test job builds. Nothing real is read.
+      # The same fake raw zone and warehouse as the checks job builds. Nothing real is read.
       - name: Fake data
         run: make fake
       - name: Load and build

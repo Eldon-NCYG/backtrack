@@ -11,6 +11,8 @@ way into AWS. The last tests here check that no workflow brings either back.
 import hashlib
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -60,7 +62,7 @@ def test_every_action_is_pinned_to_a_full_commit_sha():
 def test_the_workflows_are_linted_by_actionlint_pinned_to_a_digest():
     # Our tests read the workflows as text, so a file GitHub can't run could pass them.
     # actionlint checks they are valid: structure, expressions and cron lines.
-    job = _jobs()["test"]
+    job = _jobs()["checks"]
     steps = [step for step in re.split(r"^      - ", job, flags=re.MULTILINE)[1:] if step.strip()]
     # Straight after the checkout: a broken workflow fails before anything is installed.
     assert steps[0].startswith("uses: actions/checkout@")
@@ -79,8 +81,11 @@ def test_the_workflows_are_linted_by_actionlint_pinned_to_a_digest():
     ]
     assert re.search(r"^          args: -color$", lint, re.MULTILINE)
     # A finding must fail the job, and no step can be switched off. `if` can be a step's
-    # first key ("- if:") or be quoted.
-    assert not re.search(r"^\s*(-\s+)?['\"]?if['\"]?\s*:", CODE, re.MULTILINE)
+    # first key ("- if:") or be quoted. The one `if` in the file is the last job's own, which
+    # makes it run every time: test_the_last_job_... below.
+    conditions = re.findall(r"^\s*(?:-\s+)?['\"]?if['\"]?\s*:.*$", CODE, re.MULTILINE)
+    assert conditions == ["    if: always()"]
+    assert "    if: always()\n" in _jobs()["test"]
     assert "continue-on-error" not in CODE
 
 
@@ -93,13 +98,39 @@ def test_uses_no_secrets_and_never_signs_in_to_aws():
 
 
 def test_has_only_the_python_terraform_and_dashboard_jobs():
-    # The dashboard's build is a job of its own, after the two that were here before it.
-    assert list(_jobs()) == ["test", "terraform", "dashboard"]
+    # Three for Python: the checks, the unit tests in parts, and the one that sums them up.
+    # The dashboard's build is a job of its own.
+    assert list(_jobs()) == ["checks", "unit-tests", "test", "terraform", "dashboard"]
 
 
 def test_runs_setup_lint_and_tests_and_fails_on_a_stale_lockfile():
-    runs = re.findall(r"run:\s*(.+)", _jobs()["test"])
-    assert runs == ["make setup", "make lint", "make test", "make fake", "make all"]
+    # Each step after the actions is its name and its command, whole: a key more, such as an
+    # `env` that has pytest list the tests or make print its commands, would run nothing.
+    named = {
+        "checks": [
+            "name: Install\n        run: make setup",
+            "name: Lint\n        run: make lint",
+            "name: Fake data\n        run: make fake",
+            "name: Load and build\n        run: make all",
+        ],
+        "unit-tests": [
+            "name: Install\n        run: make setup",
+            "name: Unit tests\n        run: make test",
+        ],
+    }
+    # The checkout, actionlint and uv in the first, and the checkout and uv in the second.
+    for (name, commands), actions in zip(named.items(), (3, 2), strict=True):
+        steps = [step.strip() for step in _steps(_jobs()[name])]
+        assert steps[actions:] == commands, name
+        assert steps[0].split()[2:] == ["with:", "persist-credentials:", "false"], name
+        assert steps[actions - 1].split()[2:] == ["with:", "enable-cache:", "true"], name
+        assert not any("run:" in step for step in steps[:actions]), name
+    # It waits for nothing: a part that failed would have it skipped.
+    assert _settings(_jobs()["checks"]) == {
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "10",
+        "env": {"UV_LOCKED": '"1"'},
+    }
     # CI has no .env, so the build must not be pointed anywhere: no variable that picks a
     # raw zone, a warehouse, a bucket or the fake zone is set in the workflow.
     for name in ("RAW_ROOT", "WAREHOUSE", "RAW_BUCKET", "FAKE"):
@@ -190,14 +221,14 @@ def test_a_jobs_settings_are_read_whole_so_one_more_is_seen(job, settings):
 def test_dashboard_job_builds_the_site_from_fake_data_and_nothing_else():
     job = _jobs()["dashboard"]
     # The job's own settings, all of them: the runner CI's other jobs use, a time limit,
-    # and one environment variable, the same guard on uv.lock as the test job's. No
+    # and one environment variable, the same guard on uv.lock as the Python jobs'. No
     # permissions of its own, no secret, no other variable.
     assert _settings(job) == {
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "15",
         "env": {"UV_LOCKED": '"1"'},
     }
-    # Every command is a make target. The first three are the test job's own, so the
+    # Every command is a make target. The first three are the checks job's too, so the
     # warehouse is the fake one: CI has no .env. The last installs the Node packages from
     # the lock file and builds the site (tests/test_dashboard_make.py holds its recipe).
     runs = re.findall(r"run:\s*(.+)", job)
@@ -211,18 +242,19 @@ def test_dashboard_job_builds_the_site_from_fake_data_and_nothing_else():
     for kept in ("upload", "artifact", "deploy", "pages", "publish"):
         assert kept not in lowered, kept
     assert re.search(r"^\s+persist-credentials: false$", job, re.MULTILINE)
-    # The same guard on uv.lock as the test job's.
+    # The same guard on uv.lock as the Python jobs'.
     assert re.search(r'^    env:\n      UV_LOCKED: "1"$', job, re.MULTILINE)
 
-    # Three actions, each pinned to a commit. The two the test job also uses are at the
-    # test job's commits.
+    # Three actions, each pinned to a commit. The two the Python jobs also use are at the
+    # same commits there.
     pinned = _pinned_actions(job)
     assert sorted(pinned) == ["actions/checkout", "actions/setup-node", "astral-sh/setup-uv"]
     for commit in pinned.values():
         assert re.fullmatch(r"[0-9a-f]{40}", commit), commit
-    in_test_job = _pinned_actions(_jobs()["test"])
-    for shared in ("actions/checkout", "astral-sh/setup-uv"):
-        assert pinned[shared] == in_test_job[shared], shared
+    for python_job in ("checks", "unit-tests"):
+        in_python_job = _pinned_actions(_jobs()[python_job])
+        for shared in ("actions/checkout", "astral-sh/setup-uv"):
+            assert pinned[shared] == in_python_job[shared], shared
     steps = _steps(job)
     assert steps[0].startswith("uses: actions/checkout@")
     assert [step.split()[1] for step in steps[4:]] == ["Fake", "Load", "Build"]
@@ -246,18 +278,115 @@ def test_dashboard_job_builds_the_site_from_fake_data_and_nothing_else():
     ]
 
 
-def test_the_test_job_installs_no_node_package():
+def test_the_python_jobs_install_no_node_package():
     # The unit tests read the dashboard's files and need no Node: tests/test_dashboard.py.
-    job = _jobs()["test"].lower()
-    for node in ("setup-node", "npm", "node", "dashboard"):
-        assert node not in job, node
+    for name in ("checks", "unit-tests", "test"):
+        job = _jobs()[name].lower()
+        for node in ("setup-node", "npm", "node", "dashboard-build"):
+            assert node not in job, (name, node)
+
+
+def _parts() -> dict[str, str]:
+    """Each part of the unit tests, and what it hands `make test` as TESTS."""
+    listed = _jobs()["unit-tests"].partition("        include:\n")[2].partition("    steps:\n")[0]
+    return dict(re.findall(r"          - part: (.+)\n            tests: (.+)\n", listed))
+
+
+def test_the_unit_tests_run_as_three_parts_and_one_failing_does_not_stop_the_others():
+    job = _jobs()["unit-tests"]
+    assert list(_parts()) == ["dashboard", "marts", "everything else"]
+    # Nothing else is in the list, such as a part the pattern above can't read.
+    assert job.count("- part:") == job.count("tests: ") == 3
+    assert _settings(job) == {
+        "runs-on": "ubuntu-latest",
+        "strategy": {"fail-fast": "false"},
+        "timeout-minutes": "20",
+        "env": {"UV_LOCKED": '"1"', "TESTS": "${{ matrix.tests }}"},
+    }
+
+
+def test_every_test_file_is_in_exactly_one_part():
+    # Asked of pytest itself, with the shell opening the patterns out as it does in the
+    # recipe: a file in no part would never run on a pull request, and nothing would say so.
+    # Not asked through `make test`: a TESTS given to an outer `make test` reaches one started
+    # in here and beats this one's, so this test would run itself, without end.
+    # tests/test_makefile.py holds the recipe.
+    ran = []
+    for part, tests in _parts().items():
+        result = subprocess.run(
+            ["sh", "-c", f'"$0" -m pytest -q --collect-only -p no:cacheprovider {tests}']
+            + [sys.executable],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, (part, result.stdout[-2000:], result.stderr[-2000:])
+        files = set(re.findall(r"^(tests/[\w/]+\.py)::", result.stdout, re.MULTILINE))
+        assert files, part
+        ran += files
+    every = [str(path.relative_to(ROOT)) for path in (ROOT / "tests").rglob("test_*.py")]
+    assert sorted(ran) == sorted(every)
+
+
+def test_the_last_part_leaves_out_what_the_others_take_and_nothing_else():
+    *named, rest = _parts().values()
+    assert rest.split() == [f"--ignore-glob={pattern}" for pattern in named]
+
+
+def test_the_last_job_keeps_the_name_mains_rules_require_and_runs_every_time():
+    # `main`'s rules on GitHub ask for a check called `test`. A job whose `needs` failed is
+    # skipped, and GitHub lets a skipped check through, so this one always runs and reads
+    # the results itself.
+    job = _jobs()["test"]
+    assert _settings(job) == {
+        "needs": "[checks, unit-tests]",
+        "if": "always()",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "5",
+    }
+    # The one step, whole. A key more, such as a `shell` of its own, or a second line under
+    # `run`, could have it pass whatever the results are.
+    (step,) = _steps(job)
+    assert step.strip().split("\n") == [
+        "name: Every job above passed",
+        "        env:",
+        "          RESULTS: ${{ join(needs.*.result, ' ') }}",
+        '        run: echo "checks and unit-tests - $RESULTS" '
+        '&& test "$RESULTS" = "success success"',
+    ]
+
+
+@pytest.mark.parametrize(
+    ("results", "passes"),
+    [
+        ("success success", True),
+        ("failure success", False),
+        ("success failure", False),
+        ("success cancelled", False),
+        ("cancelled success", False),
+        ("skipped success", False),
+        ("success skipped", False),
+        ("success", False),
+        ("", False),
+    ],
+)
+def test_the_last_job_passes_only_when_every_job_it_waits_for_succeeded(results, passes):
+    # The step's own command, run the way GitHub runs one.
+    (command,) = re.findall(r"^        run: (.+)$", _jobs()["test"], re.MULTILINE)
+    result = subprocess.run(
+        ["bash", "-e", "-c", command],
+        env={"PATH": "/usr/bin:/bin", "RESULTS": results},
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is passes, (results, result.stderr)
 
 
 def test_every_action_carries_the_version_its_commit_is_as_a_comment():
     # A commit says nothing to a reader, so each pinned action names its release beside it.
     uses = [line for line in WORKFLOW.splitlines() if re.search(r"uses:\s*[\w.-]+/", line)]
-    # Three checkouts, uv twice, Terraform and Node.
-    assert len(uses) == 7
+    # Four checkouts, uv three times, Terraform and Node.
+    assert len(uses) == 9
     for line in uses:
         assert re.search(r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$", line), line
 
@@ -357,17 +486,19 @@ def test_the_clean_up_changed_only_the_header_comment():
     # they were. The new fingerprint is of the whole file from `on:` again.
     # Both moved when the test job's limit went from 20 minutes to 30 (four lines: the
     # limit and the comment above it), once the Charts page's run took 16 min 32 s.
+    # Both moved again when the test job was split into three, so that the unit tests run in
+    # parts at once. The terraform and dashboard jobs are what they were.
     header, found, body = WORKFLOW.partition("\non:\n")
     assert found
     before, added, dashboard_job = ("on:\n" + body).partition("\n\n  # The dashboard: ")
     assert added and dashboard_job.count("\n  dashboard:\n") == 1
     unchanged = hashlib.sha256((before + "\n").encode("utf-8")).hexdigest()
-    assert unchanged == "ed6a1ddbf27b862e828e0cfadb465527b98c269199c120c4a351917b870f5e6a", (
-        "The triggers, the permissions or the test or terraform job changed. "
+    assert unchanged == "e5915ff45dd913d11800a2b3fc07142434f5f6c6c8c6f485d71ede415dd93afe", (
+        "The triggers, the permissions, a Python job or the terraform job changed. "
         f"The fingerprint of what stands above the dashboard's job is now {unchanged}."
     )
     now = hashlib.sha256(("on:\n" + body).encode("utf-8")).hexdigest()
-    assert now == "42e24439b30e21ab635f61e60e8ff2d5251ea491e832e88473f23a38cdc7c155", (
+    assert now == "a07fb3b6b8351bebd17dc88bc3bfdc5ebfa5a4030b6a351f56291f72d8a49e87", (
         "The clean-up set this pin to show it changed only CI's header comment: the next "
         "change to CI's steps should update it or delete it on purpose. "
         f"The fingerprint is now {now}. Compute it on Python 3.12, which CI runs."
@@ -387,15 +518,20 @@ def test_the_clean_up_changed_only_the_header_comment():
         assert stale not in comment, stale
 
 
-def test_each_job_has_a_time_limit_and_the_test_jobs_leaves_room_for_the_suite():
-    # A job with no limit runs for up to six hours when a step hangs. The test job's was
-    # 10 minutes until the unit tests alone ran past it on a slow runner: GitHub
-    # cancelled the job with no test failed, and `main` showed red. It was 20 until the
-    # Charts page's pull request took 16 min 32 s. 30 minutes is about twice the suite's
-    # slowest run. The terraform job takes under a minute.
-    # The dashboard job takes a few minutes, most of it the two installs.
+def test_each_job_has_a_time_limit_and_the_unit_tests_leaves_room_for_the_longest_part():
+    # A job with no limit runs for up to six hours when a step hangs. The unit tests were in
+    # one job until its run took 27 min 35 s of its 30 minutes (2026-12-31). By that run's
+    # log the longest part is about 10 minutes, so 20 is twice it. The last job only reads
+    # two words. The terraform job takes under a minute. The dashboard job takes a few
+    # minutes, most of it the two installs.
     limits = {
         name: re.findall(r"^    timeout-minutes: (\d+)$", block, re.MULTILINE)
         for name, block in _jobs().items()
     }
-    assert limits == {"test": ["30"], "terraform": ["10"], "dashboard": ["15"]}
+    assert limits == {
+        "checks": ["10"],
+        "unit-tests": ["20"],
+        "test": ["5"],
+        "terraform": ["10"],
+        "dashboard": ["15"],
+    }

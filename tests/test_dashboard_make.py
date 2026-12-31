@@ -806,7 +806,7 @@ def test_the_install_is_npm_ci_and_nothing_forces_it():
         # If an install ever needs one of these, the work stops there (ADR 0030).
         for forced in ("--force", "--legacy-peer-deps", "npm install", "npm i "):
             assert forced not in text, forced
-    # `make setup` is still Python's only: CI's test job installs no Node package.
+    # `make setup` is still Python's only: CI's unit tests install no Node package.
     assert _recipe("setup") == ["\tuv sync"]
 
 

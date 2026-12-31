@@ -40,6 +40,7 @@ make enrich     # dry run of the track lookups: how many tracks only the export 
 | `REFRESH=1` | `dashboard` | Runs `make all` first, and stops if it fails |
 | `PHONE=1` | `dashboard` | Serves the site to the home network and prints the address to open on a phone. The site has no login, so anyone on that network can open it |
 | `DASHBOARD_PORT=8080` | `dashboard` | Serves on another port than 8000 |
+| `TESTS=tests/test_sync.py` | `test` | Runs that part of the suite, not all of it. Takes whatever pytest does: files, a pattern, `-k` |
 
 ## Which data it uses
 
