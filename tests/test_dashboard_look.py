@@ -1078,6 +1078,8 @@ def test_a_tile_has_its_title_its_mark_its_figure_its_word_and_one_muted_line():
         assert _rule(LOOK, six, media) == (
             f"grid-template-columns: repeat({columns}, minmax(0, 1fr));"
         )
+    # There the word can stand under its figure, in line with it.
+    assert _rule(LOOK, "#evidence-main-article .stat-cards .tag") == "margin-left: 0;"
     assert _read(PAGES / "data-health.md").count('<div class="stat-cards six">') == 1
 
 

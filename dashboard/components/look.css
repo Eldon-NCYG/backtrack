@@ -295,6 +295,11 @@ html {
 	margin-top: 16px;
 }
 
+/* A tile's word has the row's gap beside it, and stands under a long figure on a phone. */
+#evidence-main-article .stat-cards .tag {
+	margin-left: 0;
+}
+
 #evidence-main-article .mini-bar {
 	flex: 1;
 	border-radius: 2px 2px 0 0;
