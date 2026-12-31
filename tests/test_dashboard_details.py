@@ -2091,7 +2091,7 @@ def test_every_cover_is_the_one_the_other_pages_draw(zone):
         albums={**CATALOGUE["albums"], "a1": odd},
         covers={
             **CATALOGUE["covers"],
-            odd: "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\",
+            odd: "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\\t6\n7\f8\r9",
         },
     )
     compared = set()
