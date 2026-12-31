@@ -1311,16 +1311,30 @@ def test_top_playlists_count_the_plays_started_from_a_playlist(zone):
     ]
 
 
-def test_a_top_list_shows_ten_rows_at_most(zone):
-    plays = [
-        Play("2026-11-08", f"song-{number:02}", playlist=f"list-{number:02}")
-        for number in range(12)
-    ]
-    con = _site(plays, LAST_DAY, zone)
-
-    for name in ("top_songs", "top_artists", "top_playlists"):
+@pytest.mark.parametrize("held", [14, 15, 17])
+def test_a_top_list_shows_fifteen_rows_at_most(held):
+    # Two leaders, and a tie for every place after them. The IDs sort the other way round from
+    # the names, so the rows left out are the last ones by name.
+    items = [f"{held - place:02}" for place in range(held)]
+    names = {item: f"Name {place:02}" for place, item in enumerate(items)}
+    plays = [Play("2026-11-08", f"song-{item}", playlist=f"list-{item}") for item in items]
+    plays += [plays[4], plays[4], plays[9]]
+    con = _site(
+        plays,
+        LAST_DAY,
+        "UTC",
+        track_names={f"song-{item}": name for item, name in names.items()},
+        artist_names={f"song-{item}-artist": name for item, name in names.items()},
+        playlists={f"list-{item}": name for item, name in names.items()},
+    )
+    order = [4, 9, *(place for place in range(held) if place not in (4, 9))][:15]
+    for column in ("song", "artist", "playlist"):
+        name = f"top_{column}s"
         rows = run_page_query(con, OVERVIEW, name, picked("7d"))
-        assert [row["rank"] for row in rows] == list(range(1, 11)), name
+        assert [(row["rank"], row[column], row["plays"]) for row in rows] == [
+            (rank, f"Name {place:02}", {4: 3, 9: 2}.get(place, 1))
+            for rank, place in enumerate(order, start=1)
+        ], name
 
 
 def test_every_list_and_chart_counts_the_periods_first_and_last_day_and_none_outside(zone):
@@ -1352,17 +1366,18 @@ def test_every_list_and_chart_counts_the_periods_first_and_last_day_and_none_out
         "Song Last Artist",
     ]
     assert [row["playlist"] for row in rows("top_playlists")] == ["List first", "List last"]
-    over_time = rows("plays_over_time")
+    # The most played song is the first of the two, by its name.
+    over_time = rows("number_one_over_time")
     assert [(row["label"], row["plays"]) for row in over_time] == [
         ("2 Nov 2026", 1),
         ("3 Nov 2026", 0),
         ("4 Nov 2026", 0),
         ("5 Nov 2026", 0),
-        ("6 Nov 2026", 1),
+        ("6 Nov 2026", 0),
     ]
     clock = {
         (cell["weekday"], cell["hour"]): cell["plays"]
-        for cell in rows("listening_clock")
+        for cell in run_page_query(con, HABITS, "listening_clock", inputs)
         if cell["plays"]
     }
     assert clock == {("Mon", "06"): 1, ("Fri", "07"): 1}
@@ -1584,104 +1599,6 @@ def test_twelve_years_of_months_are_a_bar_each():
     assert [bars[0]["plays"], bars[-1]["plays"]] == [1, 1]
 
 
-# Plays over time, and the listening clock.
-
-OVER_TIME_PLAYS = [
-    Play("2026-10-31", "song-a"),
-    Play("2026-11-02", "song-a"),
-    Play("2026-11-02", "song-b"),
-    Play("2026-11-02", "song-b", counted=False, skipped=True),
-    Play("2026-11-08", "song-a"),
-]
-
-
-def _over_time(zone, inputs):
-    con = _site(OVER_TIME_PLAYS, LAST_DAY, zone, first_day="2026-10-01")
-    return [
-        (row["bucket"], row["label"], row["plays"])
-        for row in run_page_query(con, OVERVIEW, "plays_over_time", inputs)
-    ]
-
-
-def test_plays_per_day_has_a_bar_for_every_day_of_the_period(zone):
-    assert _over_time(zone, picked("7d")) == [
-        ("2026-11-02", "2 Nov 2026", 2),
-        ("2026-11-03", "3 Nov 2026", 0),
-        ("2026-11-04", "4 Nov 2026", 0),
-        ("2026-11-05", "5 Nov 2026", 0),
-        ("2026-11-06", "6 Nov 2026", 0),
-        ("2026-11-07", "7 Nov 2026", 0),
-        ("2026-11-08", "8 Nov 2026", 1),
-    ]
-
-
-def test_plays_per_month_follow_the_calendar(zone):
-    # More than 92 days, so by month: the two at the ends hold only their days of the period.
-    con = _site(OVER_TIME_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
-    inputs = picked("custom", custom_from="2026-07-20", custom_to="2026-11-07")
-    assert [
-        (row["bucket"], row["label"], row["plays"])
-        for row in run_page_query(con, OVERVIEW, "plays_over_time", inputs)
-    ] == [
-        ("2026-07", "July 2026", 0),
-        ("2026-08", "August 2026", 0),
-        ("2026-09", "September 2026", 0),
-        ("2026-10", "October 2026", 1),
-        ("2026-11", "November 2026", 2),
-    ]
-
-
-def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
-    # A count of plays is a whole number. Left alone, a chart of two or three plays a day
-    # steps in halves and rounds their labels, so the scale reads 0, 1, 1, 2, 2, 3, 3, 4.
-    # `minInterval` is the chart library's own setting for the smallest step, handed on by
-    # Evidence's `echartsOptions`. The Charts page's line chart has the same.
-    text = (PAGES / OVERVIEW).read_text(encoding="utf-8")
-    assert text.count("<BarChart ") == 2
-    assert (
-        "<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false "
-        'showAllXAxisLabels=false yAxisTitle="Plays" '
-        "echartsOptions={{backgroundColor: 'transparent', yAxis: {minInterval: 1, "
-        "nameTextStyle: {backgroundColor: 'transparent'}}}} "
-        'emptySet=pass emptyMessage="No days in this period." />\n'
-    ) in text
-    # Its card says what a bar is.
-    assert (
-        '<Card title="Plays per {period[0]?.grain}" note="Counted plays over the period">\n' in text
-    )
-    assert "yAxis: {minInterval: 1}}}" in (PAGES / CHARTS).read_text(encoding="utf-8")
-
-
-def test_the_listening_clock_has_all_168_cells_in_order_whatever_was_played(zone):
-    weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    in_order = [(weekday, f"{hour:02}") for weekday in weekdays for hour in range(24)]
-    plays = [
-        # Sunday 8 November at 11 pm, twice, and once skipped. Monday 2 November at midnight.
-        Play("2026-11-08", hour=23),
-        Play("2026-11-08", hour=23),
-        Play("2026-11-08", hour=23, counted=False, skipped=True),
-        Play("2026-11-02", hour=0),
-        # A Sunday outside the last 7 days.
-        Play("2026-11-01", hour=23),
-    ]
-    con = _site(plays, LAST_DAY, zone)
-
-    cells = run_page_query(con, OVERVIEW, "listening_clock", picked("7d"))
-
-    assert [(cell["weekday"], cell["hour"]) for cell in cells] == in_order
-    played = {(cell["weekday"], cell["hour"]): cell["plays"] for cell in cells if cell["plays"]}
-    assert played == {("Mon", "00"): 1, ("Sun", "23"): 2}
-    assert all(
-        cell["plays"] == 0 for cell in cells if (cell["weekday"], cell["hour"]) not in played
-    )
-
-    # With nothing played at all, every cell is still there, at zero.
-    empty = run_page_query(_site([], LAST_DAY, zone), OVERVIEW, "listening_clock", picked("7d"))
-    assert [(cell["weekday"], cell["hour"], cell["plays"]) for cell in empty] == [
-        (weekday, hour, 0) for weekday, hour in in_order
-    ]
-
-
 # The Data health page's check block.
 
 
@@ -1786,12 +1703,9 @@ def test_on_the_fake_warehouse_the_pages_figures_are_the_marts_own(built, tmp_pa
     assert totals["new_songs"] == _count(con, "select count(*) from marts.mart_track_first_play")
     assert [result for *_, result in _checks(con)] == ["✓ Same"] * 3
     # Every play is on a day of the clock, and the clock's cells add up to the plays.
-    cells = run_page_query(con, OVERVIEW, "listening_clock", picked("all"))
+    cells = run_page_query(con, HABITS, "listening_clock", picked("all"))
     assert len(cells) == 168
     assert sum(cell["plays"] for cell in cells) == counted
-    days = run_page_query(con, OVERVIEW, "plays_over_time", picked("all"))
-    assert len(days) == _count(con, "select count(distinct year_month) from marts.dim_date")
-    assert sum(day["plays"] for day in days) == counted
     for period in ("all", "", "7d"):
         _number_one(con, picked(period))
 
@@ -1801,7 +1715,6 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
     assert sorted(page_queries(OVERVIEW)) == [
         "asked",
         "build_warning",
-        "listening_clock",
         "months",
         "new_favourite_days",
         "new_favourites",
@@ -1809,7 +1722,6 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "number_one_over_time",
         "period",
         "playlist_state",
-        "plays_over_time",
         "top_artists",
         "top_playlists",
         "top_songs",
@@ -1929,7 +1841,6 @@ def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
         'empty="No plays in this period."',
         'empty="No plays from a playlist in this period."',
         'emptyMessage="No days in this period."',
-        'emptyMessage="No plays in this period."',
     ):
         assert empty in in_sight, empty
 
@@ -2051,6 +1962,32 @@ def test_a_period_before_the_first_sync_has_a_sentence_in_place_of_the_top_playl
         '<div class="list-note"><Value data={playlist_state} column=note /></div> '
         "{/if} </RankedList>"
     )
+
+
+def test_the_overview_has_no_chart_of_all_the_plays_and_no_listening_clock():
+    # Both were on the page until the owner took them off. The clock is on the Habits page.
+    page = _page_text(OVERVIEW)
+    for gone in (
+        "plays_over_time",
+        "listening_clock",
+        "Plays per ",
+        "Heatmap",
+        "istening clock",
+        "hour_nz",
+        "weekday",
+    ):
+        assert gone not in page, gone
+    assert page.count("<BarChart ") == 1
+    # What is left of the page after the three lists is the one closed section.
+    after = page.split("<RankedList data={top_playlists} ", 1)[1]
+    assert re.findall(r"^<(\w+)", after, re.MULTILINE) == ["div", "Details"]
+    # And no query is left that nothing draws or reads.
+    queries = page_queries(OVERVIEW)
+    markup = QUERY_BLOCK.sub("", page)
+    drawn = re.sub(r"<Settled [^>]*>", "", markup)
+    for name in queries:
+        read = any(f"${{{name}}}" in sql for sql in queries.values())
+        assert read or re.search(rf"\b{name}\b", drawn), name
 
 
 # The warning on every page: the last dbt build had a failure, so what the page shows may
@@ -2597,8 +2534,8 @@ def test_every_number_a_page_shows_names_its_format():
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
     # totals twice over (with and without a comparison), the banner's plays, share, biggest
-    # day and chart, a card's rank and plays, the rank and the plays of its three lists, and
-    # its two charts. The Charts
+    # day and chart, a card's rank and plays, and the rank and the plays of its three lists.
+    # The Charts
     # page's table, its chart, and the plays of its number ones.
     totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
     assert sorted(shown[OVERVIEW]) == sorted(
@@ -2616,8 +2553,6 @@ def test_every_number_a_page_shows_names_its_format():
                 for table in ("top_songs", "top_artists", "top_playlists")
                 for column in ("rank", "plays")
             ),
-            "<BarChart plays_over_time>",
-            "<Heatmap listening_clock>",
         ]
     )
     assert shown[CHARTS] == [

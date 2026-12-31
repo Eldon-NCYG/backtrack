@@ -218,11 +218,12 @@ def test_up_to_92_days_draw_by_day_and_longer_by_month():
     for period, wanted in grains.items():
         row = _period(con, period)
         assert (row["days"], row["grain"]) == wanted, period
-        drawn = run_page_query(con, "index.md", "plays_over_time", picked(period))
+        drawn = run_page_query(con, "index.md", "number_one_over_time", picked(period))
         length = 10 if wanted[1] == "day" else 7
         assert {len(point["bucket"]) for point in drawn} == {length}, period
-    assert len(run_page_query(con, "index.md", "plays_over_time", picked("2026-07_2026-09"))) == 92
-    assert len(run_page_query(con, "index.md", "plays_over_time", picked("2026-02_2026-05"))) == 4
+    for period, bars in {"2026-07_2026-09": 92, "2026-02_2026-05": 4}.items():
+        drawn = run_page_query(con, "index.md", "number_one_over_time", picked(period))
+        assert len(drawn) == bars, period
 
 
 def test_the_same_period_gives_the_same_plays_on_the_three_pages():
