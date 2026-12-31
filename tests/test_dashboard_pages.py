@@ -1690,13 +1690,13 @@ def test_last_years_ties_go_to_the_name_that_sorts_first_and_not_to_the_id():
         ("Album", "Ark", "", 1),
     ]
     # One name twice: the ID decides. A missing name is ordered as "(no name)", before the
-    # letters, and an empty one before it: both show the word.
+    # letters, and an empty one before any other: both show the word.
     con = _site(
         [Play("2025-11-05", song) for song in ("s-b", "s-a", "s-none")],
         LAST_DAY,
         "UTC",
         track_names={"s-b": "Same", "s-a": "Same", "s-none": None},
-        album_names={"s-b-album": "", "s-a-album": "Same"},
+        album_names={"s-b-album": "", "s-a-album": "!"},
     )
     rows = run_page_query(con, OVERVIEW, "last_year", picked(""))
     assert [(row["item_id"], row["name"]) for row in rows] == [
