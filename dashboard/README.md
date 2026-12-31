@@ -206,8 +206,8 @@ A song I've just found and play over and over. The rule:
 
 - A song qualifies when its first play ever falls inside the period.
 - It's ranked by its plays in the 14 days from that first play, even when those days run past the end of the period. A song found on the last day of the period competes on equal terms with one found on the first.
-- It needs at least 8 plays in those 14 days.
-- A song first played less than 14 days before the last day of `dim_date` shows as "Still counting", with its plays so far. It needs its 8 plays too: a song with fewer gets no card, however new it is.
+- It needs at least 3 plays in those 14 days.
+- A song first played less than 14 days before the last day of `dim_date` shows as "Still counting", with its plays so far. It needs its 3 plays too: a song with fewer gets no card, however new it is.
 - The top five show as cards, each with a bar for every one of the 14 days. A tie goes to the song found first.
 
 Each song's first play comes from `mart_track_first_play`: one row per song per user, with `first_played_at` and its NZ day, `first_played_date_nz`. A song's first play is its first counted play, so a skipped or a short play is never one ([ADR 0035](../docs/adr/0035-a-songs-first-play-is-its-first-counted-play.md)). No page works it out in its own query.
