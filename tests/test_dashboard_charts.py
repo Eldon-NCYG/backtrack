@@ -262,8 +262,8 @@ CHART_SITE = {
 }
 
 
-def _chart_site(zone, plays=CHART_PLAYS, **changes):
-    return _site(plays, LAST_DAY, zone, **{**CHART_SITE, **changes})
+def _chart_site(zone, plays=CHART_PLAYS, last_day=LAST_DAY, **changes):
+    return _site(plays, last_day, zone, **{**CHART_SITE, **changes})
 
 
 def _q(con, name, inputs):
@@ -303,39 +303,15 @@ def _page_text(page):
     return (PAGES / page).read_text(encoding="utf-8")
 
 
-# The pickers: the Overview's own, word for word.
-
-SHARED_QUERIES = ["months", "period", "playlist_state"]
-
-
-def _pickers(page):
-    """A page's pickers: from the period's buttons to the end of the grain's."""
-    text = _page_text(page)
-    start = text.index("<ButtonGroup name=period ")
-    end = text.index("</ButtonGroup>", text.index("<ButtonGroup name=grain "))
-    return text[start:end]
+# The period: the Overview's own queries, word for word. tests/test_dashboard_filter.py holds
+# the filter's own three.
 
 
-def test_the_charts_page_carries_the_overviews_pickers_word_for_word():
+def test_the_charts_page_carries_the_overviews_playlist_state_word_for_word():
     # Evidence can share a query through a file in dashboard/queries/. The rule test that
     # every query a page reads is a source query or one of the page's own blocks would not
     # see such a file, so the Charts page holds a copy, and this fails when the two differ.
-    overview, charts = page_queries(OVERVIEW), page_queries(CHARTS)
-    for name in SHARED_QUERIES:
-        assert charts[name] == overview[name], name
-    assert _pickers(CHARTS) == _pickers(OVERVIEW)
-    # The copy is the pickers themselves, and not an empty stretch of page.
-    for held in (
-        '<ButtonGroup name=period title="Period">',
-        "<Dropdown name=month ",
-        "<TextInput name=custom_from ",
-        "<TextInput name=custom_to ",
-        '<ButtonGroup name=grain title="Group by">',
-    ):
-        assert held in _pickers(CHARTS), held
-    # The page's queries read those pickers and one more of the page's own: the tab.
-    names = set(re.findall(r"\$\{inputs\.([\w.]+)\}", _page_text(CHARTS)))
-    assert names == {"custom_from", "custom_to", "grain", "month.value", "period", "tab"}
+    assert page_queries(CHARTS)["playlist_state"] == page_queries(OVERVIEW)["playlist_state"]
 
 
 def test_each_of_the_six_periods_picks_the_overviews_own_days(zone):
@@ -650,6 +626,7 @@ def test_no_figure_goes_through_a_list_of_names(zone):
     assert reading == {
         # The warning every page holds reads the build's results and no name.
         "build_warning": ["build_results"],
+        "asked": [],
         "months": ["days"],
         "period": ["days"],
         "playlist_state": ["days", "plays"],
@@ -717,9 +694,9 @@ def test_a_tie_in_the_period_before_goes_to_the_name_that_sorts_first_too(zone):
 
 
 def test_a_calendar_month_is_compared_with_the_whole_month_before_it(zone):
-    con = _chart_site(zone)
-    # November, as far as the warehouse holds it, against all of October. October: Echo 4,
+    # The same plays in a warehouse that holds all of November, against October. October: Echo 4,
     # Anthem 2 and Chant 1. November: Drone 5, Anthem 3, Ballad 2, Chant 2 and Echo 1.
+    con = _chart_site(zone, last_day="2026-11-30")
     month = picked("month", month="2026-11", tab="songs")
     assert _ranked(con, month) == [
         (1, "Drone", "(no artist yet)", 5, "NEW"),
@@ -811,6 +788,17 @@ def test_the_last_12_months_are_compared_with_the_12_months_before_them(zone):
     )
 
 
+def test_a_month_that_is_not_over_is_compared_with_as_many_days_of_the_one_before(zone):
+    # November is held to the 8th. Nothing was played from 1 to 8 October, so every row is
+    # new against those days, though Echo and Anthem were played later in October.
+    con = _chart_site(zone)
+    month = picked("month", month="2026-11", tab="songs")
+    assert {row["moved"] for row in _q(con, "top", month)} == {"NEW"}
+    assert _note(con, month, "moves").startswith(
+        "Moved is each row's rank against its rank in 1 to 8 Oct 2026: "
+    )
+
+
 def test_no_row_has_a_marker_when_there_is_no_whole_period_before(zone):
     con = _chart_site(zone)
     for tab in TABS:
@@ -830,10 +818,6 @@ def test_no_row_has_a_marker_when_there_is_no_whole_period_before(zone):
     assert _note(con, picked("7d"), "moves") == (
         "Moved is each row's rank against its rank in the 7 days before: "
         "▲ up, ▼ down, Same, or NEW when it had no counted play then."
-    )
-    month = picked("month", month="2026-11")
-    assert _note(con, month, "moves").startswith(
-        "Moved is each row's rank against its rank in October 2026: "
     )
 
 
@@ -900,7 +884,7 @@ def test_a_move_of_a_thousand_places_has_its_thousands_separated():
         assert "its rank in the 1,201 days before: " in _note(con, inputs, "moves"), tab
     # And no other text of the page's queries holds a bare run of four digits, on any tab.
     for tab in TABS:
-        assert bare_figures(con, CHARTS, thousands_picked(tab=tab, grain="month")) == [], tab
+        assert bare_figures(con, CHARTS, thousands_picked(tab=tab)) == [], tab
 
 
 def test_the_counts_and_the_ranks_of_both_tables_and_the_charts_scale_are_whole_numbers():
@@ -1126,7 +1110,7 @@ def test_each_part_of_a_trend_has_a_made_up_date_that_only_puts_it_in_order(zone
 
 def test_the_chart_has_a_line_for_each_of_the_first_four_rows_and_every_day_of_the_period(zone):
     con = _chart_site(zone)
-    inputs = picked("7d", tab="songs", grain="day")
+    inputs = picked("7d", tab="songs")
 
     assert _lines(con, inputs) == {
         "#1 Drone": [2, 0, 0, 1, 0, 1, 0],
@@ -1151,59 +1135,49 @@ def test_the_chart_has_a_line_for_each_of_the_first_four_rows_and_every_day_of_t
     assert len(order) == len(set(order)) == 28
 
 
-def test_the_charts_lines_follow_the_grain_picked(zone):
-    con = _chart_site(zone)
-    # 20 October to 8 November: Anthem, Drone and Echo have 5 plays each and Chant 3.
-    inputs = picked("custom", custom_from="2026-10-20", custom_to="2026-11-08", tab="songs")
-
-    weeks = {**inputs, "grain": "week"}
-    assert [(row["bucket"], row["label"]) for row in _q(con, "top_over_time", weeks)[:3]] == [
-        # A week starts on Monday. The first holds only the 20th to the 25th of the period.
-        ("2026-10-19", "Week of 19 Oct 2026"),
-        ("2026-10-26", "Week of 26 Oct 2026"),
-        ("2026-11-02", "Week of 2 Nov 2026"),
-    ]
-    assert _lines(con, weeks) == {
-        "#1 Anthem": [0, 2, 3],
-        "#2 Drone": [0, 1, 4],
-        "#3 Echo": [1, 3, 1],
-        "#4 Chant": [0, 1, 2],
-    }
-    months = {**inputs, "grain": "month"}
-    assert [(row["bucket"], row["label"]) for row in _q(con, "top_over_time", months)[:2]] == [
+def test_the_charts_lines_go_by_month_in_a_period_of_more_than_92_days(zone):
+    # The same plays in a warehouse that starts in July: 20 July to 8 November is 112 days.
+    # Anthem, Drone and Echo have 5 plays each and Chant 3.
+    con = _chart_site(zone, first_day="2026-07-01")
+    inputs = picked("custom", custom_from="2026-07-20", custom_to="2026-11-08", tab="songs")
+    assert [(row["bucket"], row["label"]) for row in _q(con, "top_over_time", inputs)[:5]] == [
+        ("2026-07", "July 2026"),
+        ("2026-08", "August 2026"),
+        ("2026-09", "September 2026"),
         ("2026-10", "October 2026"),
         ("2026-11", "November 2026"),
     ]
-    assert _lines(con, months) == {
-        "#1 Anthem": [2, 3],
-        "#2 Drone": [0, 5],
-        "#3 Echo": [4, 1],
-        "#4 Chant": [1, 2],
+    assert _lines(con, inputs) == {
+        "#1 Anthem": [0, 0, 0, 2, 3],
+        "#2 Drone": [0, 0, 0, 0, 5],
+        "#3 Echo": [0, 0, 0, 4, 1],
+        "#4 Chant": [0, 0, 0, 1, 2],
     }
 
 
 def test_on_the_playlists_tab_no_line_has_a_point_before_the_first_sync(zone):
     con = _chart_site(zone)
-    inputs = picked(
-        "custom", custom_from="2026-10-15", custom_to="2026-11-08", tab="playlists", grain="week"
-    )
+    inputs = picked("custom", custom_from="2026-10-15", custom_to="2026-11-08", tab="playlists")
 
-    # The week of 12 October ends on the 18th, before the first sync day (the 20th): no
-    # figure. The week of 19 October holds the first sync day: a figure, which is 0.
-    assert _lines(con, inputs) == {
-        "#1 Road Trip": [None, 0, 1, 3],
-        "#2 Spotify-made playlist": [None, 0, 0, 2],
-    }
-    # By day: the 15th to the 19th have no figure, and all 25 days are still on the axis.
-    for line in _lines(con, {**inputs, "grain": "day"}).values():
+    # The first sync day is the 20th. The 15th to the 19th have no figure, and all 25 days are
+    # still on the axis.
+    assert len(_lines(con, inputs)) == 2
+    for line in _lines(con, inputs).values():
         assert len(line) == 25
         assert line[:5] == [None] * 5
         assert None not in line[5:]
-    # Every other tab has a figure for every bucket of the same period.
+    # By month, a month that ends before it has no figure, and the month that holds it has one.
+    con_from_july = _chart_site(zone, first_day="2026-07-01")
+    by_month = picked("custom", custom_from="2026-07", custom_to="2026-11", tab="playlists")
+    assert _lines(con_from_july, by_month) == {
+        "#1 Road Trip": [None, None, None, 1, 3],
+        "#2 Spotify-made playlist": [None, None, None, 0, 2],
+    }
+    # Every other tab has a figure for every bucket of the same periods.
     for tab in ("songs", "artists", "albums"):
-        for grain in ("day", "week", "month"):
-            for line in _lines(con, {**inputs, "tab": tab, "grain": grain}).values():
-                assert None not in line, (tab, grain)
+        for site, period in ((con, inputs), (con_from_july, by_month)):
+            for line in _lines(site, {**period, "tab": tab}).values():
+                assert None not in line, tab
 
 
 def test_fewer_than_four_of_a_kind_draws_as_many_lines_as_there_are(zone):
@@ -1510,7 +1484,7 @@ def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, t
     # so a bad column behind another tab fails the build too: two real builds below show
     # it. A fault that only shows when a branch runs, such as a value that can't be cast,
     # the build would not meet. So each query is run here on the fake warehouse behind each
-    # tab, for each period and each grain.
+    # tab, for each period: the longest are drawn by month and the others by day.
     copy = tmp_path / "listening.duckdb"
     shutil.copy(built["warehouse"], copy)
     con = load_sources(duckdb.connect(str(copy)))
@@ -1522,32 +1496,27 @@ def test_every_charts_query_runs_on_the_fake_warehouse_behind_every_tab(built, t
     ran = 0
     for tab in TABS:
         for period in PERIODS:
-            for grain in ("day", "week", "month"):
-                inputs = picked(
-                    period,
-                    month=str(last)[:7],
-                    custom_from=str(first),
-                    custom_to=str(last),
-                    grain=grain,
-                    tab=tab,
-                )
-                for name in queries:
-                    rows = _q(con, name, inputs)
-                    ran += 1
-                    if name in (
-                        "build_warning",
-                        "first_sync",
-                        "notes",
-                        "period",
-                        "playlist_state",
-                    ):
-                        assert len(rows) == 1, (name, tab, period, grain)
-                # The fake history has plays of every kind, so in all time each card of
-                # each tab has rows.
-                if period in ("all", "custom"):
-                    for name in ("top", "top_over_time", "number_ones"):
-                        assert _q(con, name, inputs), (name, tab, period, grain)
-    assert ran == len(TABS) * len(PERIODS) * 3 * len(queries) == 864
+            inputs = picked(
+                period, month=str(last)[:7], custom_from=str(first), custom_to=str(last), tab=tab
+            )
+            for name in queries:
+                rows = _q(con, name, inputs)
+                ran += 1
+                if name in (
+                    "asked",
+                    "build_warning",
+                    "first_sync",
+                    "notes",
+                    "period",
+                    "playlist_state",
+                ):
+                    assert len(rows) == 1, (name, tab, period)
+            # The fake history has plays of every kind, so in all time each card of each tab
+            # has rows.
+            if period in ("all", "custom"):
+                for name in ("top", "top_over_time", "number_ones"):
+                    assert _q(con, name, inputs), (name, tab, period)
+    assert ran == len(TABS) * len(PERIODS) * len(queries) == 312
 
 
 # Playlists, only since the first sync.
@@ -2016,7 +1985,7 @@ CHART_OPTIONS = (
 CHART = (
     "<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true "
     'showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {inputs.tab}, plays per '
-    f'{{inputs.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
+    f'{{period[0]?.grain}}" yAxisTitle="Plays" echartsOptions={CHART_OPTIONS} '
     'emptySet=pass emptyMessage="No {inputs.tab} to draw in this period.">\n'
     "    <Line markers=true />\n"
     "</Chart>\n"
@@ -2060,13 +2029,13 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
         ("Playlists", "playlists", ""),
     ]
     # The tabs are a picker that every card's query reads, and not four copies of the
-    # cards: each card is on the page once, and so is each picker. A picker inside an
-    # `{#if}` that is off would stop every query that reads it, so none is in one.
+    # cards: each card is on the page once. A picker inside an `{#if}` that is off would stop
+    # every query that reads it, and one inside `Settled` would be set too late for the build.
     tabs, cards = text[text.index("<ButtonGroup name=tab") :].split(BEFORE_THE_FIRST_SYNC, 1)
-    assert tabs.strip().endswith("</ButtonGroup>")
-    for picker in ("<ButtonGroup", "<Dropdown", "<TextInput"):
-        assert picker not in cards, picker
-    assert text.count("<ButtonGroup ") == 3
+    tabs, settled, showing = tabs.partition("<Settled ")
+    assert settled and tabs.strip().endswith("</ButtonGroup>")
+    assert "Showing **<Value data={period} column=range_label />**" in showing
+    assert text.count("<ButtonGroup ") == 1
     # In place of the top 15 and of the top 4 over time, the Playlists tab has one sentence
     # when the period ends before the first sync day. Otherwise those two cards, in order.
     of_the_period, closed, always = cards.partition(
@@ -2080,7 +2049,7 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     # The number ones never follow the period, so no `{#if}` holds them: they are on the
     # page whatever is picked, the period before the first sync day included.
     assert always.count(ONES_TABLE) == 1
-    assert always.rstrip().endswith(ONES_TABLE.rstrip())
+    assert always.endswith(ONES_TABLE + "\n</Settled>\n")
     # The only `{#if}` after the heading is inside the table, around its two columns of
     # names: none holds the table itself.
     around = always.replace(ONES_TABLE, "")
@@ -2120,7 +2089,7 @@ def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with
             inputs = picked(
                 period, month="2026-11", custom_from=LAST_DAY, custom_to=LAST_DAY, tab=tab
             )
-            for name in ("period", "playlist_state", "first_sync"):
+            for name in ("asked", "period", "playlist_state", "first_sync"):
                 assert len(_q(con, name, inputs)) == 1, (name, tab, period)
             (notes,) = _q(con, "notes", inputs)
             assert all(isinstance(note, str) and note for note in notes.values()), (tab, period)
@@ -2130,23 +2099,13 @@ def test_the_queries_behind_a_sentence_always_give_a_row_and_the_cards_none_with
     assert _q(con, "build_warning", {})[0]["failed"] == 0
     assert len(_q(con, "months", {})) == 1
 
-    # A month the warehouse doesn't hold picks no days: sentences still, and no card rows.
-    con = _chart_site(zone)
-    for tab in TABS:
-        nothing = picked("month", month="1999-01", tab=tab)
-        (notes,) = _q(con, "notes", nothing)
-        assert all(isinstance(note, str) and note for note in notes.values()), tab
-        assert _q(con, "top", nothing) == [], tab
-        assert _q(con, "top_over_time", nothing) == [], tab
-        # The number ones don't follow the period: they are still there.
-        assert len(_q(con, "number_ones", nothing)) == 2, tab
-
 
 def test_every_query_of_the_charts_page_is_one_this_file_runs():
     # A query added to the page with no test here would count unchecked. Each one is named
     # here, and each is run above by its name.
     queries = sorted(page_queries(CHARTS))
     assert queries == [
+        "asked",
         "build_warning",
         "first_sync",
         "item_plays",
@@ -2161,7 +2120,8 @@ def test_every_query_of_the_charts_page_is_one_this_file_runs():
         "top_over_time",
     ]
     this_file = Path(__file__).read_text(encoding="utf-8")
-    for name in queries:
+    # `asked` is the address's one line, the same on three pages: the filter's tests hold it.
+    for name in queries[1:]:
         assert re.search(rf'_q\(\s*\w+,\s*"{name}"', this_file), name
     # Each compiles with the pickers alone: none reads a value the page has no picker for.
     for name in queries:
@@ -2184,14 +2144,14 @@ def test_the_strict_build_draws_the_charts_page_on_a_period_with_no_plays_at_all
     # No query of any page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
     charts = built_text(build, "charts").replace("&#39;", "'")
-    # The page as it first loads: the Songs tab on the last 30 days. A table's rows and a
+    # The page as it first loads: the Songs tab on the month of the last day. A table's rows and a
     # chart are drawn in the browser, so the built file holds a card only when it is empty.
     assert "Data to 8 November 2026 Charts" in charts
-    assert "Showing 10 Oct 2026 to 8 Nov 2026" in charts
+    assert "Showing 1 to 8 Nov 2026" in charts
     assert "A song's plays are its counted plays in the period." in charts
     assert "No songs to rank in this period." in charts
     assert "No songs to draw in this period." in charts
-    assert "Moved is each row's rank against its rank in the 30 days before:" in charts
+    assert "Moved is each row's rank against its rank in 1 to 8 Oct 2026:" in charts
     assert "Share is each row's part of all the period's counted plays." in charts
     assert "The most played song of each New Zealand month, whichever period is picked." in charts
     # The number ones are not the period's: the table is drawn, with no empty state.

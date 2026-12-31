@@ -1,7 +1,12 @@
 <script>
 	// The top of every page, in place of Evidence's own header and sidebar: the logo and the
 	// name, the four pages, and the last day the warehouse holds. pages/+layout.svelte draws it.
+	//
+	// The links to the three pages with a period carry it: the open page's own, or from a page
+	// that has none the last one of this visit.
+	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
+	import { recall, remember, stampAt } from '$lib/period.js';
 
 	export let lastDay = '';
 
@@ -11,17 +16,29 @@
 		{ href: '/habits/', label: 'Habits' },
 		{ href: '/data-health/', label: 'Data health' }
 	];
+	const WITH_A_PERIOD = ['/', '/charts/', '/habits/'];
 	// These have no link of their own. They are opened from a name, so they sit under Charts.
 	const DETAIL_PAGES = ['/artist/', '/song/', '/playlist/'];
 
 	// "/charts" and "/charts/" are one page.
 	$: path = $page.url.pathname.replace(/\/*$/, '/');
 	$: current = DETAIL_PAGES.includes(path) ? '/charts/' : path;
+
+	// An address can't be read while the site is built, so a link has no period until the page
+	// is up.
+	let mounted = false;
+	onMount(() => (mounted = true));
+	$: hasPeriod = WITH_A_PERIOD.includes(path);
+	$: stamp = !mounted ? '' : hasPeriod ? stampAt($page) : recall();
+	$: if (mounted && hasPeriod) remember(stamp);
+
+	const withPeriod = (href, carried) =>
+		carried && WITH_A_PERIOD.includes(href) ? `${href}?${carried}` : href;
 </script>
 
 <header class="site-header">
 	<div class="inner">
-		<a class="home" href="/">
+		<a class="home" href={withPeriod('/', stamp)}>
 			<svg class="logo" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
 				<rect width="28" height="28" rx="7" fill="#efefef" />
 				<rect x="6" y="12" width="3" height="10" rx="1" fill="#0b0b0b" />
@@ -33,7 +50,7 @@
 		</a>
 		<nav aria-label="Pages">
 			{#each LINKS as { href, label }}
-				<a {href} aria-current={href === current ? 'page' : undefined}>{label}</a>
+				<a href={withPeriod(href, stamp)} aria-current={href === current ? 'page' : undefined}>{label}</a>
 			{/each}
 		</nav>
 		{#if lastDay}
