@@ -2061,7 +2061,10 @@ def test_the_page_has_four_tabs_with_songs_first_and_one_set_of_three_cards():
     assert ONES_TABLE.count("{#if") == TOP_TABLE.count("{#if") == NAME_COLUMNS.count("{#if") == 2
     # A `{#key}` holds each table and nothing else, and no other is on the page.
     assert text.count("{#key ") == len(re.findall(r"\{#key [^}]+\}\n<DataTable ", text)) == 2
-    assert "inputs.tab" not in showing.partition("## The number one of every month")[0]
+    # `Settled` is told the tab picked, and what it holds reads the tab of the rows shown.
+    told, _, held = showing.partition("\n")
+    assert " tab={inputs.tab} let:" in told
+    assert "inputs.tab" not in held.partition("## The number one of every month")[0]
     for tab in ("songs", "artists", "albums", "playlists"):
         (notes,) = run_page_query(
             load_sources(crafted_warehouse([Play("2026-03-01")], "2026-03-02")),

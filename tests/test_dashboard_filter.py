@@ -482,7 +482,8 @@ def test_every_figure_of_the_period_is_held_until_all_of_them_have_answered(page
     # stand for a moment beside another period's figures.
     queries, markup = page_queries(page), _markup(page)
     ((names, lets, inside),) = re.findall(
-        r"^<Settled queries=\{\{([\w, ]+)\}\}((?: let:\w+)+)>\n(.*?)^</Settled>\n",
+        r"^<Settled queries=\{\{([\w, ]+)\}\}(?: tab=\{inputs\.tab\})?((?: let:\w+)+)>\n"
+        r"(.*?)^</Settled>\n",
         markup,
         re.MULTILINE | re.DOTALL,
     )
@@ -496,6 +497,24 @@ def test_every_figure_of_the_period_is_held_until_all_of_them_have_answered(page
     assert [name for name in follows if re.search(rf"[{{=]{name}\b", outside)] == []
     # The line that names the period is one of them.
     assert "Showing **<Value data={period} column=range_label />**" in inside
+
+
+def test_every_query_of_a_tab_says_which_tab_its_rows_are_of():
+    # Settled looks for this text in each query it holds, with the queries it reads inside it.
+    queries = page_queries("charts.md")
+
+    def whole(name):
+        return re.sub(r"\$\{(\w+)\}", lambda inner: whole(inner[1]), queries[name])
+
+    page = _markup("charts.md")
+    held = re.search(r"<Settled queries=\{\{([\w, ]+)\}\} tab=\{inputs\.tab\} let:", page)[1]
+    reads_the_tab = [name for name in held.split(", ") if "${inputs.tab}" in whole(name)]
+    assert reads_the_tab == ["top", "notes", "top_over_time"]
+    for name in reads_the_tab:
+        assert "'${inputs.tab}' as tab," in whole(name), name
+    # A query whose rows come through another holds that one's mark as well.
+    for source in ("item_plays", "items", "notes"):
+        assert "'${inputs.tab}' as tab," in queries[source], source
 
 
 def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_proved():
@@ -556,10 +575,12 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
     # A query has answered when it is of this address and all its rows are there, or it failed.
     # Until all of them have, the page stays on the last figures, or shut when it has none.
     for line in (
-        "Boolean(query?.originalText?.includes(asked)) &&\n"
+        "Boolean(query?.originalText?.includes(asked)) &&\n",
         "\t\tBoolean(query.error || (query.dataLoaded && query.lengthLoaded));",
-        "$: answered = mounted && "
-        "Object.values(queries).every((query) => hasAnswered(query, asked));",
+        "[...query.originalText.matchAll(/'([^']*)' as tab\\b/g)]"
+        ".every(([, one]) => one === tab) &&",
+        "$: answered =\n\t\tmounted && Object.values(queries)"
+        ".every((query) => hasAnswered(query, asked, `${tab}`));",
         "let open = false;",
         'class:closed={!open} class:waiting={!answered} aria-busy={!answered}>',
         "<slot {...shown} />",

@@ -392,7 +392,11 @@ left join backtrack.days as days
 --
 -- All four kinds are named in the one query, whichever tab is picked, so a column that is
 -- not there fails the build behind every tab and not only on the tab that reads it.
+--
+-- It names its tab, as items and notes do. Every query of the tab holds the text of one of
+-- them, so components/Settled.svelte can tell the rows of this tab from those of the last.
 select
+    '${inputs.tab}' as tab,
     date_nz,
     case '${inputs.tab}'
         when 'songs' then track_id
@@ -593,6 +597,7 @@ pictured as (
 --
 -- The link holds no text, so its title and its label say what it is.
 select
+    '${inputs.tab}' as tab,
     item_id,
     name,
     detail,
@@ -1171,7 +1176,7 @@ order by months.year_month desc
     <ButtonGroupItem valueLabel="Playlists" value="playlists" />
 </ButtonGroup>
 
-<Settled queries={{period, playlist_state, top, notes, top_over_time}} let:period let:playlist_state let:top let:notes let:top_over_time>
+<Settled queries={{period, playlist_state, top, notes, top_over_time}} tab={inputs.tab} let:period let:playlist_state let:top let:notes let:top_over_time>
 
 Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 

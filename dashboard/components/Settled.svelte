@@ -7,23 +7,29 @@
 	//
 	// `queries` is every query that reads the period, by name. The page takes each one back
 	// from here under the same name (`let:totals`), and draws that one.
+	//
+	// `tab` is the tab picked, on the page that has tabs. That page's queries write it as
+	// '...' as tab, so rows of the last tab are never drawn as rows of the next one.
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { stampAt } from '$lib/period.js';
 
 	export let queries;
+	export let tab = '';
 
 	let mounted = false;
 	onMount(() => (mounted = true));
 
 	// Every query holds the text of the page's `asked` query, so its own text says which
 	// address it is for. A query that failed has answered too: Evidence draws its error.
-	const hasAnswered = (query, asked) =>
+	const hasAnswered = (query, asked, tab) =>
 		Boolean(query?.originalText?.includes(asked)) &&
+		[...query.originalText.matchAll(/'([^']*)' as tab\b/g)].every(([, one]) => one === tab) &&
 		Boolean(query.error || (query.dataLoaded && query.lengthLoaded));
 
 	$: asked = `'${mounted ? stampAt($page) : ''}' as stamp`;
-	$: answered = mounted && Object.values(queries).every((query) => hasAnswered(query, asked));
+	$: answered =
+		mounted && Object.values(queries).every((query) => hasAnswered(query, asked, `${tab}`));
 
 	let shown = queries;
 	let open = false;
