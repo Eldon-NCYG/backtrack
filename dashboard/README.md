@@ -154,7 +154,7 @@ What is in this folder:
 | `sources/backtrack/*.sql` | The source queries. Each reads the `marts` schema and nothing else, but one: `build_results.sql` also reads dbt's results file ([ADR 0037](../docs/adr/0037-data-health-from-dbt-models-and-dbts-results-file.md)) |
 | `pages/*.md` | The pages. Each reads `backtrack.<query>` and nothing else |
 | `pages/+layout.svelte` | The frame round every page, in place of Evidence's own ([ADR 0038](../docs/adr/0038-dark-only-with-a-few-components-of-our-own.md)) |
-| `components/` | The six components of our own, `period.js`, the period filter's rules, and `look.css`, the styles on top of Evidence's |
+| `components/` | The components of our own, `period.js`, the period filter's rules, and `look.css`, the styles on top of Evidence's |
 | `static/spotify-logo.svg` | Spotify's logo, as Spotify gives it out |
 | `build_results_check.py` | The look `make dashboard-build` takes before it builds: at dbt's results file, at the manifest of the same run, and at when the warehouse was last loaded |
 

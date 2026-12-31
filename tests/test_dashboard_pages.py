@@ -1705,8 +1705,8 @@ def test_last_years_ties_go_to_the_name_that_sorts_first_and_not_to_the_id():
         ("Artist", "Abe", "", 1),
         ("Album", "Ark", "", 1),
     ]
-    # One name twice: the ID decides. A missing name is ordered as "(no name)", before the
-    # letters, and an empty one before any other: both show the word.
+    # A missing name is ordered as "(no name)", before the letters, and an empty one before
+    # any other: both show the word.
     con = _site(
         [Play("2025-11-05", song) for song in ("s-b", "s-a", "s-none")],
         LAST_DAY,
@@ -1720,6 +1720,28 @@ def test_last_years_ties_go_to_the_name_that_sorts_first_and_not_to_the_id():
         ("s-a-artist", "S A Artist"),
         ("s-b-album", "(no name)"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("names", "winner"),
+    [
+        # One name for all of them: the ID that sorts first decides.
+        ({"b": "Same", "a": "Same", "c": "Same"}, "a"),
+        # An empty name sorts before "!", which sorts before "(no name)".
+        ({"b": "", "a": "!", "c": "Same"}, "b"),
+    ],
+)
+def test_last_years_ties_of_one_name_go_to_the_id_and_an_empty_name_sorts_first(names, winner):
+    con = _site(
+        [Play("2025-11-05", song) for song in names],
+        LAST_DAY,
+        "UTC",
+        track_names=names,
+        artist_names={f"{song}-artist": name for song, name in names.items()},
+        album_names={f"{song}-album": name for song, name in names.items()},
+    )
+    rows = run_page_query(con, OVERVIEW, "last_year", picked(""))
+    assert [row["item_id"] for row in rows] == [winner, f"{winner}-artist", f"{winner}-album"]
 
 
 # The day before each period's twin, its days and the day after are all played: one song,
