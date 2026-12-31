@@ -1564,6 +1564,21 @@ def test_a_number_one_is_new_only_when_its_first_play_is_in_the_period(zone):
     assert not is_new("all")
 
 
+def test_the_number_ones_facts_stop_at_the_periods_end(zone):
+    # The period is over, and the song and others have more plays after it than in it.
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    facts, bars = _number_one(con, picked("2026-03"))
+    assert (facts["share"], facts["biggest_day_label"]) == (1, "5 Mar 2026")
+    assert facts["biggest_day_plays"] == sum(bar["plays"] for bar in bars) == 1
+
+
+def test_a_number_ones_biggest_day_is_the_one_with_the_most_plays_and_not_the_first(zone):
+    days = ("2026-11-02", 2), ("2026-11-06", 5), ("2026-11-07", 1)
+    plays = [Play(day, "a") for day, times in days for _ in range(times)]
+    facts, _ = _number_one(_site(plays, LAST_DAY, zone), picked("2026-11"))
+    assert (facts["biggest_day_label"], facts["biggest_day_plays"]) == ("6 Nov 2026", 5)
+
+
 def test_a_number_one_of_one_day_and_of_one_play_among_many(zone):
     con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
     facts, bars = _number_one(con, picked("custom", custom_from=LAST_DAY, custom_to=LAST_DAY))
@@ -2426,7 +2441,6 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
 COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, DATA_HEALTH, *DETAILS)
-FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
 CHART_FORMAT = {"BarChart": "yFmt", "Chart": "yFmt", "Heatmap": "valueFmt"}
@@ -2460,7 +2474,8 @@ def _numbers_shown(markup, numbers):
 
     def figure(what, format_given):
         shown.append(what)
-        if format_given not in FORMATS:
+        # A share is a part of a hundred, to one decimal. Every other number is whole.
+        if format_given != ("pct1" if what.endswith((".share>", ".share}")) else "num0"):
             bare.append(what)
 
     table = None
@@ -2664,6 +2679,9 @@ def test_every_number_a_page_shows_names_its_format():
         # A format that keeps a decimal, or cuts to thousands, is not one of the two.
         ("<DataTable data={top}>\n<Column id=plays fmt=num1 />\n", ["<Column top.plays>"]),
         ("<DataTable data={top}>\n<Column id=plays fmt=num0k />\n", ["<Column top.plays>"]),
+        # Each number has its own of the two: a count is no share, and a share no count.
+        ("<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n", ["<Column top.plays>"]),
+        ("<b>{fmt(top[0].share, 'num0')}</b>", ["{top[0].share}"]),
         ("<BarChart data={top} x=name y=plays />", ["<BarChart top>"]),
         ("<Chart data={top} x=name y=plays>", ["<Chart top>"]),
         ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
@@ -2687,7 +2705,7 @@ def test_every_number_a_page_shows_names_its_format():
     ],
 )
 def test_a_number_shown_with_no_format_is_caught(markup, bare):
-    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == bare
+    assert _numbers_shown(markup, {"top": {"plays", "rank", "share"}})[1] == bare
 
 
 @pytest.mark.parametrize(
@@ -2696,7 +2714,8 @@ def test_a_number_shown_with_no_format_is_caught(markup, bare):
         '<BigValue data={top} value=plays title="Plays" fmt=num0 comparison=name />',
         "<Value data={top} column=name />",
         "<DataTable data={top}>\n<Column id=name />\n<Column id=plays fmt=num0 />\n</DataTable>",
-        "<DataTable data={top}>\n<Column id=plays fmt=pct1 />\n</DataTable>",
+        "<DataTable data={top}>\n<Column id=share fmt=pct1 />\n</DataTable>",
+        "<b>{fmt(top[0].share, 'pct1')}</b>",
         "<BarChart data={top} x=name y=plays yFmt=num0 />",
         "<Heatmap data={top} x=name y=name value=plays valueFmt=num0 />",
         "<ReferenceLine data={top} y=plays label=name hideValue=true />",
@@ -2708,7 +2727,7 @@ def test_a_number_shown_with_no_format_is_caught(markup, bare):
     ],
 )
 def test_a_number_shown_with_its_format_and_a_text_are_let_through(markup):
-    assert _numbers_shown(markup, {"top": {"plays", "rank"}})[1] == []
+    assert _numbers_shown(markup, {"top": {"plays", "rank", "share"}})[1] == []
 
 
 def test_a_change_of_a_thousand_percent_has_its_thousands_separated(zone):
