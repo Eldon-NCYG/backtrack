@@ -1061,11 +1061,11 @@ select
     -- here: '{:,}' gives one at each thousand.
     case
         when shared.recorded = 1 then
-            'out of the 1 play in this period that says whether it was skipped.'
+            'Out of the 1 play that says whether it was skipped.'
         when shared.recorded > 1 then
-            'out of the '
+            'Out of the '
             || format('{:,}', cast(shared.recorded as integer))
-            || ' plays in this period that say whether they were skipped.'
+            || ' plays that say whether they were skipped.'
     end as out_of,
     case
         when labelled.last_day_label is null then 'No play here says yet.'
@@ -1191,13 +1191,15 @@ No plays in this period.
 
 {/if}
 
+<div class="list-note"><Value data={skips} column=out_of /> Only the export says.</div>
+
 {:else if skips.dataLoaded}
 
 No play in this period says whether it was skipped.
 
-{/if}
-
 <div class="list-note">Only the export says whether a play was skipped.</div>
+
+{/if}
 
 </Card>
 
@@ -1214,12 +1216,6 @@ The typical session is the median: half the period's sessions are shorter and ha
 In the year, each column is a week, with Monday at the top.
 
 Where plays start is what each counted play was started from. Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
-
-{#if skips[0]?.recorded > 0}
-
-The share skipped is <Value data={skips} column=out_of />
-
-{/if}
 
 Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} column=note />
 

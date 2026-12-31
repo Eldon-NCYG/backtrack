@@ -1240,7 +1240,7 @@ SKIP_PLAYS = [
     Play("2026-03-11", skipped=False),
     *[Play("2026-03-12")] * 2,
 ]
-# The page says "Only the export says whether a play was skipped." and then this.
+# The closed section says that only the export says, and then this.
 SKIPS_NOTE = "The last play that says is on 11 Mar 2026."
 
 
@@ -1256,8 +1256,8 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
         # skips for sure, and 3 against 1 would compare a part with a part.
         "skipped_change": "Not compared: not every play in this period says",
         "share_change": "Up from 25.0% in the 7 days before",
-        # The page says "The share is" and then this.
-        "out_of": "out of the 8 plays in this period that say whether they were skipped.",
+        # The line under the two figures: this, and "Only the export says."
+        "out_of": "Out of the 8 plays that say whether they were skipped.",
         # The last day a play says, read from the plays: a day after the period, and the
         # day after the last skip.
         "note": SKIPS_NOTE,
@@ -1265,13 +1265,11 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     # All time: 14 plays say, and 5 were skipped. The 5 that don't say are left out.
     whole = _one(con, "skips", picked("all"))
     assert (whole["recorded"], whole["skipped"], whole["share"]) == (14, 5, "35.7%")
-    assert whole["out_of"] == (
-        "out of the 14 plays in this period that say whether they were skipped."
-    )
+    assert whole["out_of"] == "Out of the 14 plays that say whether they were skipped."
     # One play that says, and it was skipped.
     one = _one(con, "skips", _custom("2026-03-10", "2026-03-10"))
     assert (one["recorded"], one["skipped"], one["share"]) == (1, 1, "100.0%")
-    assert one["out_of"] == "out of the 1 play in this period that says whether it was skipped."
+    assert one["out_of"] == "Out of the 1 play that says whether it was skipped."
     # One that says, and it was not: none skipped is a figure here, of a play that says.
     none = _one(con, "skips", _custom("2026-03-11", "2026-03-11"))
     assert (none["recorded"], none["skipped"], none["share"]) == (1, 0, "0.0%")
@@ -1732,12 +1730,6 @@ In the year, each column is a week, with Monday at the top.
 Where plays start is what each counted play was started from. Spotify gives no starting place \
 for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
 
-{#if skips[0]?.recorded > 0}
-
-The share skipped is <Value data={skips} column=out_of />
-
-{/if}
-
 Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} \
 column=note />
 
@@ -1870,18 +1862,20 @@ def test_the_labels_under_the_year_are_its_weeks_days_and_the_gap_has_none(zone)
 
 def test_the_skips_are_two_figures_or_one_sentence_and_always_say_where_they_come_from():
     # A period with no play that says whether it was skipped has a sentence: no zero and
-    # no share. Where skips come from is outside the `{#if}`, and in sight. What the share is
-    # out of, and the last day a play says, are in the closed section.
+    # no share. What the share is out of and where skips come from are one line, in sight: on
+    # All time the figures alone read as a share of every play. The last day a play says is in
+    # the closed section.
     assert _cards()["Skips"] == (
         "\n{#if skips[0]?.recorded > 0}\n\n"
         + _boxes("two", "skips", SKIP_VALUES)
-        + "\n{:else if skips.dataLoaded}\n\n"
-        "No play in this period says whether it was skipped.\n\n{/if}\n\n"
+        + '\n<div class="list-note"><Value data={skips} column=out_of /> '
+        "Only the export says.</div>\n\n"
+        "{:else if skips.dataLoaded}\n\n"
+        "No play in this period says whether it was skipped.\n\n"
         '<div class="list-note">Only the export says whether a play was skipped.</div>\n\n'
+        "{/if}\n\n"
     )
     assert (
-        "{#if skips[0]?.recorded > 0}\n\n"
-        "The share skipped is <Value data={skips} column=out_of />\n\n{/if}\n\n"
         "Only Spotify's export says whether a play was skipped, not the sync. "
         "<Value data={skips} column=note />\n"
     ) in HOW_IT_IS_COUNTED
@@ -1916,9 +1910,7 @@ def test_a_figure_in_one_of_the_pages_sentences_has_its_thousands_separated():
     assert (totals["sessions"], totals["sessions_change"]) == (1500, f"▲ 149,900% vs {before}")
     skips = _one(con, "skips", inputs)
     assert (skips["skipped"], skips["skipped_change"]) == (1200, f"▲ 119,900% vs {before}")
-    assert skips["out_of"] == (
-        "out of the 2,700 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 2,700 plays that say whether they were skipped."
     # And no text any of the page's queries gives holds four digits in a row but a year.
     assert bare_figures(con, HABITS, inputs) == []
 
@@ -1929,14 +1921,10 @@ def test_a_count_in_a_sentence_has_a_comma_at_each_thousand(zone):
     plays += [Play("2026-03-03", skipped=False)] * 234
     skips = _one(_session_site(zone, plays), "skips", picked("all"))
     assert (skips["recorded"], skips["skipped"]) == (1234, 1000)
-    assert skips["out_of"] == (
-        "out of the 1,234 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 1,234 plays that say whether they were skipped."
     # Under a thousand there is none.
     few = _one(_session_site(zone, plays[:999]), "skips", picked("all"))
-    assert few["out_of"] == (
-        "out of the 999 plays in this period that say whether they were skipped."
-    )
+    assert few["out_of"] == "Out of the 999 plays that say whether they were skipped."
 
 
 def test_no_query_is_read_only_inside_a_block_that_can_be_off():
