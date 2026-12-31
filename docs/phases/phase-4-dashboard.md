@@ -22,7 +22,7 @@ Yesterday's plays appear on the public dashboard with no manual steps, and it sh
 
 ## How the extras work
 
-Step 2's lookups work like phase 3's track lookups, under the same rules ([phase 3](phase-3-export-backfill.md#how-the-track-lookups-work)): each is a `make enrich` step, separate from the sync, cached in raw, landed as delivered, and nothing about tracks or artists goes in a public log. Each lands in raw (`raw.artists` and `raw.weather` in [the architecture](../architecture.md)), and dbt joins it onto the dimensions.
+Step 2's lookups work like phase 3's track lookups, under the same rules ([phase 3](phase-3-export-backfill.md#how-the-track-lookups-work)): each is a `make enrich` step, separate from the sync, cached in raw, landed as delivered, and nothing about tracks or artists goes in a public log. Each lands in raw (`raw.artists` and `raw.weather`), and dbt joins it onto the dimensions.
 
 | Order | Lookup | Source | Looked up for | Why |
 |---|---|---|---|---|
