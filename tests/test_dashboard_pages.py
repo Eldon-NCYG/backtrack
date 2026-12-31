@@ -2230,7 +2230,15 @@ COVER_TAGS = [
     'center / contain no-repeat">',
 ]
 # The components of ours a page may use, and what draws each: dashboard/components/.
-OUR_COMPONENTS = {"Card", "Cover", "Header", "PeriodFilter", "RankedList", "Settled"}
+OUR_COMPONENTS = {
+    "BackToCharts",
+    "Card",
+    "Cover",
+    "Header",
+    "PeriodFilter",
+    "RankedList",
+    "Settled",
+}
 # The two every page with a period has: the filter, and what holds its figures together.
 PERIOD_COMPONENTS = {"PeriodFilter", "Settled"}
 # The one script a page may hold: the import of the function that reads the address, and
@@ -2275,7 +2283,9 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             }
             continue
         used = {component for component, _ in TAG.findall(QUERY_BLOCK.sub("", text))}
-        assert used & OUR_COMPONENTS == (PERIOD_COMPONENTS if with_a_period else set()), page
+        # A detail page has the way back, and Data health has none of ours.
+        own = {"BackToCharts"} if page in ("artist.md", "song.md", "playlist.md") else set()
+        assert used & OUR_COMPONENTS == (PERIOD_COMPONENTS if with_a_period else own), page
         assert "{#each" not in text, page
         assert "class=" not in text, page
         # The Charts page has the covers' two tags, in the one query that writes them, and the
