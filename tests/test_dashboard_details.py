@@ -1091,7 +1091,7 @@ def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
         r"case\s+when (\w+)\.artist_id is null then '\(no artist yet\)'\s+"
         r"else coalesce\(nullif\(\1\.artist_name, ''\), '\(no name\)'\)\s+end as (\w+)"
     )
-    for page, times in {"index.md": 2, CHARTS: 1, SONG: 1, PLAYLIST: 1}.items():
+    for page, times in {"index.md": 3, CHARTS: 1, SONG: 1, PLAYLIST: 1}.items():
         text = _page_text(page)
         assert len(rule.findall(text)) == text.count(f"'{NO_ARTIST}'") == times, page
     # On these pages each word is written the same way wherever a name is shown: an empty

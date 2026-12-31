@@ -1064,8 +1064,8 @@ items as (
         track_id as item_id,
         coalesce(track_name, '(no name)') as sorts_as,
         case
-            when artist_id is null then '(no artist yet)'
-            else coalesce(nullif(artist_name, ''), '(no name)')
+            when song_plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(song_plays.artist_name, ''), '(no name)')
         end as artist,
         '/song/?id=' || url_encode(track_id) as name_link,
         '/artist/?id=' || url_encode(artist_id) as artist_link,
