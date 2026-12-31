@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-30
+- **Changed by:** [ADR 0039](0039-the-period-lives-in-the-address.md). The period filter is a component of our own, and so is the one that keeps a page's figures on one period.
 
 ## Context
 

@@ -50,6 +50,7 @@ ADR_0011 = "0011-count-plays-not-minutes.md"
 ADR_0036_POINTER = f"- **Changed by:** [ADR 0036]({ADR_0036}). "
 ADR_0037 = "0037-data-health-from-dbt-models-and-dbts-results-file.md"
 ADR_0038 = "0038-dark-only-with-a-few-components-of-our-own.md"
+ADR_0039 = "0039-the-period-lives-in-the-address.md"
 ADR_0003 = "0003-full-refresh-export-loader.md"
 ADR_0005 = "0005-cloud-sync-in-phase-1.md"
 # How an ADR's header line that points to ADR 0020 opens, up to what it says.
@@ -7927,15 +7928,15 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # 0033's the next, ADR 0034's, ADR 0035's and ADR 0036's the three after that, and ADR
     # 0037's the last.
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
-    assert index[-3].startswith(f"- [0036]({ADR_0036}): ")
-    assert index[-4].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-5].startswith(f"- [0034]({ADR_0034}): ")
-    assert index[-6].startswith(f"- [0033]({ADR_0033}): ")
-    assert index[-7].startswith(f"- [0032]({ADR_0032}): ")
-    assert index[-8].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
+    assert index[-3].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-4].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-5].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-6].startswith(f"- [0034]({ADR_0034}): ")
+    assert index[-7].startswith(f"- [0033]({ADR_0033}): ")
+    assert index[-8].startswith(f"- [0032]({ADR_0032}): ")
+    assert index[-9].startswith(f"- [0031]({ADR_0031}): the track lookups' answers land in the ")
     for piece in ("on my laptop only", "`spotify_api/tracks/`", "not in the bucket", "any time"):
-        assert piece in index[-8], piece
+        assert piece in index[-9], piece
 
     # The phase 3 spec: step 7 is built, and its two questions are answered where they
     # were asked, each still ahead of its answer.
@@ -8349,7 +8350,7 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
     # written, which follows it, then ADR 0034, ADR 0035, ADR 0036 and ADR 0037 after
     # that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-7] == (
+    assert index[-8] == (
         f"- [0032]({ADR_0032}): `stg_plays` holds the API's plays and the export's together. "
         "A play both have, the same track within 1 second, is one row with the export's time "
         "and listen time and the API's context. The export's duplicates collapse to one row, "
@@ -8678,7 +8679,7 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     # The index lists it. It was the last line until ADR 0034 was written, which follows
     # it, then ADR 0035, ADR 0036 and ADR 0037 after that, whose test reads the last.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-6] == (
+    assert index[-7] == (
         f"- [0033]({ADR_0033}): the catalogue's staging models read the track lookups' found "
         "answers. The API's copy of a track wins, then a lookup's answer, then the export's "
         "name, and a lookup's row is keyed on the ID that was asked for."
@@ -8743,7 +8744,7 @@ def test_the_docs_list_hour_nz_on_stg_plays_and_fct_plays_and_say_hours_are_new_
 
     # The dashboard plan's line on time: hours are New Zealand hours.
     plan = _read("dashboard/README.md")
-    picker = _bullet(_section(plan, "## Rules for every page"), "One period picker.")
+    picker = _bullet(_section(plan, "## Rules for every page"), "One period filter.")
     assert picker.endswith(
         " Days are NZ days (`date_nz`), hours are NZ hours (`hour_nz`), and weeks start on "
         "Monday."
@@ -9334,10 +9335,10 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
     # The index lists it, and the three docs that draw the repo's folders say the same. It
     # was the last line until ADR 0035 came after it, and then ADR 0036 and ADR 0037.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
-    assert index[-3].startswith(f"- [0036]({ADR_0036}): ")
-    assert index[-4].startswith(f"- [0035]({ADR_0035}): ")
-    assert index[-5] == (
+    assert index[-3].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-4].startswith(f"- [0036]({ADR_0036}): ")
+    assert index[-5].startswith(f"- [0035]({ADR_0035}): ")
+    assert index[-6] == (
         f"- [0034]({ADR_0034}): `ingestion/` has one folder per source, `api/` for the sync "
         "and the API's loader and fake, `export/` and `lookups/`, and what all three share "
         "stays in the root. A move only: "
@@ -9391,7 +9392,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     assert headings[:3] == ["Built so far", "How it is built and opened", "Rules for every page"]
     so_far = _section(plan, "## Built so far")
     assert so_far.strip().startswith(
-        "Four pages in the header and three detail pages, and the two pickers."
+        "Four pages in the header and three detail pages, and one period filter on three of them."
     )
     assert _table_row(so_far, "Overview")[1] == "`pages/index.md`"
     assert _table_row(so_far, "Charts")[1] == "`pages/charts.md`"
@@ -9471,8 +9472,8 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
         line for line in spec.splitlines() if line.startswith("**Built so far in step 1:**")
     ]
     for piece in (
-        "the Evidence project in `dashboard/`, with the Overview page (the period and grain "
-        "pickers, the most played song, five totals, new favourites, the top lists, plays over "
+        "the Evidence project in `dashboard/`, with the Overview page (the period "
+        "filter, the most played song, five totals, new favourites, the top lists, plays over "
         "time and the listening clock, with covers), the Charts page (tabs for songs, artists, "
         "albums and playlists, each with a top 15, the top 4 over time and the number one of "
         "every month), the Habits page "
@@ -9585,7 +9586,7 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
 
     # The index lists it. It was the last line until ADR 0036 and ADR 0037 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-4] == (
+    assert index[-5] == (
         f"- [0035]({ADR_0035}): a song's first play is its first counted play, not its first "
         "row of any kind, which could be a two-second skip. It is worked out in a mart of its "
         f"own, `{FIRST_PLAY_MART}`, not in a column on `fct_plays` or in a page's query."
@@ -9688,7 +9689,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     # What each of the two pages holds, and what it does not hold yet.
     overview = _table_row(so_far, "Overview")[2]
     assert overview == (
-        "The period picker and the grain picker, the number one song, the five totals, new "
+        "The period filter, the number one song, the five totals, new "
         "favourites, top songs, artists and playlists, plays over time, and the listening "
         "clock. The number one, the new favourites and the three lists show covers. How each "
         "figure is counted is in one closed section at the end. Rank movement and the genre mix "
@@ -9701,7 +9702,7 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
         "kept up, and the last dbt build's results. Then one check, that the rows the site was "
         "built with match the marts: three all-time figures counted in the browser from those "
         "rows, the way the pages count, beside the same figures counted by the warehouse from "
-        "the marts. It does not check each page's own queries. It has no picker. Dagster's "
+        "the marts. It does not check each page's own queries. It has no period filter. Dagster's "
         "runs, genre coverage and where the plays come from are not built."
     )
 
@@ -9712,22 +9713,37 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "of `fct_plays`, each with its song, its song's album and its primary artist.",
             "A play is counted when `is_counted` is true.",
         ),
-        "The pickers are on the Overview page": (
-            "The period is a row of buttons, and starts on the last 30 days.",
-            "A calendar month is picked from a list of the months the warehouse holds.",
-            "A custom range is two typed days, such as `2026-12-25`: a month or a year in "
-            "place of a day stands for all of it, an empty box is the first or the last day, "
-            "and ends the wrong way round pick no days.",
-            "Each box takes a whole day, month or year and nothing else: a day half typed, such "
-            "as `2026-12-5`, picks no days too.",
-            "So does a month or a day no calendar has, such as `2026-13` or `2026-12-32`.",
+        "The period filter is on the Overview, the Charts and the Habits pages.": (
+            "A click on a year picks the whole year, and shows its twelve months.",
+            "a click on a second month makes the range between them, in either order.",
+            "A third click starts again from the month clicked, and a click on the one month "
+            "picked does nothing.",
+            "Another year keeps the months picked, less any the warehouse does not hold, and is "
+            "the whole year when none is left.",
+            "A month the warehouse does not hold can't be clicked, and a year it does not hold "
+            "is not in the row.",
+        ),
+        "The address holds the period.": (
+            "The forms are `?period=2025`, `2025-06`, `2025-01_2025-06`, `7d`, `30d`, `12m` and "
+            "`all`, and `?period=custom&from=2025-11&to=2026-02`.",
+            "A refresh, a bookmark and the browser's Back keep it.",
+            "adds nothing to the browser's history",
+            "one that holds no day of the warehouse opens the month of its last day.",
+        ),
+        "Two checks stand between an address and a query.": (
+            "`components/period.js` hands on a text only when it has one of the forms above, "
+            "whole, and hands on nothing otherwise.",
+            "The `period` query then checks the text again itself",
+        ),
+        "A custom range is two typed ends.": (
+            "An empty box is the first or the last day.",
+            "a message says why, and the figures stay on the last range.",
             "A day that is well formed but that its month does not have, such as `2026-02-31`, "
             "is not refused: it is compared as text like any day, so a range from it starts on "
             "1 March and a range to it ends on 28 February.",
-            "The grain is a second row of buttons: days, weeks or months.",
-            "The Charts page carries its own copy of them, word for word, and a test fails "
-            "when the two copies differ.",
-            "The Habits page carries the period picker the same way, and has no grain picker.",
+        ),
+        "All the figures change at once.": (
+            "swaps them together when every query has answered (`Settled`).",
         ),
         '"Last" counts back from the last day of `dim_date`': (
             "the day in the header, and not from today.",
@@ -9758,8 +9774,11 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             '"Up from none in" when the period before had none',
             '"No whole period before this one" when the warehouse does not hold every day of '
             "the period before.",
-            "A part of a period is never compared with: the 7 days before must all be there, "
-            "and a month is compared only with the whole calendar month before it.",
+            "The days compared with must all be there: the 7 days before the last 7, or the "
+            "whole month before a month that is over.",
+            "A month, a year or a run of months that is not over is compared with as many days "
+            "from the start of the one before, and never past its end: with data to 8 November, "
+            "November is compared with 1 to 8 October.",
         ),
         "The top lists hold ten rows.": ("A tie goes to the name that sorts first.",),
         "Numbers reach the browser as decimals.": (
@@ -9790,12 +9809,14 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     # The rule every page keeps, and the new favourites rule as the owner settled it:
     # "Still counting" is no way round the eight plays.
     rules = _section(plan, "## Rules for every page")
-    picker = _bullet(rules, "One period picker.")
-    assert '"Last" counts back from the last day of `dim_date`, not from today.' in picker
+    period = _bullet(rules, "One period filter.")
+    assert "It opens on the month of the last day of `dim_date`." in period
+    assert '"Last" counts back from that day, not from today.' in period
     compared = _bullet(rules, "Compared with the period before.")
     assert (
-        "Only a whole period is compared with: when the warehouse does not hold every day of "
-        "the period before, the page says so and compares nothing."
+        "One that is not over is compared with the same number of days from the start of the "
+        "one before. When the warehouse does not hold every day of that earlier stretch, the "
+        "page says so and compares nothing."
     ) in compared
     assert "Nothing before this period" not in plan
     favourites = _section(plan, "## New favourites")
@@ -9854,7 +9875,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     page = _read("dashboard/pages/charts.md")
 
     assert _table_row(so_far, "Charts")[2] == (
-        "Its own copy of the two pickers, and four tabs: songs, artists, albums and playlists. "
+        "The period filter, and four tabs: songs, artists, albums and playlists. "
         "Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; "
         "the top 4 over time; and the number one of every month."
     )
@@ -9920,7 +9941,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         ),
         "The top 4 over time.": (
             "A line chart of the table's first four rows across the period, one line each, by "
-            "the grain picked.",
+            "day or by month as the period is long.",
             "Every bucket of the period is on the axis, a bucket where an item had no play is "
             "0, and fewer than four of a kind draws as many lines as there are.",
             "On the Playlists tab a bucket that ends before the first sync day has no point.",
@@ -9938,7 +9959,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "For each calendar month from the warehouse's first play to its last, newest "
             "first: the kind's most played item of that New Zealand month, with its plays and "
             "its cover.",
-            "It does not follow the period picker.",
+            "It does not follow the period filter.",
             "The songs' number ones are the rows `mart_monthly_top` ranks first, through "
             "`sources/backtrack/monthly_top.sql`.",
             "The mart gives songs that tie the same rank, so the page gives the tie to the "
@@ -10012,13 +10033,13 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     assert "coalesce(playlist_name, 'Spotify-made playlist') as playlist_name" in playlists
     assert "where rank = 1" in _read("dashboard/sources/backtrack/monthly_top.sql")
 
-    # The pickers are a copy, and the plan says why they are not shared.
-    pickers = _bullet(so_far, "The pickers are on the Overview page")
+    # The filter's queries are copied, and the plan says why they are not shared.
+    copied = _bullet(so_far, "The filter's three queries are copied.")
     assert (
         "Evidence can share a query between pages, so the copy is a choice: the rule tests and "
-        "the test harness read only the query blocks written on a page itself, and sharing "
-        "the pickers' queries would mean teaching both to follow shared files first."
-    ) in pickers
+        "the test harness read only the query blocks written on a page itself, and sharing them "
+        "would mean teaching both to follow shared files first."
+    ) in copied
     assert "the tests could not run" not in plan
     assert "A page built later carries its own copy" not in plan
 
@@ -10050,8 +10071,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "It says nothing about the listening data, and not which page was opened.",
         "The pages need the reader, so the dashboard does not work with no internet: with "
         "that server out of reach, the Overview, the Charts page and the Habits page opened "
-        "with the figures saved when the site was built and showed Evidence's error once a "
-        "period was picked, and the three detail pages showed it at once.",
+        "with the figures saved when the site was built and showed Evidence's error once "
+        "another period was picked, and the three detail pages showed it at once.",
         "The second is Spotify's image server: a browser that opens the Overview, the Charts "
         "page or a detail page asks it for each cover.",
         "and nothing about this site is sent with a cover's request: every "
@@ -10090,7 +10111,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
         "page first runs a query, and that request carries the address the site was opened "
         "by.",
         "With no internet the Overview, Charts and Habits open with the figures saved when "
-        "the site was built and show errors once a period is picked, and a detail page "
+        "the site was built and show errors once another period is picked, and a detail page "
         "shows an error at once.",
         "Nothing about the listening data is sent.",
     ):
@@ -10111,7 +10132,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     assert "WebKit" not in plan and "Safari" not in limits
     labels = _bullet(limits, "A chart's axis shows every label after the page is printed.")
     for piece in (
-        'each cut down to a character or two, such as "1…", until a picker is next changed.',
+        'each cut down to a character or two, such as "1…", until another period or tab is picked.',
         "The Charts page's line chart and the Overview's bar chart both do it.",
         "`showAllXAxisLabels=false`",
     ):
@@ -10265,7 +10286,7 @@ def test_adr_0036_makes_a_sessions_length_the_time_between_its_plays_and_the_doc
 
     # The index lists it. It was the last line until ADR 0037 came after it.
     index = [line for line in _read(ADR_INDEX).splitlines() if line.startswith("- [")]
-    assert index[-3] == (
+    assert index[-4] == (
         f"- [0036]({ADR_0036}): a session's length is the time from its first play to its "
         "last, `ended_at` less `started_at` in whole minutes, worked out in the dashboard's "
         "`sessions.sql` source query. It is elapsed time, not minutes listened, which only "
@@ -10308,7 +10329,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
     page = _read("dashboard/pages/habits.md")
 
     assert _table_row(so_far, "Habits")[2] == (
-        "Its own copy of the period picker, and no grain picker. Four session totals, the "
+        "The period filter. Four session totals, the "
         "busiest hour and day, the listening clock, every day for a year, where plays start, "
         "how long sessions last, and skips. The days of the year that are in the period are "
         "set apart by a gap, not faded."
@@ -10318,10 +10339,10 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
 
     # The rules this page settled, each in a bullet of its own.
     for lead, pieces in {
-        "The period picker, and no grain picker.": (
-            "The picker's markup and its three queries are the Overview's, word for word, and a "
-            "test fails when the copies differ.",
-            "Nothing on the page is drawn by days, weeks or months, so no query reads a grain.",
+        "The period filter, and no chart by day or month.": (
+            "The filter and its three queries are the Overview's.",
+            "Nothing on the page is drawn by days or months, so no other query reads which of "
+            "the two the period is drawn by.",
         ),
         "A session and its length.": (
             "A session is a run of plays with no more than 30 minutes between one and the next "
@@ -10456,14 +10477,14 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "shaped.",
         ),
         'A "No ..." sentence waits for its query.': (
-            "While a period's queries run again, a query has no rows for a moment.",
+            "A query has no rows until it has answered.",
             'So "No session started in this period.", "No plays in this period." and "No play '
             'in this period says whether it was skipped." show only once their query has '
             "answered (`dataLoaded`), and not in the moment before.",
         ),
         "Stock components only.": (
-            "The page writes no markup of its own beyond the two wrappers that hold the month "
-            "list and the custom range's boxes.",
+            "Apart from the period filter and the component that holds the figures together, "
+            "the page uses only Evidence's components, and writes no markup of its own.",
         ),
     }.items():
         bullet = _bullet(so_far, lead)
@@ -10738,14 +10759,14 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
 
     # The index lists it last, and says what it decided.
     index = _read("docs/adr/README.md").strip().splitlines()
-    assert index[-2].startswith(f"- [0037]({ADR_0037}): ")
+    assert index[-3].startswith(f"- [0037]({ADR_0037}): ")
     for piece in (
         "`raw.responses_api`",
         "`transform/target/run_results.json`, the only thing read outside `marts`",
         "the single exception to staging",
         "`make dashboard-build` stops when that file can't say how the last build went.",
     ):
-        assert piece in index[-2], piece
+        assert piece in index[-3], piece
 
     sources = _read("transform/models/staging/_sources.yml")
     assert "      - name: responses_api\n" in sources
@@ -10753,7 +10774,7 @@ def test_adr_0037_puts_the_syncs_runs_in_dbt_and_reads_dbts_results_file_and_the
     # The dashboard plan says how the page reads the pipeline, each rule in its own bullet.
     plan = _read("dashboard/README.md")
     for lead, pieces in {
-        "No picker.": ("Every time on it is New Zealand time, made text by dbt.",),
+        "No filter.": ("Every time on it is New Zealand time, made text by dbt.",),
         "The sync is judged as of the last load.": (
             '"✓ On schedule" means the last run was no more than 8 hours before that load, and '
             '"✗ Late" that it was more',
@@ -10962,8 +10983,8 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "one inside a query: `?id=t%00b` asks for the ID `t b`.",
             "No ID of Spotify's holds a space, so such an address is not found too.",
         ),
-        "All time, with no pickers.": (
-            "A detail page has no period picker and no grain picker, and compares nothing.",
+        "All time, with no filter.": (
+            "A detail page has no period filter, and compares nothing.",
             'A day is shown as a date, never as "yesterday".',
         ),
         "The totals.": (
@@ -11027,10 +11048,10 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         assert "\nsidebar_link: false\n" in page, kind
         assert "sidebar_position" not in page, kind
         assert "[Back to Charts](/charts/)" in page, kind
-    # The rule for every page says the detail pages have neither picker.
+    # The rule for every page says the detail pages have no filter.
     rules = _section(plan, "## Rules for every page")
     assert (
-        "- **The detail pages have neither picker.** Everything on an artist's, a song's or a "
+        "- **The detail pages have no filter.** Everything on an artist's, a song's or a "
         "playlist's page is for all time, and nothing there is compared."
     ) in rules.splitlines()
     # Nothing here points at the mockup, at private notes or at a real figure.
@@ -11068,12 +11089,11 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "The table is drawn afresh when a tab is picked, which keeps its columns in order "
             "when one changes from links to text.",
         ),
-        "Back puts the pickers back.": (
-            "A name opens its page in the same tab, and the browser's Back returns to the "
-            "Overview or the Charts page with the period, the grain and the tab it opens on, "
-            "not the ones that were picked.",
-            "Evidence keeps a picker's value in the page and not in the address, so it is gone "
-            "once another page is opened.",
+        "Back forgets the tab.": (
+            "A name opens its page in the same tab of the browser, and Back returns to the "
+            "period that was picked.",
+            "On the Charts page it returns to the Songs tab: Evidence keeps that choice in the "
+            "page and not in the address, so it is gone once another page is opened.",
         ),
         "A cell with no page looks like a link until it is pointed at.": (
             "In a column of links, a row with nothing to open keeps its words and has no "
@@ -11090,7 +11110,7 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             assert piece in bullet, piece
     # The two limits are under "Known limits", and the two rules where the pages' rules are.
     limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
-    assert "Back puts the pickers back." in limits
+    assert "Back forgets the tab." in limits
     assert "A cell with no page looks like a link until it is pointed at." in limits
     early = 'After a build that failed early, "As of the last load" can name the load before.'
     assert early in limits
@@ -11118,15 +11138,17 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     header = _header(ADR_0038)
     assert "- **Status:** accepted" in header
     assert "- **Date:** 2026-12-30" in header
-    # It narrows a rule of the dashboard plan and changes no older ADR.
-    assert not [line for line in header if line.startswith(("- **Changes:**", "- **Changed by:**"))]
+    # It narrows a rule of the dashboard plan and changes no older ADR. ADR 0039 changes it.
+    assert not [line for line in header if line.startswith("- **Changes:**")]
+    (changed,) = [line for line in header if line.startswith("- **Changed by:**")]
+    assert changed.startswith(f"- **Changed by:** [ADR 0039]({ADR_0039}). ")
     for heading in ("Context", "Decision", "Why", "Alternatives considered", "Consequences"):
         assert f"\n## {heading}\n" in adr, heading
     assert "- **Evidence's look with new colours only.**" in _section(
         adr, "## Alternatives considered"
     )
     index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
-    assert index[-1].startswith(f"- [0038]({ADR_0038}): ")
+    assert index[-2].startswith(f"- [0038]({ADR_0038}): ")
 
     # Each place that describes the look points at it.
     plan = _read("dashboard/README.md")
@@ -11141,9 +11163,9 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     config = _read("dashboard/evidence.config.yaml")
     assert "default: dark" in config and "switcher: false" in config
     components = sorted(path.stem for path in (ROOT / "dashboard/components").glob("*.svelte"))
-    assert components == ["Card", "Cover", "Header", "RankedList"]
+    assert components == ["Card", "Cover", "Header", "PeriodFilter", "RankedList", "Settled"]
     for name in components:
-        assert f"`{name}` is " in _bullet(how, "Four components of our own,"), name
+        assert f"`{name}` is " in _bullet(how, "Six components of our own,"), name
     for path in (
         "pages/+layout.svelte",
         "components/look.css",
@@ -11207,3 +11229,45 @@ def test_make_detail_shape_is_in_every_list_of_commands_and_is_the_way_to_run_th
         assert "python dashboard/detail_pages_shape.py" not in text, path
         assert "PYTHONPATH=. " not in text, path
 
+
+def test_adr_0039_puts_the_period_in_the_address_and_the_docs_follow_it():
+    adr = _read(f"docs/adr/{ADR_0039}")
+    assert adr.startswith("# 0039: The period lives in the page's address\n")
+    header = _header(ADR_0039)
+    assert "- **Status:** accepted" in header
+    assert "- **Date:** 2026-12-31" in header
+    (changes,) = [line for line in header if line.startswith("- **Changes:**")]
+    assert changes.startswith(f"- **Changes:** [ADR 0038]({ADR_0038}), ")
+    for heading in ("Context", "Decision", "Why", "Alternatives considered", "Consequences"):
+        assert f"\n## {heading}\n" in adr, heading
+    index = [line for line in _read("docs/adr/README.md").splitlines() if line.startswith("- [")]
+    assert index[-1].startswith(f"- [0039]({ADR_0039}): ")
+
+    # What it leaves out, and why, in one line each.
+    options = _section(adr, "## Alternatives considered")
+    for option in (
+        "Evidence's own buttons and lists.",
+        "SvelteKit's `goto` for a click.",
+        "Session storage only.",
+        "Comparing an unfinished month with the whole one before.",
+        "One shared file for the filter's queries.",
+    ):
+        assert f"- **{option}** " in options, option
+
+    # The two places that describe the filter point at it, and nothing describes the pickers
+    # that are gone.
+    plan = _read("dashboard/README.md")
+    spec = _read("docs/phases/phase-4-dashboard.md")
+    assert f"([ADR 0039](../docs/adr/{ADR_0039}))" in _bullet(
+        _section(plan, "## Rules for every page"), "One period filter."
+    )
+    assert f"([ADR 0039](../adr/{ADR_0039}))" in spec
+    for gone in ("grain picker", "period picker", "month picker", "the pickers", "days, weeks or"):
+        assert gone not in plan.lower(), gone
+        assert gone not in spec.lower(), gone
+
+    # The numbers in it are the ones the page holds.
+    page = _read("dashboard/pages/index.md")
+    assert "92" in _section(adr, "## Decision") and "<= 92" in page
+    for word in ("notion", "claude.ai", "~/.claude", "/users/", "scratch"):
+        assert word not in adr.lower(), word
