@@ -1549,6 +1549,21 @@ def test_a_number_one_is_new_only_when_its_first_play_is_in_the_period(zone):
     assert not is_new("all")
 
 
+def test_the_number_ones_facts_stop_at_the_periods_end(zone):
+    # The period is over, and the song and others have more plays after it than in it.
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    facts, bars = _number_one(con, picked("2026-03"))
+    assert (facts["share"], facts["biggest_day_label"]) == (1, "5 Mar 2026")
+    assert facts["biggest_day_plays"] == sum(bar["plays"] for bar in bars) == 1
+
+
+def test_a_number_ones_biggest_day_is_the_one_with_the_most_plays_and_not_the_first(zone):
+    days = ("2026-11-02", 2), ("2026-11-06", 5), ("2026-11-07", 1)
+    plays = [Play(day, "a") for day, times in days for _ in range(times)]
+    facts, _ = _number_one(_site(plays, LAST_DAY, zone), picked("2026-11"))
+    assert (facts["biggest_day_label"], facts["biggest_day_plays"]) == ("6 Nov 2026", 5)
+
+
 def test_a_number_one_of_one_day_and_of_one_play_among_many(zone):
     con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
     facts, bars = _number_one(con, picked("custom", custom_from=LAST_DAY, custom_to=LAST_DAY))
@@ -2489,7 +2504,6 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
 # held on the pages' text: every number a component or the cards show names its format.
 # `num0` is Evidence's own for a whole number with separators, and `pct1` the share's.
 COUNT_PAGES = (OVERVIEW, CHARTS, HABITS, DATA_HEALTH, *DETAILS)
-FORMATS = ("num0", "pct1")
 # The components that draw numbers along an axis or in cells, and the setting that formats
 # them. Another kind of chart is a problem until it is listed here with its own.
 CHART_FORMAT = {"BarChart": "yFmt", "Chart": "yFmt", "Heatmap": "valueFmt"}
@@ -2523,7 +2537,8 @@ def _numbers_shown(markup, numbers):
 
     def figure(what, format_given):
         shown.append(what)
-        if format_given not in FORMATS:
+        # A share is a part of a hundred, to one decimal. Every other number is whole.
+        if format_given != ("pct1" if what.endswith((".share>", ".share}")) else "num0"):
             bare.append(what)
 
     table = None
