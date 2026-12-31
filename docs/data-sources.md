@@ -8,12 +8,12 @@ What Spotify gives us, and what to watch out for. Everything comes from two plac
 |---|---|---|
 | Reach | Last 50 plays | Account lifetime |
 | Arrives | On request | Up to 30 days after asking |
-| Play time | `played_at` (the play's end, to the millisecond) | `ts` (the play's end, to the second) |
+| Play time, in UTC | `played_at` (the play's end, to the millisecond) | `ts` (the play's end, to the second) |
 | How long I listened | No, only the track's full length | `ms_played` |
 | Skips, shuffle, start and end reasons | No | Yes |
 | Track, artist and album IDs, ISRC | Yes | Track URI and names only |
 | Playlist it was played from | Yes | No |
-| Podcasts and audiobooks | No | Yes (left out in staging) |
+| Podcasts | No | Yes, and audiobooks (left out in staging) |
 
 The API also leaves out short and skipped plays, so only plays of 30 seconds or more that weren't skipped are counted ([ADR 0032](adr/0032-one-row-per-play-from-the-api-and-the-export.md)).
 
@@ -41,7 +41,7 @@ The API also leaves out short and skipped plays, so only plays of 30 seconds or 
 
 - `before` and `after` only move within the last 50 plays, so they can't reach further back. `after` is exclusive.
 - With nothing to return, `items` is empty and `cursors` is null. It is not an error.
-- Two different tracks can have the same `played_at`. The key of a play is `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). The first real load confirmed it, and every `make load` checks it again.
+- Two different tracks can have the same `played_at`. The key of a play is `played_at` plus the track ID ([ADR 0021](adr/0021-staging-removes-the-repeats.md)). The same play comes back in many responses, and sometimes twice in one, so `stg_plays` keeps one of each.
 - `context` is what the play was started from: a playlist, an album, an artist, or null.
 - Album covers come with each play. Artist photos don't.
 
@@ -51,7 +51,7 @@ A play carries only its playlist's URI, so the sync looks up the rest ([ADR 0008
 
 - `GET /v1/playlists/{id}`, with a `fields` filter that leaves out the track list. That takes an answer from about 218 KB to 700 bytes.
 - Public playlists need no extra scope. Private and shared ones need `playlist-read-private` and `playlist-read-collaborative`.
-- Playlists made by Spotify answer 404, so they have no name here.
+- Playlists made by Spotify answer 404, so they have no name here. A 403 is treated the same way.
 - `snapshot_id` changes whenever the playlist does.
 
 ## Track lookups
@@ -102,10 +102,10 @@ The uploaded copy is not byte for byte the delivered file: it is written back as
 Checked against Spotify's developer docs on 2026-11-25 and 2026-12-24. Spotify tightened its rules in February 2026, so check again before relying on anything not listed here.
 
 - A personal app runs in **development mode**. It needs Spotify Premium, and stops working if Premium lapses. It allows one app per developer and up to five users.
-- An access token lasts 1 hour. The **refresh token lasts 6 months** from the day I approve the app, and refreshing doesn't extend it ([setup](runbooks/spotify-api-setup.md)).
-- The redirect address must be `http://127.0.0.1:<port>`. `localhost` is rejected.
+- An access token lasts 1 hour. The **refresh token lasts 6 months** from the day I approve the app, and refreshing neither extends it nor returns a new one ([setup](runbooks/spotify-api-setup.md)).
+- A redirect address on my own machine must be `http://127.0.0.1:<port>`. `localhost` is rejected.
 - There is one quota for the whole developer account, so the sync and the lookups share it. Its size isn't published.
-- Popularity and follower counts are no longer returned, and nor are requests for many tracks or artists at once. ISRCs still are, though Spotify marks them as deprecated.
+- Development mode no longer returns popularity or follower counts, and the requests for many tracks or artists at once are gone. ISRCs are still returned, though Spotify marks them as deprecated.
 
 ## Images
 
@@ -116,4 +116,4 @@ Checked against Spotify's developer docs on 2026-11-25 and 2026-12-24. Spotify t
 
 ## Fake data
 
-`make fake` writes made-up versions of all of these, with the same fields and the same awkward cases, for tests, CI and trying the project out. What each one holds is described at the top of its generator: [plays and playlists](../ingestion/api/fake_api.py), [the export](../ingestion/export/fake_export.py) and [track lookups](../ingestion/lookups/fake_tracks.py).
+`make fake` writes made-up versions of all of these, with the fields the pipeline reads and the awkward cases it has to cope with. They are for tests, CI and trying the project out. What each one holds is described in its generator: [plays and playlists](../ingestion/api/fake_api.py), [the export](../ingestion/export/fake_export.py) and [track lookups](../ingestion/lookups/fake_tracks.py).

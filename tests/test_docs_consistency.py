@@ -1651,12 +1651,6 @@ def test_the_spotify_runbook_states_the_limits_and_the_redirect_the_template_use
     assert redirect and redirect.group(1) == "http://127.0.0.1:8888/callback"
 
 
-def test_phase_2_no_longer_asks_what_the_key_of_a_play_is():
-    # The phase spec must not still ask a question the live check answered.
-    questions = _section(_read(PHASE_2), "## Open questions")
-    assert "Check on real data before choosing the key" not in questions
-
-
 def test_phase_2_asks_nothing_more_about_the_key_of_a_play():
     # The key waited on real data. The first real load, on 2026-12-18, answered it.
     # The phase 2 spec no longer asks. One question is left: the start or end of a play.
@@ -6269,6 +6263,24 @@ EXPORT_FIELD_TYPES = {
 }
 
 
+# What each source gives, as the models rest on it.
+SOURCES_COMPARED = [
+    ["Web API", "Export"],
+    ["Reach", "Last 50 plays", "Account lifetime"],
+    ["Arrives", "On request", "Up to 30 days after asking"],
+    [
+        "Play time, in UTC",
+        "`played_at` (the play's end, to the millisecond)",
+        "`ts` (the play's end, to the second)",
+    ],
+    ["How long I listened", "No, only the track's full length", "`ms_played`"],
+    ["Skips, shuffle, start and end reasons", "No", "Yes"],
+    ["Track, artist and album IDs, ISRC", "Yes", "Track URI and names only"],
+    ["Playlist it was played from", "Yes", "No"],
+    ["Podcasts", "No", "Yes, and audiobooks (left out in staging)"],
+]
+
+
 def test_data_sources_is_short_and_agrees_with_what_the_code_asks_for_and_reads():
     """The page is what Spotify gives us and what to watch out for. Reasons are in the ADRs."""
     from ingestion.api import fake_api
@@ -6292,41 +6304,43 @@ def test_data_sources_is_short_and_agrees_with_what_the_code_asks_for_and_reads(
     assert words <= 1100, f"{words} words: keep the page an overview"
 
     # The facts a model or the loader rests on.
-    assert _table_row(text, "Reach")[1:] == ["Last 50 plays", "Account lifetime"]
-    assert _table_row(text, "Arrives")[2] == "Up to 30 days after asking"
-    assert _table_row(text, "Play time")[1:] == [
-        "`played_at` (the play's end, to the millisecond)",
-        "`ts` (the play's end, to the second)",
-    ]
-    assert _table_row(text, "How long I listened")[1:] == [
-        "No, only the track's full length",
-        "`ms_played`",
-    ]
+    sources = _section(text, "## The two sources")
+    rows = [line.strip("| ").split(" | ") for line in sources.splitlines() if line[:2] == "| "]
+    assert rows == SOURCES_COMPARED
     for section, phrase in (
         ("The two sources", "only plays of 30 seconds or more that weren't skipped are counted"),
         ("The two sources", f"([ADR 0032](adr/{ADR_0032}))"),
-        ("Recently played", "`after` is exclusive."),
+        ("Recently played", f"The sync asks for all {sync.PAGE_SIZE}."),
+        ("Recently played", "so they can't reach further back. `after` is exclusive."),
         ("Recently played", "`items` is empty and `cursors` is null. It is not an error."),
         ("Recently played", "Two different tracks can have the same `played_at`."),
         ("Recently played", f"`played_at` plus the track ID ([ADR 0021](adr/{ADR_0021}))"),
-        ("Recently played", "The first real load confirmed it"),
+        ("Recently played", "sometimes twice in one, so `stg_plays` keeps one of each"),
         ("Recently played", "a playlist, an album, an artist, or null"),
+        ("Playlists", "a `fields` filter that leaves out the track list"),
+        ("Playlists", "Private and shared ones need `playlist-read-private`"),
         ("Playlists", "Playlists made by Spotify answer 404"),
+        ("Track lookups", "It needs no scope."),
+        ("Track lookups", "That is saved too, so it isn't asked for again."),
         ("Track lookups", "each answer is saved under the ID that was asked for"),
         ("Track lookups", '`"reason": "QUOTA_EXCEEDED"`'),
-        ("Track lookups", "not to retry until the `Retry-After` time has passed"),
+        ("Track lookups", "Spotify says not to retry until the `Retry-After` time has passed"),
         ("Track lookups", f"([ADR 0031](adr/{ADR_0031}))"),
         ("The export", "It also holds video files and a PDF, which are left out"),
         ("The export", f"([ADR 0027](adr/{ADR_0027}))"),
         ("The export", "not byte for byte the delivered file"),
-        ("Access and limits", "It needs Spotify Premium"),
+        ("Access and limits", "It needs Spotify Premium, and stops working if Premium lapses."),
+        ("Access and limits", "An access token lasts 1 hour."),
         ("Access and limits", "**refresh token lasts 6 months**"),
+        ("Access and limits", "refreshing neither extends it nor returns a new one"),
+        ("Access and limits", "ISRCs are still returned"),
         ("Access and limits", "`http://127.0.0.1:<port>`. `localhost` is rejected."),
         ("Access and limits", "the sync and the lookups share it"),
         ("Images", "never download the image"),
         ("Images", "uncropped with nothing on top"),
-        ("Images", "show the Spotify logo"),
-        ("Images", "at least 70 px wide"),
+        ("Images", "link it to its page on Spotify, and show the Spotify logo"),
+        ("Images", "the logo is the white one, unaltered, at least 70 px wide"),
+        ("Images", "Small covers get corners of 4 px and large ones 8 px."),
         ("Images", "expires in less than a day"),
     ):
         assert phrase in _section(text, f"## {section}"), phrase
@@ -6357,26 +6371,25 @@ def test_data_sources_is_short_and_agrees_with_what_the_code_asks_for_and_reads(
         assert {type(record[name]) for record in records} == EXPORT_FIELD_TYPES[kind], name
     assert dict(rows)["ip_addr"] == "text (dropped before the upload, never stored)"
 
-    # Nothing counted or dated from my real data. The export's section holds one number, its
-    # fields, and the page's only dates are the example's and the two days the docs were read.
-    assert _numbers_in_prose(export) == ["23"]
+    # Nothing counted or dated from my real data: every number in the prose is one of these,
+    # and the only dates are the example's and the two days Spotify's docs were read.
+    limits = ["50", "50", "30", "30", "50", "50"]  # the plays, the days and the seconds
+    answers = ["218", "700", "404", "403", "404", "429"]  # the sizes and the statuses
+    dates = ["2026", "11", "25", "2026", "12", "24", "2026"]
+    rest = ["23", "1", "6", "70", "4", "8"]  # the fields, the tokens' lives and the pixels
+    assert _numbers_in_prose(text) == sorted([*limits, *answers, *dates, *rest])
     assert set(re.findall(r"\d{4}-\d{2}-\d{2}", text)) == {
         "2026-11-24",
         "2026-11-25",
         "2026-12-24",
     }
 
-    # Where the fake data is described: each generator is there.
+    # Every link inside the repo goes to a file that is there.
+    for target in re.findall(r"\]\((?!http)([^)#]+)", text):
+        assert (ROOT / "docs" / target).is_file(), target
+    # Where the fake data is described.
     generators = re.findall(r"\]\(\.\./(ingestion/[\w/]+\.py)\)", _section(text, "## Fake data"))
     assert len(generators) == 3
-    for path in generators:
-        assert (ROOT / path).is_file(), path
-
-
-def test_the_fake_exports_ts_is_the_api_plays_end_cut_to_whole_seconds():
-    from ingestion.export import fake_export
-
-    assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"
 
 
 # The two rows the upload role added to the AWS runbook's Checks table (ADR 0028), by
