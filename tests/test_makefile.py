@@ -340,3 +340,27 @@ def test_no_other_line_of_the_makefile_runs_a_module():
     # Each one is a module that exists, under the name the recipe gives it.
     for module in ran:
         assert importlib.util.find_spec(module) is not None, module
+
+
+def test_make_test_runs_the_whole_suite_unless_tests_names_a_part():
+    assert _recipe("test") == ["\t$(PY) -m pytest -q $(TESTS)"]
+
+    def asked(**env: str) -> list[str]:
+        result = subprocess.run(
+            ["make", "-s", "--no-print-directory", "test", "PY=echo"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", **env},
+            check=True,
+        )
+        return result.stdout.split()
+
+    assert asked() == ["-m", "pytest", "-q"]
+    # A pattern is opened out into the files it matches, as CI's parts need.
+    marts = sorted(str(path.relative_to(ROOT)) for path in ROOT.glob("tests/test_marts_*.py"))
+    assert len(marts) > 1
+    assert asked(TESTS="tests/test_marts_*.py") == ["-m", "pytest", "-q", *marts]
+    # One that says what to leave out reaches pytest as it is written.
+    left_out = "--ignore-glob=tests/test_marts_*.py"
+    assert asked(TESTS=left_out) == ["-m", "pytest", "-q", left_out]

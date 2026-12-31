@@ -1741,6 +1741,7 @@ def test_the_running_guide_lists_every_target_and_every_option():
         "REFRESH=1": "`dashboard`",
         "PHONE=1": "`dashboard`",
         "DASHBOARD_PORT=8080": "`dashboard`",
+        "TESTS=tests/test_sync.py": "`test`",
     }
     options = _section(running, "## Options")
     assert options.count("\n| `") == len(works_with)

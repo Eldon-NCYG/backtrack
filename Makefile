@@ -229,8 +229,10 @@ dashboard: ## build the dashboard and serve it on this laptop (REFRESH=1 runs `m
 	fi; \
 	$(PY) -m http.server $(DASHBOARD_PORT) --bind "$$bind" --directory dashboard/build
 
+# TESTS picks a part of the suite, in pytest's own words: `make test TESTS=tests/test_sync.py`.
+# CI runs the suite in three parts that way. Left out, everything runs.
 test:   ## run pytest
-	$(PY) -m pytest -q
+	$(PY) -m pytest -q $(TESTS)
 
 lint:   ## run ruff
 	.venv/bin/ruff check .
