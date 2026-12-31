@@ -1516,7 +1516,7 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert "what i learned" not in readme.lower()
     # The only code blocks are the two diagrams, so no command came back in any shell's.
     assert re.findall(r"^```(\S+)", readme, re.MULTILINE) == ["mermaid", "mermaid"]
-    # The parked pieces are in phase 4's spec, not here: the README shows what exists.
+    # The README shows what exists, so none of the parked pieces is here.
     for parked in ("MotherDuck", "Dagster", "Open-Meteo", "MusicBrainz", "Public site"):
         assert parked not in readme, parked
     # How to run it is one line away for an agent or a contributor, in CLAUDE.md.
@@ -5189,11 +5189,6 @@ LOOKUPS_STEP_DONE = (
     "Spotify asks for, and each run picks up where the last stopped. Until then a track not "
     "looked up yet stays a name-only row."
 )
-# What the phase's spec says of the real export's load, word for word.
-REAL_EXPORT_LOADED = (
-    "The real export is loaded into `raw.plays_export`: its row count and date range "
-    "equalled the dry run's, and the download is deleted from my laptop."
-)
 
 # The models phase 2 has not built yet, which each doc listed after "Still to come" until
 # the last three were built. None is left, and no doc has such a list.
@@ -8795,6 +8790,16 @@ def _architecture_problems(text: str) -> list[str]:
     drawn = [f"{a} {arrow} {b}" for a, arrow, b in arrows]
     if drawn != ARCHITECTURE_ARROWS or len(re.findall(r"--|==|-\.", diagram)) != len(drawn):
         problems.append("arrows")
+    boxes, group = [], ""
+    for line in diagram.splitlines():
+        if opened := re.match(r"    subgraph (\w+)", line):
+            group = opened[1]
+        elif line == "    end":
+            group = ""
+        elif box := re.match(r'\s+(\w+)\[\(?"([^"]+)"\)?\]', line):
+            boxes.append((group, box[1], box[2].replace("<br/>", ": ")))
+    if boxes != ARCHITECTURE_BOXES:
+        problems.append("boxes")
 
     # The files' paths are the ones the code writes.
     zone = _section(text, "## The raw zone")
@@ -8815,19 +8820,39 @@ def _architecture_problems(text: str) -> list[str]:
             said = said.replace(real, placeholder)
         if f"`{said}`" not in zone:
             problems.append(f"path: {said}")
+    if f"or `{raw_zone.TRACK_NOT_FOUND}/` |" not in zone:
+        problems.append("path: not found")
+    in_s3 = [row.rsplit(" | ", 1)[1] for row in re.findall(r"^\| .* \|$", zone, re.MULTILINE)]
+    if in_s3 != ["In S3 |", "Yes |", "Yes |", "Yes |", "No, laptop only |"]:
+        problems.append("in S3")
 
-    # Every folder and command it names is there, and each source's folder is named.
+    # The folders of the pipeline, all of them there, and only commands that exist.
     code = _section(text, "## Where the code is")
     folders = re.findall(r"^\| `([\w/]+/)` \|", code, re.MULTILINE)
-    problems += [f"folder: {name}" for name in folders if not (ROOT / name).is_dir()]
     sources = [f"ingestion/{name}/" for name in INGESTION_LAYOUT if name]
-    problems += [f"not named: {name}" for name in sources if name not in folders]
+    if folders != [*sources, "ingestion/", "transform/", "dashboard/", "infra/"]:
+        problems.append(f"folders: {folders}")
+    problems += [f"no folder: {name}" for name in folders if not (ROOT / name).is_dir()]
     targets = set(re.findall(r"^([\w-]+):", _read("Makefile"), re.MULTILINE))
     commands = set(re.findall(r"make ([a-z][\w-]*)", text))
     problems += [f"command: {name}" for name in sorted(commands - targets)]
     return problems
 
 
+# Every box: the group it is in, its id and its words.
+ARCHITECTURE_BOXES = [
+    ("", "API", "Spotify Web API: last 50 plays, playlist and track details"),
+    ("", "EXP", "Spotify export: lifetime history"),
+    ("AWS", "SCHED", "EventBridge Scheduler: every 30 minutes"),
+    ("AWS", "SYNC", "Lambda function: the sync"),
+    ("AWS", "S3", "S3 bucket: raw zone"),
+    ("LOCAL", "UPLOAD", "make upload: drops ip_addr"),
+    ("LOCAL", "ENRICH", "make enrich: track lookups"),
+    ("LOCAL", "COPY", "Raw files: copy of the bucket, plus lookups"),
+    ("LOCAL", "RAW", "DuckDB: raw tables"),
+    ("LOCAL", "MARTS", "DuckDB: marts"),
+    ("LOCAL", "DASH", "Evidence dashboard"),
+]
 ARCHITECTURE_ARROWS = [
     "SCHED --> SYNC",
     "API --> SYNC",
@@ -8864,9 +8889,14 @@ def test_the_architecture_is_short_and_agrees_with_what_is_built():
     for old, new in (
         ("    ENRICH --> COPY\n", "    ENRICH --> S3\n"),
         ("    ENRICH --> COPY\n", "    ENRICH --> COPY\n    ENRICH -.-> S3\n"),
+        ('    SCHED["', '    MD["MotherDuck"]\n    SCHED["'),
+        ("drops ip_addr", "keeps ip_addr"),
         ("playlists/dt=<fetch date>/", "playlists/"),
+        ("`not_found/`", "`missing/`"),
+        ("| No, laptop only |", "| Yes |"),
+        ("| `infra/` | Terraform for everything on AWS |\n", ""),
         ("| `ingestion/lookups/` |", "| `ingestion/tracks/` |"),
-        ("`make enrich` asks", "`make lookups` asks"),
+        ("`make enrich` asks Spotify", "`make lookups` asks Spotify"),
     ):
         assert old in text, old
         assert _architecture_problems(text.replace(old, new, 1)), old
@@ -8888,6 +8918,7 @@ def test_the_architecture_is_short_and_agrees_with_what_is_built():
         ("Sync", "It keeps no cursor", "0006-sync-keeps-no-cursor.md"),
         ("Sync", "the details of the playlists", "0008-sync-fetches-playlist-details.md"),
         ("Sync", "A heartbeat emails me if it stops", ADR_0015),
+        ("Upload the export", "sends the files to S3", ADR_0028),
         ("Look up tracks", "keeps the answers on my laptop", ADR_0031),
         ("Load", "downloads the files my laptop doesn't have yet", ADR_0022),
         ("Build", "Repeated plays are removed here", ADR_0021),
@@ -8902,15 +8933,21 @@ def test_the_architecture_is_short_and_agrees_with_what_is_built():
     rules = _section(text, "## Rules")
     for rule, adr in (
         ("The bucket is the only copy of old plays.", "0005-cloud-sync-in-phase-1.md"),
+        ("Collecting and loading are separate.", "0005-cloud-sync-in-phase-1.md"),
         ("Each job gets only the access it needs.", ADR_0028),
         ("Real and fake data never mix.", ADR_0023),
+        ("Loaders are safe to run again.", "0003-full-refresh-export-loader.md"),
+        ("Nothing about my plays is logged.", ADR_0016),
     ):
         assert f"(adr/{adr})" in _bullet(rules, rule), rule
-    assert "nothing in daily use can delete from the bucket" in rules
+    assert "nothing in daily use can delete from the bucket, and versioning keeps" in rules
+    zone = _section(text, "## The raw zone")
+    assert "except that the export's `ip_addr` is dropped first" in zone
+    assert "it wrongly sends the track lookups to the bucket" in _section(text, "## Overview")
     # GitHub Actions ran the sync once. It runs CI only now.
     assert re.findall(r"GitHub Actions[^.,]*", text) == ["GitHub Actions runs CI only"]
     # The repo is public: no date, and so none of a play, a delivery or a run.
-    assert not re.search(r"\b(?:19|20)\d\d\b", text)
+    assert not re.search(rf"\b(?:19|20)\d\d\b|\d (?:{MONTH_NAME})", text)
 
 
 
