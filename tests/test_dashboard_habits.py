@@ -2246,7 +2246,9 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert NOT_RECORDED not in habits
     # Skips.
     assert "No play in this period says whether it was skipped." in habits
-    assert "Only the export says whether a play was skipped. No play here says yet." in habits
+    assert "Only the export says whether a play was skipped." in habits
+    # The last day a play says is in the closed section.
+    assert "No play here says yet." not in habits
     # No figure is drawn for a period with nothing in it.
     for title in ("Typical session", "Busiest hour", "Skipped plays", "Share skipped"):
         assert title not in habits, title
