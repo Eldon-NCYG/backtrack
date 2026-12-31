@@ -1656,7 +1656,8 @@ CHART_OPTIONS = (
     "{{backgroundColor: 'transparent', tooltip: {formatter: null}, "
     "xAxis: {axisLabel: {showMaxLabel: null}}, yAxis: {minInterval: 1}, "
     "legend: {type: 'plain', width: 290, itemWidth: 8, itemHeight: 8, "
-    "itemGap: 12, textStyle: {width: 115, overflow: 'truncate'}}, grid: {top: 48}}}"
+    "itemGap: 12, textStyle: {width: 115, overflow: 'truncate', padding: [0, 0, 0, 6]}}, "
+    "grid: {top: 48}}}"
 )
 CHART = (
     '<Card title="The top 4 over time" note="Plays per {period[0]?.grain}">\n'

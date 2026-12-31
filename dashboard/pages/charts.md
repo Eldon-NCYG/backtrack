@@ -1036,7 +1036,7 @@ Showing **<Value data={period} column=range_label />**
 
 <Card title="The top 4 over time" note="Plays per {period[0]?.grain}">
 
-<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" chartAreaHeight=200 leftPadding=30 rightPadding=46 emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period." echartsOptions={{backgroundColor: 'transparent', tooltip: {formatter: null}, xAxis: {axisLabel: {showMaxLabel: null}}, yAxis: {minInterval: 1}, legend: {type: 'plain', width: 290, itemWidth: 8, itemHeight: 8, itemGap: 12, textStyle: {width: 115, overflow: 'truncate'}}, grid: {top: 48}}}>
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" chartAreaHeight=200 leftPadding=30 rightPadding=46 emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period." echartsOptions={{backgroundColor: 'transparent', tooltip: {formatter: null}, xAxis: {axisLabel: {showMaxLabel: null}}, yAxis: {minInterval: 1}, legend: {type: 'plain', width: 290, itemWidth: 8, itemHeight: 8, itemGap: 12, textStyle: {width: 115, overflow: 'truncate', padding: [0, 0, 0, 6]}}, grid: {top: 48}}}>
     <Line markers=true />
 </Chart>
 

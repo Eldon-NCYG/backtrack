@@ -728,6 +728,23 @@ def test_a_chart_and_facts_sit_in_a_card_like_a_list():
         assert css.count(rule) == 1, rule
 
 
+def test_a_list_links_only_a_name_with_an_address_and_counts_only_an_item():
+    # An album has no page, so its name is text. A month with nothing played has no item: its
+    # words are muted, with no cover and no plays beside them.
+    markup = " ".join(_markup(COMPONENTS / "RankedList.svelte").split())
+    assert (
+        '{#if row[link]} <a class="name" href={row[link]}>{row[name]}</a> {:else} '
+        '<span class="name" class:nothing={!row[id]}>{row[name]}</span> {/if}'
+    ) in markup
+    assert (
+        "{#if detailLink && row[detailLink]} <a href={row[detailLink]}>{row[detail]}</a> "
+        "{:else} {row[detail]} {/if}"
+    ) in markup
+    assert '<span class="picture"> {#if row[id]} <Cover ' in markup
+    assert "<span class=\"plays\"> {#if row[id]} {fmt(row.plays, 'num0')} " in markup
+    assert "{@html" not in markup
+
+
 def test_a_bar_is_as_long_as_its_groups_share_and_in_the_charts_first_blue():
     file = COMPONENTS / "BarList.svelte"
     markup = " ".join(_markup(file).split())
