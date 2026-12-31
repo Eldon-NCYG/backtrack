@@ -8,9 +8,7 @@ through `frame_problems` in tests/dashboard_pages.py.
 
 import colorsys
 import hashlib
-import html
 import re
-import urllib.parse
 
 import pytest
 from dashboard_pages import (
@@ -165,29 +163,24 @@ COVER_CATALOGUE = {
 
 
 @pytest.mark.parametrize("zone", ZONES[:1])
-def test_each_items_cover_is_the_one_the_charts_page_picks(zone):
+def test_each_items_cover_is_its_own_and_the_charts_page_draws_that_one(zone):
     con = load_sources(crafted_warehouse(COVER_PLAYS, LAST_DAY, time_zone=zone, **COVER_CATALOGUE))
     covers = _covers(con)
 
-    compared, bare = {}, {}
+    # The items with no image show their initials, and still open the album or the playlist
+    # when there is one. An artist's albums with no image are never picked.
+    compared, bare, listed = {}, {}, 0
     for tab, kind in KINDS.items():
         for row in run_page_query(con, "charts.md", "items", picked(tab=tab)):
-            link_kind, link_id, image = covers[(kind, row["item_id"])]
+            _, link_id, image = covers[(kind, row["item_id"])]
             compared[(kind, row["item_id"])] = link_id
-            drawn = html.unescape(row["cover"])
             if image is None:
-                # The Charts page draws a plain square, with no link and no image.
-                assert drawn.startswith("<span ") and drawn.count("<") == 2, row["item_id"]
-                assert "href" not in drawn and "url(" not in drawn, row["item_id"]
                 bare[(kind, row["item_id"])] = link_id
-                continue
-            (page_link,) = re.findall(r'href="https://open\.spotify\.com/([^"]*)"', drawn)
-            (page_image,) = re.findall(r"url\('([^']*)'\)", drawn)
-            assert page_link == f"{link_kind}/{link_id}", row["item_id"]
-            assert urllib.parse.unquote(page_image) == image, row["item_id"]
-
-    # The Overview's cover for each of those shows initials, and still opens the album or the
-    # playlist when there is one. An artist's albums with no image are never picked.
+        for row in run_page_query(con, "charts.md", "top", picked("all", tab=tab)):
+            shown = (row["cover_kind"], row["cover_id"], row["cover_image"])
+            assert shown == covers[(kind, row["item_id"])], (kind, row["item_id"])
+            listed += 1
+    assert listed > 20
     assert bare == {
         ("song", "dan-song"): "no-image",
         ("song", "eve-song"): "empty-image",
@@ -202,7 +195,7 @@ def test_each_items_cover_is_the_one_the_charts_page_picks(zone):
         ("playlist", "blank"): "blank",
     }
 
-    # And by hand, so the two can't be wrong together.
+    # Which album each artist's cover is, by hand.
     assert compared[("artist", "ada")] == "own"
     assert compared[("artist", "bob")] == "compilation"
     assert compared[("artist", "cat")] == "album-2"
@@ -318,7 +311,7 @@ def test_every_cover_is_handed_its_items_own_link_and_image():
     assert tags == [
         props("top_songs[0]", ".song", ".track_id", " size={200}"),
         props("song", ".song", ".track_id", " size={52}"),
-        props("row", "[name]", "[id]"),
+        props("row", "[name]", "[id]", " {size}"),
     ]
 
 
@@ -433,6 +426,13 @@ def test_nothing_is_wider_than_a_phone():
     assert "grid-template-columns: repeat(5, minmax(0, 1fr));" == _rule(
         LOOK, "#evidence-main-article .stat-cards", "(min-width: 1024px)"
     )
+    # The Habits page's four figures are in one row on a laptop, and its pairs always are.
+    assert "grid-template-columns: repeat(4, minmax(0, 1fr));" == _rule(
+        LOOK, "#evidence-main-article .stat-cards.four", "(min-width: 1024px)"
+    )
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in _rule(
+        LOOK, "#evidence-main-article .stat-cards.two", "(min-width: 1024px)"
+    )
     for file, selector in (
         (LOOK, "#evidence-main-article .tile"),
         (LOOK, "#evidence-main-article .names, #evidence-main-article .number-one"),
@@ -440,6 +440,7 @@ def test_nothing_is_wider_than_a_phone():
         (COMPONENTS / "Card.svelte", ".card"),
         (COMPONENTS / "RankedList.svelte", "li"),
         (COMPONENTS / "RankedList.svelte", ".names"),
+        (COMPONENTS / "BarList.svelte", ".names"),
     ):
         body = _rule(file, selector)
         assert "min-width: 0;" in body, selector
@@ -458,6 +459,29 @@ def test_nothing_is_wider_than_a_phone():
     assert re.findall(r'class="([^"]*\bgrid\b[^"]*)"', overview) == [
         "grid grid-cols-1 gap-6 lg:grid-cols-3"
     ]
+    # The Charts page's two columns and the Habits page's three are one column on a phone.
+    # The Habits page's three are as tall as each other, as the Overview's are.
+    for page, columns in (
+        ("charts.md", "items-start gap-6 lg:grid-cols-5"),
+        ("habits.md", "gap-6 lg:grid-cols-3"),
+    ):
+        text = _read(PAGES / page)
+        assert re.findall(r'class="([^"]*\bgrid\b[^"]*)"', text) == [
+            f"grid grid-cols-1 {columns}"
+        ]
+        assert not re.search(r"\b(min-)?w-\[", text), page
+    # A list with a share and a trend has them under the plays and the name on a phone, and in
+    # columns of their own when there is room.
+    ranked = COMPONENTS / "RankedList.svelte"
+    assert _rule(ranked, ".wide li, .wide .titles") == (
+        "display: grid; "
+        "grid-template: 'rank cover names plays' auto 'rank cover trend share' auto "
+        "/ 18px var(--cover) minmax(0, 1fr) auto; gap: 2px 12px; align-items: center;"
+    )
+    assert _rule(ranked, ".wide li, .wide .titles", "(min-width: 768px)") == (
+        "grid-template: 'rank cover names trend plays share' auto "
+        "/ 18px var(--cover) minmax(0, 1fr) 90px 44px 44px;"
+    )
     assert '<div class="flex flex-wrap items-center gap-6">\n<Cover ' in overview
     widths = [int(size) for size in re.findall(r"size=\{(\d+)\}", overview)]
     assert widths and not re.search(r"\b(min-)?w-\[", overview)
@@ -480,11 +504,20 @@ def test_the_lists_numbers_have_a_title_over_them_only_when_there_are_numbers():
     file = COMPONENTS / "RankedList.svelte"
     text = " ".join(_markup(file).split())
     # Inside the block that draws rows, before them: a list with none, or one that failed,
-    # has no title over nothing. Each row says "plays" for a screen reader already.
-    assert 'let:loaded> <div class="plays-title" aria-hidden="true">Plays</div> <ol>' in text
-    assert text.count("plays-title") == 1
+    # has no title over nothing. Each row says "plays" for a screen reader already, and
+    # "of the plays" after a share.
+    drawn = text.split("let:loaded>", 1)[1].split('slot="empty"', 1)[0]
+    assert drawn.index('<div class="titles" aria-hidden="true">') < drawn.index("<ol>")
+    titles = drawn.split('<div class="titles" aria-hidden="true">', 1)[1].split("</div>", 1)[0]
+    assert titles.strip() == (
+        '{#if trend}<span class="trend">Trend</span>{/if} <span class="plays">Plays</span> '
+        '{#if share}<span class="share">Share</span>{/if}'
+    )
+    assert text.count('class="titles"') == 1
+    assert '<span class="sr-only">of the plays</span>' in drawn
     # At the right edge of the card, where every row's number ends.
-    assert "text-align: right;" in _rule(file, ".plays-title")
+    assert "text-align: right;" in _rule(file, ".plays, .share")
+    assert "text-align: right;" in _rule(file, ".titles")
     row = text.split("<li>", 1)[1].split("</li>", 1)[0]
     assert row.rindex('<span class="plays">') > row.rindex('<span class="names">')
 
@@ -649,3 +682,67 @@ def test_links_are_in_the_text_colour_and_underlined_on_hover_and_focus():
     # Nothing is fetched from another server: no font, no image, no other stylesheet.
     assert "@import" not in text
     assert "url(" not in text
+
+
+def test_a_chart_and_facts_sit_in_a_card_like_a_list():
+    # The empty strip under a chart is not there twice, facts at the top of a card start at its
+    # top, and "11h 00m" stays on one line in half a phone's width.
+    css = LOOK.read_text()
+    for rule in (
+        ".card > .body > .facts:first-child {\n\tmargin-top: 0;",
+        ".card > .body > .chart-container {\n\tmargin-bottom: -12px;",
+        "@media (max-width: 1023px) {\n\t#evidence-main-article .stat-cards:is(.four, .two) "
+        ":is(.card, .tile) > div > div {\n\t\tfont-size: 26px;",
+    ):
+        assert css.count(rule) == 1, rule
+
+
+def test_a_bar_is_as_long_as_its_groups_share_and_in_the_charts_first_blue():
+    file = COMPONENTS / "BarList.svelte"
+    markup = " ".join(_markup(file).split())
+    # The rows are the query's, in its order. A name is text, and a link only with an address.
+    assert "{#each loaded as row (row[key])}" in markup
+    assert (
+        "{#if link && row[link]} <a href={row[link]}>{row[name]}</a> {:else} {row[name]} {/if}"
+    ) in markup
+    # The bar says again what the numbers beside it say, so it is hidden from a screen reader.
+    assert (
+        '<span class="track" aria-hidden="true"> '
+        '<span class="bar" style="width: {100 * row.share}%"></span> </span>'
+    ) in markup
+    assert "{fmt(row.plays, 'num0')}" in markup and "{fmt(row.share, 'pct1')}" in markup
+    (first,) = re.findall(r'- "(#\w{6})"\n      - "#e76624"', _read(CONFIG))
+    assert f"background: {first};" in _rule(file, ".bar")
+    # A query with no rows says so, and one that failed never says there is nothing.
+    assert '<p slot="empty" class="message">{empty}</p>' in markup
+    assert '<p slot="error" class="message" role="alert">These figures could' in markup
+
+
+def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest():
+    markup = " ".join(_markup(COMPONENTS / "RankedList.svelte").split())
+    # The button says how many there are, is a real one, and tells a screen reader whether
+    # the rest are shown. A list told no number shows every row and has no button.
+    assert (
+        "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}" in markup
+    )
+    assert (
+        "{#if rows && loaded.length > rows} "
+        '<button type="button" class="more" aria-expanded={open} '
+        "on:click={() => (open = !open)}> "
+        "{open ? `Show the first ${rows}` : `Show all ${fmt(loaded.length, 'num0')}`} "
+        "</button> {/if}"
+    ) in markup
+    text = _read(COMPONENTS / "RankedList.svelte")
+    assert "\texport let rows = undefined;\n" in text and "\tlet open = false;\n" in text
+    # A row is known by its item unless the list says by what else.
+    assert "\texport let key = id;\n" in text
+
+
+def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():
+    markup = " ".join(_markup(COMPONENTS / "RankedList.svelte").split())
+    # Still, so it has no tooltip: that would show the made-up days its parts are put on.
+    assert (
+        "<Sparkline data={[...row[trend]]} dateCol=\"part\" valueCol=\"plays\" width={90} "
+        "height={19} interactive={false} />"
+    ) in markup
+    assert markup.count("<Sparkline") == 1

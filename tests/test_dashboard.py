@@ -105,6 +105,7 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/sources/backtrack/calendar.sql",
         "dashboard/sources/backtrack/covers.sql",
         "dashboard/components/BackToCharts.svelte",
+        "dashboard/components/BarList.svelte",
         "dashboard/components/Card.svelte",
         "dashboard/components/Cover.svelte",
         "dashboard/components/Header.svelte",
@@ -175,21 +176,19 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         assert not _is_an_env_file(parts[-1]), path
         # Nothing links out: no template's links, no private notes. The lock file is left
         # out (it is package URLs), and the README gives one address, this laptop's own.
-        # The Charts page writes one more, once: each cover links to its album or playlist
-        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. The
-        # three detail pages show covers too, and each writes the same link, once, and so
-        # does the component that draws the Overview's covers. Any other address in those
-        # files still fails here, and so does that link in any other file: the layout, the
-        # other components and the CSS are read here like the pages.
+        # Each detail page writes one more, once: each cover links to its album or playlist
+        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. So does the
+        # component that draws the Overview's and the Charts page's covers. Any other address
+        # in those files still fails here, and so does that link in any other file: the layout,
+        # the other components and the CSS are read here like the pages.
         if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
             assert _addresses(path, text) == [], path
 
 
-# The files that write a cover's link, by name, and how each writes it: the Charts page and
-# the three detail pages in a query, and the Overview's component.
+# The files that write a cover's link, by name, and how each writes it: the three
+# detail pages in a query, and the component the other pages draw theirs with.
 PAGES_WITH_COVERS = (
-    "dashboard/pages/charts.md",
     "dashboard/pages/artist.md",
     "dashboard/pages/song.md",
     "dashboard/pages/playlist.md",

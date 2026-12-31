@@ -14,7 +14,7 @@ import re
 import shutil
 import subprocess
 import time
-from html import escape
+from html import escape, unescape
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import duckdb
@@ -1778,6 +1778,25 @@ def test_the_playlists_most_played_songs_are_its_top_7(zone):
 # Covers.
 
 
+def _cover_drawn(markup):
+    """(what a cover opens on Spotify, the address of its image), or None for a plain square."""
+    if markup.startswith('<span title="No cover"'):
+        return None
+    (link,) = re.findall(r'href="https://open\.spotify\.com/([^"]*)"', markup)
+    (image,) = re.findall(r"url\('([^']*)'\)", markup)
+    return unescape(link), unquote(unescape(image))
+
+
+def _cover_of(con, kind, item):
+    """The same for the row `backtrack.covers` has for an item, which the other pages draw."""
+    ((link_kind, link_id, image),) = con.execute(
+        "select link_kind, link_id, image_url from backtrack.covers where kind = ? and item_id = ?",
+        [kind, item],
+    ).fetchall()
+    # With no image these three pages draw no link. The other pages' cover keeps its own.
+    return (f"{link_kind}/{link_id}", image) if image else None
+
+
 def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone):
     blocks = {page_queries(page)["covers"] for page in DETAILS}
     assert len(blocks) == 1
@@ -1790,25 +1809,8 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         for name, sql in page_queries(page).items():
             if name != "covers":
                 assert not re.findall(r"<[a-z][^>]*>", sql), f"{page}: {name}"
-        # No image element: the cover is the linked square's background, as on Charts.
+        # No image element: the cover is the linked square's background, as in Cover.svelte.
         assert "<img" not in text and "referrerpolicy" not in text, page
-
-    # The markup is the Charts page's, word for word: how the ID and the image's address
-    # are written out, the two tags, and the comment that says why it is a background.
-    items = page_queries(CHARTS)["items"]
-    written_out = items.split("        described.link_kind,\n", 1)[1].split(
-        "\n    from described\n", 1
-    )[0]
-    assert written_out.count("replace(") == 18
-    as_here = written_out.replace("described.link_id,", "item_id,").replace(
-        "images.image_url,", "image_url,"
-    )
-    assert as_here != written_out and as_here in block
-    why = items.split("\n)\n\n-- The image is the background", 1)[1].split("\nselect\n", 1)[0]
-    assert "\n)\n\n-- The image is the background" + why + "\nselect\n" in block
-    tags = items.split("    detail_link,\n    case\n", 1)[1].split("from pictured", 1)[0]
-    assert tags.count("<span ") == 1 and tags.count("<a ") == 1
-    assert "    item_id,\n    case\n" + tags + "from escaped" in block
 
     con = _site(
         zone,
@@ -1849,16 +1851,16 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         'center / contain no-repeat"></a>'
     ) in hostile
     assert len(re.findall(r"<[a-z]", hostile)) == 1
-    # A song's and a playlist's cover is the one on its Charts row, for every one of them.
-    for page, tab in ((SONG, "songs"), (PLAYLIST, "playlists")):
-        rows = run_page_query(con, CHARTS, "items", picked("all", tab=tab))
+    # A song's and a playlist's cover is the one `backtrack.covers` has for it, which every
+    # other page draws, for every one of them.
+    for page, tab, kind in ((SONG, "songs", "song"), (PLAYLIST, "playlists", "playlist")):
         compared = 0
-        for row in rows:
-            if _one(con, page, "chosen", row["item_id"])["state"] == "found":
-                assert _one(con, page, "figures", row["item_id"])["cover"] == row["cover"], (
-                    page,
-                    row["item_id"],
-                )
+        for row in run_page_query(con, CHARTS, "items", picked("all", tab=tab)):
+            item = row["item_id"]
+            if _one(con, page, "chosen", item)["state"] == "found":
+                assert _cover_drawn(_one(con, page, "figures", item)["cover"]) == _cover_of(
+                    con, kind, item
+                ), (page, item)
                 compared += 1
         assert compared >= 2, page
     # Every album and every playlist is in the list once, and the row for no album.
@@ -1879,38 +1881,31 @@ def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone
         assert "{@html figures[0]?.cover ?? ''}" in _page_text(page)
 
 
-def test_an_artists_cover_is_the_one_on_their_charts_row(zone):
+def test_an_artists_cover_is_the_one_the_other_pages_draw(zone):
     # Ada's own album `night` beats the compilation her Gamma is on. Bob's one song is on
     # the compilation, which is not his: the most played album his songs are on. `cy` has
-    # an album with no image: a plain square on both pages.
+    # an album with no image: a plain square here.
     plays = [*PLAYS, Play("2026-03-05", "a3"), Play("2026-03-05", "a3"), Play("2026-03-05", "a3")]
     plays += [Play("2026-03-06", "a3")] * 6
     con = _site(zone, plays=plays)
-    items = {
-        row["item_id"]: row["cover"]
-        for row in run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
-    }
-    assert len(items) >= 4
-    for artist, cover in items.items():
+    rows = run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
+    covers = {row["item_id"]: _cover_of(con, "artist", row["item_id"]) for row in rows}
+    assert len(covers) >= 4
+    for artist, cover in covers.items():
         if _one(con, ARTIST, "chosen", artist)["state"] == "found":
-            assert _one(con, ARTIST, "figures", artist)["cover"] == cover, artist
+            assert _cover_drawn(_one(con, ARTIST, "figures", artist)["cover"]) == cover, artist
     # Gamma, on the compilation, now has 11 plays to the 9 of the two songs on `night`:
     # Ada's own album still wins.
-    assert "https://open.spotify.com/album/night" in items["ada"]
-    assert "https://open.spotify.com/album/comp" in items["bob"]
-    assert items["cy"].startswith('<span title="No cover"')
+    assert covers["ada"][0] == "album/night"
+    assert covers["bob"][0] == "album/comp"
+    assert covers["cy"] is None
 
 
 def _artists_cover(zone, plays, **catalogue):
-    """An artist's cover on their own page, after checking it is their Charts row's."""
+    """An artist's cover on their own page, after checking it is the one the others draw."""
     con = load_sources(crafted_warehouse(plays, "2026-03-31", time_zone=zone, **catalogue))
-    (row,) = [
-        row
-        for row in run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
-        if row["item_id"] == "ada"
-    ]
     cover = _one(con, ARTIST, "figures", "ada")["cover"]
-    assert cover == row["cover"]
+    assert _cover_drawn(cover) == _cover_of(con, "artist", "ada")
     return cover
 
 
@@ -2729,10 +2724,16 @@ CARD_NAMES = (
     '<div class="second-line">{#if song.artist_link}<a href={song.artist_link}>{song.artist}</a>'
     "{:else}{song.artist}{/if}</div>\n"
 )
-# How the list draws a row's name and its second line: the address of each is its href, and a
-# second line with no address is plain text.
+# The Charts page's two (tests/test_dashboard_charts.py holds the whole of each).
+CHARTS_NAMES = " id=item_id name=name link=name_link detail=detail detailLink=detail_link "
+# How the list draws a row's name and its second line: the address of each is its href, and
+# either with no address is plain text.
 ROW_NAMES = """\
+{#if row[link]}
 <a class="name" href={row[link]}>{row[name]}</a>
+{:else}
+<span class="name" class:nothing={!row[id]}>{row[name]}</span>
+{/if}
 {#if detail && row[detail]}
 <span class="second-line">
 {#if detailLink && row[detailLink]}
@@ -2761,22 +2762,9 @@ def test_the_overview_and_the_charts_page_draw_each_name_as_a_link_in_its_own_pl
     # Each opens in the same tab, so Back returns to the list.
     for text in (overview, charts, rows):
         assert "openInNewTab" not in text and "target=" not in QUERY_BLOCK.sub("", text)
-    links = [column for column in re.findall(r"<Column ([^>]*)/>", charts) if "=link" in column]
-    assert links
-    for column in links:
-        # The cell shows the name and goes to the address: the column is named after the
-        # address, and its label is the name beside it.
-        assert re.fullmatch(
-            r'id=(\w+)_link title="[A-Z][a-z]+" contentType=link linkLabel=\w+ wrap=true ',
-            column,
-        ), column
-    # The link is a cell of the table's own flow, never the table's row link, which adds a
-    # column that scrolls a phone sideways.
-    assert not re.search(r"<DataTable [^>]*\blink=", charts)
-    # A table with a link column is not sorted by a click on a heading: the Name heading
-    # would sort by the address under the name, which is by ID.
-    for table in re.findall(r"<DataTable [^>]*>", charts):
-        assert " sortable=false " in table, table
+    lists = re.findall(r"<RankedList [^>]*>", charts)
+    assert len(lists) == 2 and all(CHARTS_NAMES in one for one in lists)
+    assert "<DataTable" not in charts
 
 
 SLUGS = {ARTIST: "artist", SONG: "song", PLAYLIST: "playlist"}

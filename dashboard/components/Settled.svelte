@@ -5,7 +5,8 @@
 	// Before the page has read its address nothing is shown, so the period it opens on is
 	// never one that was not asked for.
 	//
-	// `queries` is every query that reads the period, by name. The page takes each one back
+	// `queries` is every query that reads the period, by name, and any other whose rows must not
+	// change before theirs. The page takes each one back
 	// from here under the same name (`let:totals`), and draws that one.
 	//
 	// `tab` is the tab picked, on the page that has tabs. That page's queries write it as
@@ -20,10 +21,14 @@
 	let mounted = false;
 	onMount(() => (mounted = true));
 
-	// Every query holds the text of the page's `asked` query, so its own text says which
-	// address it is for. A query that failed has answered too: Evidence draws its error.
+	// A query that reads the period holds the text of the page's `asked` query, so its own text
+	// says which address it is for. One with no such text is the same at every address.
+	const isOf = (text, asked) => text.includes(asked) || !/'[^']*' as stamp\b/.test(text);
+
+	// A query that failed has answered too: Evidence draws its error.
 	const hasAnswered = (query, asked, tab) =>
-		Boolean(query?.originalText?.includes(asked)) &&
+		Boolean(query?.originalText) &&
+		isOf(query.originalText, asked) &&
 		[...query.originalText.matchAll(/'([^']*)' as tab\b/g)].every(([, one]) => one === tab) &&
 		Boolean(query.error || (query.dataLoaded && query.lengthLoaded));
 

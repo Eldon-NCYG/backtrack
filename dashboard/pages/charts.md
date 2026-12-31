@@ -409,47 +409,12 @@ where is_counted
 ```
 
 ```sql items
--- Every item of the tab picked, with the name its row shows, the line beside the name and
--- its cover.
+-- Every item of the tab picked, with the name its row shows and the line under the name.
 --
--- A song's cover is its album's, and an album's and a playlist's are their own. The
--- warehouse holds no artist photo, so an artist's row shows an album's cover: of the
--- albums that have an image and that the artist is the primary artist of, the one with
--- the most counted plays of the artist's songs in the whole warehouse, whatever period
--- is picked. An artist with no such album, whose songs are only on other artists' albums
--- such as a compilation, gets the most played of those. A tie goes to the album name that
--- sorts first.
-with artist_albums as (
-    select
-        plays.artist_id,
-        plays.album_id,
-        row_number() over (
-            partition by plays.artist_id
-            order by
-                coalesce(albums.artist_id = plays.artist_id, false) desc,
-                count(*) desc,
-                albums.album_name,
-                plays.album_id
-        ) as place
-    from backtrack.plays as plays
-    inner join backtrack.albums as albums
-        on plays.album_id = albums.album_id
-    where
-        '${inputs.tab}' = 'artists'
-        and plays.is_counted
-        and plays.artist_id is not null
-        and albums.image_url != ''
-    group by
-        plays.artist_id,
-        plays.album_id,
-        albums.album_name,
-        albums.artist_id
-),
-
 -- The artists who have a page of their own: each one who is the primary artist of a song
 -- with a counted play, which is the artist page's own rule. An album's artist need not be
 -- one: the "Various Artists" of a compilation is the primary artist of no song.
-artists_with_a_page as (
+with artists_with_a_page as (
     select distinct plays.artist_id
     from backtrack.plays as plays
     where
@@ -476,9 +441,7 @@ described as (
             else coalesce(nullif(plays.artist_name, ''), '(no name)')
         end as detail,
         '/song/?id=' || url_encode(plays.track_id) as name_link,
-        '/artist/?id=' || url_encode(plays.artist_id) as detail_link,
-        'album' as link_kind,
-        plays.album_id as link_id
+        '/artist/?id=' || url_encode(plays.artist_id) as detail_link
     from backtrack.plays as plays
     where '${inputs.tab}' = 'songs'
     union all
@@ -487,13 +450,8 @@ described as (
         plays.artist_name as name,
         '' as detail,
         '/artist/?id=' || url_encode(plays.artist_id) as name_link,
-        null as detail_link,
-        'album' as link_kind,
-        artist_albums.album_id as link_id
+        null as detail_link
     from backtrack.plays as plays
-    left join artist_albums
-        on plays.artist_id = artist_albums.artist_id
-        and artist_albums.place = 1
     where
         '${inputs.tab}' = 'artists'
         and plays.artist_id is not null
@@ -506,9 +464,7 @@ described as (
             else coalesce(nullif(albums.artist_name, ''), '(no name)')
         end as detail,
         null as name_link,
-        '/artist/?id=' || url_encode(artists_with_a_page.artist_id) as detail_link,
-        'album' as link_kind,
-        albums.album_id as link_id
+        '/artist/?id=' || url_encode(artists_with_a_page.artist_id) as detail_link
     from backtrack.albums as albums
     left join artists_with_a_page
         on albums.artist_id = artists_with_a_page.artist_id
@@ -521,121 +477,37 @@ described as (
         playlists.playlist_name as name,
         coalesce(playlists.owner_name, '') as detail,
         '/playlist/?id=' || url_encode(playlists.playlist_id) as name_link,
-        null as detail_link,
-        'playlist' as link_kind,
-        playlists.playlist_id as link_id
+        null as detail_link
     from backtrack.playlists as playlists
     where
         '${inputs.tab}' = 'playlists'
         and playlists.playlist_id is not null
-),
-
--- The address of each image the warehouse holds: an album or a playlist with none is not
--- in the list.
-images as (
-    select
-        'album' as link_kind,
-        album_id as link_id,
-        image_url
-    from backtrack.albums
-    where image_url != ''
-    union all
-    select
-        'playlist' as link_kind,
-        playlist_id as link_id,
-        image_url
-    from backtrack.playlists
-    where image_url != ''
-),
-
--- The cover is the one piece of markup this page writes: a square that shows the image
--- and opens its album or playlist on Spotify. Only the image's address and the ID in the
--- link go into it, never a name.
---
--- The ID has the five characters that mean something in markup written out as entities,
--- so it cannot end the attribute it is put in. The address sits in a style, inside
--- url('…'), so it is read twice: as an attribute and then as a style. Its & is written as
--- an entity. Every character that could end the address there, or that a style reads as
--- something else (both quotes, the angle and round brackets, the backslash, a space, a
--- tab and the three line breaks), is written as its percent code, which an address may
--- hold in place of the character. The backslash and the breaks are named by number, as
--- chr() takes them.
-pictured as (
-    select
-        described.item_id,
-        described.name,
-        described.detail,
-        described.name_link,
-        described.detail_link,
-        described.link_kind,
-        replace(replace(replace(replace(replace(
-            described.link_id,
-            '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#39;'
-        ) as link_id,
-        replace(replace(replace(replace(replace(replace(replace(replace(replace(
-            replace(replace(replace(replace(
-                images.image_url,
-                '&', '&amp;'), '"', '%22'), '''', '%27'), '<', '%3C'),
-            '>', '%3E'), chr(92), '%5C'), '(', '%28'), ')', '%29'), ' ', '%20'),
-            chr(9), '%09'), chr(10), '%0A'), chr(12), '%0C'), chr(13), '%0D'
-        ) as image_url
-    from described
-    left join images
-        on described.link_kind = images.link_kind
-        and described.link_id = images.link_id
 )
 
--- The image is the background of a 40 pixel square, with nothing over it: "contain" scales
--- it to fit the square whole, so it is never cropped, and it is drawn once, in the middle.
--- An item with no image gets the plain grey square and no link.
---
--- The cover is a background and not an image element so that an address that does not
--- load leaves that same grey square, in any browser. A background that fails is not
--- drawn. An image element that fails is: Chrome draws a box with a broken-image icon when
--- it has a size, and WebKit a question-mark icon whatever its size. A playlist's address
--- stops working within a day, so this is how most playlist covers end up.
---
--- The link holds no text, so its title and its label say what it is.
 select
     '${inputs.tab}' as tab,
     item_id,
     name,
     detail,
     name_link,
-    detail_link,
-    case
-        when image_url is null then
-            '<span title="No cover" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)"></span>'
-        else
-            '<a href="https://open.spotify.com/' || link_kind || '/' || link_id || '" target="_blank" rel="noopener noreferrer" title="Open on Spotify" aria-label="Cover: open on Spotify" style="display: block; width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url(''' || image_url || ''') center / contain no-repeat"></a>'
-    end as cover
-from pictured
+    detail_link
+from described
 ```
 
 ```sql ranking
 -- Every item of the tab picked that has a counted play in the period, most played first.
--- The table shows the first 15; the rest are ranked too, so an item's move can be told
--- from a rank outside the top 15, and so the shares can be added up.
+-- The list shows the first 15; the rest are ranked too, so the shares can be added up.
 with bounds as (
     select
         period.start_day,
         period.end_day,
-        period.previous_start_day,
-        period.previous_end_day,
         -- A playlist's share is out of the counted plays since the first sync day: no
         -- older play says which playlist it came from.
         case
             when '${inputs.tab}' = 'playlists' and first_sync.first_day > period.start_day
                 then first_sync.first_day
             else period.start_day
-        end as share_start_day,
-        -- Ranks are compared with a whole period before only, and on the Playlists tab
-        -- only when that period has no day before the first sync day.
-        period.has_comparison
-        and (
-            '${inputs.tab}' != 'playlists'
-            or coalesce(period.previous_start_day >= first_sync.first_day, false)
-        ) as is_compared
+        end as share_start_day
     from ${period} as period
     cross join ${first_sync} as first_sync
 ),
@@ -656,19 +528,6 @@ counted as (
     where
         item_plays.item_id is not null
         and item_plays.date_nz between bounds.start_day and bounds.end_day
-    group by item_plays.item_id
-),
-
-counted_before as (
-    select
-        item_plays.item_id,
-        count(*) as plays
-    from item_plays
-    cross join bounds
-    where
-        bounds.is_compared
-        and item_plays.item_id is not null
-        and item_plays.date_nz between bounds.previous_start_day and bounds.previous_end_day
     group by item_plays.item_id
 ),
 
@@ -711,24 +570,8 @@ ranked as (
     from counted
     left join names
         on counted.item_id = names.item_id
-),
-
-ranked_before as (
-    select
-        counted_before.item_id,
-        row_number() over (
-            order by
-                counted_before.plays desc,
-                coalesce(names.name, '(no name)'),
-                counted_before.item_id
-        ) as rank
-    from counted_before
-    left join names
-        on counted_before.item_id = names.item_id
 )
 
--- A move is an arrow with the number of places, or a word: never a colour alone. NEW is
--- an item with no counted play in the period before.
 select
     cast(ranked.rank as integer) as rank,
     ranked.item_id,
@@ -737,26 +580,14 @@ select
     ranked.name_link,
     ranked.detail_link,
     cast(ranked.plays as integer) as plays,
-    ranked.plays / nullif(total.plays, 0) as share,
-    case
-        when not bounds.is_compared then ''
-        when ranked_before.rank is null then 'NEW'
-        when ranked_before.rank > ranked.rank then
-            '▲ ' || format('{:,}', cast(ranked_before.rank - ranked.rank as integer))
-        when ranked_before.rank < ranked.rank then
-            '▼ ' || format('{:,}', cast(ranked.rank - ranked_before.rank as integer))
-        else 'Same'
-    end as moved
+    ranked.plays / nullif(total.plays, 0) as share
 from ranked
-cross join bounds
 cross join total
-left join ranked_before
-    on ranked.item_id = ranked_before.item_id
 order by ranked.rank
 ```
 
 ```sql top
--- The table: the first 15 of the ranking, each with its cover and its trend.
+-- The list: the first 15 of the ranking, each with its cover and its trend.
 with top as (
     select
         rank,
@@ -766,14 +597,13 @@ with top as (
         name_link,
         detail_link,
         plays,
-        share,
-        moved
+        share
     from ${ranking}
     where rank <= 15
 ),
 
 -- The trend is the period cut into 12 parts, as equal as whole days allow, or one part
--- per day when the period is shorter than 12 days. Evidence's table draws a small line
+-- per day when the period is shorter than 12 days. Evidence draws a small line
 -- only along dates, so each part is handed a made-up one. Nothing is read from these 12
 -- dates and none is shown: they put the parts in order and nothing else.
 --
@@ -854,27 +684,30 @@ trends as (
 
 select
     top.rank,
-    top.moved,
-    coalesce(items.cover, '') as cover,
+    top.item_id,
     top.name,
     top.detail,
     top.name_link,
     top.detail_link,
     top.plays,
     top.share,
-    trends.trend
+    trends.trend,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
 from top
 left join trends
     on top.item_id = trends.item_id
-left join ${items} as items
-    on top.item_id = items.item_id
+left join backtrack.covers as covers
+    on covers.kind || 's' = '${inputs.tab}'
+    and top.item_id = covers.item_id
 order by top.rank
 ```
 
 ```sql notes
--- The sentences under the cards: what the tab counts, what a move is compared with, what
--- a share is out of, and what the number ones are. Always one row. It names its tab too: the
--- cards read it from here, so the last tab's rows never stand under the next one's name.
+-- What the tab counts, what a share is out of, and what the number ones are. Always one row.
+-- It names its tab too: the cards read it from here, so the last tab's rows never stand under
+-- the next one's name.
 select
     '${inputs.tab}' as tab,
     case '${inputs.tab}'
@@ -888,22 +721,6 @@ select
             || 'is in no row.'
         else 'A playlist''s plays are the plays started from it.'
     end as rule,
-    case
-        when period.kind = 'all' then
-            'All time has no period before it, so no row is compared with an earlier rank.'
-        when not period.has_comparison then
-            'No whole period before this one, so no row shows how far it moved.'
-        when
-            '${inputs.tab}' = 'playlists'
-            and not coalesce(period.previous_start_day >= first_sync.first_day, false)
-            then
-            'No whole period before this one since the first play that says where it was '
-            || 'started from, so no row shows how far it moved.'
-        else
-            'Moved is each row''s rank against its rank in '
-            || period.compared_with
-            || ': ▲ up, ▼ down, Same, or NEW when it had no counted play then.'
-    end as moves,
     case
         when '${inputs.tab}' = 'playlists' and first_sync.first_day > period.start_day then
             'Share is each playlist''s part of the period''s counted plays since '
@@ -936,7 +753,7 @@ cross join ${first_sync} as first_sync
 ```
 
 ```sql top_over_time
--- The table's first four rows across the period, one line each, by day or by month.
+-- The list's first four rows across the period, one line each, by day or by month.
 -- Every bucket of the period is there for every line, with 0 where it had no play.
 with top_four as (
     select
@@ -1104,8 +921,7 @@ items as (
         name,
         detail,
         name_link,
-        detail_link,
-        cover
+        detail_link
     from ${items}
 ),
 
@@ -1130,7 +946,7 @@ placed as (
 select
     months.year_month,
     months.month_label,
-    coalesce(items.cover, '') as cover,
+    placed.item_id,
     case
         when placed.item_id is not null then coalesce(nullif(items.name, ''), '(no name)')
         when month_totals.plays is null then 'No counted play this month'
@@ -1145,7 +961,10 @@ select
     coalesce(items.detail, '') as detail,
     items.name_link,
     items.detail_link,
-    cast(placed.plays as integer) as plays
+    cast(placed.plays as integer) as plays,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
 from months
 left join placed
     on months.year_month = placed.year_month
@@ -1154,6 +973,9 @@ left join items
     on placed.item_id = items.item_id
 left join month_totals
     on months.year_month = month_totals.year_month
+left join backtrack.covers as covers
+    on covers.kind || 's' = '${inputs.tab}'
+    and placed.item_id = covers.item_id
 order by months.year_month desc
 ```
 
@@ -1176,77 +998,79 @@ order by months.year_month desc
     <ButtonGroupItem valueLabel="Playlists" value="playlists" />
 </ButtonGroup>
 
-<Settled queries={{period, playlist_state, top, notes, top_over_time}} tab={inputs.tab} let:period let:playlist_state let:top let:notes let:top_over_time>
+<Settled queries={{period, playlist_state, top, notes, top_over_time, number_ones}} tab={inputs.tab} let:period let:playlist_state let:top let:notes let:top_over_time let:number_ones>
 
-Every figure counts plays in New Zealand days, and a skipped or a short play is not one. Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
+Showing **<Value data={period} column=range_label />**
+
+<div class="flex flex-col gap-6">
+
+<div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-5">
+<div class="min-w-0 lg:col-span-3">
 
 {#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'before'}
 
+<Card title="Top 15 playlists">
+
 <Value data={playlist_state} column=note />
 
+</Card>
+
 {:else}
 
-## Top 15
-
-<Value data={notes} column=rule />
-
-{#key notes[0]?.tab}
-<DataTable data={top} rows=15 downloadable=false sortable=false emptySet=pass emptyMessage="No {notes[0]?.tab} to rank in this period.">
-    <Column id=rank title="#" align=left fmt=num0 />
-    <Column id=moved title="Moved" />
-    <Column id=cover title="Cover" contentType=html />
-{#if notes[0]?.tab === 'albums'}
-    <Column id=name title="Name" wrap=true />
-{:else}
-    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
-{/if}
-{#if notes[0]?.tab === 'songs' || notes[0]?.tab === 'albums'}
-    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
-{:else}
-    <Column id=detail title="By" wrap=true />
-{/if}
-    <Column id=plays title="Plays" fmt=num0 />
-    <Column id=share title="Share" fmt=pct1 />
-    <Column id=trend title="Trend" contentType=sparkline sparkX=part sparkY=plays />
-</DataTable>
-{/key}
-
-<Value data={notes} column=moves /> <Value data={notes} column=share />
+<RankedList data={top} title="Top 15 {notes[0]?.tab}" id=item_id name=name link=name_link detail=detail detailLink=detail_link size={48} share=share trend=trend empty="No {notes[0]?.tab} to rank in this period.">
 
 {#if notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'partly'}
 
-<Value data={playlist_state} column=note />
+<div class="list-note"><Value data={playlist_state} column=note /></div>
 
 {/if}
 
-## The top 4 over time
+</RankedList>
 
-<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" title="The top 4 {notes[0]?.tab}, plays per {period[0]?.grain}" yAxisTitle="Plays" echartsOptions={{tooltip: {formatter: null}, xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period.">
+{/if}
+
+</div>
+<div class="flex min-w-0 flex-col gap-6 lg:col-span-2">
+
+{#if !(notes[0]?.tab === 'playlists' && playlist_state[0]?.state === 'before')}
+
+<Card title="The top 4 over time" note="Plays per {period[0]?.grain}">
+
+<Chart data={top_over_time} x=label y=plays yFmt=num0 series=line sort=false legend=true showAllXAxisLabels=false chartType="Line Chart" chartAreaHeight=200 leftPadding=30 rightPadding=46 emptySet=pass emptyMessage="No {notes[0]?.tab} to draw in this period." echartsOptions={{backgroundColor: 'transparent', tooltip: {formatter: null}, xAxis: {axisLabel: {showMaxLabel: null}}, yAxis: {minInterval: 1}, legend: {type: 'plain', width: 290, itemWidth: 8, itemHeight: 8, itemGap: 12, textStyle: {width: 115, overflow: 'truncate'}}, grid: {top: 48}}}>
     <Line markers=true />
 </Chart>
 
+</Card>
+
 {/if}
 
-## The number one of every month
+{#key notes[0]?.tab}
 
-<Value data={notes} column=months />
+<RankedList data={number_ones} title="The number one of every month" note={notes[0]?.months} key=year_month above=month_label id=item_id name=name link=name_link detail=detail detailLink=detail_link size={48} rows={8} empty="No month has a number one yet." />
 
-{#key inputs.tab}
-<DataTable data={number_ones} rows=12 downloadable=false sortable=false emptySet=pass emptyMessage="No month has a number one yet.">
-    <Column id=month_label title="Month" />
-    <Column id=cover title="Cover" contentType=html />
-{#if inputs.tab === 'albums'}
-    <Column id=name title="Name" wrap=true />
-{:else}
-    <Column id=name_link title="Name" contentType=link linkLabel=name wrap=true />
-{/if}
-{#if inputs.tab === 'songs' || inputs.tab === 'albums'}
-    <Column id=detail_link title="By" contentType=link linkLabel=detail wrap=true />
-{:else}
-    <Column id=detail title="By" wrap=true />
-{/if}
-    <Column id=plays title="Plays" fmt=num0 />
-</DataTable>
 {/key}
+
+</div>
+</div>
+
+<Details title="How this is counted">
+
+Every figure counts plays in New Zealand days, and a skipped or a short play is not one.
+
+<Value data={notes} column=rule />
+
+<Value data={notes} column=share />
+
+Trend is each row's plays across the period, cut into 12 parts, or into days when it is shorter.
+
+{#if notes[0]?.tab === 'artists'}
+
+An artist's cover is the cover of one of their albums: the warehouse holds no photo of an artist.
+
+{/if}
+
+</Details>
+
+</div>
 
 </Settled>
