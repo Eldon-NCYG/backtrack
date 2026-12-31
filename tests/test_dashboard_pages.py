@@ -2645,12 +2645,12 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     # No query of either page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
     overview = built_text(build)
-    # The page as it first loads: the last 30 days, with zeros and each empty state.
+    # The page as it first loads: the month of the last day, with zeros and each empty state.
     # A chart is drawn in the browser, so the built file holds one only when it is empty.
     assert "Data to 8 November 2026 Overview" in overview
-    assert "Showing 10 Oct 2026 to 8 Nov 2026" in overview
+    assert "Showing 1 to 8 Nov 2026" in overview
     for total in ("Plays", "Different songs", "Different artists", "Songs new to me", "Sessions"):
-        assert f"{total} 0 Same as the 30 days before" in overview, total
+        assert f"{total} 0 Same as 1 to 8 Oct 2026" in overview, total
     assert "No song first played in this period reached 3 plays in its first 14 days." in overview
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
@@ -2669,22 +2669,24 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
 
 @needs_node
 def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_path):
+    # The page as it first loads is on the month of the last day, so all of it is in November.
+    last_day = "2026-11-28"
     plays = [
         # An older play, from before any play said where it was started from.
-        Play("2026-10-12", "song-old"),
+        Play("2026-11-01", "song-old"),
         # Found 20 days before the last day: its two weeks are over.
-        *[Play("2026-10-19", "song-done", playlist="road-trip")] * 9,
+        *[Play("2026-11-08", "song-done", playlist="road-trip")] * 9,
         # Found 3 days before the last day, and already at 3: two that day and one the next.
-        *[Play("2026-11-05", "song-fresh", playlist="made-by-spotify")] * 2,
-        Play("2026-11-06", "song-fresh", playlist="made-by-spotify"),
-        *[Play("2026-11-06", "song-two")] * 2,
+        *[Play("2026-11-25", "song-fresh", playlist="made-by-spotify")] * 2,
+        Play("2026-11-26", "song-fresh", playlist="made-by-spotify"),
+        *[Play("2026-11-26", "song-two")] * 2,
     ]
     # Two names a browser would read as markup, and an address that would end the style it
     # is put in.
     result, build = strict_build(
         tmp_path,
         plays,
-        LAST_DAY,
+        last_day,
         playlists={"road-trip": "Road trip", "made-by-spotify": None},
         playlist_owners={"road-trip": "<i>Me</i>"},
         track_names={"song-two": "<b>Two</b> \"&'"},
@@ -2704,12 +2706,12 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     assert "Top songs 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
     assert "Top artists 1 SA Song Done Artist 9 plays" in overview.replace("SD Song Done A", "SA "
                                                                            "Song Done A", 1)
-    assert "First played 19 Oct 2026" in cards and "First played 5 Nov 2026" in cards
+    assert "First played 8 Nov 2026" in cards and "First played 25 Nov 2026" in cards
     # The dot stands between two spaces, and not against the year. The built file has it
     # so either way. The browser then draws the card again from the page's script, where
     # a space that opens an {#if} is dropped, and "2026· Still counting" is what shows.
     # So the script must hold the dot with both its spaces.
-    assert "First played 5 Nov 2026 · Still counting" in cards
+    assert "First played 25 Nov 2026 · Still counting" in cards
     scripts = [
         script.read_text(encoding="utf-8")
         for script in sorted((build / "_app").rglob("*.js"))
@@ -2749,7 +2751,7 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     # The note beside the playlists says since when they count:
     # the period starts before the first play that says where it was started from.
     assert (
-        "Counted since the first play that says where it was started from, on 19 Oct 2026. "
+        "Counted since the first play that says where it was started from, on 8 Nov 2026. "
         "Older plays don't say which playlist they came from."
     ) in overview.replace("&#39;", "'")
 
@@ -2964,10 +2966,10 @@ def test_evidences_strict_build_fails_when_a_query_a_value_reads_fails(tmp_path)
 
     def with_a_column_that_is_not_there(page):
         # The last select of the period query.
-        columns = "    days,\n    range_label,\n"
-        assert page.count(columns) == 1
+        grain = "    case when days <= 92 then 'day' else 'month' end as grain,\n"
+        assert page.count(grain) == 1
         assert "<Value data={period} column=range_label />" in page
-        return page.replace(columns, columns.replace("days,", "days_held,"))
+        return page.replace(grain, grain.replace("when days <=", "when days_held <="))
 
     result, build = strict_build(
         tmp_path, QUIET_PLAYS, LAST_DAY, change_page=with_a_column_that_is_not_there

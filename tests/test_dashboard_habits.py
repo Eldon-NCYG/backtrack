@@ -2156,10 +2156,10 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     # No query of any page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
     habits = built_text(build, "habits").replace("&#39;", "'").replace("&quot;", '"')
-    # The page as it first loads, on the last 30 days: a sentence in every section. A chart
+    # The page as it first loads, on the month of the last day: a sentence in every section. A chart
     # is drawn in the browser, so the built file holds a card only when it is empty.
     assert "Data to 8 November 2026 Habits" in habits
-    assert "Showing 10 Oct 2026 to 8 Nov 2026" in habits
+    assert "Showing 1 to 8 Nov 2026" in habits
     # Sessions, and how long they last: the sentence, and the chart's own.
     assert habits.count("No session started in this period.") == 2
     # When I listen. The clock is drawn all the same, with nothing played in any cell.
@@ -2168,7 +2168,7 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert (
         "The 365 days from 9 Nov 2025 to 8 Nov 2026, the period's last day. Each column is a "
         "week, with Monday at the top. The days right of the gap are in the period, which "
-        "starts on 10 Oct 2026. The data starts on 1 Jan 2026, so the days before it are blank."
+        "starts on 1 Nov 2026. The data starts on 1 Jan 2026, so the days before it are blank."
     ) in habits
     assert "No days in this period." not in habits
     # Where plays start: no rows and so no zero, and why.
