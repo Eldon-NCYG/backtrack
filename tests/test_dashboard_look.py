@@ -436,6 +436,7 @@ def test_nothing_is_wider_than_a_phone():
     for file, selector in (
         (LOOK, "#evidence-main-article .tile"),
         (LOOK, "#evidence-main-article .names, #evidence-main-article .number-one"),
+        (LOOK, "#evidence-main-article .number-one-chart"),
         (COMPONENTS / "Card.svelte", ".card"),
         (COMPONENTS / "RankedList.svelte", "li"),
         (COMPONENTS / "RankedList.svelte", ".names"),
@@ -460,6 +461,11 @@ def test_nothing_is_wider_than_a_phone():
     assert '<div class="flex flex-wrap items-center gap-6">\n<Cover ' in overview
     widths = [int(size) for size in re.findall(r"size=\{(\d+)\}", overview)]
     assert widths and not re.search(r"\b(min-)?w-\[", overview)
+    # The number one's chart takes the room beside the words, and a line of its own when
+    # there is too little: a phone has 300 px inside a card.
+    assert "flex: 1 1 340px;" in _rule(LOOK, "#evidence-main-article .number-one-chart")
+    facts = _rule(LOOK, "#evidence-main-article .facts")
+    assert "grid-template-columns: max-content minmax(0, 1fr);" in facts
     for file in STYLED:
         for media, _, body in _styles(file):
             if not media.startswith("(min-width"):
@@ -468,6 +474,19 @@ def test_nothing_is_wider_than_a_phone():
                         widths += [int(size) for size in re.findall(r"(\d+)px", value)]
         widths += [int(size) for size in re.findall(r'\bwidth="(\d+)"', _markup(file))]
     assert max(widths) <= 342
+
+
+def test_the_lists_numbers_have_a_title_over_them_only_when_there_are_numbers():
+    file = COMPONENTS / "RankedList.svelte"
+    text = " ".join(_markup(file).split())
+    # Inside the block that draws rows, before them: a list with none, or one that failed,
+    # has no title over nothing. Each row says "plays" for a screen reader already.
+    assert 'let:loaded> <div class="plays-title" aria-hidden="true">Plays</div> <ol>' in text
+    assert text.count("plays-title") == 1
+    # At the right edge of the card, where every row's number ends.
+    assert "text-align: right;" in _rule(file, ".plays-title")
+    row = text.split("<li>", 1)[1].split("</li>", 1)[0]
+    assert row.rindex('<span class="plays">') > row.rindex('<span class="names">')
 
 
 def _light(colour):

@@ -169,6 +169,36 @@ html {
 	flex-basis: 220px;
 }
 
+/* The number one's chart takes the room beside the words, or a line of its own under them. */
+#evidence-main-article .number-one-chart {
+	flex: 1 1 340px;
+	min-width: 0;
+}
+
+#evidence-main-article .facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 6px 16px;
+	margin-top: 16px;
+	font-size: 13px;
+}
+
+#evidence-main-article .facts > span {
+	color: hsl(var(--twc-base-content-muted));
+}
+
+#evidence-main-article .tag {
+	display: inline-block;
+	margin-left: 4px;
+	padding: 0 8px;
+	border: 1px solid #333333;
+	border-radius: 999px;
+	color: #efefef;
+	font-size: 12px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
 #evidence-main-article .mini-bar {
 	flex: 1;
 	border-radius: 2px 2px 0 0;

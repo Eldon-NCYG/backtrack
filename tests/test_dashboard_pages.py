@@ -1468,6 +1468,122 @@ def test_a_warehouse_the_sync_has_not_reached_has_no_playlist_figures(zone):
     }
 
 
+# The most played song's card: its facts and its small chart.
+
+NUMBER_ONE_PLAYS = [
+    # A short play is no first play.
+    Play("2026-02-01", "song-a", counted=False),
+    Play("2026-03-05", "song-a"),
+    # Two days with 2 plays each, and between them more plays than that, all skipped.
+    *[Play("2026-11-02", "song-a")] * 2,
+    *[Play("2026-11-03", "song-a", counted=False, skipped=True)] * 5,
+    *[Play("2026-11-05", "song-a")] * 2,
+    Play("2026-11-08", "song-a"),
+    # Another song's days are not the number one's, though one is bigger than any of them.
+    *[Play("2026-11-04", "song-b")] * 3,
+]
+
+
+def _number_one(con, inputs):
+    """The card's facts and its bars, checked against row 1 of the top songs."""
+    first, *_ = run_page_query(con, OVERVIEW, "top_songs", inputs)
+    facts = _one(con, "number_one", inputs)
+    bars = run_page_query(con, OVERVIEW, "number_one_over_time", inputs)
+    assert facts["track_id"] == first["track_id"]
+    assert sum(bar["plays"] for bar in bars) == first["plays"]
+    # A bar for every day of the period, or every month of it, in order.
+    period = _one(con, "period", inputs)
+    column, label = {"day": ("day", "day_label"), "month": ("year_month", "month_label")}[
+        period["grain"]
+    ]
+    assert [(bar["bucket"], bar["label"]) for bar in bars] == con.execute(
+        f"select distinct {column}, {label} from backtrack.days where day between ? and ? "
+        "order by 1",
+        [period["start_day"], period["end_day"]],
+    ).fetchall()
+    return facts, bars
+
+
+def test_the_number_ones_facts_count_only_its_counted_plays_of_the_period(zone):
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    facts, bars = _number_one(con, picked("2026-11"))
+    assert facts == {
+        "track_id": "song-a",
+        "share": 5 / 8,
+        # 2 plays on 2 and on 5 November: the earlier day.
+        "biggest_day_label": "2 Nov 2026",
+        "biggest_day_plays": 2,
+        "first_day_label": "5 Mar 2026",
+        "is_new": False,
+    }
+    # A bar for each day of the month held, the ones with no play of the song at 0.
+    assert [(bar["label"], bar["plays"]) for bar in bars] == [
+        (f"{day} Nov 2026", {2: 2, 5: 2, 8: 1}.get(day, 0)) for day in range(1, 9)
+    ]
+
+
+def test_the_number_ones_bars_are_months_for_a_long_period(zone):
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    facts, bars = _number_one(con, picked("2026"))
+    assert facts["share"] == 6 / 9
+    assert [bar["plays"] for bar in bars] == [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5]
+    assert (bars[0]["label"], bars[-1]["label"]) == ("January 2026", "November 2026")
+
+
+def test_a_number_one_is_new_only_when_its_first_play_is_in_the_period(zone):
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+
+    def is_new(*period, **ends):
+        facts, _ = _number_one(con, picked(*period, **ends))
+        assert (facts["track_id"], facts["first_day_label"]) == ("song-a", "5 Mar 2026")
+        return facts["is_new"]
+
+    assert is_new("2026-03")
+    # The first and the last day of the period are in it, and the day either side is not.
+    assert is_new("custom", custom_from="2026-03-05", custom_to="2026-03-20")
+    assert is_new("custom", custom_from="2026-02-01", custom_to="2026-03-05")
+    assert is_new("custom", custom_from="2026-03-05", custom_to="2026-03-05")
+    assert not is_new("custom", custom_from="2026-03-06", custom_to="2026-11-08")
+    # Every song's first play is in all time, so there the word would say nothing.
+    assert is_new("2026")
+    assert not is_new("all")
+
+
+def test_a_number_one_of_one_day_and_of_one_play_among_many(zone):
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, zone, first_day="2026-01-01")
+    facts, bars = _number_one(con, picked("custom", custom_from=LAST_DAY, custom_to=LAST_DAY))
+    assert (facts["share"], facts["biggest_day_plays"], len(bars)) == (1, 1, 1)
+    # One play each: the name decides, and the share is a number as small as it is.
+    con = _site([Play(LAST_DAY, f"song-{n:04}") for n in range(2001)], LAST_DAY, zone)
+    facts, _ = _number_one(con, picked("7d"))
+    assert facts["track_id"] == "song-0000"
+    assert facts["share"] == 1 / 2001
+
+
+def test_a_tie_for_number_one_gives_the_facts_of_the_song_the_list_puts_first(zone):
+    # The ID sorts last and the name first, so a card that ranked for itself would show here.
+    plays = [Play("2026-11-03", "z"), Play("2026-11-04", "a")]
+    con = _site(plays, LAST_DAY, zone, track_names={"z": "Alpha", "a": "Zulu"})
+    facts, _ = _number_one(con, picked("2026-11"))
+    assert (facts["track_id"], facts["biggest_day_label"]) == ("z", "3 Nov 2026")
+
+
+def test_a_period_with_no_plays_has_no_number_one():
+    con = _site(NUMBER_ONE_PLAYS, LAST_DAY, "UTC", first_day="2026-01-01")
+    inputs = picked("2026-06")
+    assert run_page_query(con, OVERVIEW, "top_songs", inputs) == []
+    assert run_page_query(con, OVERVIEW, "number_one", inputs) == []
+    bars = run_page_query(con, OVERVIEW, "number_one_over_time", inputs)
+    assert [bar["plays"] for bar in bars] == [0] * 30
+
+
+def test_twelve_years_of_months_are_a_bar_each():
+    plays = [Play("2014-11-09", "song-a"), Play(LAST_DAY, "song-a")]
+    _, bars = _number_one(_site(plays, LAST_DAY, "UTC"), picked("all"))
+    assert len(bars) == 145
+    assert [bars[0]["plays"], bars[-1]["plays"]] == [1, 1]
+
+
 # Plays over time, and the listening clock.
 
 OVER_TIME_PLAYS = [
@@ -1521,7 +1637,7 @@ def test_the_plays_over_time_chart_steps_its_scale_in_whole_plays():
     # `minInterval` is the chart library's own setting for the smallest step, handed on by
     # Evidence's `echartsOptions`. The Charts page's line chart has the same.
     text = (PAGES / OVERVIEW).read_text(encoding="utf-8")
-    assert text.count("<BarChart ") == 1
+    assert text.count("<BarChart ") == 2
     assert (
         "<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false "
         'showAllXAxisLabels=false yAxisTitle="Plays" '
@@ -1676,6 +1792,8 @@ def test_on_the_fake_warehouse_the_pages_figures_are_the_marts_own(built, tmp_pa
     days = run_page_query(con, OVERVIEW, "plays_over_time", picked("all"))
     assert len(days) == _count(con, "select count(distinct year_month) from marts.dim_date")
     assert sum(day["plays"] for day in days) == counted
+    for period in ("all", "", "7d"):
+        _number_one(con, picked(period))
 
 
 def test_every_query_of_both_pages_is_one_this_file_runs():
@@ -1687,6 +1805,8 @@ def test_every_query_of_both_pages_is_one_this_file_runs():
         "months",
         "new_favourite_days",
         "new_favourites",
+        "number_one",
+        "number_one_over_time",
         "period",
         "playlist_state",
         "plays_over_time",
@@ -1791,6 +1911,8 @@ def test_the_overviews_explanations_are_in_one_section_that_starts_closed():
         "Every figure counts plays in New Zealand days, and a skipped or a short play is not one.",
         "New favourites are the songs first played in this period, ranked by their plays in the "
         "14 days from that first play. A song needs 3 plays to make the list.",
+        "The most played song's share is out of every play in the period. When two of its days "
+        "tie, its biggest day is the earlier one.",
         "An artist's plays are the plays of the songs they are the primary artist of. A featured "
         "artist gets no play for the feature.",
         "An artist's cover is the cover of one of their albums: the warehouse holds no photo of "
@@ -1834,17 +1956,60 @@ def _if_block(page, first_line):
 
 
 def test_the_number_one_is_always_the_first_of_the_top_songs():
-    # The banner reads the first row of the list it stands over, and nothing else, so the
-    # two can't disagree. With no row there is no banner, and with a failed query none
-    # either: the list under it says so. It needs no word for "on its way": a page draws a
-    # period's figures only once every query has answered (components/Settled.svelte).
+    # The banner reads the first row of the list it stands over, and two queries that each
+    # start from that row, so they can't disagree. With no row there is no banner, and with
+    # a failed list none either: the list under it says so. It needs no word for "on its
+    # way": a page draws a period's figures only once every query has answered
+    # (components/Settled.svelte).
     page = _page_text(OVERVIEW)
     (banner,) = _if_block(page, "{#if !top_songs.error && top_songs.length > 0}")
     assert "Most played song" in banner[1] and "size={200}" in banner[1]
-    reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\.", banner[1]))
-    assert reads == {("top_songs", "0")}
-    assert "data={" not in banner[1]
-    assert page.count("top_songs[") == banner[1].count("top_songs[") > 0
+    reads = set(re.findall(r"\b(\w+)(?:\[(\d+)\])\??\.", banner[1]))
+    assert reads == {("top_songs", "0"), ("number_one", "0"), ("period", "0")}
+    assert re.findall(r"data=\{(\w+)\}", banner[1]) == ["number_one_over_time"]
+    for query in ("top_songs[", "number_one[", "{number_one_over_time}"):
+        assert page.count(query) == banner[1].count(query) > 0, query
+    queries = page_queries(OVERVIEW)
+    for name in ("number_one", "number_one_over_time"):
+        assert queries[name].count("from ${top_songs}\n    where rank = 1\n") == 1, name
+        assert "row_number" not in queries[name], name
+        # They read the list, the period and nothing else of the page: no other chart's rows.
+        assert sorted(re.findall(r"\$\{(\w+)\}", queries[name])) == ["period", "top_songs"], name
+
+
+def test_the_number_ones_card_says_its_facts_and_titles_its_chart():
+    page = _page_text(OVERVIEW)
+    (banner,) = _if_block(page, "{#if !top_songs.error && top_songs.length > 0}")
+    # A failed query has answered with no rows, and says so in the words of the top lists.
+    failed, facts = _if_block(page, "{#if number_one.error}")
+    assert re.findall(r'role="alert">([^<]+)</p>', failed[1]) == [
+        "These figures could not be read."
+    ]
+    # No row is read before there is one, as while the page opens.
+    assert facts[0] == "{:else if number_one.length > 0}"
+    assert facts[1] == (
+        '<div class="facts"> '
+        "<span>Share of plays</span> <div>{fmt(number_one[0].share, 'pct1')}</div> "
+        "<span>Biggest day</span> <div>{number_one[0].biggest_day_label}{' · '}"
+        "{fmt(number_one[0].biggest_day_plays, 'num0')} "
+        "{#if number_one[0].biggest_day_plays === 1}play{:else}plays{/if}</div> "
+        "<span>First played</span> <div>{number_one[0].first_day_label}"
+        "{#if number_one[0].is_new}{' '}<b class=\"tag\">New to you</b>{/if}</div> "
+        "</div>"
+    )
+    # The chart is the last thing in the row, after the words, so it goes under them on a
+    # phone. Its title says what a bar is. Its first and last labels point inwards, or the
+    # chart's edge would cut them: "December 202".
+    assert banner[1].endswith(
+        '</div> <div class="number-one-chart"> '
+        '<div class="text-[13px] text-base-content-muted">This song\'s plays per '
+        "{period[0]?.grain}</div> "
+        "<BarChart data={number_one_over_time} x=label y=plays yFmt=num0 sort=false "
+        "showAllXAxisLabels=false chartAreaHeight=150 echartsOptions={{backgroundColor: "
+        "'transparent', xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, "
+        "yAxis: {minInterval: 1}}} emptySet=pass "
+        'emptyMessage="No days in this period." /> </div> </div> </Card>'
+    )
 
 
 def test_new_favourites_say_when_they_failed_and_when_there_are_none():
@@ -2085,7 +2250,7 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
     }
     # On the pages, only the Overview's top playlists list, the Charts page's list of items
     # and the Habits page's starting places read the playlists' names, and only the new
-    # favourites and the totals read the first plays. The Data health page reads the
+    # favourites, the number one and the totals read the first plays. The Data health page reads the
     # playlists too, to count the ones with no name, and joins them to nothing. The Charts
     # page counts its plays before it joins that list of items
     # (tests/test_dashboard_charts.py), and the Habits page looks a play's playlist up in a
@@ -2118,6 +2283,7 @@ def test_a_songs_first_play_comes_from_the_mart_and_no_total_from_a_join_to_dim_
         },
         "first_plays": {
             (OVERVIEW, "new_favourites"),
+            (OVERVIEW, "number_one"),
             (OVERVIEW, "totals"),
             ("artist.md", "figures"),
             ("artist.md", "songs"),
@@ -2415,8 +2581,8 @@ def _numbers_shown(markup, numbers):
         ]
         for written, query, column in read:
             if column in numbers.get(query, ()):
-                formatted = f"fmt({written}, 'num0')" in expression
-                figure(f"{{{written}}}", "num0" if formatted else None)
+                used = re.findall(rf"\bfmt\({re.escape(written)}, '(\w+)'\)", expression)
+                figure(f"{{{written}}}", used[0] if used else None)
     return shown, bare
 
 
@@ -2430,8 +2596,9 @@ def test_every_number_a_page_shows_names_its_format():
         shown[page], bare = _numbers_shown(markup, _number_columns(con, page, inputs))
         assert bare == [], page
     # What was looked at, so a rule that saw nothing does not pass: the Overview's five
-    # totals twice over (with and without a comparison), the banner's plays, a card's rank
-    # and plays, the rank and the plays of its three lists, and its two charts. The Charts
+    # totals twice over (with and without a comparison), the banner's plays, share, biggest
+    # day and chart, a card's rank and plays, the rank and the plays of its three lists, and
+    # its two charts. The Charts
     # page's table, its chart, and the plays of its number ones.
     totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
     assert sorted(shown[OVERVIEW]) == sorted(
@@ -2439,6 +2606,9 @@ def test_every_number_a_page_shows_names_its_format():
             *totals,
             *totals,
             "{top_songs[0].plays}",
+            "{number_one[0].share}",
+            "{number_one[0].biggest_day_plays}",
+            "<BarChart number_one_over_time>",
             "{song.rank}",
             "{song.plays}",
             *(
@@ -2577,6 +2747,7 @@ def test_every_number_a_page_shows_names_its_format():
         ("{#each top as row}\n<b>{fmt(row.plays, 'num1')}</b>\n{/each}", ["{row.plays}"]),
         ("{#each top.filter((row) => row.rank < 3) as row}\n#{row.rank}\n{/each}", ["{row.rank}"]),
         ("<b>{top[0].plays}</b>", ["{top[0].plays}"]),
+        ("<b>{fmt(top[0].plays, 'num1')}</b>", ["{top[0].plays}"]),
         ("{#each top as row (row[id])}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
     ],
 )
@@ -2665,7 +2836,10 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     assert overview.count("No plays in this period.") == 2
     assert "Top playlists No playlist figures yet." in overview
     # No song was played, so none is the most played one.
-    assert "Most played song" not in overview
+    assert "Most played song" not in overview and "New to you" not in overview
+    # And no list has a title over numbers that are not there.
+    assert "Top songs No plays in this period." in overview
+    assert "Top artists No plays in this period." in overview
     # The explanations are a closed section: its title is there and what it holds is not.
     assert "How this is counted" in overview
     assert "A featured artist gets no play" not in overview
@@ -2712,10 +2886,16 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
     assert cards.count("Still counting") == 1
     assert "Two" not in cards
     # The banner is the first of the top songs, and the lists' rows are in the file.
-    assert "SD Most played song Song Done Song Done Artist 9 plays in this period" in overview
-    assert "Top songs 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
-    assert "Top artists 1 SA Song Done Artist 9 plays" in overview.replace("SD Song Done A", "SA "
-                                                                           "Song Done A", 1)
+    assert (
+        "SD Most played song Song Done Song Done Artist 9 plays in this period "
+        "Share of plays 60.0% Biggest day 8 Nov 2026 · 9 plays "
+        "First played 8 Nov 2026 New to you This song's plays per day"
+    ) in overview.replace("&#39;", "'")
+    assert "Top songs Plays 1 SD Song Done Song Done Artist 9 plays 2 SF Song Fresh" in overview
+    assert "Top playlists Plays 1 " in overview
+    assert "Top artists Plays 1 SA Song Done Artist 9 plays" in overview.replace(
+        "SD Song Done A", "SA Song Done A", 1
+    )
     assert "First played 8 Nov 2026" in cards and "First played 25 Nov 2026" in cards
     # The dot stands between two spaces, and not against the year. The built file has it
     # so either way. The browser then draws the card again from the page's script, where
