@@ -27,7 +27,7 @@ Every audio file of the real export is in the raw zone with no `ip_addr`, upload
 
 ## How the track lookups work
 
-A lookup adds what the plays don't carry, for IDs the warehouse already holds. The plays themselves never change. Each response lands in raw (`raw.tracks` in [the architecture](../architecture.md)), and dbt joins it onto the dimensions. The answers are files in the raw zone on my laptop, and not in the bucket ([ADR 0031](../adr/0031-track-lookups-land-on-the-laptop-only.md)).
+A lookup adds what the plays don't carry, for IDs the warehouse already holds. The plays themselves never change. Each response lands in raw (`raw.tracks` in [the data model](../data-model.md)), and dbt joins it onto the dimensions. The answers are files in the raw zone on my laptop, and not in the bucket ([ADR 0031](../adr/0031-track-lookups-land-on-the-laptop-only.md)).
 
 Tracks that only appear in the export carry a URI and names only: no ISRC, album ID, album cover or artist IDs. Without a lookup they get no bridge rows, and their plays no `album_id` ([ADR 0007](../adr/0007-album-as-its-own-dimension.md), [ADR 0009](../adr/0009-artists-only-through-bridges.md)). API plays already have all of it, album cover included. So the lookups run before the marts are rebuilt.
 

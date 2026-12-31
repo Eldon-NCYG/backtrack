@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,19 +220,6 @@ def _is_about_the_past(sentence: str) -> bool:
     return "since the cutover" in lowered and ("gone" in lowered or "nothing" in lowered)
 
 
-def _mermaid_nodes(text: str) -> dict[str, tuple[str, bool]]:
-    """Node id -> (label, True when the node carries the class for phase 4's extras).
-
-    That class, `extra`, must draw a dashed line, and no other class may.
-    """
-    block = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL)
-    assert block, "no mermaid diagram"
-    dashed = re.findall(r"^\s*classDef (\w+) .*stroke-dasharray", block.group(1), re.MULTILINE)
-    assert dashed == ["extra"], dashed
-    nodes = re.findall(r'^\s*(\w+)\[\(?"([^"]*)"\)?\](:::\w+)?', block.group(1), re.MULTILINE)
-    return {node_id: (label, css == ":::extra") for node_id, label, css in nodes}
-
-
 # A Mermaid ER relationship, e.g. `fct_plays }o--|| dim_track : track_id`.
 # `..` in place of `--` draws a non-identifying one.
 _ER_JOIN = re.compile(r"^\s*\w+ [|}][o|](--|\.\.)[o|][|{] \w+ : ")
@@ -355,10 +343,6 @@ def test_phase_1_sync_runs_in_the_cloud_and_the_rest_stays_local():
         assert "S3 raw zone created" not in scope, spec
         assert "MotherDuck" not in scope, spec
     assert "Terraform" not in _section(_read(PHASE_2), "## Scope")
-
-    architecture = _read("docs/architecture.md")
-    assert "S3" in _table_row(architecture, "Raw zone")[1]
-    assert "EventBridge Scheduler" in _table_row(architecture, "Scheduling")[1]
     assert "ADR 0005" in _read("CLAUDE.md")
 
 
@@ -384,14 +368,6 @@ def test_docs_agree_on_which_source_belongs_to_which_phase():
     assert "loaded and unioned with the API plays" in phase_3_scope
 
     assert "**Phase 1 is the scheduled sync**" in _read("CLAUDE.md")
-
-    architecture = _read("docs/architecture.md")
-    sources_row = _table_row(architecture, "Sources")
-    assert sources_row[1] == "API"
-    assert sources_row[2] == "API, then the export and Spotify track lookups (phase 3)"
-    assert _table_row(architecture, "History covered")[2] == (
-        "From the first sync, then the account lifetime (phase 3)"
-    )
 
     sources = _read("docs/data-sources.md")
     headings = [line for line in sources.splitlines() if line.startswith("## ")]
@@ -421,50 +397,8 @@ def test_no_doc_still_carries_the_export_first_wording():
             assert not re.search(pattern, text, re.IGNORECASE), f"{path.name}: {pattern}"
 
 
-def test_diagrams_name_the_phase_of_each_box_and_dash_only_phase_4s_extras():
-    # Each box that phase 1 doesn't build names the phase that does, as "(P<n>)". Phase
-    # 1's boxes name none, and the orchestration note names each phase it spans. Only
-    # phase 4's extras are dashed: genres and weather, MotherDuck and the public site.
-    # Since ADR 0020, `make load`, the warehouse and dbt are phase 2's, and the export,
-    # its uploader and the track lookups phase 3's. `make load` names both: it loads the
-    # API from phase 2 and the export from phase 3.
-    phases = {
-        "API": (),
-        "SYNC": (),
-        "RAW": (),
-        "EXP": ("3",),
-        "UPLOAD": ("3",),
-        "ENRJ": ("3", "4"),
-        "LOAD": ("2", "3"),
-        "R": ("2",),
-        "S": ("2",),
-        "M": ("2",),
-        "DASH": ("4",),
-        "ENR": ("4",),
-        "MD": ("4",),
-        "PUB": ("4",),
-        "ORCH": ("1", "2", "4"),
-    }
-    extras = {"ENR", "MD", "PUB"}
-    legend = (
-        "Each box names the phase that builds it, and a box with no phase is phase 1's. "
-        "Dashed boxes are phase 4's extras."
-    )
-    for path in ("docs/architecture.md",):
-        text = _read(path)
-        nodes = _mermaid_nodes(text)
-        assert sorted(nodes) == sorted(phases), path
-        for node, (label, dashed) in nodes.items():
-            assert tuple(re.findall(r"\(P(\d)\)", label)) == phases[node], f"{path}: {node}"
-            assert dashed == (node in extras), f"{path}: {node}"
-        # The uploader writes the export to S3. Nothing loads it from the laptop.
-        block = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL).group(1)
-        assert "EXP --> UPLOAD" in block and "UPLOAD --> RAW" in block, path
-        assert "RAW --> LOAD --> R" in block, path
-        assert "load_export" not in block, path
-        assert legend in text, path
-
-    # The editable diagram can't add boxes, so it says the same with labels and styles.
+def test_the_editable_diagram_names_the_phase_of_each_box_and_dashes_only_phase_4s_extras():
+    # Each box that phase 1 doesn't build names the phase that does, as "(P<n>)".
     elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
     by_id = {element["id"]: element for element in elements}
     texts = [element for element in elements if element["type"] == "text"]
@@ -602,10 +536,6 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
         "[0006](0006-sync-keeps-no-cursor.md): the sync keeps no cursor. "
         "Every run saves the last 50 plays"
     ) in key_decisions
-    assert (
-        "It keeps no cursor: every run saves the last 50 plays, and the repeats are removed "
-        "downstream ([ADR 0006](adr/0006-sync-keeps-no-cursor.md))"
-    ) in _read("docs/architecture.md")
 
     # No doc may still treat the cursor as undecided. Phase 1 says so where its open
     # questions were. Phase 2's question built on it, where the repeats are removed, is
@@ -616,14 +546,6 @@ def test_adr_0006_records_that_the_sync_keeps_no_cursor_and_the_docs_agree():
     assert decided in questions
     for spec in (PHASE_2, PHASE_3):
         assert "cursor" not in _section(_read(spec), "## Open questions"), spec
-    # Other things may be open in the architecture doc. The cursor may not be.
-    about_the_cursor = [
-        line.lower()
-        for line in _read("docs/architecture.md").splitlines()
-        if "cursor" in line.lower()
-    ]
-    assert about_the_cursor
-    assert not any("open question" in line for line in about_the_cursor)
 
 
 def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_agree():
@@ -659,10 +581,6 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
         "details of each playlist the plays were started from. A failed lookup never fails "
         "the run."
     ) in _read(ADR_INDEX)
-    assert (
-        "Once the plays are saved, the same run saves the details of each playlist they were "
-        f"started from, and a failed lookup never fails the run ([ADR 0008]({link}))"
-    ) in _read("docs/architecture.md")
 
     sources = _section(
         _read("docs/data-sources.md"), "## Spotify Web API: playlist details (phase 1)"
@@ -764,7 +682,6 @@ def test_adr_0012_records_how_the_sync_uploads_and_the_docs_agree():
     assert f"[0012]({name}): the sync uploads each response to S3 as delivered" in (
         _read(ADR_INDEX)
     )
-    assert f"([ADR 0012](adr/{name}))" in _read("docs/architecture.md")
     assert f"([ADR 0012](../adr/{name}))" in _read(PHASE_1)
     assert f"([ADR 0012](../adr/{name}))" in _read("docs/runbooks/aws-setup.md")
 
@@ -1101,65 +1018,7 @@ def test_aws_runbook_says_how_to_deploy_the_sync_function_and_fill_its_parameter
     assert "upload role" in " ".join(counted)
 
 
-def test_architecture_doc_and_its_diagrams_say_scheduler_and_lambda_run_the_sync():
-    architecture = _read("docs/architecture.md")
-
-    # The flow: what starts the sync, and that the workflow that ran it first is gone.
-    flow = _section(architecture, "## Flow")
-    for phrase in (
-        "The API sync runs every 30 minutes: EventBridge Scheduler starts a Lambda function "
-        f"that runs it ([ADR 0016](adr/{ADR_0016}), "
-        "[ADR 0014](adr/0014-sync-runs-every-30-minutes.md)).",
-        f"A heartbeat alerts me when it has stopped ([ADR 0015](adr/{ADR_0015})).",
-        "A GitHub Actions workflow ran it first ([ADR 0005](adr/0005-cloud-sync-in-phase-1.md)), "
-        "and it is gone: GitHub Actions runs CI only.",
-        "The function's logs are private. The sync still prints nothing about plays in them",
-    ):
-        assert phrase in flow, phrase
-    assert "beside it" not in flow
-
-    # The table: one scheduler and nothing beside it. The whole cell, so a second
-    # scheduler can't be added to it unseen. Phase 1 has no warehouse to build, so
-    # `make all` by hand is the next phases' (ADR 0019), and Dagster is phase 4's.
-    scheduling = _table_row(architecture, "Scheduling")
-    assert scheduling[1] == (
-        "EventBridge Scheduler starts the sync's Lambda function every 30 minutes, and "
-        "nothing else schedules it"
-    )
-    assert scheduling[2:] == ["The same, and `make all` by hand on my laptop", "Then Dagster"]
-    assert _table_row(architecture, "")[1:] == ["Phase 1", "Phases 2 and 3", "Phase 4"]
-
-    # No old wording that says GitHub Actions is what runs the sync, and no new one: the
-    # doc names GitHub Actions once, as what ran the sync first and runs only CI now. The
-    # table's cells are read one by one.
-    for stale in (
-        "every 30 min, GitHub Actions",
-        "GitHub Actions sync + make",
-        "runs every 30 minutes in GitHub Actions",
-        "GitHub Actions runs the sync",
-        "workflow's schedule",
-        "fallback I start by hand",
-        "The workflow's logs are public",
-    ):
-        assert stale not in architecture, stale
-    mentions = [s.strip() for s in _sentences(architecture) if "GitHub Actions" in s]
-    assert len(mentions) == 1
-    markers = ("ran it first",)
-    for sentence, marker in zip(mentions, markers, strict=True):
-        assert marker in sentence, sentence
-    assert "GitHub Actions runs CI only" in mentions[0]
-
-    # Its diagram's two boxes that say what runs the sync.
-    for box in ("SYNC", "ORCH"):
-        labels = [
-            re.search(rf'^\s*{box}\["([^"]+)"\]', text, re.MULTILINE).group(1)
-            for text in (architecture,)
-        ]
-        assert "EventBridge Scheduler" in labels[0], box
-        # The sync's own box also says what the schedule starts.
-        assert box != "SYNC" or "Lambda" in labels[0]
-
-    # The editable diagram says the same in fewer words, because its boxes are a fixed size.
+def test_the_editable_diagram_says_the_sync_runs_on_aws():
     elements = json.loads(_read("docs/architecture.excalidraw"))["elements"]
     texts = [element for element in elements if element["type"] == "text"]
     for element in texts:
@@ -1657,10 +1516,9 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert "what i learned" not in readme.lower()
     # The only code blocks are the two diagrams, so no command came back in any shell's.
     assert re.findall(r"^```(\S+)", readme, re.MULTILINE) == ["mermaid", "mermaid"]
-    # The parked pieces are in the architecture doc, not here: it shows what exists.
+    # The README shows what exists, so none of the parked pieces is here.
     for parked in ("MotherDuck", "Dagster", "Open-Meteo", "MusicBrainz", "Public site"):
         assert parked not in readme, parked
-        assert parked in _read("docs/architecture.md"), parked
     # How to run it is one line away for an agent or a contributor, in CLAUDE.md.
     assert f"`{RUNNING}`" in _read("CLAUDE.md")
 
@@ -3579,21 +3437,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "stored)",
             "the union in `stg_plays` (phase 3)",
         ),
-        "docs/architecture.md": (
-            "after phase 2 builds the warehouse on the API plays, phase 3 uploads the export to "
-            "the raw zone and loads it",
-            "The export's uploader (phase 3) drops `ip_addr`",
-            "the export loader (phase 3) is a full refresh",
-            "the export joins them in phase 3",
-            "DuckDB from phase 2",
-            "It moves to MotherDuck at the end of phase 4.",
-            "dbt models from phase 2",
-            "An Evidence dashboard, in phase 4,",
-            "`make load`, built in phase 2,",
-            "From phase 3 it loads the export's files the same way",
-            "At the end of phase 4, Dagster replaces the manual load",
-            "| Warehouse | None | `data/listening.duckdb` (phase 2) | Then MotherDuck |",
-        ),
         ".env.example": (
             "# The DuckDB file the loader writes and dbt builds in (phase 2).",
             # "(not needed yet)" until the uploader was built: `make upload` reads the block.
@@ -3606,15 +3449,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
         for phrase in phrases:
             assert phrase in text, f"{path}: {phrase}"
 
-    # A diagram box names the phase that first builds it, so a box that later phases add
-    # to says what each one adds.
-    for path in ("docs/architecture.md",):
-        text = _read(path)
-        assert 'LOAD["make load (P2)<br/>API, then the export (P3), safe to re-run"]' in text
-        assert (
-            'R["raw (P2)<br/>plays_api; from P3: plays_export, tracks;<br/>'
-            'from P4: artists, weather"]'
-        ) in text, path
     sketch = json.loads(_read("docs/architecture.excalidraw"))
     labels = [element["text"] for element in sketch["elements"] if element["type"] == "text"]
     assert (
@@ -3911,15 +3745,11 @@ def test_every_doc_that_gives_the_run_times_says_the_sync_pauses_from_2_to_8_am(
         f"([ADR 0018](../adr/{ADR_0018}))."
     ) in _read(PHASES_INDEX).splitlines()
 
-    # The running guide and the architecture doc, where each says what starts the sync and when.
+    # The running guide, where it says what starts the sync and when.
     assert (
         f"EventBridge Scheduler starts the sync every 30 minutes, except from {QUIET_HOURS} "
         "Auckland time."
     ) in _section(_read(RUNNING), "## Use your own data")
-    assert (
-        f"It pauses from {QUIET_HOURS} Auckland time, when I'm asleep "
-        f"([ADR 0018](adr/{ADR_0018}))."
-    ) in _section(_read("docs/architecture.md"), "## Flow")
 
     # CLAUDE.md is the standing instructions for coding agents, so the line that gives the
     # cadence there says the pause too. An agent that reads only that file still knows.
@@ -5039,51 +4869,6 @@ def test_adr_0021_keeps_every_copy_in_raw_and_staging_removes_the_repeats():
     questions = _section(_read(PHASE_2), "## Open questions")
     assert "Where are the repeats removed?" not in questions
 
-    # The architecture: the contract, where the files are, what the warehouse holds, and
-    # where the repeats go.
-    architecture = _read("docs/architecture.md")
-    flow = _section(architecture, "## Flow").splitlines()
-    (contract,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    assert "write one raw table," not in contract
-    assert "write one raw table per kind of file," in contract
-    (raw_zone,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
-    assert "`raw/spotify_api/playlists/dt=<fetch date>/<fetch time>_<playlist id>.json`" in (
-        raw_zone
-    )
-    (warehouse,) = [line for line in flow if line.startswith("4. **Warehouse.**")]
-    for piece in ("`raw.plays_api`", "`raw.playlists_api`", "`data/fake/listening.duckdb`"):
-        assert piece in warehouse, piece
-    loading = _section(architecture, "## From the bucket to the warehouse").splitlines()
-    steps = [line for line in loading if re.match(r"\d\. ", line)]
-    # Five steps since ADR 0022, which put the top-up second. The last saved two tables
-    # until the export's part of the load was built (phase 3, step 5), three until the
-    # track lookups' part was (phase 3, step 7), four until the table of saved responses
-    # was built (phase 4, ADR 0037), and saves five now.
-    assert [re.match(r"\d\. \*\*([^*]+)\*\*", step)[1] for step in steps] == [
-        "Signs in",
-        "Tops up the local copy.",
-        "Reads the files",
-        "Turns them into rows.",
-        "Saves five tables.",
-    ]
-    assert "Saves two tables." not in architecture
-    assert "Saves three tables." not in architecture
-    assert "Saves four tables." not in architecture
-    assert "all three tables" not in architecture
-    for table in ("`raw.plays_api`", "`raw.playlists_api`", "`raw.plays_export`", "`raw.tracks`"):
-        assert table in steps[4], table
-    assert "in one transaction, so a load that fails changes nothing" in steps[4]
-    assert f"`stg_plays` removes the repeats ([ADR 0021](adr/{ADR_0021}))" in steps[3]
-    assert "open question" not in steps[3]
-    for piece in (
-        "`raw.plays_api`",
-        "`raw.playlists_api`",
-        "`raw.plays_export`",
-        "one transaction",
-    ):
-        assert piece in steps[4], piece
-    assert "`make load FAKE=1`" in "\n".join(loading)
-
     # How to run it, and what the two settings mean.
     running = _read(RUNNING)
     assert "make load       #" in running
@@ -5210,26 +4995,6 @@ def test_adr_0022_tops_up_a_local_copy_of_the_bucket_and_the_docs_agree():
     for gone in ("read S3 directly", "mirror the bucket"):
         assert gone not in questions, gone
 
-    # The architecture: the top-up is the second of five steps, and a load can skip it.
-    architecture = _read("docs/architecture.md")
-    loading = _section(architecture, "## From the bucket to the warehouse")
-    assert "does five things on my laptop:" in loading
-    assert "four things" not in architecture
-    steps = [line for line in loading.splitlines() if re.match(r"\d\. ", line)]
-    assert len(steps) == 5
-    assert "the `backtrack-read` profile" in steps[0]
-    for piece in (
-        "`RAW_ROOT`",
-        "never deletes",
-        "never writes to the bucket",
-        "before the warehouse is opened",
-        f"([ADR 0022](adr/{ADR_0022}))",
-    ):
-        assert piece in steps[1], piece
-    assert "from the local copy" in steps[2]
-    assert "`make load OFFLINE=1` skips steps 1 and 2" in loading
-    assert "there is no sign-in and no top-up" in loading
-
     # How to run it: what `RAW_BUCKET` adds, and the flag that skips it.
     which_data = _section(_read(RUNNING), "## Which data it uses")
     for piece in (
@@ -5335,15 +5100,8 @@ def test_adr_0023_one_rule_picks_the_warehouse_and_the_docs_agree():
     assert not re.search(r"/Users/|/home/", adr)
     assert re.search(rf"^- \[0023\]\({re.escape(ADR_0023)}\): ", _read(ADR_INDEX), re.MULTILINE)
 
-    # The running guide and the architecture link it.
-    architecture = _read("docs/architecture.md")
+    # The running guide links it.
     assert f"(../adr/{ADR_0023})" in _read(RUNNING)
-    assert f"(adr/{ADR_0023})" in architecture
-    transform = [line for line in architecture.splitlines() if line.startswith("5. **Transform.**")]
-    assert len(transform) == 1
-    assert "models come in step 3" not in transform[0]
-    assert "The first model, `stg_plays`, is built" in transform[0]
-    assert f"([ADR 0023](adr/{ADR_0023}))" in transform[0]
 
 
 # The catalogue's staging models, with what one row of each is, as the data model says it.
@@ -5378,7 +5136,7 @@ TABLES_WITHOUT_USER_ID = [
 ]
 
 
-# The catalogue's marts, in the order the architecture names them.
+# The catalogue's marts, as built.
 CATALOGUE_MARTS = [
     "dim_track",
     "dim_album",
@@ -5402,29 +5160,12 @@ SESSION_MODELS = ["int_sessions", "fct_sessions", "fct_plays"]
 # The last three models of phase 2, in the order they were built.
 LAST_THREE = ["stg_playlists", "dim_playlist", "mart_monthly_top"]
 LAST_THREE_NAMED = "`stg_playlists`, `dim_playlist` and `mart_monthly_top`"
-# What the architecture, and the README then, said was still to come of phase 3, word for word.
-# `raw.plays_export` was the last of the three until the export's part of the load was
-# built (phase 3, step 5). The union is the next step, so it took that place. The real
-# export's first load stood beside it until the load was run: that is done, the docs say
-# so in the sentence above this one (REAL_EXPORT_LOADED), and the track lookups' first
-# real run took its place (phase 3, step 7). The union is built now (phase 3, step 6, ADR
-# 0032), on fake data, so what took its place was its first real build: no real `make all`
-# had run on the two sources together. Both have happened since, so nothing of phase 3 is
-# still to come, and no doc holds the sentence.
+# What the docs said was still to come of phase 3, until both had happened.
 STILL_TO_COME_IN_PHASE_3 = (
     "The track lookups' first real run and the first real build of the two sources together "
     "are still to come"
 )
-# What the architecture says in its place, word for word: the last two things of phase 3
-# have happened. What each one gave is in the tests of the lookups' and the union's docs.
-HAPPENED_IN_PHASE_3 = (
-    "The track lookups' first real run and the first real build of the two sources together "
-    "have both happened"
-)
-# What the architecture says of the lookups' first real run, word for word, where it
-# said "The first real run is still to come: no track of mine has been looked
-# up, and my `raw.tracks` is empty." It says how the run ended and what follows it, and
-# gives no count of tracks, no day and no length of the run.
+# How the lookups' first real run ended, and what the docs said before it.
 LOOKUPS_FIRST_REAL_RUN = (
     "The first real run has happened. It stopped by design when Spotify answered that the "
     "app's quota was used up (a 429 with `QUOTA_EXCEEDED`). The answers it saved are kept, "
@@ -5447,11 +5188,6 @@ LOOKUPS_STEP_DONE = (
     "rest are looked up in later runs of `make enrich CONFIRM=1`, one after each wait "
     "Spotify asks for, and each run picks up where the last stopped. Until then a track not "
     "looked up yet stays a name-only row."
-)
-# What the same two docs say of the real export's load, word for word, just before it.
-REAL_EXPORT_LOADED = (
-    "The real export is loaded into `raw.plays_export`: its row count and date range "
-    "equalled the dry run's, and the download is deleted from my laptop."
 )
 
 # The models phase 2 has not built yet, which each doc listed after "Still to come" until
@@ -5625,7 +5361,7 @@ def test_the_data_model_is_short_and_agrees_with_what_dbt_builds():
         assert decided in _section(_read(f"docs/adr/{name}"), "## Decision"), said
 
 
-def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_first_model_built():
+def test_adr_0024_stg_plays_holds_the_play_only_and_no_doc_says_there_are_no_models():
     adr = _read(f"docs/adr/{ADR_0024}")
     assert adr.startswith(
         "# 0024: `stg_plays` holds the play only, "
@@ -5710,28 +5446,6 @@ def test_adr_0024_stg_plays_holds_the_play_only_and_the_docs_name_it_as_the_firs
     assert "`stg_plays` holds the play only" in index_line
     assert "their own staging models in step 4" in index_line
 
-    # The architecture no longer says there are no models, and names stg_plays as built,
-    # with the ADR beside it.
-    architecture = _read("docs/architecture.md")
-    (transform,) = [
-        line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
-    ]
-    for place, link in ((transform, f"adr/{ADR_0024}"),):
-        assert "The first model, `stg_plays`, is built" in place
-        assert _said_to_be_built(place, "stg_plays")
-        assert f"([ADR 0024]({link}))" in place
-    # Since the catalogue's staging models (the ADR 0025 test below), stg_plays is no longer
-    # the only model, and `stg_playlists` is no longer the next thing built. Since the
-    # catalogue's marts (the test after that), "the marts" are no longer all still to come:
-    # each doc names the models that are, one by one. Since `dim_date` (its own test,
-    # further down) it is not one of them. Since the sessions and the two facts (their own
-    # test, further down) three were left. Since those three (their own test, the last of
-    # these) none is: where each doc listed them as still to come it names them as built,
-    # and the build made seventeen models. It makes eighteen since phase 4 added
-    # `mart_track_first_play` (the ADR 0035 test, further down).
-    assert f"{LAST_THREE_NAMED} are built too." in transform
-    assert "That is every model of phase 2." in transform
-    assert "Still to come" not in transform
     assert _names_in(LAST_THREE_NAMED) == LAST_THREE
     assert STILL_TO_COME == []
     for path in _non_adr_docs():
@@ -5874,35 +5588,13 @@ def test_adr_0025_says_which_tables_carry_user_id_and_the_docs_follow_it():
     assert set(entities) - drawn_with == set(TABLES_WITHOUT_USER_ID) - set(CATALOGUE_STAGING)
 
     # None of the four staging models has one, and stg_plays, a listening table, does.
-    named = "`stg_tracks`, `stg_albums`, `stg_track_artists` and `stg_album_artists`"
     for model in CATALOGUE_STAGING:
         assert "user_id" not in _staging_columns(model), model
     assert _staging_columns("stg_plays")[0] == "user_id"
 
-    # The architecture names the four as built too, with the ADR beside them.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    for place, link in ((transform, "adr/"),):
-        assert f"{named}" in place
-        assert f"no `user_id` ([ADR 0025]({link}{ADR_0025}))" in place or (
-            f"none with a `user_id` ([ADR 0025]({link}{ADR_0025}))" in place
-        )
-    # Five staging views, since the catalogue's marts (the next test) five tables too,
-    # since dim_date (the test after that) a sixth, since the sessions and the two facts
-    # (the test after that one) a sixth view and two more tables, and since the last three
-    # models (the last of these tests) a seventh view and two more tables again. Seventeen
-    # until phase 4 added one more table, `mart_track_first_play` (the ADR 0035 test), and
-    # eighteen until it added the sync's two views and four tables (ADR 0037).
-    assert (
-        "`make build` runs the raw tables' tests, then builds and tests the twenty-four."
-        in transform
-    )
 
 
-def test_the_catalogue_marts_are_built_and_the_architecture_names_them():
+def test_the_catalogue_marts_have_the_tests_that_stand_in_for_constraints():
     named = (
         "`dim_track`, `dim_album`, `dim_artist`, `bridge_track_artist` and `bridge_album_artist`"
     )
@@ -5915,27 +5607,6 @@ def test_the_catalogue_marts_are_built_and_the_architecture_names_them():
     ):
         assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
 
-    # The architecture names the five as built too, with ADR 0009 beside them.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    link = "0009-artists-only-through-bridges.md"
-    for place, folder in ((transform, "adr/"),):
-        assert f"The first marts are built from those four: {named}" in place
-        assert "a `relationships` test" in place
-        assert "exactly one position-0 artist" in place
-        assert f"([ADR 0009]({folder}{link}))" in place
-        # After the staging models it reads, and before the last three models, which were
-        # still to come when these were built.
-        assert (
-            place.index("`stg_album_artists`")
-            < place.index("The first marts are built")
-            < place.index(f"{LAST_THREE_NAMED} are built too.")
-        )
-    assert "five tables in `marts`" in transform
-
     # No doc that describes the plan says a model still to come is built. None is left to
     # come: mart_monthly_top was the last, and the data model now says it is built. The
     # check can still tell a model that is built from one that is only planned.
@@ -5946,38 +5617,12 @@ def test_the_catalogue_marts_are_built_and_the_architecture_names_them():
     assert not _said_to_be_built("`mart_monthly_top` is built from the star.", "mart_monthly_top")
 
 
-def test_dim_date_is_built_with_its_columns_and_the_architecture_names_it():
+def test_dim_date_is_built_with_its_columns_and_no_doc_calls_its_zeros_true():
     # The .yml lists the eight columns built, and no user_id (ADR 0025).
     assert _marts_columns("dim_date") == DIM_DATE_COLUMNS
     assert len(DIM_DATE_COLUMNS) == 8
     assert "user_id" not in DIM_DATE_COLUMNS
     assert "dim_date" in TABLES_WITHOUT_USER_ID
-
-    # The architecture names it as built too, in the same words: where it
-    # starts, where it ends, and why. Neither lists a model as still to come.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    for place, folder in ((transform, "adr/"),):
-        assert (
-            "`dim_date` is built too: a table in `marts` with one row per New Zealand calendar "
-            "day, counted from the day of the first play to the day of the last sync that was "
-            "loaded, so a day with no plays has a row and shows as zero, and the quiet days "
-            "after the last play are there too. That zero is true as long as the sync kept up: "
-            "a response holds the last 50 plays, so more than 50 plays between two syncs loses "
-            "some, and `make load` prints the possible gaps "
-            f"([ADR 0006]({folder}0006-sync-keeps-no-cursor.md))." in place
-        )
-        assert (
-            place.index("The first marts are built")
-            < place.index("`dim_date` is built too")
-            < place.index(f"{LAST_THREE_NAMED} are built too.")
-        )
-        to_come = place.partition("Still to come: ")[2].partition(".")[0]
-        assert _names_in(to_come) == STILL_TO_COME
-    assert "then builds and tests the twenty-four." in transform
 
     # The ADR the docs point at is there, and says what a gap is.
     adr_0006 = _read("docs/adr/0006-sync-keeps-no-cursor.md")
@@ -6007,7 +5652,7 @@ def test_dim_date_is_built_with_its_columns_and_the_architecture_names_it():
                 assert "dim_date" not in listed, path.relative_to(ROOT)
 
 
-def test_the_sessions_and_the_two_facts_are_built_and_the_architecture_names_them():
+def test_the_sessions_and_the_two_facts_are_built_and_no_doc_says_they_are_to_come():
     named = "`int_sessions`, `fct_sessions` and `fct_plays`"
     assert _names_in(named) == SESSION_MODELS
 
@@ -6018,35 +5663,8 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_architecture_names_the
     ):
         assert (ROOT / "transform" / "tests" / f"{name}.sql").is_file(), name
 
-    # The architecture names the three as built too, with the ADR beside them,
-    # and neither lists a model as still to come: the last three follow, as built.
-    architecture = _read("docs/architecture.md")
-    (transform,) = [
-        line for line in architecture.splitlines() if line.startswith("5. **Transform.**")
-    ]
-    for place, folder in ((transform, "adr/"),):
-        assert f"{named} are built too." in place
-        assert "more than 30 minutes without a play" in place
-        assert f"([ADR 0026]({folder}{ADR_0026}))" in place
-        assert f"([ADR 0007]({folder}0007-album-as-its-own-dimension.md))" in place
-        assert (
-            place.index("`dim_date` is built too")
-            < place.index(f"{named} are built too.")
-            < place.index(f"{LAST_THREE_NAMED} are built too.")
-        )
-        to_come = place.partition("Still to come: ")[2].partition(".")[0]
-        assert _names_in(to_come) == STILL_TO_COME
     assert LAST_THREE == ["stg_playlists", "dim_playlist", "mart_monthly_top"]
     assert STILL_TO_COME == []
-    assert "a view in `intermediate`" in transform
-    # The warehouse has a fourth schema, and no doc still counts three.
-    (warehouse,) = [
-        line for line in architecture.splitlines() if line.startswith("4. **Warehouse.**")
-    ]
-    assert (
-        "with four schemas: `raw` (written by loaders), and `staging`, `intermediate` and "
-        "`marts` (written by dbt)." in warehouse
-    )
     project = _read("transform/dbt_project.yml")
     assert "    intermediate:\n" in project
     assert "      +schema: intermediate\n" in project
@@ -6068,7 +5686,7 @@ def test_the_sessions_and_the_two_facts_are_built_and_the_architecture_names_the
                     assert f"`{model}`" not in listed, f"{path.relative_to(ROOT)}: {model}"
 
 
-def test_the_last_three_models_are_built_and_the_architecture_names_them():
+def test_the_last_three_models_are_built_and_no_doc_says_they_are_to_come():
     # mart_monthly_top's plays add up: the test, with its file.
     totals_test = "assert_mart_monthly_top_plays_add_up_to_fct_plays"
     assert (ROOT / "transform" / "tests" / f"{totals_test}.sql").is_file()
@@ -6095,33 +5713,6 @@ def test_the_last_three_models_are_built_and_the_architecture_names_them():
     marts_yml = " ".join(_read("transform/models/marts/_marts.yml").split())
     assert "A test checks that, so on a build that passes the totals hold." in marts_yml
     assert "dbt then skips this table and its tests." in marts_yml
-
-    # The architecture names the three as built too, after the sessions and
-    # the two facts, with ADR 0010 beside the dimension, and count the models: seventeen
-    # with these three, and eighteen since phase 4's `mart_track_first_play`.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    for place, folder in ((transform, "adr/"),):
-        assert f"{LAST_THREE_NAMED} are built too." in place
-        assert "one row per playlist per user" in place
-        assert "one row per playlist played from" in place
-        assert f"([ADR 0010]({folder}0010-playlist-as-its-own-dimension.md))" in place
-        assert (
-            "one row per track per user per New Zealand month, with its plays and its rank"
-            in place
-        )
-        # "the rows of `fct_plays`" until the union: the mart counts the counted rows now.
-        assert "the counted rows of `fct_plays`" in place
-        assert (
-            place.index("`int_sessions`, `fct_sessions` and `fct_plays` are built too.")
-            < place.index(f"{LAST_THREE_NAMED} are built too.")
-            < place.index("That is every model of phase 2.")
-        )
-    assert "`stg_playlists` is a sixth staging view" in transform
-    assert "then builds and tests the twenty-four." in transform
 
     # No doc that describes the plan, and no .yml, still lists a model as to come, says the
     # foreign key waits, or counts fourteen models.
@@ -6257,9 +5848,8 @@ def test_adr_0026_sets_the_session_rule_and_the_session_id_and_the_index_lists_i
     (at,) = [n for n, line in enumerate(listed) if line.startswith(f"- [0025]({ADR_0025}): ")]
     assert listed[at + 1].startswith(f"- [0026]({ADR_0026}): ")
 
-    # The data model and the architecture each point at it.
+    # The data model points at it.
     assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/data-model.md")
-    assert f"([ADR 0026](adr/{ADR_0026}))" in _read("docs/architecture.md")
     # And the model that holds the rule names it.
     assert "ADR 0026" in _read("transform/models/intermediate/int_sessions.sql")
 
@@ -6498,45 +6088,7 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "between them."
     ) in " ".join(_read("docs/data-sources.md").split())
 
-    # The architecture gives the export's layout beside the API's, and says what of
-    # phase 3 is built. First that was the fake export and nothing after it. Then the
-    # upload permission was written and not applied (ADR 0028), then the uploader was
-    # built, then the permission was applied and the real export went up, and now the
-    # export's part of the load is built: `raw.plays_export` left the list of what is
-    # still to come, and the real export's first load and the union took its place. The
-    # first load is done since, and the track lookups' first real run stood there until
-    # it happened. So the sentence is pinned in parts: what `make fake` writes and the
-    # upload permission, here, and what is built and what has happened, word for word, in
-    # the test of the uploader's docs below.
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (raw_zone_step,) = [line for line in flow if line.startswith("3. **Raw zone.**")]
-    assert f"an export file is {EXPORT_LAYOUT}" in raw_zone_step
-    assert f"([ADR 0027](adr/{ADR_0027}))" in raw_zone_step
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    built = (
-        "`make fake` writes a fake download to `data/fake/export/`, beside the fake raw "
-        "zone, with a made-up `ip_addr` in every record"
-    )
-    assert built in load_step
-    assert "The upload permission is applied: a role of its own" in load_step
-    assert load_step.endswith(HAPPENED_IN_PHASE_3 + ".")
-    assert STILL_TO_COME_IN_PHASE_3 not in load_step
-    assert (
-        "The export's part of the load is built too: `make load` builds `raw.plays_export` "
-        "from the newest delivery in the raw zone, fake or real, as a full refresh."
-    ) in load_step
-
-    # The architecture no longer lists the uploader, the upload permission, the real upload or the
-    # export's table among what is to come: the first and the last are built, the
-    # permission is applied and the upload is done. No doc says nothing loads the export,
-    # and neither says the lookups' first real run or the first real build is to come.
-    for text in (load_step,):
-        assert STILL_TO_COME_IN_PHASE_3 not in text
-        assert "The upload permission, the uploader" not in text
-        assert "The uploader and `raw.plays_export` are still to come" not in text
-        assert "the real upload and `raw.plays_export` are still to come" not in text
-        assert "`raw.plays_export` are still to come" not in text
-        assert "`raw.plays_export` is still to come" not in text
+    # No doc says the export is not loaded: `raw.plays_export` is.
     for path in _non_adr_docs():
         assert "Nothing loads the export yet" not in path.read_text(encoding="utf-8"), path.name
 
@@ -6576,44 +6128,11 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "stg_plays.sql",
         "stg_tracks.sql",
     ]
-    # Until the real upload neither the README nor the architecture said the export was
-    # uploaded, and until its first load neither said it was loaded. The architecture now says the
-    # export is up, in these words, and that it is loaded, once, in the words of
-    # REAL_EXPORT_LOADED.
-    for path in ("docs/architecture.md",):
-        said = " ".join(_read(path).split())
-        done = r"export (?:is|was|has been) (?:now |already )?loaded\b"
-        assert len(re.findall(done, said)) == 1, path
-        assert REAL_EXPORT_LOADED in said, path
-        assert (
-            "real export is in the raw zone: uploaded on 23 December 2026 with `ip_addr` "
-            "dropped, and checked with `make upload CHECK=1`."
-        ) in said, path
 
 
 def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_come():
     from ingestion.export import upload_export
 
-    # The architecture: built, how it runs, and what was left. There were
-    # three things left until the upload permission was applied and the real export
-    # uploaded, then the lookups' first real run and the first real build, and now none:
-    # both have happened, and each doc says so where it said they were still to come.
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    for phrase in (
-        # "Of phase 3, the fake export and the uploader are built." while they were all of
-        # phase 3 that was. Every step is built now, so the sentence names the two without
-        # saying they are the only ones.
-        "Phase 3's fake export and uploader are built.",
-        "and lands its cleaned copy in the fake raw zone.",
-        "proves the cleaning on every file before anything is sent",
-        "It is a dry run unless `CONFIRM=1` is given, each file is one write-once upload, "
-        "and `make upload CHECK=1` reads the delivery's folder back and compares it.",
-        "With `FAKE=1` it works on the fake export and never reaches AWS.",
-        HAPPENED_IN_PHASE_3 + ".",
-    ):
-        assert phrase in load_step, phrase
-    assert STILL_TO_COME_IN_PHASE_3 not in load_step
     # No doc lists what "of phase 3" is built, as if the rest were not.
     for path in _non_adr_docs():
         assert "Of phase 3, " not in path.read_text(encoding="utf-8"), path.relative_to(ROOT)
@@ -7198,23 +6717,6 @@ def test_adr_0028_gives_the_laptop_a_separate_upload_role_and_the_docs_follow_it
     assert EXPORT_PREFIX in asked
     assert asked.endswith(f"([ADR 0028](../adr/{ADR_0028})).")
 
-    # The architecture: applied, and what was still to come. The uploader
-    # was in that list until it was built, and applying the permission until it was
-    # applied. The export's table and its loader were what was left of it, then the
-    # lookups' first real run and the first real build. Both have happened, so the step
-    # ends by saying so.
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    for phrase in (
-        "The upload permission is applied: a role of its own, "
-        "`backtrack-upload`, that my laptop switches into only for the upload",
-        f"can add objects under {EXPORT_PREFIX} and do nothing else",
-        f"([ADR 0028](adr/{ADR_0028})).",
-        HAPPENED_IN_PHASE_3 + ".",
-    ):
-        assert phrase in load_step, phrase
-    assert STILL_TO_COME_IN_PHASE_3 not in load_step
-
     # Until the apply, no doc that describes the plan could say the role was in AWS. It
     # is there now, so the check is turned round: none says it is still to be applied.
     # The test of what the docs say now the role is applied, further down, reads them all.
@@ -7629,20 +7131,6 @@ def test_the_docs_say_an_interrupted_copy_of_a_delivery_is_marked_and_never_load
     assert not mark.endswith(".json")
     assert "Run `make load` again without OFFLINE=1." in loader
 
-    architecture = _read("docs/architecture.md")
-    loading = _section(architecture, "## From the bucket to the warehouse")
-    steps = [line for line in loading.splitlines() if re.match(r"\d\. ", line)]
-    for piece in (
-        "A delivery of the export that a top-up left part copied is marked",
-        f"`{mark}`",
-        "is never loaded",
-        "run `make load` again without `OFFLINE=1`",
-        "takes the mark away",
-        # The mark is the top-up's own file, and the one thing it deletes.
-        "it never deletes a file, apart from a mark of its own (below), and never writes",
-    ):
-        assert piece in steps[1], piece
-
     runbook = " ".join(_read("docs/runbooks/request-spotify-export.md").split())
     for piece in (
         "If a top-up stops part-way through a delivery, the copy here is marked as incomplete",
@@ -7812,9 +7300,6 @@ def test_the_upload_role_is_applied_and_no_doc_still_says_it_is_not():
         f"**Done:** the `terraform apply` ran on {APPLIED_ON}, once the uploader (step 3) was "
         "built, and both test uploads were refused, as the runbook says they must be."
     )
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    assert "The upload permission is applied: a role of its own, `backtrack-upload`" in load_step
 
 
 def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
@@ -7910,30 +7395,9 @@ def test_aws_runbook_says_what_a_plan_shows_when_the_functions_code_changes():
 def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_has_happened():
     # The real export went up on the day the role was applied, and its check passed. It
     # is loaded since: the row count and date range equalled the dry run's, and the
-    # download is deleted. The architecture and the phase's spec say so. They
+    # download is deleted. The phase's spec says so. It
     # said what was left too, the track lookups' first real run and the first real build of
-    # the union, until both happened: now they say that.
-    up = (
-        f"real export is in the raw zone: uploaded on {APPLIED_ON} with `ip_addr` dropped, "
-        "and checked with `make upload CHECK=1`."
-    )
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
-    assert load_step.endswith(
-        f"The {up} The export's part of the load is built too: `make load` builds "
-        "`raw.plays_export` from the newest delivery in the raw zone, fake or real, as a full "
-        f"refresh. {REAL_EXPORT_LOADED} {HAPPENED_IN_PHASE_3}."
-    )
-    # What was still to come before the upload, before the load, and before the lookups'
-    # first real run and the first real build, is in neither.
-    for text in (load_step,):
-        assert STILL_TO_COME_IN_PHASE_3 not in text
-        assert "still to come" not in text
-        assert "the real upload" not in text
-        assert "not yet applied" not in text
-        assert "The real export's first load" not in text
-        assert "first load and the union" not in text
-
+    # the union, until both happened: now it says that.
     # The phase's table: steps 2 and 4 are done, step 3 is built as before, and step 5,
     # the load, is built and done: its first run on the real export was the next thing
     # until it was run. Step 7 is built and its first real run was the next thing until it
@@ -8029,7 +7493,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     ):
         assert loaded.search(said), said
     for rel in (
-        "docs/architecture.md",
         PHASE_3,
         "docs/runbooks/request-spotify-export.md",
     ):
@@ -8081,7 +7544,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     ):
         assert looked_up.search(said), said
     lookups_docs = (
-        "docs/architecture.md",
         PHASE_3,
         f"docs/adr/{ADR_0031}",
     )
@@ -8133,13 +7595,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
     for path in [*_non_adr_docs(), *last_steps_adrs]:
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert not still_to_look_up.search(text), path.relative_to(ROOT)
-    # Each doc that says the lookups are built says how their first real run ended: on
-    # Spotify's quota, by design, with the answers it saved kept and loaded and the rest
-    # left to later runs. The architecture says it in these words.
-    for rel in ("docs/architecture.md",):
-        said = " ".join(_read(rel).split())
-        assert LOOKUPS_FIRST_REAL_RUN in said, rel
-        assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in said, rel
     for rel in lookups_docs:
         said = " ".join(_read(rel).split())
         assert "`QUOTA_EXCEEDED`" in said or "Spotify's quota" in said, rel
@@ -8177,7 +7632,6 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         assert real_build.search(said), said
     assert not real_build.search("No real `make all` has run on it.")
     for rel in (
-        "docs/architecture.md",
         PHASE_3,
         f"docs/adr/{ADR_0032}",
         f"docs/adr/{ADR_0033}",
@@ -8217,16 +7671,11 @@ def test_the_docs_say_the_real_export_is_loaded_and_the_lookups_first_real_run_h
         "model and every test."
     )
     to_come = "first real build of the whole history is still to come: no real `make all` has run"
-    for rel in ("docs/architecture.md", f"docs/adr/{ADR_0032}"):
+    for rel in (f"docs/adr/{ADR_0032}",):
         said = " ".join(_read(rel).split())
         assert re.search(r"\bunion\b[^.]* is built\b", said), rel
         assert ran in said, rel
         assert to_come not in said, rel
-    for rel in ("docs/architecture.md",):
-        assert "the union of the two sources in `stg_plays` are still to come" not in _read(rel)
-        assert HAPPENED_IN_PHASE_3 in _read(rel), rel
-        assert STILL_TO_COME_IN_PHASE_3 not in _read(rel), rel
-
 
 
 def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_export():
@@ -8238,8 +7687,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     # account: no ID, no ARN and no bucket name.
     runbook = _read(AWS_RUNBOOK)
     scope = _section(_read(PHASE_3), "## Scope")
-    flow = _section(_read("docs/architecture.md"), "## Flow").splitlines()
-    (load_step,) = [line for line in flow if line.startswith("2. **Extract and load.**")]
     steps = runbook.partition("For each pull request, from `infra/`:")[2].partition(
         "\nAfter PR 4,"
     )[0]
@@ -8257,11 +7704,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
     # last, so a count can't come in ahead of the sentence that says what happened, or
     # after it. Each ADR's consequences are read as one passage, so a bullet added beside
     # the ones there now is read too.
-    architecture = _read("docs/architecture.md")
-    lookups_line = one(
-        _section(architecture, "## The track lookups").splitlines(),
-        "`make fake` writes fake answers",
-    )
     consequences = {
         name: _section(_read(f"docs/adr/{name}"), "## Consequences")
         for name in (ADR_0031, ADR_0032, ADR_0033)
@@ -8275,7 +7717,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
             ["429"],  # "stops itself on a 429"
         ),
         "the running guide, comparing": (one(running, "**Comparing the two sources.**"), []),
-        "the architecture": (_from(load_step, "The upload permission is applied"), [*the_day]),
         "phase 3, step 2": (
             _from(_table_row(scope, "2")[2], "**Done:**"),
             [*the_day, "3"],  # "the uploader (step 3)"
@@ -8312,21 +7753,6 @@ def test_the_passages_on_the_apply_and_the_upload_hold_nothing_from_the_real_exp
         "phase 3, a run's second step": (
             one(_section(_read(PHASE_3), "### A run").splitlines(), "2. **Call Spotify"),
             ["2"],  # the step's own number
-        ),
-        "the architecture, the track lookups": (
-            lookups_line,
-            ["429", "3", "8"],  # "(phase 3, step 8", where the catalogue reads the answers
-        ),
-        "the architecture, the transform step": (
-            one(flow, "5. **Transform.**"),
-            [
-                *("5", "2", "2"),  # the step's own number, "from phase 2", "of phase 2"
-                *("4", "4"),  # "The eighteenth is phase 4's", "The last six are phase 4's too"
-                "0",  # "position-0 artist"
-                *("50", "50", "30"),  # "the last 50 plays", "more than 50", "30 minutes"
-                *("3", "6", "30"),  # "phase 3, step 6", "30 seconds or more"
-                *("8", "3"),  # "Since step 8", "every model of phase 3"
-            ],
         ),
         "ADR 0031's consequences": (
             consequences[ADR_0031],
@@ -8659,102 +8085,14 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     # The line the load prints names the table the docs name.
     assert load_tracks.TRACKS_LINE.startswith("Rows in raw.tracks: ")
 
-    # The architecture: the lookups' own section, the fourth table, and the arrow's caveat.
-    architecture = _read("docs/architecture.md")
-    section = _section(architecture, "## The track lookups")
-    for piece in (
-        "`make enrich` (`ingestion/lookups/enrich_tracks.py`, phase 3) asks Spotify for each track "
-        "that only the export has, one request per track.",
-        "It prints how many tracks have no answer yet and an estimate of the time, and makes "
-        "no request.",
-        "`make enrich CONFIRM=1` looks them up.",
-        "The track IDs among the export's music plays in `raw.plays_export` that "
-        "`raw.plays_api` never carried, and that have no answer file yet.",
-        f"`{found_file}`",
-        f"`{gone_file}`",
-        "Nothing goes to the bucket, and `make enrich` makes no AWS client.",
-        "This is the one exception to the loader contract",
-        f"([ADR 0031](adr/{ADR_0031}))",
-        f"It pauses {pause} seconds between requests.",
-        "stops at the third 429 in a row, and stops at once when Spotify says the quota is "
-        "used up",
-        "A stop on a 429 says how long Spotify asked for.",
-        "A token that has run out (a 401) is renewed once.",
-        "It prints no track name, track ID or ISRC",
-        "Its code is not in the Lambda function's zip.",
-        "`make load` reads the answers into `raw.tracks` (`ingestion/lookups/load_tracks.py`), "
-        "with no top-up",
-        "With no answers yet the table is built empty.",
-        "An answer that is not one JSON object stops the load with every raw table as it "
-        "was.",
-        "most are answered, one is not found and one is not looked up yet",
-        # "No model reads `raw.tracks` yet (phase 3, step 8)." until the catalogue's
-        # staging models did (ADR 0033).
-        "The catalogue's four staging models read the found answers in `raw.tracks` "
-        f"(phase 3, step 8, [ADR 0033](adr/{ADR_0033})).",
-    ):
-        assert piece in section, piece
-    assert "No model reads `raw.tracks` yet" not in architecture
-    overview = _section(architecture, "## Overview")
-    assert (
-        "the track lookups' answers land in the raw zone's copy on my laptop and never "
-        f"reach the bucket ([ADR 0031](adr/{ADR_0031}))."
-    ) in overview
-
-    # The two diagrams draw `make enrich` into the raw zone's box, which says S3. They
-    # are left as they are, and each has the note right beside it: the first paragraph
-    # under the diagram in the architecture, and the line that links the editable one. The
-    # README's simpler diagram leaves the lookups out.
-    for rel, note in (
-        (
-            "docs/architecture.md",
-            "One arrow is simpler than what is built: the track lookups' answers land in "
-            "the raw zone's copy on my laptop and never reach the bucket "
-            f"([ADR 0031](adr/{ADR_0031})).",
-        ),
-    ):
-        lines = _read(rel).splitlines()
-        drawn = lines.index("    ENRJ --> RAW")
-        assert 'RAW[("Raw zone<br/>S3 bucket")]' in [line.strip() for line in lines]
-        closes = drawn + lines[drawn:].index("```")
-        after = [line for line in lines[closes + 1 :] if line.strip()]
-        assert after[0].startswith("Each box names the phase that builds it"), rel
-        assert note in after[0], rel
-    (editable,) = [
-        line for line in architecture.splitlines() if line.startswith("Editable diagram: ")
-    ]
-    assert architecture.splitlines().index(editable) == 2
-    assert (
-        "It draws the arrow from `make enrich` to the raw zone as the diagram below does, "
-        "and the same note holds for it: the track lookups' answers stay on my laptop and "
-        f"never reach the bucket ([ADR 0031](adr/{ADR_0031}))."
-    ) in editable
     labels = _diagram_labels(_read("docs/architecture.excalidraw"))
     assert any(label.startswith("make enrich") for label in labels)
 
-    # One answer a track, and no fetch time: the ADR and the architecture both say there
-    # is no newest copy to pick among lookups.
-    one_answer = (
-        "A track has at most one answer, and an answer carries no fetch time, so there is "
-        "no newest copy to pick among lookups."
-    )
-    assert one_answer in section
     assert (
         "A track has at most one answer: one file, in one of the two folders. An answer "
         "carries no fetch time, in its name or beside it. So there is no newest copy to "
         "pick among lookups, as there is among the API's plays."
     ) in consequences
-    (warehouse,) = [
-        line
-        for line in _section(architecture, "## Flow").splitlines()
-        if line.startswith("4. **Warehouse.**")
-    ]
-    assert "and `raw.tracks`, every answer the track lookups have saved." in warehouse
-
-    # The architecture's section on the lookups ended "The first real run is still to come
-    # ..." until the run was made.
-    assert LOOKUPS_FIRST_REAL_RUN in section
-    assert LOOKUPS_FIRST_REAL_RUN_TO_COME not in architecture
 
     # CLAUDE.md's Commands block: one line for the command, after the upload's, and the
     # file names the command nowhere else.
@@ -9146,55 +8484,12 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         ):
             assert stale not in text, f"{path.relative_to(ROOT)}: {stale}"
 
-    # The architecture: built, how, and that the first real build has run,
-    # in the same words as the ADR. Each said, in the ADR's words, that it was still to come.
-    # 129 checks and 112 tests until the lookups' answers were read: the fourth raw table
-    # brought six tests of its own (ADR 0033), and it is named with the other three. 135
-    # checks and 118 tests until `hour_nz` brought four tests of its own (phase 4). 139
-    # checks, 122 tests and 17 models until `mart_track_first_play` came with eight tests
-    # of its own (phase 4, ADR 0035). 148 checks, 130 tests and 18 models until the sync's
-    # six models and their raw table came with 52 tests of their own (phase 4, ADR 0037).
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    for piece in (
-        "phase 3, step 6, `stg_plays` reads the export's raw table too, declared as a third "
-        "source, and holds the two sources together",
-        f"([ADR 0032](adr/{ADR_0032})).",
-        "The match is a union and window functions, with no join, so staging's rule stands.",
-        "Every model after `stg_plays` covers both sources.",
-        "The union is built and tested on fake data, and the first real build of the whole "
-        "history has run: a real `make all` passed on it, every model and every test.",
-    ):
-        assert piece in transform, piece
-    assert (
-        "the first real build of the whole history is still to come: no real `make all` has "
-        "run on it."
-    ) not in transform
 
-
-# What every doc that says phase 3's models are built said beside it, word for word, while
-# they had run on fake data only. Both things have happened since, so no doc holds it.
-PHASE_3_ON_FAKE_DATA = (
-    "The first real build of the whole history and the load of the first real lookups are "
-    "still to come."
-)
-# What each of them says in its place, word for word. The lookups are not all made, so the
-# build is said to have passed on the answers saved so far, with no count of them.
+# What ADR 0033 says has happened on real data, word for word, with no count of the answers.
 PHASE_3_ON_REAL_DATA = (
     "The first real build of the whole history and the load of the first real lookups have "
     "both happened: a real `make all` passed, every model and every test, on the answers "
     "saved so far."
-)
-
-
-# What the architecture says `make compare` does when the marts are older
-# than the load.
-COMPARE_STOPS_ON_STALE_MARTS = (
-    "It stops with no numbers when a play in that window is not in `fct_plays` yet, which is "
-    "a `make load` with no `make build` after it, and says to run `make build`."
 )
 
 
@@ -9423,28 +8718,6 @@ def test_adr_0033_has_the_catalogue_read_the_lookups_and_the_docs_follow_it():
     assert "no real `make all` has run" not in step[2]
     assert (ROOT / "ingestion" / "compare_sources.py").is_file()
 
-    # The architecture: built, on fake data, with `make compare`, and what
-    # has happened on real data since, in the same words. Each said, in the same words, that
-    # it was still to come.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    for piece in (
-        "Since step 8 the catalogue's four staging models read the track lookups' found "
-        "answers too, in `raw.tracks`, declared as a fourth source",
-        f"A play only the export has takes the album of its track in `fct_plays` "
-        f"([ADR 0033](adr/{ADR_0033})).",
-        "`make compare` (`ingestion/compare_sources.py`) prints how the two sources compare in "
-        "the window both cover, from the first play the API has to the last play the export "
-        "has",
-        "opened read-only, and prints counts and shares only.",
-        COMPARE_STOPS_ON_STALE_MARTS,
-        f"That is every model of phase 3, built and tested on fake data. {PHASE_3_ON_REAL_DATA}",
-    ):
-        assert piece in transform, piece
-    assert PHASE_3_ON_FAKE_DATA not in transform
     # The stop the docs describe is the one the command makes, in its own words.
     from ingestion import compare_sources
 
@@ -9505,6 +8778,177 @@ INGESTION_LAYOUT = {
     "export": ["__init__.py", "fake_export.py", "upload_export.py", "load_export.py"],
     "lookups": ["__init__.py", "enrich_tracks.py", "load_tracks.py", "fake_tracks.py"],
 }
+
+
+def _architecture_problems(text: str) -> list[str]:
+    """What the architecture page gets wrong about the pieces that are built."""
+    from ingestion import raw_zone
+
+    problems = []
+    diagram = re.search(r"```mermaid\n(.*?)```", text, re.DOTALL).group(1)
+    arrows = re.findall(r"^    (\w+) (-->(?:\|[^|]*\|)?) (\w+)$", diagram, re.MULTILINE)
+    drawn = [f"{a} {arrow} {b}" for a, arrow, b in arrows]
+    if drawn != ARCHITECTURE_ARROWS or len(re.findall(r"--|==|-\.", diagram)) != len(drawn):
+        problems.append("arrows")
+    boxes, group = [], ""
+    for line in diagram.splitlines():
+        if opened := re.match(r"    subgraph (\w+)", line):
+            group = opened[1]
+        elif line == "    end":
+            group = ""
+        elif box := re.match(r'\s+(\w+)\[\(?"([^"]+)"\)?\]', line):
+            boxes.append((group, box[1], box[2].replace("<br/>", ": ")))
+    if boxes != ARCHITECTURE_BOXES:
+        problems.append("boxes")
+
+    # The files' paths are the ones the code writes.
+    zone = _section(text, "## The raw zone")
+    at = datetime(2001, 2, 3, 4, 5, 6)
+    known = {
+        "dt=2001-02-03": "dt=<fetch date>",
+        "20010203T040506Z": "<fetch time>",
+        "delivered=2001-02-03": "delivered=<YYYY-MM-DD>",
+    }
+    for path in (
+        raw_zone.raw_path(Path(), at),
+        raw_zone.playlist_path(Path(), at, "<playlist id>"),
+        raw_zone.export_path(Path(), at.date(), "<file name>"),
+        raw_zone.track_path(Path(), "<track id>", found=True),
+    ):
+        said = path.as_posix()
+        for real, placeholder in known.items():
+            said = said.replace(real, placeholder)
+        if f"`{said}`" not in zone:
+            problems.append(f"path: {said}")
+    if f"or `{raw_zone.TRACK_NOT_FOUND}/` |" not in zone:
+        problems.append("path: not found")
+    in_s3 = [row.rsplit(" | ", 1)[1] for row in re.findall(r"^\| .* \|$", zone, re.MULTILINE)]
+    if in_s3 != ["In S3 |", "Yes |", "Yes |", "Yes |", "No, laptop only |"]:
+        problems.append("in S3")
+
+    # The folders of the pipeline, all of them there, and only commands that exist.
+    code = _section(text, "## Where the code is")
+    folders = re.findall(r"^\| `([\w/]+/)` \|", code, re.MULTILINE)
+    sources = [f"ingestion/{name}/" for name in INGESTION_LAYOUT if name]
+    if folders != [*sources, "ingestion/", "transform/", "dashboard/", "infra/"]:
+        problems.append(f"folders: {folders}")
+    problems += [f"no folder: {name}" for name in folders if not (ROOT / name).is_dir()]
+    targets = set(re.findall(r"^([\w-]+):", _read("Makefile"), re.MULTILINE))
+    commands = set(re.findall(r"make ([a-z][\w-]*)", text))
+    problems += [f"command: {name}" for name in sorted(commands - targets)]
+    return problems
+
+
+# Every box: the group it is in, its id and its words.
+ARCHITECTURE_BOXES = [
+    ("", "API", "Spotify Web API: last 50 plays, playlist and track details"),
+    ("", "EXP", "Spotify export: lifetime history"),
+    ("AWS", "SCHED", "EventBridge Scheduler: every 30 minutes"),
+    ("AWS", "SYNC", "Lambda function: the sync"),
+    ("AWS", "S3", "S3 bucket: raw zone"),
+    ("LOCAL", "UPLOAD", "make upload: drops ip_addr"),
+    ("LOCAL", "ENRICH", "make enrich: track lookups"),
+    ("LOCAL", "COPY", "Raw files: copy of the bucket, plus lookups"),
+    ("LOCAL", "RAW", "DuckDB: raw tables"),
+    ("LOCAL", "MARTS", "DuckDB: marts"),
+    ("LOCAL", "DASH", "Evidence dashboard"),
+]
+ARCHITECTURE_ARROWS = [
+    "SCHED --> SYNC",
+    "API --> SYNC",
+    "SYNC --> S3",
+    "EXP --> UPLOAD",
+    "UPLOAD --> S3",
+    "API --> ENRICH",
+    # Never to the bucket (ADR 0031).
+    "ENRICH --> COPY",
+    "S3 -->|make load| COPY",
+    "COPY -->|make load| RAW",
+    "RAW -->|make build, dbt| MARTS",
+    "MARTS -->|make dashboard| DASH",
+]
+
+
+def test_the_architecture_is_short_and_agrees_with_what_is_built():
+    """The page is the overview. The commands are in the running guide, the reasons in the ADRs."""
+    text = _read("docs/architecture.md")
+    assert re.findall(r"^## (.+)$", text, re.MULTILINE) == [
+        "Overview",
+        "The steps",
+        "The raw zone",
+        "Rules",
+        "Where the code is",
+        "Known limits",
+    ]
+    # It was over 4,000 words, mostly notes on what had been built when.
+    words = len(re.sub(r"```mermaid.*?```", "", text, flags=re.DOTALL).split())
+    assert words <= 900, f"{words} words: keep the page an overview"
+
+    assert _architecture_problems(text) == []
+    # The check notices an arrow moved or added, a wrong path, a folder and a command.
+    for old, new in (
+        ("    ENRICH --> COPY\n", "    ENRICH --> S3\n"),
+        ("    ENRICH --> COPY\n", "    ENRICH --> COPY\n    ENRICH -.-> S3\n"),
+        ('    SCHED["', '    MD["MotherDuck"]\n    SCHED["'),
+        ("drops ip_addr", "keeps ip_addr"),
+        ("playlists/dt=<fetch date>/", "playlists/"),
+        ("`not_found/`", "`missing/`"),
+        ("| No, laptop only |", "| Yes |"),
+        ("| `infra/` | Terraform for everything on AWS |\n", ""),
+        ("| `ingestion/lookups/` |", "| `ingestion/tracks/` |"),
+        ("`make enrich` asks Spotify", "`make lookups` asks Spotify"),
+    ):
+        assert old in text, old
+        assert _architecture_problems(text.replace(old, new, 1)), old
+
+    # Each step and rule is beside the ADR that decided it.
+    steps = re.findall(r"^(\d)\. \*\*([^*]+)\.\*\* (.+)$", text, re.MULTILINE)
+    assert [(number, name) for number, name, _ in steps] == [
+        ("1", "Sync"),
+        ("2", "Upload the export"),
+        ("3", "Look up tracks"),
+        ("4", "Load"),
+        ("5", "Build"),
+        ("6", "Show"),
+    ]
+    said = {name: body for _, name, body in steps}
+    for name, phrase, adr in (
+        ("Sync", "Every 30 minutes, EventBridge Scheduler starts a Lambda function", ADR_0016),
+        ("Sync", f"It pauses from {QUIET_HOURS} Auckland time", ADR_0018),
+        ("Sync", "It keeps no cursor", "0006-sync-keeps-no-cursor.md"),
+        ("Sync", "the details of the playlists", "0008-sync-fetches-playlist-details.md"),
+        ("Sync", "A heartbeat emails me if it stops", ADR_0015),
+        ("Upload the export", "sends the files to S3", ADR_0028),
+        ("Look up tracks", "keeps the answers on my laptop", ADR_0031),
+        ("Load", "downloads the files my laptop doesn't have yet", ADR_0022),
+        ("Build", "Repeated plays are removed here", ADR_0021),
+        ("Build", "Repeated plays are removed here", ADR_0032),
+        ("Show", "It reads only the marts, plus dbt's own test results", ADR_0037),
+    ):
+        (sentence,) = [part for part in re.split(r"(?<=\.) ", said[name]) if phrase in part]
+        assert f"(adr/{adr})" in sentence, phrase
+    assert "drops the `ip_addr` field" in said["Upload the export"]
+    assert "a dry run unless told otherwise" in said["Upload the export"]
+    assert "in one transaction, so a load that fails changes nothing" in said["Load"]
+    rules = _section(text, "## Rules")
+    for rule, adr in (
+        ("The bucket is the only copy of old plays.", "0005-cloud-sync-in-phase-1.md"),
+        ("Collecting and loading are separate.", "0005-cloud-sync-in-phase-1.md"),
+        ("Each job gets only the access it needs.", ADR_0028),
+        ("Real and fake data never mix.", ADR_0023),
+        ("Loaders are safe to run again.", "0003-full-refresh-export-loader.md"),
+        ("Nothing about my plays is logged.", ADR_0016),
+    ):
+        assert f"(adr/{adr})" in _bullet(rules, rule), rule
+    assert "nothing in daily use can delete from the bucket, and versioning keeps" in rules
+    zone = _section(text, "## The raw zone")
+    assert "except that the export's `ip_addr` is dropped first" in zone
+    assert "it wrongly sends the track lookups to the bucket" in _section(text, "## Overview")
+    # GitHub Actions ran the sync once. It runs CI only now.
+    assert re.findall(r"GitHub Actions[^.,]*", text) == ["GitHub Actions runs CI only"]
+    # The repo is public: no date, and so none of a play, a delivery or a run.
+    assert not re.search(rf"\b(?:19|20)\d\d\b|\d (?:{MONTH_NAME})", text)
+
 
 
 def _ingestion_files() -> list[str]:
@@ -9904,22 +9348,6 @@ def test_adr_0034_records_the_layout_and_the_docs_describe_it():
         "with what they share in the root"
     )
     assert map_line in _section(_read("CLAUDE.md"), "## Folder map").splitlines()
-    architecture = _read("docs/architecture.md")
-    (paragraph,) = [
-        line for line in architecture.splitlines() if line.startswith("The loaders are in")
-    ]
-    assert f"one folder per source ([ADR 0034](adr/{ADR_0034}))" in paragraph
-    for piece in (
-        "`api/` is the sync",
-        "The API's part of the load (`load_api.py`) and its fake (`fake_api.py`) are in `api/` "
-        "too: they run on my laptop only and are not in the zip.",
-        "`export/` is the fake export, the uploader and the export's part of the load.",
-        "`lookups/` is the track lookups, their part of the load and their fake answers.",
-        "What all three share stays in the root",
-    ):
-        assert piece in paragraph, piece
-    for name in INGESTION_LAYOUT[""][1:]:
-        assert f"`{name}`" in paragraph, name
 
 
 def test_the_docs_say_how_the_dashboard_is_built_and_opened():
@@ -10036,39 +9464,6 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     # The plan links nowhere but this repo's own files, and gives one address: this laptop's.
     assert set(re.findall(r"https?://[^\s)`]+", plan)) == {address}
     assert not re.search(r"\]\((?!\.\./docs/)[^)]*\)", plan)
-
-    # The architecture's last step: what a static site is, the two build steps, the one
-    # warehouse rule, and where it is served.
-    architecture = _read("docs/architecture.md")
-    (serve,) = [line for line in architecture.splitlines() if line.startswith("6. **Serve.**")]
-    for piece in (
-        "An Evidence dashboard, in phase 4, that reads only from `marts`.",
-        "[dashboard/README.md](../dashboard/README.md)",
-        "The Evidence project in `dashboard/` exists, with all seven pages of step 1: the "
-        "Overview, the Charts page, the Habits page, a Data health page that shows the sync's "
-        "runs, the possible gaps, the playlists and the last dbt build's results, and checks "
-        "that the rows the site was built with match the marts, and a detail page each for an "
-        "artist, a song and a playlist, which shows the one its address asks for and which "
-        "each name on the Overview and the Charts page links to, wherever it has one.",
-        "The build's results come from the file dbt writes, "
-        "`transform/target/run_results.json`: the one thing a source query reads that is not "
-        f"in `marts` ([ADR 0037](adr/{ADR_0037})).",
-        "Another hands them each session with its length in whole minutes, so no page reads "
-        "an instant.",
-        "Evidence builds a **static site**: plain files that any web server can hand out, with "
-        "no database behind them.",
-        "The source step runs each query in `dashboard/sources/` on the warehouse and saves "
-        "the rows as Parquet files.",
-        "the browser runs each page's own SQL on them",
-        "So the site shows the warehouse as it was when it was built.",
-        "the same rule picks it, so fake data never lands in a site of real plays "
-        "([ADR 0023](adr/0023-one-rule-picks-the-warehouse.md))",
-        "`make dashboard` builds the site, then serves it on my laptop only.",
-        "`REFRESH=1` runs `make all` first, and `PHONE=1` serves it to the home network.",
-        f"([ADR 0030](adr/{ADR_0030}))",
-        "CI builds the site from fake data in a job of its own.",
-    ):
-        assert piece in serve, piece
 
     # The phase 4 spec: what of step 1 is built, above the scope table.
     spec = _read(PHASE_4)
@@ -10260,19 +9655,6 @@ def test_adr_0035_puts_each_songs_first_play_in_a_mart_of_its_own_and_the_docs_f
     )
     assert "Decide when the Overview page is built" not in plan
 
-    # The architecture names it as the eighteenth model, after phase 2's.
-    (transform,) = [
-        line
-        for line in _read("docs/architecture.md").splitlines()
-        if line.startswith("5. **Transform.**")
-    ]
-    assert (
-        "then builds and tests the twenty-four. That is every model of phase 2. The eighteenth is "
-        f"phase 4's: `{FIRST_PLAY_MART}`, a table in `marts` with one row per track per user, "
-        "the user's first counted play of the track and its New Zealand day, read from "
-        "`fct_plays` alone, and a test holds each row to that play "
-        f"([ADR 0035](adr/{ADR_0035})). The last six are phase 4's too,"
-    ) in transform
     # The .yml's header counts the marts and the tests in transform/tests/ too.
     marts_header = marts_yml.partition("version: 2")[0]
     # Eleven with this mart, and fifteen since the sync's four (ADR 0037).
@@ -11148,16 +10530,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
 
 
 def test_the_docs_say_every_page_is_built_and_warns_when_the_last_build_failed():
-    # The architecture, the data model and the phase 4 spec: every page of step 1 is built,
+    # The phase 4 spec: every page of step 1 is built,
     # and each warns when the last dbt build had a failure.
-    (serve,) = [
-        line for line in _read("docs/architecture.md").splitlines() if line.startswith("6. ")
-    ]
-    assert "exists, with all seven pages of step 1: " in serve
-    assert (
-        f"([ADR 0037](adr/{ADR_0037})). Every page reads those results too, and warns at its "
-        "top when the last build had a failure. One source query hands the pages a row per play"
-    ) in serve
     (so_far,) = [
         line
         for line in _read("docs/phases/phase-4-dashboard.md").splitlines()
@@ -11759,7 +11133,6 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     assert f"([ADR 0038](../docs/adr/{ADR_0038}))" in _bullet(
         _section(plan, "## Rules for every page"), "One look."
     )
-    assert f"([ADR 0038](adr/{ADR_0038}))" in _read("docs/architecture.md")
     assert f"([ADR 0038](../adr/{ADR_0038}))" in _read("docs/phases/phase-4-dashboard.md")
 
     # What the plan says of the look is what the files hold.
