@@ -8,7 +8,8 @@
 -- A page does no date arithmetic. What it needs is worked out here, once, by the warehouse:
 -- - day_number counts days, so "the 7 days before" is day numbers and never a date;
 -- - year_before_number and two_years_before_number are the day numbers of the same date
---   one and two years before, for "last 12 months" (29 February takes the 28th);
+--   one and two years before, for "last 12 months" and the Overview's "this time last
+--   year" (29 February takes the 28th);
 -- - month_number counts months, so "the three months before" is month numbers, and
 --   january_number is the month number of the day's year's January;
 -- - month_start_number, month_end_number, year_start_number and year_end_number are the day

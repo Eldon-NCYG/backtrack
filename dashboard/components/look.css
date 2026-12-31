@@ -237,3 +237,60 @@ html {
 	font-size: 12px;
 	line-height: 1.5;
 }
+
+/* This time last year: one row on a laptop, with the card's title and note beside the three
+   and not over them. A long name is cut, and is whole in its title. */
+#evidence-main-article .last-year .three {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px 24px;
+}
+
+#evidence-main-article .last-year .one {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+
+#evidence-main-article .last-year .two-lines {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+
+#evidence-main-article .last-year .one-line {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	overflow: hidden;
+}
+
+/* Inside the words: the box that cuts a name would cut the ring too. */
+#evidence-main-article .last-year .names a:focus-visible {
+	outline-offset: -2px;
+}
+
+@media (min-width: 1024px) {
+	#evidence-main-article .last-year .card {
+		display: grid;
+		grid-template-columns: 160px minmax(0, 1fr);
+		column-gap: 24px;
+	}
+
+	#evidence-main-article .last-year .card > .title {
+		align-self: end;
+	}
+
+	#evidence-main-article .last-year .card > .body {
+		grid-column: 2;
+		grid-row: 1 / span 2;
+		align-self: center;
+		margin: 0;
+	}
+
+	#evidence-main-article .last-year .three {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}

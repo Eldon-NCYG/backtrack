@@ -980,6 +980,179 @@ left join backtrack.covers as covers
 order by ranked.rank
 ```
 
+```sql last_year
+-- The most played song, artist and album of the period a year earlier: a row for each, and
+-- none for all time, for a custom range longer than a year, or when no counted play was
+-- heard then. The three are ranked as the top lists and the Charts page's albums are.
+with picked as materialized (
+    select
+        kind,
+        start_day,
+        end_day
+    from ${period}
+),
+
+-- What the period's own days say, read in one pass: a join for its first day and one for its
+-- last took the browser's DuckDB half a second on a history of 12 years.
+ends as materialized (
+    select
+        picked.kind,
+        min(days.day_number) as first_number,
+        case
+            when picked.kind = 'year' then min(days.january_number)
+            else min(days.month_number)
+        end as first_month,
+        case
+            when picked.kind = 'year' then max(days.january_number) + 11
+            else max(days.month_number)
+        end as last_month,
+        min(days.year_before_number) as first_before,
+        max(days.year_before_number) as last_before
+    from backtrack.days as days
+    cross join picked
+    where
+        days.day between picked.start_day and picked.end_day
+        and picked.kind <> 'all'
+    group by picked.kind
+),
+
+-- The days a year earlier that the warehouse holds. A year or a run of months is the whole
+-- of last year's, also when this one is not over. Any other period is the same dates, which
+-- the warehouse has counted back: when its last day a year back is not before its first
+-- day, it is longer than a year. The card names the days as the page names the period's own.
+held as materialized (
+    select
+        min(days.day) as start_day,
+        max(days.day) as end_day,
+        arg_min(days.day_label, days.day) as start_label,
+        arg_max(days.day_label, days.day) as end_label
+    from backtrack.days as days
+    cross join ends
+    where
+        ends.last_before < ends.first_number
+        and case
+            when ends.kind in ('year', 'months')
+                then days.month_number between ends.first_month - 12 and ends.last_month - 12
+            else days.day_number between ends.first_before and ends.last_before
+        end
+),
+
+song_plays as materialized (
+    select
+        plays.track_id,
+        plays.track_name,
+        plays.artist_id,
+        plays.artist_name,
+        plays.album_id,
+        count(*) as plays
+    from backtrack.plays as plays
+    cross join held
+    where
+        plays.is_counted
+        and plays.date_nz between held.start_day and held.end_day
+    group by
+        plays.track_id,
+        plays.track_name,
+        plays.artist_id,
+        plays.artist_name,
+        plays.album_id
+),
+
+items as (
+    select
+        'song' as kind,
+        track_id as item_id,
+        coalesce(track_name, '(no name)') as sorts_as,
+        case
+            when song_plays.artist_id is null then '(no artist yet)'
+            else coalesce(nullif(song_plays.artist_name, ''), '(no name)')
+        end as artist,
+        '/song/?id=' || url_encode(track_id) as name_link,
+        '/artist/?id=' || url_encode(artist_id) as artist_link,
+        plays
+    from song_plays
+    union all
+    select
+        'artist' as kind,
+        artist_id as item_id,
+        coalesce(artist_name, '(no name)') as sorts_as,
+        '' as artist,
+        '/artist/?id=' || url_encode(artist_id) as name_link,
+        null as artist_link,
+        sum(plays) as plays
+    from song_plays
+    where artist_id is not null
+    group by
+        artist_id,
+        artist_name
+    union all
+    select
+        'album' as kind,
+        song_plays.album_id as item_id,
+        coalesce(albums.album_name, '(no name)') as sorts_as,
+        '' as artist,
+        null as name_link,
+        null as artist_link,
+        sum(song_plays.plays) as plays
+    from song_plays
+    left join backtrack.albums as albums
+        on song_plays.album_id = albums.album_id
+    where song_plays.album_id is not null
+    group by
+        song_plays.album_id,
+        albums.album_name
+),
+
+ranked as (
+    select
+        kind,
+        item_id,
+        sorts_as,
+        artist,
+        name_link,
+        artist_link,
+        plays,
+        row_number() over (
+            partition by kind
+            order by
+                plays desc,
+                sorts_as,
+                item_id
+        ) as rank
+    from items
+)
+
+select
+    ranked.kind,
+    case ranked.kind when 'song' then 'Song' when 'artist' then 'Artist' else 'Album' end as label,
+    ranked.item_id,
+    coalesce(nullif(ranked.sorts_as, ''), '(no name)') as name,
+    ranked.artist,
+    ranked.name_link,
+    ranked.artist_link,
+    cast(ranked.plays as integer) as plays,
+    case
+        when held.start_day = held.end_day then ''
+        when left(held.start_day, 7) = left(held.end_day, 7)
+            then split_part(held.start_label, ' ', 1) || ' to '
+        when left(held.start_day, 4) = left(held.end_day, 4)
+            then left(held.start_label, -5) || ' to '
+        else held.start_label || ' to '
+    end
+    || held.end_label as range_label,
+    covers.link_kind as cover_kind,
+    covers.link_id as cover_id,
+    covers.image_url as cover_image
+from ranked
+left join backtrack.covers as covers
+    on covers.kind = ranked.kind
+    and ranked.item_id = covers.item_id
+cross join held
+where ranked.rank = 1
+order by
+    case ranked.kind when 'song' then 1 when 'artist' then 2 else 3 end
+```
+
 {#if build_warning[0]?.failed > 0}
 
 <Alert status=warning>
@@ -992,7 +1165,7 @@ order by ranked.rank
 
 <PeriodFilter {months} {period} />
 
-<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, number_one, number_one_over_time, top_artists, playlist_state, top_playlists}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:number_one let:number_one_over_time let:top_artists let:playlist_state let:top_playlists>
+<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, number_one, number_one_over_time, top_artists, playlist_state, top_playlists, last_year}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:number_one let:number_one_over_time let:top_artists let:playlist_state let:top_playlists let:last_year>
 
 Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
@@ -1102,6 +1275,35 @@ No song first played in this period reached 3 plays in its first 14 days.
 {/if}
 
 </Card>
+
+{#if last_year.error}
+
+<Card title="This time last year">
+
+<p class="text-[13px] text-base-content-muted" role="alert">These figures could not be read.</p>
+
+</Card>
+
+{:else if last_year.length > 0}
+
+<div class="last-year">
+<Card title="This time last year" note={last_year[0].range_label}>
+<div class="three">
+{#each last_year as item}
+<div class="one">
+<Cover id={item.item_id} name={item.name} linkKind={item.cover_kind} linkId={item.cover_id} image={item.cover_image} />
+<div class="names">
+<div class="two-lines font-medium" title={item.name}>{#if item.name_link}<a href={item.name_link}>{item.name}</a>{:else}{item.name}{/if}</div>
+<div class="one-line second-line" title={item.artist}>{item.label}{#if item.artist}{' · '}{#if item.artist_link}<a href={item.artist_link}>{item.artist}</a>{:else}{item.artist}{/if}{/if}</div>
+</div>
+<div class="flex-none">{fmt(item.plays, 'num0')} {#if item.plays === 1}play{:else}plays{/if}</div>
+</div>
+{/each}
+</div>
+</Card>
+</div>
+
+{/if}
 
 <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 

@@ -311,6 +311,8 @@ def test_every_cover_is_handed_its_items_own_link_and_image():
     assert tags == [
         props("top_songs[0]", ".song", ".track_id", " size={200}"),
         props("song", ".song", ".track_id", " size={52}"),
+        # Last year's three have a list's cover: 40 px, the component's own size.
+        props("item", ".name", ".item_id"),
         props("row", "[name]", "[id]", " {size}"),
     ]
 
@@ -437,6 +439,7 @@ def test_nothing_is_wider_than_a_phone():
         (LOOK, "#evidence-main-article .tile"),
         (LOOK, "#evidence-main-article .names, #evidence-main-article .number-one"),
         (LOOK, "#evidence-main-article .number-one-chart"),
+        (LOOK, "#evidence-main-article .last-year .one"),
         (COMPONENTS / "Card.svelte", ".card"),
         (COMPONENTS / "RankedList.svelte", "li"),
         (COMPONENTS / "RankedList.svelte", ".names"),
@@ -498,6 +501,34 @@ def test_nothing_is_wider_than_a_phone():
                         widths += [int(size) for size in re.findall(r"(\d+)px", value)]
         widths += [int(size) for size in re.findall(r'\bwidth="(\d+)"', _markup(file))]
     assert max(widths) <= 342
+
+
+def test_last_years_card_is_one_row_on_a_laptop_and_stacks_on_a_phone():
+    # Its title and days beside the three and not over them, which is what keeps it slim.
+    article = "#evidence-main-article"
+    laptop = "(min-width: 1024px)"
+    card = _rule(LOOK, f"{article} .last-year .card", laptop)
+    assert "display: grid;" in card
+    assert "grid-template-columns: 160px minmax(0, 1fr);" in card
+    body = _rule(LOOK, f"{article} .last-year .card > .body", laptop)
+    assert "grid-column: 2;" in body and "grid-row: 1 / span 2;" in body and "margin: 0;" in body
+    three = f"{article} .last-year .three"
+    assert "grid-template-columns: repeat(3, minmax(0, 1fr));" in _rule(LOOK, three, laptop)
+    # One column under that width.
+    assert "display: grid;" in _rule(LOOK, three)
+    assert "grid-template-columns: minmax(0, 1fr);" in _rule(LOOK, three)
+    # A very long name is cut after two lines and an artist's after one, and each is whole in
+    # its title, so no name makes the card tall.
+    for name, lines in (("two-lines", 2), ("one-line", 1)):
+        rule = _rule(LOOK, f"{article} .last-year .{name}")
+        assert f"-webkit-line-clamp: {lines};" in rule and "overflow: hidden;" in rule, name
+        assert "display: -webkit-box;" in rule and "-webkit-box-orient: vertical;" in rule, name
+    # What is cut off at the box's edge would cut the ring round a link too.
+    assert "outline-offset: -2px" in _rule(LOOK, f"{article} .last-year .names a:focus-visible")
+    # The card's parts are named by the card itself.
+    card = _markup(COMPONENTS / "Card.svelte")
+    for part in ('class="card"', 'class="title"', 'class="note"', 'class="body"'):
+        assert card.count(part) == 1, part
 
 
 def test_the_lists_numbers_have_a_title_over_them_only_when_there_are_numbers():

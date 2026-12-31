@@ -9474,7 +9474,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period "
         "filter, the most played song with its plays over the period, five totals, new "
-        "favourites and the top lists, with covers), the "
+        "favourites, this time last year and the top lists, with covers), the "
         "Charts page (tabs for songs, artists, albums and playlists, each with a top "
         "15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
@@ -9690,8 +9690,8 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     overview = _table_row(so_far, "Overview")[2]
     assert overview == (
         "The period filter, the number one song with its plays over the period, the five "
-        "totals, new favourites, and the top 15 songs, artists and playlists. The number one, "
-        "the new favourites and the three lists show covers. "
+        "totals, new favourites, this time last year, and the top 15 songs, artists and "
+        "playlists. Every song, artist, album and playlist it names has a cover. "
         "How each figure is counted is in one closed section at the end. Rank movement and the "
         "genre mix are not built."
     )
@@ -9700,8 +9700,9 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     assert planned == (
         "The most played song, with its cover, its share, its biggest day, the day it was "
         "first played, and its plays per day or month. Five totals: plays, different songs, "
-        "different artists, songs new to me, and sessions. Then new favourites (below), and the "
-        "top 15 songs, artists and playlists. A genre mix is added in step 2."
+        "different artists, songs new to me, and sessions. Then new favourites (below); the most "
+        "played song, artist and album of this time last year; and the top 15 songs, artists and "
+        "playlists. A genre mix is added in step 2."
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
@@ -9787,6 +9788,17 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "A month, a year or a run of months that is not over is compared with as many days "
             "from the start of the one before, and never past its end: with data to 8 November, "
             "November is compared with 1 to 8 October.",
+        ),
+        "This time last year.": (
+            "the most played song, artist and album of the period a year earlier",
+            "by the rules of the top lists and of the Charts page's albums, ties included.",
+            "A month, a run of months or a year is the whole of last year's, also when this one "
+            "is not over.",
+            "Any other period is the same dates a year earlier, where 29 February takes the "
+            "28th.",
+            "The card names the days it is of, and only days the warehouse holds.",
+            "It is not there for all time, for a custom range longer than a year, or when "
+            "nothing counted was played then.",
         ),
         "The top lists hold fifteen rows,": (
             "or all there are when there are fewer. A tie goes to the name that sorts first.",
@@ -11061,8 +11073,9 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
     charts = _read("dashboard/pages/charts.md")
     for lead, pieces in {
         "A name opens its page.": (
-            "Each song, artist and playlist named in the new favourites and in the three top "
-            "lists is a link to its detail page, and so is each one on the Charts page.",
+            "Each song, artist and playlist named in the new favourites, in this time last year "
+            "and in the three top lists is a link to its detail page, and so is each one on the "
+            "Charts page.",
             "The link is made from the ID, percent-encoded as the detail pages' own links are, "
             "and never from the name: two songs with one name open two pages.",
             "A song with no artist yet has no artist link.",
