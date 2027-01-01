@@ -9474,7 +9474,7 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period "
         "filter, the most played song with its plays over the period, five totals, new "
-        "favourites, the top lists, plays over time and the listening clock, with covers), the "
+        "favourites and the top lists, with covers), the "
         "Charts page (tabs for songs, artists, albums and playlists, each with a top "
         "15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
@@ -9690,10 +9690,18 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     overview = _table_row(so_far, "Overview")[2]
     assert overview == (
         "The period filter, the number one song with its plays over the period, the five "
-        "totals, new favourites, top songs, artists and playlists, plays over time, and the "
-        "listening clock. The number one, the new favourites and the three lists show covers. "
+        "totals, new favourites, and the top 15 songs, artists and playlists. The number one, "
+        "the new favourites and the three lists show covers. "
         "How each figure is counted is in one closed section at the end. Rank movement and the "
         "genre mix are not built."
+    )
+    # The plan of the pages says the same: the lists end the page, but for how it counts.
+    planned = _table_row(_section(plan, "## Pages"), "Overview")[2]
+    assert planned == (
+        "The most played song, with its cover, its share, its biggest day, the day it was "
+        "first played, and its plays per day or month. Five totals: plays, different songs, "
+        "different artists, songs new to me, and sessions. Then new favourites (below), and the "
+        "top 15 songs, artists and playlists. A genre mix is added in step 2."
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
@@ -9780,7 +9788,9 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
             "from the start of the one before, and never past its end: with data to 8 November, "
             "November is compared with 1 to 8 October.",
         ),
-        "The top lists hold ten rows.": ("A tie goes to the name that sorts first.",),
+        "The top lists hold fifteen rows,": (
+            "or all there are when there are fewer. A tie goes to the name that sorts first.",
+        ),
         "Numbers reach the browser as decimals.": (
             "a page makes a count a whole number again before it shows it.",
         ),
@@ -10133,7 +10143,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     labels = _bullet(limits, "A chart's axis shows every label after the page is printed.")
     for piece in (
         'each cut down to a character or two, such as "1…", until another period or tab is picked.',
-        "The Charts page's line chart and the Overview's bar charts all do it.",
+        "The Charts page's line chart and the Overview's bar chart both do it.",
         "`showAllXAxisLabels=false`",
     ):
         assert piece in labels, piece
@@ -10385,9 +10395,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "The day shows its share of the period's counted plays, to one decimal.",
             "A tie goes to the earlier hour, and to the earlier weekday counting from Monday.",
         ),
-        "The listening clock is the Overview's.": (
-            "counted plays by weekday and hour, all 7 by 24 cells, Monday first.",
-            "The page holds a copy of the query, and a test fails when the two differ.",
+        "The listening clock.": (
+            "Counted plays by weekday and hour, all 7 by 24 cells, Monday first.",
         ),
         "Every day for a year.": (
             "One cell for each day of the year that ends on the period's last day: that day and "

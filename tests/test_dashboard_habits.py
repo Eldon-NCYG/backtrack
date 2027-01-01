@@ -670,13 +670,38 @@ def test_every_weekday_has_its_name_and_every_hour_its_two_digits(zone):
 # The listening clock.
 
 
-def test_the_listening_clock_is_the_overviews_query_and_gives_its_counts(zone):
-    # One query, kept on both pages: a copy, held equal here.
-    assert page_queries(HABITS)["listening_clock"] == page_queries(OVERVIEW)["listening_clock"]
+def test_the_listening_clock_has_every_cell_and_counts_only_the_periods_counted_plays(zone):
+    in_order = [(weekday, f"{hour:02}") for weekday in WEEKDAYS for hour in range(24)]
+    plays = [
+        # Sunday 8 November at 11 pm, twice, and once skipped. Monday 2 November at midnight.
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23, counted=False, skipped=True),
+        Play("2026-11-02", hour=0),
+        # A Sunday outside the last 7 days.
+        Play("2026-11-01", hour=23),
+    ]
+    con = _site(plays, "2026-11-08", zone)
 
+    cells = _q(con, "listening_clock", picked("7d"))
+
+    assert [(cell["weekday"], cell["hour"]) for cell in cells] == in_order
+    played = {(cell["weekday"], cell["hour"]): cell["plays"] for cell in cells if cell["plays"]}
+    assert played == {("Mon", "00"): 1, ("Sun", "23"): 2}
+    assert all(
+        cell["plays"] == 0 for cell in cells if (cell["weekday"], cell["hour"]) not in played
+    )
+
+    # With nothing played at all, every cell is still there, at zero.
+    empty = _q(_site([], "2026-11-08", zone), "listening_clock", picked("7d"))
+    assert [(cell["weekday"], cell["hour"], cell["plays"]) for cell in empty] == [
+        (weekday, hour, 0) for weekday, hour in in_order
+    ]
+
+
+def test_the_listening_clock_gives_the_weeks_counts(zone):
     con = _session_site(zone)
     cells = _q(con, "listening_clock", WEEK)
-    assert cells == run_page_query(con, OVERVIEW, "listening_clock", WEEK)
     # All 7 by 24 cells, Monday first and each day's hours in order, whatever was played.
     assert [(cell["weekday"], cell["hour"]) for cell in cells] == [
         (weekday, f"{hour:02d}") for weekday in WEEKDAYS for hour in range(24)
@@ -1737,7 +1762,7 @@ def test_the_session_totals_are_four_big_values_or_one_sentence():
     assert "The typical session is the median" in shown
 
 
-def test_the_busiest_hour_and_day_stand_above_the_overviews_clock():
+def test_the_busiest_hour_and_day_stand_above_the_clock():
     section = _sections()["When I listen"]
     ((shown, sentence),) = re.findall(
         r"^\{#if busiest\[0\]\?\.plays > 0\}\n(.*?)^\{:else if busiest\.dataLoaded\}\n(.*?)"
@@ -1753,16 +1778,8 @@ def test_the_busiest_hour_and_day_stand_above_the_overviews_clock():
     ]
     assert sentence.strip() == "No plays in this period."
     # The clock is outside the `{#if}`: it is drawn, and its query run, whatever the period
-    # holds. It is drawn as the Overview draws it, where the title is the card's and the
-    # chart has the card's colour behind it.
+    # holds.
     assert section.endswith("{/if}\n\n" + CLOCK + "\n")
-    title = ' title="Plays by weekday and hour, New Zealand time"'
-    on_a_card = " echartsOptions={{backgroundColor: 'transparent'}}"
-    in_the_card = CLOCK.replace(title, "").replace(" emptySet", on_a_card + " emptySet")
-    assert (
-        '<Card title="Listening clock" note="Plays by weekday and hour, New Zealand time">\n\n'
-        f"{in_the_card}\n</Card>\n"
-    ) in _page_text(OVERVIEW)
     assert _page_text(HABITS).count("<Heatmap ") == 2
 
 

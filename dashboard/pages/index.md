@@ -642,7 +642,7 @@ order by
 -- page and the song's own page do, so a song has one rank on all three. The song and its
 -- artist each link to their own page by ID: a song with no artist yet has no artist link.
 --
--- The cover is joined to the ten rows once they are counted and ranked, here and in the two
+-- The cover is joined to the fifteen rows once they are counted and ranked, here and in the two
 -- lists below, so no join can change a figure or a place.
 with counted as (
     select
@@ -682,7 +682,7 @@ ranked as (
         plays
     from counted
     order by rank
-    limit 10
+    limit 15
 )
 
 select
@@ -849,7 +849,7 @@ ranked as (
         plays
     from counted
     order by rank
-    limit 10
+    limit 15
 )
 
 select
@@ -958,7 +958,7 @@ ranked as (
         plays
     from counted
     order by rank
-    limit 10
+    limit 15
 )
 
 select
@@ -980,90 +980,6 @@ left join backtrack.covers as covers
 order by ranked.rank
 ```
 
-```sql plays_over_time
-with buckets as (
-    select
-        days.day,
-        case when period.grain = 'month' then days.year_month else days.day end as bucket,
-        case when period.grain = 'month' then days.month_label else days.day_label end as label
-    from backtrack.days as days
-    cross join ${period} as period
-    where days.day between period.start_day and period.end_day
-),
-
-plays_per_day as (
-    select
-        date_nz,
-        count(*) as plays
-    from backtrack.plays
-    where is_counted
-    group by date_nz
-)
-
-select
-    buckets.bucket,
-    buckets.label,
-    cast(coalesce(sum(plays_per_day.plays), 0) as integer) as plays
-from buckets
-left join plays_per_day
-    on buckets.day = plays_per_day.date_nz
-group by
-    buckets.bucket,
-    buckets.label
-order by buckets.bucket
-```
-
-```sql listening_clock
-with weekdays as (
-    select
-        day_of_week,
-        weekday
-    from (
-        values
-        (1, 'Mon'), (2, 'Tue'), (3, 'Wed'), (4, 'Thu'), (5, 'Fri'), (6, 'Sat'), (7, 'Sun')
-    ) as weekdays (day_of_week, weekday)
-),
-
-hours as (
-    select hour_nz
-    from (
-        values
-        (0), (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11),
-        (12), (13), (14), (15), (16), (17), (18), (19), (20), (21), (22), (23)
-    ) as hours (hour_nz)
-),
-
-counted as (
-    select
-        plays.day_of_week,
-        plays.hour_nz,
-        count(*) as plays
-    from backtrack.plays as plays
-    cross join ${period} as period
-    where
-        plays.is_counted
-        and plays.date_nz between period.start_day and period.end_day
-    group by
-        plays.day_of_week,
-        plays.hour_nz
-)
-
-select
-    weekdays.day_of_week,
-    weekdays.weekday,
-    hours.hour_nz,
-    lpad(cast(hours.hour_nz as varchar), 2, '0') as hour,
-    cast(coalesce(counted.plays, 0) as integer) as plays
-from weekdays
-cross join hours
-left join counted
-    on weekdays.day_of_week = counted.day_of_week
-    and hours.hour_nz = counted.hour_nz
-order by
-    weekdays.day_of_week,
-    hours.hour_nz
-```
-
 {#if build_warning[0]?.failed > 0}
 
 <Alert status=warning>
@@ -1076,7 +992,7 @@ order by
 
 <PeriodFilter {months} {period} />
 
-<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, number_one, number_one_over_time, top_artists, playlist_state, top_playlists, plays_over_time, listening_clock}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:number_one let:number_one_over_time let:top_artists let:playlist_state let:top_playlists let:plays_over_time let:listening_clock>
+<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, number_one, number_one_over_time, top_artists, playlist_state, top_playlists}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:number_one let:number_one_over_time let:top_artists let:playlist_state let:top_playlists>
 
 Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
@@ -1216,18 +1132,6 @@ No song first played in this period reached 3 plays in its first 14 days.
 {/if}
 
 </div>
-
-<Card title="Plays per {period[0]?.grain}" note="Counted plays over the period">
-
-<BarChart data={plays_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false yAxisTitle="Plays" echartsOptions={{backgroundColor: 'transparent', yAxis: {minInterval: 1, nameTextStyle: {backgroundColor: 'transparent'}}}} emptySet=pass emptyMessage="No days in this period." />
-
-</Card>
-
-<Card title="Listening clock" note="Plays by weekday and hour, New Zealand time">
-
-<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 valueLabels=false echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass emptyMessage="No plays in this period." />
-
-</Card>
 
 <Details title="How this is counted">
 
