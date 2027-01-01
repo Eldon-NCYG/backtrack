@@ -494,13 +494,13 @@ This page is about the pipeline and not about a period, so it has no period filt
 <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 <div class="grid min-w-0 grid-rows-[auto_1fr] gap-6">
 <Card title="The sync">
-<h3 class="label">Sync status</h3>
+<h3 class="sentence-title">Sync status</h3>
 <Status data={sync} column=sentence />
 </Card>
 <Card title="Playlists">
-<h3 class="label">Playlists with no name</h3>
+<h3 class="sentence-title">Playlists with no name</h3>
 <Status data={nameless} column=sentence />
-<h3 class="label">Playlist answers</h3>
+<h3 class="sentence-title">Playlist answers</h3>
 <Status data={answers} column=sentence />
 </Card>
 </div>
@@ -525,8 +525,8 @@ This page is about the pipeline and not about a period, so it has no period filt
 </div>
 
 <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-<StatusList data={result_counts} title="The last dbt build" empty="The build gave no results." name=result count=models_and_tests countTitle="Models and tests">
-<h3 class="label">Last build</h3>
+<StatusList data={result_counts} title="The last dbt build" empty="The build gave no results." name=result count=models_and_tests countTitle="Models and tests" countOne="model or test">
+<h3 class="sentence-title">Last build</h3>
 <Status data={build} column=sentence />
 </StatusList>
 <StatusList data={not_passed} title="What did not pass" empty="Every model and test passed." name=name detail=kind status=result rows={10} />

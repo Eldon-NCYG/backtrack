@@ -2,8 +2,8 @@
 	// A list in a card whose rows have a status: a name, its figures in words, a second line,
 	// and a status or a count at the end.
 	// `data` is a page's query, whose rows show in its own order. `name`, `detail`, `status` and
-	// `count` name its columns, and `countTitle` stands over the counts. `facts` gives each
-	// figure's column the words in front of it. A name can be a status too: the mark in front of
+	// `count` name its columns. `countTitle` stands over the counts, and `countOne` is what a
+	// screen reader hears after a count of one. `facts` gives each figure's column the words in front of it. A name can be a status too: the mark in front of
 	// it is its icon. `empty` is the sentence shown when the query has answered with no rows, and
 	// `rows` how many rows show before a button gives the rest. What the page puts inside stands
 	// over the rows.
@@ -21,6 +21,7 @@
 	export let status = undefined;
 	export let count = undefined;
 	export let countTitle = '';
+	export let countOne = '';
 	export let rows = undefined;
 
 	const written = (value) => (typeof value === 'number' ? fmt(value, 'num0') : value);
@@ -29,7 +30,9 @@
 </script>
 
 <Card {title}>
-	<slot />
+	{#if $$slots.default}
+		<div class="over"><slot /></div>
+	{/if}
 	<QueryLoad {data} height={120} let:loaded>
 		{#if count}
 			<div class="titles" aria-hidden="true">{countTitle}</div>
@@ -56,7 +59,9 @@
 					{#if count}
 						<div class="end">
 							{fmt(row[count], 'num0')}
-							<span class="sr-only">{countTitle.toLowerCase()}</span>
+							<span class="sr-only"
+								>{row[count] === 1 ? countOne : countTitle.toLowerCase()}</span
+							>
 						</div>
 					{/if}
 				</li>
@@ -73,6 +78,11 @@
 </Card>
 
 <style>
+	/* A sentence over the rows. */
+	.over {
+		margin-bottom: 16px;
+	}
+
 	ul {
 		display: grid;
 		gap: 12px;

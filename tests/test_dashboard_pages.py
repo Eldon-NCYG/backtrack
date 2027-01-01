@@ -2780,7 +2780,7 @@ def test_only_our_cards_and_the_covers_are_written_by_hand():
         # Boxes alone around them, and the label over each of four sentences.
         tags = re.findall(r"<[a-z][^>]*>", QUERY_BLOCK.sub("", text))
         boxes = [tag for tag in tags if not re.fullmatch(r'<div class="[\w :.\[\]-]+">', tag)]
-        assert boxes == ['<h3 class="label">'] * 4
+        assert boxes == ['<h3 class="sentence-title">'] * 4
     # No query of a page writes markup.
     for page in (CHARTS, *DETAILS):
         for name, sql in page_queries(page).items():
@@ -3033,7 +3033,10 @@ def test_every_number_a_page_shows_names_its_format():
             assert markup.count("row[share]") == markup.count("fmt(row[share], 'pct1')") == 1
         if component.stem == "StatusList":
             # So are the figures and the count here. A fact can be text, which is left as it is.
-            assert markup.count("row[count]") == markup.count("fmt(row[count], 'num0')") == 1
+            # The count is read once more, to pick the word a screen reader hears.
+            assert markup.count("row[count]") == 2
+            assert markup.count("fmt(row[count], 'num0')") == 1
+            assert markup.count("{row[count] === 1 ? ") == 1
             assert markup.count("row[column]") == markup.count("written(row[column])") == 1
         if component.stem == "StatusTile":
             assert markup.count("[value]") == markup.count("written(loaded[0]?.[value])") == 1

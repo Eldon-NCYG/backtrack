@@ -608,6 +608,29 @@ def _contrast(one, other):
 NO_COLOUR = ("BackToCharts.svelte", "Cover.svelte", "Settled.svelte", "StatusTile.svelte")
 
 
+def test_the_stylesheet_reaches_into_a_component_only_where_it_means_to():
+    # Its rules are stronger than a component's own, so a class with the same name by chance
+    # would change that component on every page, as "label" once did to the period filter.
+    def classes(path):
+        return {
+            name
+            for _, selector, _ in _styles(path)
+            for name in re.findall(r"\.([A-Za-z][\w-]*)", selector)
+        }
+
+    shared = {path.name: classes(path) & classes(LOOK) for path in STYLED[1:]}
+    assert {name: found for name, found in shared.items() if found} == {
+        # The parts of a card, which a row of figures and last year's strip lay out their way.
+        "Card.svelte": {"card", "title", "body"},
+        # A cover's link gets no underline.
+        "Cover.svelte": {"cover"},
+        # A name and the line under it are the same in every list and in the pages' own rows.
+        "BarList.svelte": {"names", "second-line"},
+        "RankedList.svelte": {"names", "second-line", "pages"},
+        "StatusList.svelte": {"names"},
+    }
+
+
 def test_all_text_stands_out_from_what_is_behind_it():
     # At least 4.5 to 1, the least WCAG asks of small text. What Evidence colours itself, and
     # a colour one of its own rules gives in place of ours, only a browser shows.
@@ -1040,8 +1063,22 @@ def test_a_status_is_an_icon_and_its_words_and_each_mark_has_a_shape_of_its_own(
     drawn = re.findall(r"\{(?:#|:else )if kind === '(\w+)'\} (.*?)(?= \{(?::else|/if))", markup)
     assert sorted(kind for kind, _ in drawn) == sorted(kinds.values())
     assert len({shape for _, shape in drawn}) == len(kinds)
-    assert markup.count('<svg class="icon {kind}" viewBox="0 0 16 16" aria-hidden="true">') == 1
-    assert "</svg> {/if} <span>{words}</span>" in markup
+    # Every kind has one, and no style takes it away or leaves it no size.
+    assert (
+        '<span class="status"> {#if kind} '
+        '<svg class="icon {kind}" viewBox="0 0 16 16" aria-hidden="true"> {#if kind === '
+    ) in markup
+    assert markup.count("<svg") == 1
+    assert "{/if} </svg> {/if} <span>{words}</span> </span>" in markup
+    assert _rule(file, ".icon") == (
+        "flex: none; width: 1em; height: 1lh; fill: none; stroke: currentColor; "
+        "stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;"
+    )
+    for _, selector, body in _styles(file) + _styles(LOOK):
+        if re.search(r"\bsvg\b|\.(icon|status)\b", selector):
+            assert not re.search(r"display: none|visibility|opacity|clip", body), selector
+    # A long name with no space breaks, where it would push a phone's page sideways.
+    assert _rule(file, ".status").endswith("min-width: 0; overflow-wrap: anywhere;")
     # The words a mark leaves, and the kind it is, as the component's own code has them. Only a
     # tile, which always has an icon, gives the dash to words with no mark.
     script = re.search(r"<script>(.*?)</script>", text, re.DOTALL)[1]
@@ -1089,7 +1126,11 @@ def test_a_tile_has_its_title_its_mark_its_figure_its_word_and_one_muted_line():
         '<span class="tag"><Status text={loaded[0]?.[state]} always /></span> '
         "{:else} <Status text={figure} always /> {/if}"
     ) in markup
-    assert "<p>{loaded[0]?.[note]}</p>" in markup
+    # A time that is missing leaves the line empty, and never reads "null".
+    assert "<p>{loaded[0]?.[note] ?? ''}</p>" in markup
+    # The word goes under its figure where a phone has no room beside it.
+    figure = _rule(COMPONENTS / "StatusTile.svelte", ".figure")
+    assert figure.startswith("display: flex; flex-wrap: wrap;")
     assert '<p slot="error" role="alert">' in markup and "{@html" not in markup
     # One with no mark, as when there is nothing to judge, has the dash: never no icon.
     status = _read(COMPONENTS / "Status.svelte")
@@ -1110,16 +1151,25 @@ def test_a_tile_has_its_title_its_mark_its_figure_its_word_and_one_muted_line():
 def test_a_status_list_says_its_figures_in_words_and_when_it_has_none():
     markup = " ".join(_markup(COMPONENTS / "StatusList.svelte").split())
     # What the page puts inside stands over the rows, whatever the query gives.
-    assert markup.startswith("<Card {title}> <slot /> <QueryLoad ")
+    assert markup.startswith(
+        '<Card {title}> {#if $$slots.default} <div class="over"><slot /></div> {/if} <QueryLoad '
+    )
     # A name, a kind and a message are text, and the mark in front of one is its icon.
-    assert "<Status text={row[name]} />" in markup and "<Status text={row[status]} />" in markup
-    assert '<div class="second-line">{row[detail]}</div>' in markup
+    assert '<div class="name"><Status text={row[name]} /></div>' in markup
+    # The line under it and the status at the end are there when the page names their column,
+    # and for a screen reader too.
+    assert '{#if detail} <div class="second-line">{row[detail]}</div> {/if} </div>' in markup
+    assert '{#if status} <div class="end"><Status text={row[status]} /></div> {/if}' in markup
+    assert markup.count("aria-hidden") == 1
     assert "{@html" not in markup
     assert "{label} <b>{written(row[column])}</b>" in markup
     # The count's title is for the eye, over the numbers, and a screen reader hears it after
     # each number.
     assert '<div class="titles" aria-hidden="true">{countTitle}</div>' in markup
-    assert '<span class="sr-only">{countTitle.toLowerCase()}</span>' in markup
+    assert (
+        "{#if count} <div class=\"end\"> {fmt(row[count], 'num0')} "
+        '<span class="sr-only" >{row[count] === 1 ? countOne : countTitle.toLowerCase()}</span >'
+    ) in markup
     # The button says how many there are, and a list told no number shows every row.
     assert "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row}" in markup
     assert (

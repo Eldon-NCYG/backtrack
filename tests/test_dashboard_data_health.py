@@ -880,7 +880,8 @@ def test_the_page_does_not_judge_the_load_which_the_look_before_the_build_does(z
         assert gone not in text, gone
     for unknowable in ("of the rows this site shows", "Is it of this load"):
         assert unknowable not in text, unknowable
-    assert '\n<h3 class="label">Last build</h3>\n<Status data={build} column=sentence />\n' in text
+    titled = '<h3 class="sentence-title">Last build</h3>\n<Status data={build} column=sentence />'
+    assert f"\n{titled}\n" in text
     assert f"\n\n{AFTER_THE_LOAD}\n\n" in text
 
 
@@ -1254,7 +1255,7 @@ TILES = [
     "note=note />",
     '<StatusTile data={answers} title="Playlist answers" value=word note=last_saved />',
 ]
-LABEL = '<h3 class="label">{}</h3>'
+LABEL = '<h3 class="sentence-title">{}</h3>'
 SENTENCES = [
     # Each under its own label, as it was after it: the label, then the sentence.
     f"{LABEL.format('Sync status')}\n<Status data={{sync}} column=sentence />",
@@ -1265,7 +1266,7 @@ SENTENCES = [
     "<Status data={runs_note} column=short />",
     '<StatusList data={result_counts} title="The last dbt build" '
     'empty="The build gave no results." name=result count=models_and_tests '
-    'countTitle="Models and tests">\n'
+    'countTitle="Models and tests" countOne="model or test">\n'
     f"{LABEL.format('Last build')}\n<Status data={{build}} column=sentence />",
 ]
 VALUE_LINES = [
@@ -1369,6 +1370,24 @@ def test_every_part_is_in_a_titled_card_and_every_explanation_in_the_closed_sect
         'title="Playlists"',
         'title="Runs per day" note="Runs saved on each of the last 30 days"',
     ]
+    # The boxes in order, each by its columns. Each that holds a chart or a long name can be
+    # narrower than what is in it, and the chart is inside its card.
+    boxes = re.findall(
+        r'<(?:div class="(.*?)"|(/?(?:div|Card)|StatusTile|StatusList|BarChart)\b)', above
+    )
+    shape = " ".join(
+        f"[{columns}:" if columns else {"/div": "]", "Card": "Card(", "/Card": ")"}.get(tag, tag)
+        for columns, tag in boxes
+    )
+    assert shape == (
+        "[flex flex-col gap-6: "
+        f"[stat-cards six: {' '.join(['StatusTile'] * 6)} ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-3: "
+        "[grid min-w-0 grid-rows-[auto_1fr] gap-6: Card( ) Card( ) ] "
+        "[grid min-w-0 lg:col-span-2: Card( BarChart ) ] ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-2: StatusList StatusList ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-3: StatusList StatusList StatusList ]"
+    )
     # No Markdown heading, no stock table, and one line of text outside a card: the one under
     # the page's title, where the other pages say which days they show.
     assert not re.search(r"^#|DataTable|BigValue", above, re.MULTILINE)
@@ -1489,8 +1508,8 @@ FAULTS = {
         "<Status data={answers} column=word />",
     ),
     "two sentences change places": (
-        '<h3 class="label">Playlist answers</h3>',
-        '<h3 class="label">Playlists with no name</h3>',
+        '<h3 class="sentence-title">Playlist answers</h3>',
+        '<h3 class="sentence-title">Playlists with no name</h3>',
     ),
     "the chart has no tooltip": (
         "series=verdict sort=false swapXY=true labels=true ",
@@ -2530,7 +2549,9 @@ def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
         # The lists, whose rows are ours and so in the file.
         "6 January 2027 Runs saved 35 Expected 36 Missing 1",
         "Open Run before 7 January 2027, 12:47 Run that found it 7 January 2027, 13:17 This run",
-        "Passed 2 models and tests Failed 3 models and tests Warned 1 models and tests Skipped 1",
+        # A screen reader hears one in the singular.
+        "Passed 2 models and tests Failed 3 models and tests Warned 1 model or test "
+        "Skipped 1 model or test",
         "dim_track Model Failed some_new_status Test Failed unique_dim_track_track_id Test Failed",
         "Plays From the site's rows 5 Counted again from the marts 5 Same",
     ):

@@ -31,7 +31,7 @@
 					<Status text={figure} always />
 				{/if}
 			</div>
-			<p>{loaded[0]?.[note]}</p>
+			<p>{loaded[0]?.[note] ?? ''}</p>
 		</div>
 		<p slot="error" role="alert">{title}: this figure could not be read.</p>
 	</QueryLoad>
