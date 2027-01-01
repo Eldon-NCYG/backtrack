@@ -20,7 +20,7 @@ I built it to answer that question, and to learn data engineering properly along
 
 ## What it shows
 
-The dashboard answers the questions Spotify Wrapped only gets to once a year, for any year, month or range I pick.
+The dashboard answers the questions Spotify Wrapped only gets to once a year. The first three pages answer them for any year, month or range I pick.
 
 - **Overview:** the song I played most, new favourites, what I had on this time last year, and the top 15 songs, artists and playlists.
 - **Charts:** a top 15 for songs, artists, albums or playlists, how the leaders rose and fell, and the number one of every month.

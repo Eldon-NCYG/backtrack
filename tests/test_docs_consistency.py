@@ -1518,6 +1518,13 @@ def test_the_readme_opens_with_a_picture_of_the_overview_and_says_its_music_is_m
     assert picture.startswith(b"\x89PNG\r\n\x1a\n")
     assert int.from_bytes(picture[16:20], "big") >= 1800
     assert len(picture) < 1_500_000
+    # Only pixels: a PNG can also carry notes, a place or an author, and this one has none.
+    kinds, at = [], 8
+    while at < len(picture):
+        kinds.append(picture[at + 4 : at + 8])
+        at += 12 + int.from_bytes(picture[at : at + 4], "big")
+    assert at == len(picture) and kinds[-1] == b"IEND"
+    assert set(kinds) <= {b"IHDR", b"sRGB", b"IDAT", b"IEND"}
     assert "fake data, the picture at the top included" in _section(readme, "## Privacy")
 
 
@@ -1527,8 +1534,11 @@ def test_the_readme_says_what_each_page_shows_today():
         ("index", "the song I played most", "Most played song"),
         ("index", "new favourites", 'title="New favourites"'),
         ("index", "this time last year", 'title="This time last year"'),
-        ("index", "top 15 songs, artists and playlists", 'title="Top playlists"'),
-        ("charts", "a top 15 for songs, artists, albums or playlists", 'title="Top 15 '),
+        ("index", "top 15 songs", '<RankedList data={top_songs} title="Top songs"'),
+        ("index", "artists and playlists", '<RankedList data={top_artists} title="Top artists"'),
+        ("index", "playlists", '<RankedList data={top_playlists} title="Top playlists"'),
+        ("charts", "a top 15 for", '<RankedList data={top} title="Top 15 '),
+        ("charts", "songs, artists, albums or playlists", "where rank <= 15"),
         ("charts", "how the leaders rose and fell", 'title="The top 4 over time"'),
         ("charts", "the number one of every month", 'title="The number one of every month"'),
         ("habits", "listening sessions", 'title="Sessions"'),
@@ -1539,6 +1549,23 @@ def test_the_readme_says_what_each_page_shows_today():
         line = next(x for x in shows.splitlines() if x.startswith(f"- **{name}:**"))
         assert said in line, said
         assert drawn in _read(f"dashboard/pages/{page}.md"), drawn
+    assert _read("dashboard/pages/index.md").count("limit 15") == 3
+    for kind in ("songs", "artists", "albums", "playlists"):
+        assert f"'{kind}'" in _read("dashboard/pages/charts.md"), kind
+    # The pages that are listed first are the ones with the period filter, and no other is.
+    assert "The first three pages answer them for any year, month or range I pick." in shows
+    listed = re.findall(r"^- \*\*(.+?):\*\*", shows, re.MULTILINE)
+    assert listed == ["Overview", "Charts", "Habits", "Detail pages", "Data health"]
+    filtered = [
+        page.stem
+        for page in sorted((ROOT / "dashboard" / "pages").glob("*.md"))
+        if "<PeriodFilter" in page.read_text(encoding="utf-8")
+    ]
+    assert filtered == ["charts", "habits", "index"]
+    # One detail page each, and the page that says whether the data is up to date.
+    for kind in ("artist", "song", "playlist"):
+        assert kind in shows and (ROOT / "dashboard" / "pages" / f"{kind}.md").is_file()
+    assert 'title="Sync, as of the last load"' in _read("dashboard/pages/data-health.md")
     # When I listen is on Habits only, since the Overview lost its clock.
     assert "when I listen" not in shows
 
@@ -3522,6 +3549,8 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
     # The dashboard's lock file is read too, apart from its "deprecated" lines: those are
     # notes npm's registry carries from a package's author, and one gives the author's
     # own address. Everything else in it is package names, versions, URLs and hashes.
+    # The README's picture is left out: squeezed pixels read as text spell anything. The
+    # picture's own test makes sure the file holds pixels and no text.
     build_date = "touch -t 200001010000"
     npm_lock = "dashboard/package-lock.json"
     checked = [
@@ -3529,7 +3558,7 @@ def test_no_other_tracked_file_names_an_account_an_arn_or_an_inbox():
         for name, text in _tracked_texts()
         if not name.endswith(".md")
         and not name.startswith(("infra/", "tests/"))
-        and name != "uv.lock"
+        and name not in ("uv.lock", "docs/images/overview.png")
     ]
     assert len(checked) > 10
     names = {name for name, _ in checked}
