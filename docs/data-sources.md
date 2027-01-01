@@ -109,7 +109,7 @@ Checked against Spotify's developer docs on 2026-11-25 and 2026-12-24. Spotify t
 
 ## Images
 
-- Covers and photos are links to Spotify's servers. Store the link and never download the image, because Spotify's terms forbid it.
+- Covers and photos are links to Spotify's servers. Store the link and never download the image, because Spotify's terms forbid it. The README's screenshot is the exception.
 - Show an image uncropped with nothing on top, link it to its page on Spotify, and show the Spotify logo ([design guidelines](https://developer.spotify.com/documentation/design)).
 - On a dark background the logo is the white one, unaltered, at least 70 px wide and with clear space round it. Small covers get corners of 4 px and large ones 8 px.
 - A playlist's image link expires in less than a day, so the dashboard shows the cover only while the last saved link still works.

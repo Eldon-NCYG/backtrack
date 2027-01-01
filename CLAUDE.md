@@ -95,7 +95,7 @@ Read these before making changes:
 ## Privacy rules
 
 - Never commit anything under `data/`, any `*.duckdb` file, or `.env`.
-- Never print, log or paste rows of my real listening data into docs, tests or commit messages. Use the fake data generator in `ingestion/` for examples and tests.
+- Never print, log or paste rows of my real listening data into docs, tests or commit messages. Use the fake data generator in `ingestion/` for examples and tests. The one exception is the README's picture of the Overview, `docs/images/overview.png`: I asked for it and chose to share it. Replace it only when I ask.
 - Never print, log or commit Spotify credentials (client secret, access token, refresh token). They live in `.env` and in AWS Parameter Store. Nowhere else.
 - Never create or store a long-lived AWS access key, and never print or commit AWS credentials, Terraform state, account IDs or ARNs. Sign-in is short-lived by design ([ADR 0005](docs/adr/0005-cloud-sync-in-phase-1.md)).
 - The sync function's logs are private and CI's are public. Nothing about plays goes in either: no track names, counts or timestamps.
