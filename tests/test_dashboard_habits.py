@@ -18,6 +18,7 @@ import duckdb
 import pytest
 from dashboard_pages import (
     PAGES,
+    QUERY_BLOCK,
     QUERY_FAILED,
     ROOT,
     THOUSANDS_FIRST_DAY,
@@ -913,16 +914,15 @@ def test_the_note_above_the_year_says_which_days_it_shows_and_which_are_the_peri
     assert note(WEEK) == {
         "days": 365,
         "note": (
-            "The 365 days from 9 Mar 2025 to 8 Mar 2026, the period's last day. Each column "
-            "is a week, with Monday at the top. The days right of the gap are in the period, "
-            "which starts on 2 Mar 2026."
+            "The 365 days from 9 Mar 2025 to 8 Mar 2026, the period's last day. The days "
+            "right of the gap are in the period, which starts on 2 Mar 2026."
         ),
     }
     assert note(picked("12m")) == {
         "days": 365,
         "note": (
-            "The 365 days from 1 Jan 2026 to 31 Dec 2026, the period's last day. Each column "
-            "is a week, with Monday at the top. Every day shown is in the period."
+            "The 365 days from 1 Jan 2026 to 31 Dec 2026, the period's last day. Every "
+            "day shown is in the period."
         ),
     }
     # All time starts before the year does: every day shown is in the period here too.
@@ -930,10 +930,9 @@ def test_the_note_above_the_year_says_which_days_it_shows_and_which_are_the_peri
     assert note(_custom("2024-02-29", "2024-02-29")) == {
         "days": 366,
         "note": (
-            "The 366 days from 1 Mar 2023 to 29 Feb 2024, the period's last day. Each column "
-            "is a week, with Monday at the top. The days right of the gap are in the period, "
-            "which starts on 29 Feb 2024. The data starts on 1 Jun 2023, so the days before "
-            "it are blank."
+            "The 366 days from 1 Mar 2023 to 29 Feb 2024, the period's last day. The days "
+            "right of the gap are in the period, which starts on 29 Feb 2024. The data starts "
+            "on 1 Jun 2023, so the days before it are blank."
         ),
     }
 
@@ -1241,7 +1240,7 @@ SKIP_PLAYS = [
     Play("2026-03-11", skipped=False),
     *[Play("2026-03-12")] * 2,
 ]
-# The page says "Only the export says whether a play was skipped." and then this.
+# The closed section says that only the export says, and then this.
 SKIPS_NOTE = "The last play that says is on 11 Mar 2026."
 
 
@@ -1257,8 +1256,8 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
         # skips for sure, and 3 against 1 would compare a part with a part.
         "skipped_change": "Not compared: not every play in this period says",
         "share_change": "Up from 25.0% in the 7 days before",
-        # The page says "The share is" and then this.
-        "out_of": "out of the 8 plays in this period that say whether they were skipped.",
+        # The line under the two figures: this, and "Only the export says."
+        "out_of": "Out of the 8 plays that say whether they were skipped.",
         # The last day a play says, read from the plays: a day after the period, and the
         # day after the last skip.
         "note": SKIPS_NOTE,
@@ -1266,13 +1265,11 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     # All time: 14 plays say, and 5 were skipped. The 5 that don't say are left out.
     whole = _one(con, "skips", picked("all"))
     assert (whole["recorded"], whole["skipped"], whole["share"]) == (14, 5, "35.7%")
-    assert whole["out_of"] == (
-        "out of the 14 plays in this period that say whether they were skipped."
-    )
+    assert whole["out_of"] == "Out of the 14 plays that say whether they were skipped."
     # One play that says, and it was skipped.
     one = _one(con, "skips", _custom("2026-03-10", "2026-03-10"))
     assert (one["recorded"], one["skipped"], one["share"]) == (1, 1, "100.0%")
-    assert one["out_of"] == "out of the 1 play in this period that says whether it was skipped."
+    assert one["out_of"] == "Out of the 1 play that says whether it was skipped."
     # One that says, and it was not: none skipped is a figure here, of a play that says.
     none = _one(con, "skips", _custom("2026-03-11", "2026-03-11"))
     assert (none["recorded"], none["skipped"], none["share"]) == (1, 0, "0.0%")
@@ -1646,43 +1643,58 @@ SESSION_VALUES = [
 ]
 SKIP_VALUES = [("skipped", "Skipped plays", " fmt=num0"), ("share", "Share skipped", "")]
 WORDS = 'comparisonDelta=false comparisonTitle=""'
+# A period with no plays has a scale that ends at 1. Left alone it runs from 0 to 0, and Evidence
+# then draws every empty cell in the middle blue, as if each hour had plays.
 CLOCK = (
     "<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 "
-    'title="Plays by weekday and hour, New Zealand time" valueLabels=false '
+    "valueLabels=false max={busiest[0]?.plays ? undefined : 1} "
+    "echartsOptions={{backgroundColor: 'transparent', "
+    "xAxis: {axisLabel: {fontFamily: 'Inter'}}, yAxis: {axisLabel: {fontFamily: 'Inter'}}}} "
     'emptySet=pass emptyMessage="No plays in this period." />\n'
 )
+# The labels over the year are the days its weeks start on, "3 Mar 2025", in place of the
+# names the tooltip shows, "Week of 3 Mar 2025, in the period". The empty column that sets the
+# period apart has none. Evidence asks for every label and leaves out the ones that would lie
+# over another, which lets two touch. `auto` is the chart library's own spacing: every so many
+# weeks, by how wide a label is, with room between. The room right of the grid is
+# for half a label, so that the last one is not cut. The type is the page's own, where Evidence
+# sets the browser's. It draws light bands behind a heatmap, brighter than its cells. The first
+# and the last week have days with no cell, where the bands would show.
+WEEK_LABELS = (
+    "axisLabel: {interval: 'auto', fontFamily: 'Inter', "
+    "formatter: (week) => week.replace('Week of ', '')"
+    ".replace(', in the period', '').replace('The period starts', '')}"
+)
 YEAR = (
-    "<Value data={year_note} column=note />\n"
-    "\n"
     "<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order "
     "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 "
-    'cellHeight=20 leftPadding=24 title="Plays on each day" '
-    # Evidence draws light bands behind a heatmap, brighter than its cells. The first and the
-    # last week have days with no cell, where the bands would show.
-    "echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} "
-    'emptySet=pass emptyMessage="No days in this period." />\n'
+    'cellHeight=20 leftPadding=24 rightPadding=32 emptySet=pass '
+    'emptyMessage="No days in this period." '
+    "echartsOptions={{backgroundColor: 'transparent', "
+    f"xAxis: {{splitArea: {{show: false}}, axisLine: {{show: false}}, {WEEK_LABELS}}}, "
+    "yAxis: {splitArea: {show: false}, axisLine: {show: false}, "
+    "axisLabel: {fontFamily: 'Inter'}}}} />\n"
 )
+# Our own BarList: it writes each group's plays and share and draws the bar.
 STARTS = (
-    "<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass "
-    'emptyMessage="No plays to count in this period.">\n'
-    '    <Column id=started_from title="Started from" />\n'
-    '    <Column id=plays title="Plays" contentType=bar fmt=num0 />\n'
-    '    <Column id=share title="Share" fmt=pct1 />\n'
-    "</DataTable>\n"
+    '<BarList data={starts} title="Where plays start" name=started_from '
+    'empty="No plays to count in this period.">\n'
     "\n"
     "{#if start_state[0]?.state !== 'since'}\n"
     "\n"
-    "<Value data={start_state} column=note />\n"
+    '<div class="list-note"><Value data={start_state} column=note /></div>\n'
     "\n"
     "{/if}\n"
+    "\n"
+    "</BarList>\n"
 )
-# The bars lie on their sides, so the axis that counts sessions is the chart library's x
-# axis. Left alone it splits a count of one into fifths and labels them "0 0 0 1 1 1", so
-# the chart's own `echartsOptions` hands it the one option that keeps its steps whole.
+# Each bar has its count beside it, so the axis that counts sessions has no labels and no
+# lines. Its labels ran into each other on a phone, and the last was cut. The room on the right
+# is for the count beside the longest bar.
 LENGTHS_CHART = (
     "<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true "
-    'title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 '
-    "echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass "
+    "yFmt=num0 yAxisLabels=false yGridlines=false leftPadding=8 rightPadding=44 "
+    "echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass "
     'emptyMessage="No session started in this period." />\n'
 )
 NOT_RECORDED = (
@@ -1691,109 +1703,134 @@ NOT_RECORDED = (
 )
 
 
-def _sections(page=HABITS):
-    """The page's sections by heading, each as the text under it."""
-    _, *parts = re.split(r"^## (.+)\n", _page_text(page), flags=re.MULTILINE)
-    return dict(zip(parts[::2], parts[1::2], strict=True))
+# What each card says under its title.
+CARDS = {
+    "When I listen": "Plays by weekday and hour, New Zealand time",
+    "Every day for a year": "{year_note[0]?.note}",
+    "Where plays start": "",
+    "How long sessions last": "",
+    "Skips": "",
+}
+# The explanations, in one section that starts closed.
+HOW_IT_IS_COUNTED = """\
+<Details title="How this is counted">
+
+Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not \
+one, and is counted only under Skips.
+
+A session is a run of plays with no more than 30 minutes between one and the next. It belongs to \
+the day it started, and counts when one of its plays does. Its length runs from the end of its \
+first play to the end of its last, skipped plays included, so a session of one play is 0 minutes \
+long.
+
+The typical session is the median: half the period's sessions are shorter and half are longer.
+
+In the year, each column is a week, with Monday at the top.
+
+Where plays start is what each counted play was started from. Spotify gives no starting place \
+for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+
+Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} \
+column=note />
+
+</Details>
+"""
 
 
-def _big_values(branch):
-    return [line for line in branch.splitlines() if line.startswith("<BigValue ")]
-
-
-def test_the_page_has_six_sections_in_the_order_of_the_spec():
-    assert list(_sections()) == [
-        "Sessions",
-        "When I listen",
-        "Every day for a year",
-        "Where plays start",
-        "How long sessions last",
-        "Skips",
-    ]
-    # One line above them says what a day and a play are here, and which days are shown.
-    text = _page_text(HABITS)
-    (showing,) = [line for line in text.splitlines() if SHOWING in line]
-    assert showing == (
-        "Every day and hour is New Zealand's. A play is one that counts: a skipped or a "
-        f"short play is not one, and is counted only under Skips. {SHOWING}"
-    )
-    assert text.index(showing) < text.index("## Sessions")
-
-
-def test_the_session_totals_are_four_big_values_or_one_sentence():
-    section = _sections()["Sessions"]
-    # With no session in the period there is no typical or longest one to show: one
-    # sentence stands in place of all four.
-    (shown, sentence) = re.findall(
-        r"^\{#if session_totals\[0\]\?\.sessions > 0\}\n(.*)"
-        r"^\{:else if session_totals\.dataLoaded\}\n(.*?)^\{/if\}\n",
-        section,
+def _cards():
+    """The page's titled cards, each as what is in it, without the sessions' empty one."""
+    found = re.findall(
+        r'^<(Card|BarList data=\{\w+\}) title="([^"]+)"(?: note=(?:"([^"]*)"|(\{[^\n]*?\})))?'
+        r'(?: name=\w+ empty="[^"]+")?>\n(.*?)^</(?:Card|BarList)>\n',
+        _page_text(HABITS),
         re.MULTILINE | re.DOTALL,
-    )[0]
-    assert sentence.strip() == "No session started in this period."
+    )
+    assert found[0][1] == "Sessions"
+    assert {title: words or value for _, title, words, value, _ in found[1:]} == CARDS
+    return {title: inside for _, title, _, _, inside in found[1:]}
+
+
+def _boxes(name, query, values):
+    """The block of figures that stands in a period with something to count: one box each."""
+    before, after = ("<Card>", "</Card>") if name == "four" else ('<div class="tile">', "</div>")
+
+    def boxes(with_words):
+        lines = [
+            f'{before}<BigValue data={{{query}}} value={value} title="{title}"{fmt}'
+            + (f" comparison={value}_change {WORDS}" if with_words else "")
+            + f" />{after}\n"
+            for value, title, fmt in values
+        ]
+        return f'<div class="stat-cards {name}">\n{"".join(lines)}</div>\n'
+
     # All time has no period before it, so no comparison. Otherwise each figure has its
     # own line of words, the query's own: Evidence adds no arrow or colour to them.
-    ((all_time, compared),) = re.findall(
-        r"^\{#if period\[0\]\?\.kind === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
-        shown,
-        re.MULTILINE | re.DOTALL,
+    return (
+        "{#if period[0]?.kind === 'all'}\n\n"
+        f"{boxes(False)}\n{{:else}}\n\n{boxes(True)}\n{{/if}}\n"
     )
-    assert _big_values(all_time) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} />'
-        for name, title, fmt in SESSION_VALUES
-    ]
-    assert _big_values(compared) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} '
-        f"comparison={name}_change {WORDS} />"
-        for name, title, fmt in SESSION_VALUES
-    ]
-    assert section.count("<BigValue ") == 8
+
+
+def test_the_page_is_six_sections_in_cards_in_the_order_of_the_spec():
+    text = _page_text(HABITS)
+    _, opening, page = text.partition(f"\n{SHOWING}\n\n<div class=\"flex flex-col gap-6\">\n\n")
+    # Which days are shown is over everything, and each thing under it is in a card.
+    assert opening and re.search(r"<Settled [^>]*>\n$", text.partition(opening)[0])
+    assert list(_cards()) == list(CARDS)
+    assert page.startswith("{#if session_totals[0]?.sessions > 0}\n")
+    assert not re.search(r"^#", QUERY_BLOCK.sub("", text), re.MULTILINE)
+    # The three last ones stand beside each other on a laptop.
+    row = page.split('<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">\n', 1)[1]
+    assert re.findall(r'<(?:Card|BarList)[^>]* title="([^"]+)"', row) == list(CARDS)[2:]
+    # The explanations are the last thing on the page, each of them once.
+    assert row.endswith(f"</Card>\n\n</div>\n\n{HOW_IT_IS_COUNTED}\n</div>\n\n</Settled>\n")
+    for line in HOW_IT_IS_COUNTED.splitlines()[2:-1]:
+        assert not line or line[0] == "{" or text.count(line) == 1, line
+
+
+def test_the_session_totals_are_four_cards_or_one_sentence():
+    # With no session in the period there is no typical or longest one to show: one
+    # sentence stands in place of all four.
+    assert (
+        "{#if session_totals[0]?.sessions > 0}\n\n"
+        + _boxes("four", "session_totals", SESSION_VALUES)
+        + "\n{:else if session_totals.dataLoaded}\n\n"
+        '<Card title="Sessions">\n\nNo session started in this period.\n\n</Card>\n\n{/if}\n'
+    ) in _page_text(HABITS)
     # Each column they read is one the query gives.
     totals = _one(_site([], LAST_DAY, "UTC"), "session_totals", picked("all"))
     assert list(totals) == [
         column for name, _, _ in SESSION_VALUES for column in (name, f"{name}_change")
     ]
-    # The page says what a session and its length are, where the README says it too.
-    assert (
-        "A session is a run of plays with no more than 30 minutes between one and the next."
-        in section
-    )
-    assert "so a session of one play is 0 minutes long." in section
-    assert "The typical session is the median" in shown
 
 
 def test_the_busiest_hour_and_day_stand_above_the_clock():
-    section = _sections()["When I listen"]
-    ((shown, sentence),) = re.findall(
-        r"^\{#if busiest\[0\]\?\.plays > 0\}\n(.*?)^\{:else if busiest\.dataLoaded\}\n(.*?)"
-        r"^\{/if\}\n",
-        section,
-        re.MULTILINE | re.DOTALL,
+    # Two lines, as the facts of the Overview's number one are, with the day's share of the
+    # period's plays beside it. The clock is outside the `{#if}`: it is drawn, and its query
+    # run, whatever the period holds.
+    assert _cards()["When I listen"] == (
+        "\n{#if busiest[0]?.plays > 0}\n\n"
+        '<div class="facts">\n'
+        "<span>Busiest hour</span>\n"
+        "<div><Value data={busiest} column=hour /></div>\n"
+        "<span>Busiest day</span>\n"
+        "<div><Value data={busiest} column=day />{' · '}<Value data={busiest} "
+        "column=day_share /></div>\n"
+        "</div>\n\n"
+        "{:else if busiest.dataLoaded}\n\nNo plays in this period.\n\n{/if}\n\n" + CLOCK + "\n"
     )
-    # The day's share of the period's plays is the line under it. It is words, and no
-    # comparison with anything.
-    assert _big_values(shown) == [
-        '<BigValue data={busiest} value=hour title="Busiest hour" />',
-        f'<BigValue data={{busiest}} value=day title="Busiest day" comparison=day_share {WORDS} />',
-    ]
-    assert sentence.strip() == "No plays in this period."
-    # The clock is outside the `{#if}`: it is drawn, and its query run, whatever the period
-    # holds.
-    assert section.endswith("{/if}\n\n" + CLOCK + "\n")
     assert _page_text(HABITS).count("<Heatmap ") == 2
 
 
-def test_the_year_the_starts_and_the_lengths_are_each_one_stock_component():
-    sections = _sections()
-    assert sections["Every day for a year"] == f"\n{YEAR}\n"
-    assert sections["How long sessions last"] == f"\n{LENGTHS_CHART}\n"
-    # Where plays start: what the table counts, the sentence about what Spotify does not
-    # say, the table, and the note for a period that starts before the first sync day.
-    assert sections["Where plays start"] == (
-        f"\nWhat each counted play was started from. {NOT_RECORDED}\n\n{STARTS}\n"
-    )
-    # The table's rows are in the query's order, and stay in it: its columns can't be
-    # sorted. Each column is one the query gives.
+def test_the_year_the_starts_and_the_lengths_are_each_one_component():
+    cards = _cards()
+    assert cards["Every day for a year"] == f"\n{YEAR}\n"
+    assert cards["How long sessions last"] == f"\n{LENGTHS_CHART}\n"
+    # Where plays start: the rows, and the note for a period that starts before the first
+    # sync day, which stays in sight.
+    assert STARTS in _page_text(HABITS)
+    assert HOW_IT_IS_COUNTED.count(NOT_RECORDED) == 1
+    # The rows are in the query's order. Each column is one the query gives.
     con = _starts_site("UTC")
     assert list(_q(con, "starts", WEEK)[0]) == ["position", "started_from", "plays", "share"]
     assert list(_q(con, "session_lengths", WEEK)[0]) == ["position", "length", "sessions"]
@@ -1808,40 +1845,41 @@ def test_the_year_the_starts_and_the_lengths_are_each_one_stock_component():
     ]
 
 
-def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_come_from():
-    section = _sections()["Skips"]
-    ((shown, sentence),) = re.findall(
-        r"^\{#if skips\[0\]\?\.recorded > 0\}\n(.*)^\{:else if skips\.dataLoaded\}\n(.*?)"
-        r"^\{/if\}\n",
-        section,
-        re.MULTILINE | re.DOTALL,
-    )
+def test_the_labels_under_the_year_are_its_weeks_days_and_the_gap_has_none(zone):
+    # The same three replacements, on every week the query gives.
+    swaps = re.findall(r"\.replace\('([^']*)', '([^']*)'\)", WEEK_LABELS)
+    assert len(swaps) == 3
+    con = _year_site(zone)
+    for inputs in (WEEK, picked("12m"), picked("all")):
+        weeks = {row["week"] for row in _q(con, "year_days", inputs)}
+        for week in weeks:
+            label = week
+            for old, new in swaps:
+                label = label.replace(old, new, 1)
+            wanted = r"" if week == GAP else r"\d{1,2} [A-Z][a-z]{2} \d{4}"
+            assert re.fullmatch(wanted, label), week
+
+
+def test_the_skips_are_two_figures_or_one_sentence_and_always_say_where_they_come_from():
     # A period with no play that says whether it was skipped has a sentence: no zero and
-    # no share.
-    assert sentence.strip() == "No play in this period says whether it was skipped."
-    ((all_time, compared),) = re.findall(
-        r"^\{#if period\[0\]\?\.kind === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
-        shown,
-        re.MULTILINE | re.DOTALL,
+    # no share. What the share is out of and where skips come from are one line, in sight: on
+    # All time the figures alone read as a share of every play. The last day a play says is in
+    # the closed section.
+    assert _cards()["Skips"] == (
+        "\n{#if skips[0]?.recorded > 0}\n\n"
+        + _boxes("two", "skips", SKIP_VALUES)
+        + '\n<div class="list-note"><Value data={skips} column=out_of /> '
+        "Only the export says.</div>\n\n"
+        "{:else if skips.dataLoaded}\n\n"
+        "No play in this period says whether it was skipped.\n\n"
+        '<div class="list-note">Only the export says whether a play was skipped.</div>\n\n'
+        "{/if}\n\n"
     )
-    assert _big_values(all_time) == [
-        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} />'
-        for name, title, fmt in SKIP_VALUES
-    ]
-    assert _big_values(compared) == [
-        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} '
-        f"comparison={name}_change {WORDS} />"
-        for name, title, fmt in SKIP_VALUES
-    ]
-    # What the share is out of, under the two figures. The line starts with words, so it
-    # is a paragraph of its own and not run on after the figures.
-    assert shown.rstrip().endswith("\n\nThe share is <Value data={skips} column=out_of />")
-    # Where skips come from, and the last day a play says, is outside the `{#if}`.
-    assert section.endswith(
-        "{/if}\n\nOnly the export says whether a play was skipped. "
-        "<Value data={skips} column=note />\n\n</Settled>\n"
-    )
-    assert _page_text(HABITS).count("<BigValue ") == 8 + 2 + 4
+    assert (
+        "Only Spotify's export says whether a play was skipped, not the sync. "
+        "<Value data={skips} column=note />\n"
+    ) in HOW_IT_IS_COUNTED
+    assert _page_text(HABITS).count("<BigValue ") == 8 + 4
 
 
 # A count is a whole number with a comma at each thousand, whatever its size. That every
@@ -1872,9 +1910,7 @@ def test_a_figure_in_one_of_the_pages_sentences_has_its_thousands_separated():
     assert (totals["sessions"], totals["sessions_change"]) == (1500, f"▲ 149,900% vs {before}")
     skips = _one(con, "skips", inputs)
     assert (skips["skipped"], skips["skipped_change"]) == (1200, f"▲ 119,900% vs {before}")
-    assert skips["out_of"] == (
-        "out of the 2,700 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 2,700 plays that say whether they were skipped."
     # And no text any of the page's queries gives holds four digits in a row but a year.
     assert bare_figures(con, HABITS, inputs) == []
 
@@ -1885,14 +1921,10 @@ def test_a_count_in_a_sentence_has_a_comma_at_each_thousand(zone):
     plays += [Play("2026-03-03", skipped=False)] * 234
     skips = _one(_session_site(zone, plays), "skips", picked("all"))
     assert (skips["recorded"], skips["skipped"]) == (1234, 1000)
-    assert skips["out_of"] == (
-        "out of the 1,234 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 1,234 plays that say whether they were skipped."
     # Under a thousand there is none.
     few = _one(_session_site(zone, plays[:999]), "skips", picked("all"))
-    assert few["out_of"] == (
-        "out of the 999 plays in this period that say whether they were skipped."
-    )
+    assert few["out_of"] == "Out of the 999 plays that say whether they were skipped."
 
 
 def test_no_query_is_read_only_inside_a_block_that_can_be_off():
@@ -1904,6 +1936,9 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     text = _page_text(HABITS).rpartition("\n```\n")[2]
     assert text.startswith("\n{#if build_warning[0]?.failed > 0}\n")
     assert "{/if}\n\n<PeriodFilter {months} {period} />\n\n<Settled " in text
+    # A closed section is not drawn at all, so nothing in it counts.
+    assert text.count(HOW_IT_IS_COUNTED) == 1
+    text = text.replace(HOW_IT_IS_COUNTED, "")
     depth = 0
     read_at_top = set()
     values_at_top = set()
@@ -1913,6 +1948,7 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
         if depth == 0:
             read_at_top.update(re.findall(r"data=\{(\w+)\}", line))
             read_at_top.update(re.findall(r"^\{#if (\w+)\[0\]", line))
+            read_at_top.update(re.findall(r" note=\{(\w+)\[0\]", line))
             values_at_top.update(re.findall(r"<Value data=\{(\w+)\}", line))
         if line.startswith("{#if "):
             depth += 1
@@ -2183,8 +2219,8 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert "No plays in this period." in habits
     # Every day for a year: the year is drawn, and the sentence above it says which days.
     assert (
-        "The 365 days from 9 Nov 2025 to 8 Nov 2026, the period's last day. Each column is a "
-        "week, with Monday at the top. The days right of the gap are in the period, which "
+        "The 365 days from 9 Nov 2025 to 8 Nov 2026, the period's last day. "
+        "The days right of the gap are in the period, which "
         "starts on 1 Nov 2026. The data starts on 1 Jan 2026, so the days before it are blank."
     ) in habits
     assert "No days in this period." not in habits
@@ -2193,10 +2229,12 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert (
         "Only the sync records what a play was started from, and no play here says yet."
     ) in habits
-    assert NOT_RECORDED in habits
+    # The explanations are in a section that starts closed, which is not built.
+    assert "How this is counted" in habits
+    assert NOT_RECORDED not in habits
     # Skips.
     assert "No play in this period says whether it was skipped." in habits
-    assert "Only the export says whether a play was skipped. No play here says yet." in habits
+    assert "Only the export says whether a play was skipped." in habits
     # No figure is drawn for a period with nothing in it.
     for title in ("Typical session", "Busiest hour", "Skipped plays", "Share skipped"):
         assert title not in habits, title

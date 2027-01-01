@@ -9898,15 +9898,16 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
 
     assert _table_row(so_far, "Charts")[2] == (
         "The period filter, and four tabs: songs, artists, albums and playlists. "
-        "Each tab has a top 15 with rank movement, cover, plays, share and a small trend line; "
-        "the top 4 over time; and the number one of every month."
+        "Each tab has a top 15 with cover, plays, share and a small trend line; "
+        "the top 4 over time; and the number one of every month. It is laid out in cards like "
+        "the Overview."
     )
     # The rules this page settled, each in a bullet of its own.
     for lead, pieces in {
         "Four tabs, one set of cards.": (
             "The tabs are a row of buttons: Songs, which the page opens on, then Artists, "
             "Albums and Playlists.",
-            "The page has one table, one chart and one list of number ones, and each of their "
+            "The page has one top list, one chart and one list of number ones, and each of their "
             "queries reads which tab is picked.",
             "Every query names all four kinds whichever tab is picked, so a column that is not "
             "there fails the build behind every tab.",
@@ -9925,18 +9926,6 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "The plays are counted from the play rows before any name is joined, so no join "
             "can drop or repeat one.",
         ),
-        "Moved is the rank against the period before.": (
-            '"▲ 3" is up three places, "▼ 2" is down two, and "Same" is no change.',
-            '"NEW" means the item had no counted play in the period before.',
-            "Every item is ranked in the period before, not only its top 15, so an item that "
-            "was 30th then still shows how far it moved.",
-            "The marker is an arrow or a word with its number, never a colour alone.",
-            "When the warehouse does not hold every day of the period before, no row has a "
-            "marker and the page says there is no whole period before.",
-            "All time has no markers, and the page says nothing is compared.",
-            "On the Playlists tab a row is compared only when the period before has no day "
-            "before the first sync.",
-        ),
         "Share has two denominators.": (
             "A row's share is its plays out of all the period's counted plays, as a percentage "
             "to one decimal",
@@ -9952,7 +9941,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "On the Playlists tab the trend covers the period from the first sync day on: when "
             "the period starts before that day, the parts are cut by the same rule from the "
             "days since it, so no part lies before the first sync and each has a figure.",
-            "A period of one day leaves the Trend cell blank, and so does a Playlists period "
+            "A period of one day leaves the trend blank, and so does a Playlists period "
             "with one day since the first sync: the trend is then one point, and Evidence's "
             "small line draws a line between points and no point.",
             "each part is handed a made-up date, 1 to 12 January 2000, that puts the parts in "
@@ -9962,7 +9951,9 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "The mockup's 12 bars are not built.",
         ),
         "The top 4 over time.": (
-            "A line chart of the table's first four rows across the period, one line each, by "
+            "The legend shows all four at once and cuts a long name short: the list beside it "
+            "has the whole name, under the same number.",
+            "A line chart of the list's first four rows across the period, one line each, by "
             "day or by month as the period is long.",
             "Every bucket of the period is on the axis, a bucket where an item had no play is "
             "0, and fewer than four of a kind draws as many lines as there are.",
@@ -9990,6 +9981,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "A month with no counted play has a row that says so.",
             "On the Playlists tab the months start at the month of the first sync, and the "
             "page says since when.",
+            "The last 8 months show first, and a button shows them all.",
         ),
         "Playlists only since the first sync, here too.": (
             "On the Playlists tab a period that ends before the first sync day shows one "
@@ -10012,44 +10004,34 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
             "An artist with no such album, whose songs are only on other artists' albums such "
             "as a compilation, gets the most played of those.",
             "A tie goes to the album name that sorts first.",
-            "A row with no cover shows a plain grey square, not a broken image.",
-            "A cover is drawn as the background of that same square and not as an image "
-            "element, so a cover whose address does not load leaves the plain square, in any "
-            "browser: nothing is there for a browser to mark as a broken image.",
-            "The link holds no text, so it carries words for what it is.",
-            "The cover is the one piece of markup the page writes by hand.",
-            "Only the image's URL and the ID in the link go into it. The ID has the characters "
-            "that mean something in markup written out first. The URL sits in a style, so the "
-            "characters that could end it there, or that a style reads as something else, are "
-            "written as percent codes",
-            "a name is never put in markup.",
+            "A row with no image shows the item's initials, never a broken image.",
         ),
     }.items():
         bullet = _bullet(so_far, lead)
         for piece in pieces:
             assert piece in bullet, piece
 
-    # What the plan says is what the page has: the two sizes, the markers, the share's
-    # format, the trend's parts and their made-up dates, and a cover drawn whole.
+    # What the plan says is what the page has: the two sizes, the share, the trend's parts and
+    # their made-up dates, and the covers' one source.
     for piece in (
         "where rank <= 15",
-        "<DataTable data={top} rows=15 ",
+        "<RankedList data={top} ",
         "where rank <= 4",
-        "'▲ ' ||",
-        "'▼ ' ||",
-        "else 'Same'",
-        "then 'NEW'",
-        "<Column id=share title=\"Share\" fmt=pct1 />",
+        " share=share trend=trend ",
+        " rows={8} ",
         "least(12, days_in_period)",
         "(1, date '2000-01-01')",
         "(12, date '2000-01-12')",
-        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25)\"></span>'",
-        "width: 40px; height: 40px; background: rgba(128, 128, 128, 0.25) url('''",
-        "''') center / contain no-repeat\"></a>'",
         "'#' || points.rank || ' ' || points.name as line",
         "from backtrack.monthly_top as monthly_top",
+        "left join backtrack.covers as covers",
     ):
         assert piece in page, piece
+    # Rank movement was taken off the page, and no part of the plan says it is there.
+    for gone in ("moved", "Moved", "▲", "▼"):
+        assert gone not in page, gone
+    assert "with rank movement" not in plan and "Moved is" not in plan
+    assert "shows as new" not in plan
     assert "seriesColors" not in page
     playlists = _read("dashboard/sources/backtrack/playlists.sql")
     assert "coalesce(playlist_name, 'Spotify-made playlist') as playlist_name" in playlists
@@ -10144,8 +10126,8 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for piece in (
         "Spotify's API reference says the address of a playlist's image is temporary and "
         "expires in less than a day",
-        "A page opened later than that shows the grey square for the playlist, and the "
-        "Overview its initials.",
+        "A page opened later than that shows the playlist's initials, and a detail page a grey "
+        "square.",
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
@@ -10196,7 +10178,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     )
     for name in ("index.md", "charts.md"):
         page = _read(f"dashboard/pages/{name}")
-        assert "fmt=num0" in page and "format('{:,}', " in page, name
+        assert "mt=num0" in page and "format('{:,}', " in page, name
     # The data sources page asks for the logo, and says where the site shows it.
     sources = _read("docs/data-sources.md")
     assert "and show the Spotify logo" in sources
@@ -10354,7 +10336,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "The period filter. Four session totals, the "
         "busiest hour and day, the listening clock, every day for a year, where plays start, "
         "how long sessions last, and skips. The days of the year that are in the period are "
-        "set apart by a gap, not faded."
+        "set apart by a gap, not faded. It is laid out in cards like the Overview."
     )
     assert "\nHow the Habits page counts, on top of that:\n" in so_far
     assert so_far.index("How the Charts page counts") < so_far.index("How the Habits page counts")
@@ -10417,6 +10399,8 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "last 12 months follow.",
             "Each cell has that day's counted plays, zero included.",
             "A column is a week, with Monday at the top.",
+            'The labels over the grid are the days its weeks start on, such as "3 Mar 2025", with '
+            "room between them, and only as many as fit.",
         ),
         "A gap sets the period's days apart.": (
             "Evidence's stock grid has no way to fade a cell.",
@@ -10462,8 +10446,7 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             "A session of exactly 15, 30, 60 or 120 minutes is in the longer of the two.",
             "All five bars are there whenever the period has a session, and they add up to the "
             "Sessions total.",
-            "The axis that counts them steps in whole sessions: the chart is handed that one "
-            "option through its own `echartsOptions`.",
+            "Each bar has its count beside it, so the axis that counts them has no labels.",
         ),
         "Skips.": (
             "How many of the period's plays were skipped, and their share of the plays that say "
@@ -10503,9 +10486,11 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
             'in this period says whether it was skipped." show only once their query has '
             "answered (`dataLoaded`), and not in the moment before.",
         ),
-        "Stock components only.": (
-            "Apart from the period filter and the component that holds the figures together, "
-            "the page uses only Evidence's components, and writes no markup of its own.",
+        "Laid out like the Overview.": (
+            "The page's six sections are in our cards, and the two skips figures are in boxes "
+            "inside theirs.",
+            "Where plays start is our `BarList`.",
+            "Every other figure, grid and chart in them is Evidence's own component.",
         ),
     }.items():
         bullet = _bullet(so_far, lead)
@@ -10533,9 +10518,11 @@ def test_the_dashboard_plan_says_how_the_habits_page_counts():
         "'Not compared: not every play in ' || period.compared_with || ' says'",
     ):
         assert words in page, words
-    # The plan names the two options the page hands a chart, and there is no third.
-    assert page.count("echartsOptions=") == 2
-    assert " echartsOptions={{xAxis: {minInterval: 1}}} " in page
+    # The plan names what the page hands a chart besides a background as dark as its card: the
+    # bands switched off and the week labels.
+    assert page.count("echartsOptions=") == page.count("backgroundColor: 'transparent'") == 3
+    assert page.count("yAxisLabels=false yGridlines=false") == 1
+    assert page.count("axisLabel: {interval: 'auto', ") == 1
     assert page.count("splitArea: {show: false}") == 2
     assert "they are switched off so that the gap is dark." in _bullet(
         so_far, "A gap sets the period's days apart."
@@ -11034,11 +11021,10 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         "A playlist's page counts since the first sync only": (
             "Its plays, share and rank are the Charts page's Playlists figures for all time.",
         ),
-        "Covers follow the Charts page's rule.": (
-            "An artist has no photo, so an artist's page shows the cover on that artist's "
-            "Charts row.",
-            "The markup is the Charts page's, word for word: the cover is the background of a "
-            "linked grey square, with no image element.",
+        "Covers follow the same rule.": (
+            "An artist has no photo, so an artist's page shows the cover the Overview and the "
+            "Charts page show for that artist.",
+            "The cover is the background of a linked grey square, with no image element.",
         ),
         "Stock components only": (
             "A name in a table is a link column, not the stock table's row link",
@@ -11095,8 +11081,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "A song with no artist yet has no artist link.",
             'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
             "a link always has a word to click.",
-            "In a table the name is a link column, as on the detail pages, and in the Overview's "
-            "cards and lists it is a plain link.",
+            "On the detail pages the name is a table's link column, and in the cards and lists of "
+            "the Overview and the Charts page it is a plain link.",
             "A table with a link column is not sorted by a click on a heading: Evidence would "
             "sort the names by the address under them, which is by ID.",
         ),
@@ -11105,11 +11091,9 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "name opens its detail page, and so does the artist beside a song.",
             "The artist beside an album is a link only when that artist has a page: a "
             "compilation's \"Various Artists\" is the primary artist of no song, so has none, "
-            "and the name has no address.",
-            "An album has no page and a playlist's owner is no artist, so on those tabs the "
-            "column is plain text.",
-            "The table is drawn afresh when a tab is picked, which keeps its columns in order "
-            "when one changes from links to text.",
+            "and the name is plain text.",
+            "So are an album's own name, which has no page, a playlist's owner, who is no "
+            "artist, and the sentence for a month with no number one.",
         ),
         "Back forgets the tab.": (
             "A name opens its page in the same tab of the browser, and Back returns to the "
@@ -11117,14 +11101,11 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "On the Charts page it returns to the Songs tab: Evidence keeps that choice in the "
             "page and not in the address, so it is gone once another page is opened.",
         ),
-        "A cell with no page looks like a link until it is pointed at.": (
-            "In a column of links, a row with nothing to open keeps its words and has no "
-            'address: "(no artist yet)" beside a song, an album\'s artist who has no page, and '
-            "the sentence for a month with no number one.",
+        "A name with no page looks like a link until it is pointed at.": (
+            'Links are in the colour of the text, so "(no artist yet)" beside a song, an album, or '
+            "an album's artist who has no page looks like a name that opens one.",
             "Pointing at a name with a page underlines it, and pointing at one without does "
             "nothing.",
-            "Evidence's link column has no plain cell, and writing the link by hand would put "
-            "a name into markup.",
         ),
     }.items():
         bullet = _bullet(so_far, lead)
@@ -11133,7 +11114,7 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
     # The two limits are under "Known limits", and the two rules where the pages' rules are.
     limits = so_far[so_far.index("\nKnown limits:\n") : so_far.index("How the Habits page counts")]
     assert "Back forgets the tab." in limits
-    assert "A cell with no page looks like a link until it is pointed at." in limits
+    assert "A name with no page looks like a link until it is pointed at." in limits
     early = 'After a build that failed early, "As of the last load" can name the load before.'
     assert early in limits
     how = so_far[so_far.index("How the pages count:") : so_far.index("Known limits:")]
@@ -11144,14 +11125,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
         assert "url_encode(" in page
         assert "openInNewTab" not in page
         assert "'(no name)'" in page
-    assert "contentType=link" in charts and charts.count("sortable=false") == 2
-    assert overview.count("<RankedList ") == 3
-    assert charts.count("{#key inputs.tab}") == charts.count("{#key notes[0]?.tab}") == 1
-    for tab in ("inputs.tab", "notes[0]?.tab"):
-        plain_on_albums = (
-            f"{{#if {tab} === 'albums'}}\n" '    <Column id=name title="Name" wrap=true />'
-        )
-        assert charts.count(plain_on_albums) == 1, tab
+    assert overview.count("<RankedList ") == 3 and charts.count("<RankedList ") == 2
+    assert "contentType=" not in charts and "<DataTable" not in charts
     assert "{#if song.artist_link}<a href={song.artist_link}>" in overview
 
 
@@ -11188,6 +11163,7 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     components = sorted(path.stem for path in (ROOT / "dashboard/components").glob("*.svelte"))
     assert components == [
         "BackToCharts",
+        "BarList",
         "Card",
         "Cover",
         "Header",
@@ -11196,7 +11172,7 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
         "Settled",
     ]
     for name in components:
-        assert f"`{name}` is " in _bullet(how, "Seven components of our own,"), name
+        assert f"`{name}` is " in _bullet(how, "Eight components of our own,"), name
     # The number one's card, whose rules tests/test_dashboard_pages.py runs.
     for lead, pieces in {
         "The number one is row 1 of the top songs.": (

@@ -108,7 +108,8 @@ html {
 	font-size: 13px;
 }
 
-/* The Overview's own parts. */
+/* The parts of a page laid out in cards. A row of figures: five of them, or `four`, or a pair
+   that stays beside each other on a phone too, which is `two`. */
 #evidence-main-article .stat-cards {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -119,32 +120,53 @@ html {
 	#evidence-main-article .stat-cards {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
+
+	#evidence-main-article .stat-cards.four {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+
+	#evidence-main-article .stat-cards.two {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
 }
 
 /* Evidence's BigValue has a class for neither its title nor its line of comparison that a
    page could count on, so the parts are named by where they are in it. */
-#evidence-main-article .stat-cards .card > div {
+#evidence-main-article .stat-cards :is(.card, .tile) > div {
 	margin: 0;
 	padding: 0;
 }
 
-#evidence-main-article .stat-cards .card > div > p:first-child {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > p:first-child {
 	color: hsl(var(--twc-base-content-muted));
 	font-size: 13px;
 	font-weight: 400;
 	line-height: 1.4;
 }
 
-#evidence-main-article .stat-cards .card > div > div {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > div {
 	font-size: 30px;
 	font-weight: 600;
 	line-height: 1.2;
 }
 
-#evidence-main-article .stat-cards .card > div > p:last-child:not(:first-child) {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > p:last-child:not(:first-child) {
 	margin-top: 6px;
 	color: #c2c2c2;
 	font-size: 12px;
+}
+
+/* "11h 00m" fits in half a phone's width. */
+@media (max-width: 1023px) {
+	#evidence-main-article .stat-cards:is(.four, .two) :is(.card, .tile) > div > div {
+		font-size: 26px;
+	}
+}
+
+/* A stock chart keeps room under it for a button that shows when it is pointed at. In a card with
+   a title that room is the card's own padding. */
+#evidence-main-article .card > .body > .chart-container {
+	margin-bottom: -12px;
 }
 
 #evidence-main-article .tile {
@@ -181,6 +203,10 @@ html {
 	gap: 6px 16px;
 	margin-top: 16px;
 	font-size: 13px;
+}
+
+#evidence-main-article .card > .body > .facts:first-child {
+	margin-top: 0;
 }
 
 #evidence-main-article .facts > span {

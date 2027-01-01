@@ -743,7 +743,7 @@ select
     || edges.first_label
     || ' to '
     || edges.last_label
-    || ', the period''s last day. Each column is a week, with Monday at the top.'
+    || ', the period''s last day.'
     || case
         when edges.has_gap then
             ' The days right of the gap are in the period, which starts on '
@@ -1061,11 +1061,11 @@ select
     -- here: '{:,}' gives one at each thousand.
     case
         when shared.recorded = 1 then
-            'out of the 1 play in this period that says whether it was skipped.'
+            'Out of the 1 play that says whether it was skipped.'
         when shared.recorded > 1 then
-            'out of the '
+            'Out of the '
             || format('{:,}', cast(shared.recorded as integer))
-            || ' plays in this period that say whether they were skipped.'
+            || ' plays that say whether they were skipped.'
     end as out_of,
     case
         when labelled.last_day_label is null then 'No play here says yet.'
@@ -1090,44 +1090,52 @@ cross join ${period} as period
 
 <Settled queries={{period, session_totals, busiest, listening_clock, year, year_days, year_note, start_state, starts, session_lengths, skips}} let:period let:session_totals let:busiest let:listening_clock let:year let:year_days let:year_note let:start_state let:starts let:session_lengths let:skips>
 
-Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not one, and is counted only under Skips. Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
+Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
-## Sessions
-
-A session is a run of plays with no more than 30 minutes between one and the next. It belongs to the day it started, and counts when one of its plays does. Its length runs from the end of its first play to the end of its last, skipped plays included, so a session of one play is 0 minutes long.
+<div class="flex flex-col gap-6">
 
 {#if session_totals[0]?.sessions > 0}
 
 {#if period[0]?.kind === 'all'}
 
-<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 />
-<BigValue data={session_totals} value=typical title="Typical session" />
-<BigValue data={session_totals} value=longest title="Longest session" />
-<BigValue data={session_totals} value=plays_per_session title="Plays per session" />
+<div class="stat-cards four">
+<Card><BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 /></Card>
+<Card><BigValue data={session_totals} value=typical title="Typical session" /></Card>
+<Card><BigValue data={session_totals} value=longest title="Longest session" /></Card>
+<Card><BigValue data={session_totals} value=plays_per_session title="Plays per session" /></Card>
+</div>
 
 {:else}
 
-<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" />
+<div class="stat-cards four">
+<Card><BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" /></Card>
+</div>
 
 {/if}
-
-The typical session is the median: half the period's sessions are shorter and half are longer.
 
 {:else if session_totals.dataLoaded}
 
+<Card title="Sessions">
+
 No session started in this period.
+
+</Card>
 
 {/if}
 
-## When I listen
+<Card title="When I listen" note="Plays by weekday and hour, New Zealand time">
 
 {#if busiest[0]?.plays > 0}
 
-<BigValue data={busiest} value=hour title="Busiest hour" />
-<BigValue data={busiest} value=day title="Busiest day" comparison=day_share comparisonDelta=false comparisonTitle="" />
+<div class="facts">
+<span>Busiest hour</span>
+<div><Value data={busiest} column=hour /></div>
+<span>Busiest day</span>
+<div><Value data={busiest} column=day />{' · '}<Value data={busiest} column=day_share /></div>
+</div>
 
 {:else if busiest.dataLoaded}
 
@@ -1135,58 +1143,84 @@ No plays in this period.
 
 {/if}
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 valueLabels=false max={busiest[0]?.plays ? undefined : 1} echartsOptions={{backgroundColor: 'transparent', xAxis: {axisLabel: {fontFamily: 'Inter'}}, yAxis: {axisLabel: {fontFamily: 'Inter'}}}} emptySet=pass emptyMessage="No plays in this period." />
 
-## Every day for a year
+</Card>
 
-<Value data={year_note} column=note />
+<Card title="Every day for a year" note={year_note[0]?.note}>
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 rightPadding=32 emptySet=pass emptyMessage="No days in this period." echartsOptions={{backgroundColor: 'transparent', xAxis: {splitArea: {show: false}, axisLine: {show: false}, axisLabel: {interval: 'auto', fontFamily: 'Inter', formatter: (week) => week.replace('Week of ', '').replace(', in the period', '').replace('The period starts', '')}}, yAxis: {splitArea: {show: false}, axisLine: {show: false}, axisLabel: {fontFamily: 'Inter'}}}} />
 
-## Where plays start
+</Card>
 
-What each counted play was started from. Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 
-<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count in this period.">
-    <Column id=started_from title="Started from" />
-    <Column id=plays title="Plays" contentType=bar fmt=num0 />
-    <Column id=share title="Share" fmt=pct1 />
-</DataTable>
+<BarList data={starts} title="Where plays start" name=started_from empty="No plays to count in this period.">
 
 {#if start_state[0]?.state !== 'since'}
 
-<Value data={start_state} column=note />
+<div class="list-note"><Value data={start_state} column=note /></div>
 
 {/if}
 
-## How long sessions last
+</BarList>
 
-<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
+<Card title="How long sessions last">
 
-## Skips
+<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true yFmt=num0 yAxisLabels=false yGridlines=false leftPadding=8 rightPadding=44 echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass emptyMessage="No session started in this period." />
+
+</Card>
+
+<Card title="Skips">
 
 {#if skips[0]?.recorded > 0}
 
 {#if period[0]?.kind === 'all'}
 
-<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 />
-<BigValue data={skips} value=share title="Share skipped" />
+<div class="stat-cards two">
+<div class="tile"><BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 /></div>
+<div class="tile"><BigValue data={skips} value=share title="Share skipped" /></div>
+</div>
 
 {:else}
 
-<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" />
+<div class="stat-cards two">
+<div class="tile"><BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" /></div>
+<div class="tile"><BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" /></div>
+</div>
 
 {/if}
 
-The share is <Value data={skips} column=out_of />
+<div class="list-note"><Value data={skips} column=out_of /> Only the export says.</div>
 
 {:else if skips.dataLoaded}
 
 No play in this period says whether it was skipped.
 
+<div class="list-note">Only the export says whether a play was skipped.</div>
+
 {/if}
 
-Only the export says whether a play was skipped. <Value data={skips} column=note />
+</Card>
+
+</div>
+
+<Details title="How this is counted">
+
+Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not one, and is counted only under Skips.
+
+A session is a run of plays with no more than 30 minutes between one and the next. It belongs to the day it started, and counts when one of its plays does. Its length runs from the end of its first play to the end of its last, skipped plays included, so a session of one play is 0 minutes long.
+
+The typical session is the median: half the period's sessions are shorter and half are longer.
+
+In the year, each column is a week, with Monday at the top.
+
+Where plays start is what each counted play was started from. Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+
+Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} column=note />
+
+</Details>
+
+</div>
 
 </Settled>

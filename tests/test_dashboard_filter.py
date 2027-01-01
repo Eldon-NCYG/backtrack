@@ -492,7 +492,11 @@ def test_every_figure_of_the_period_is_held_until_all_of_them_have_answered(page
     assert re.findall(r"let:(\w+)", lets) == held
     follows = {name for name in queries if _reads_the_period(queries, name)}
     drawn = {name for name in follows if re.search(rf"\b{name}\b", inside)}
-    assert set(held) == drawn
+    # The Charts page's number ones don't read the period, and are held for the tab's sake:
+    # their rows would change before the sentence over them.
+    assert set(held) == drawn | ({"number_ones"} if page == "charts.md" else set())
+    if page == "charts.md":
+        assert "number_ones" not in follows and " as stamp" not in _whole(queries, "number_ones")
     outside = markup.replace(inside, "").replace("<PeriodFilter {months} {period} />", "")
     outside = re.sub(r"<Settled [^>]*>", "", outside)
     assert [name for name in follows if re.search(rf"[{{=]{name}\b", outside)] == []
@@ -500,17 +504,22 @@ def test_every_figure_of_the_period_is_held_until_all_of_them_have_answered(page
     assert "Showing **<Value data={period} column=range_label />**" in inside
 
 
+def _whole(queries, name):
+    """A query's text with the queries it reads written inside it, as Evidence sends it."""
+    return re.sub(r"\$\{(\w+)\}", lambda inner: _whole(queries, inner[1]), queries[name])
+
+
 def test_every_query_of_a_tab_says_which_tab_its_rows_are_of():
     # Settled looks for this text in each query it holds, with the queries it reads inside it.
     queries = page_queries("charts.md")
 
     def whole(name):
-        return re.sub(r"\$\{(\w+)\}", lambda inner: whole(inner[1]), queries[name])
+        return _whole(queries, name)
 
     page = _markup("charts.md")
     held = re.search(r"<Settled queries=\{\{([\w, ]+)\}\} tab=\{inputs\.tab\} let:", page)[1]
     reads_the_tab = [name for name in held.split(", ") if "${inputs.tab}" in whole(name)]
-    assert reads_the_tab == ["top", "notes", "top_over_time"]
+    assert reads_the_tab == ["top", "notes", "top_over_time", "number_ones"]
     for name in reads_the_tab:
         assert "'${inputs.tab}' as tab," in whole(name), name
     # A query whose rows come through another holds that one's mark as well.
@@ -576,7 +585,9 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
     # A query has answered when it is of this address and all its rows are there, or it failed.
     # Until all of them have, the page stays on the last figures, or shut when it has none.
     for line in (
-        "Boolean(query?.originalText?.includes(asked)) &&\n",
+        "const isOf = (text, asked) => text.includes(asked) || !/'[^']*' as stamp\\b/.test(text);",
+        "Boolean(query?.originalText) &&\n",
+        "isOf(query.originalText, asked) &&\n",
         "\t\tBoolean(query.error || (query.dataLoaded && query.lengthLoaded));",
         "[...query.originalText.matchAll(/'([^']*)' as tab\\b/g)]"
         ".every(([, one]) => one === tab) &&",

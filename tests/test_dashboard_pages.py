@@ -2494,8 +2494,14 @@ WORKED_OUT_IN_THE_BROWSER = (
 
 
 def test_no_page_works_a_day_or_an_hour_out_in_the_browser():
+    # The year on the Habits page tells its labels how far apart to stand, in the chart
+    # library's word for it, which is SQL's word for a length of time too.
+    spacing = "axisLabel: {interval: 'auto', "
+    assert _page_text(HABITS).count(spacing) == 1
     for page in _all_pages():
         text = _page_text(page)
+        if page == HABITS:
+            text = text.replace(spacing, "")
         for worked_out in WORKED_OUT_IN_THE_BROWSER:
             assert worked_out not in text, f"{page}: {worked_out}"
     # A source query runs in the warehouse and may do date sums. It still never reads the
@@ -2625,12 +2631,16 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
             if query in ALWAYS_A_ROW:
                 continue
             attributes = before + after
-            if component == "RankedList":
-                # Our own list, whose `empty` is the sentence it shows then.
+            if component in ("RankedList", "BarList"):
+                # Our own lists, whose `empty` is the sentence they show then.
                 assert re.search(r' empty="[^"]+"', attributes), f"{page}: {component} {query}"
                 continue
             assert "emptySet=pass" in attributes, f"{page}: <{component} data={{{query}}}>"
             assert re.search(r'emptyMessage="[^"]+"', attributes), f"{page}: {component} {query}"
+        # A card's note reads its query's one row, and is empty with none.
+        notes = set(re.findall(r" note=\{(\w+)\[0\]\?\.\w+\}", _page_text(page)))
+        assert notes <= set(ALWAYS_A_ROW), page
+        seen |= notes
         # No other setting than `pass`: `warn` and `error` are for a build that should stop.
         assert set(re.findall(r"emptySet=(\S+)", _page_text(page))) <= {"pass"}, page
     assert set(ALWAYS_A_ROW) <= seen
@@ -2674,9 +2684,9 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
     assert _one(con, "period", picked("1999-01"))["start_day"] == LAST_DAY
 
 
-# The Charts page's covers: the one piece of markup it writes, as text in its `items`
+# The detail pages' covers: the one piece of markup they write, as text in their `covers`
 # query, which Evidence's table then shows. An image in a link to Spotify, or a plain
-# square when there is no image. tests/test_dashboard_charts.py holds what goes into them.
+# square when there is no image. tests/test_dashboard_details.py holds what goes into them.
 COVER_TAGS = [
     '<span title="No cover" style="display: block; width: 40px; height: 40px; '
     'background: rgba(128, 128, 128, 0.25)">',
@@ -2690,6 +2700,7 @@ COVER_TAGS = [
 # The components of ours a page may use, and what draws each: dashboard/components/.
 OUR_COMPONENTS = {
     "BackToCharts",
+    "BarList",
     "Card",
     "Cover",
     "Header",
@@ -2699,6 +2710,8 @@ OUR_COMPONENTS = {
 }
 # The two every page with a period has: the filter, and what holds its figures together.
 PERIOD_COMPONENTS = {"PeriodFilter", "Settled"}
+# What else of ours the two pages laid out like the Overview are made of.
+OUR_PARTS = {CHARTS: {"Card", "RankedList"}, HABITS: {"Card", "BarList"}}
 # The one script a page may hold: the import of the function that reads the address, and
 # nothing that runs.
 IMPORT = "<script>\n\timport { stampAt } from '$lib/period.js';\n</script>\n"
@@ -2707,10 +2720,10 @@ IMPORT = "<script>\n\timport { stampAt } from '$lib/period.js';\n</script>\n"
 HANDLER = re.compile(r"\son:?\w+=|\s(?:on|bind|use):\w+")
 
 
-def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
+def test_only_our_cards_and_the_covers_are_written_by_hand():
     # Every other part of a page is one of Evidence's own components (ADR 0038). The
-    # Overview is laid out by hand, in our cards. The covers are the one piece of
-    # hand-written markup on the Charts page and the detail pages.
+    # Overview, the Charts and the Habits page are laid out by hand, in our cards. The covers
+    # are the one piece of hand-written markup on the detail pages.
     assert {path.stem for path in (DASHBOARD / "components").glob("*.svelte")} == OUR_COMPONENTS
     for page in _all_pages():
         text = _page_text(page)
@@ -2744,15 +2757,22 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             }
             continue
         used = {component for component, _ in TAG.findall(QUERY_BLOCK.sub("", text))}
+        if page in OUR_PARTS:
+            # Laid out in our cards, with boxes alone around them: no loop, no link of its own,
+            # and nothing drawn as markup. The Habits page's two facts have a label each.
+            assert used & OUR_COMPONENTS == PERIOD_COMPONENTS | OUR_PARTS[page], page
+            assert "{#each" not in text and "{@html" not in text, page
+            tags = re.findall(r"<[a-z][^>]*>", text)
+            boxes = [tag for tag in tags if not re.fullmatch(r'<div class="[\w :.-]+">', tag)]
+            assert boxes == (["<span>", "<div>"] * 2 if page == HABITS else []), page
+            continue
         # A detail page has the way back, and Data health has none of ours.
         own = {"BackToCharts"} if page in ("artist.md", "song.md", "playlist.md") else set()
-        assert used & OUR_COMPONENTS == (PERIOD_COMPONENTS if with_a_period else own), page
+        assert used & OUR_COMPONENTS == own, page
         assert "{#each" not in text, page
         assert "class=" not in text, page
-        # The Charts page has the covers' two tags, in the one query that writes them, and the
-        # Habits page has none. A detail page has the covers' two tags, in the one query that
-        # writes them, and the one wrapper that keeps its figures out of sight until they are
-        # for its address
+        # A detail page has the covers' two tags, in the one query that writes them, and the one
+        # wrapper that keeps its figures out of sight until they are for its address
         # (tests/test_dashboard_details.py holds what that wrapper waits for).
         plain_tags = re.findall(r"<[a-z][^>]*>", text)
         if page in DETAILS:
@@ -2766,11 +2786,11 @@ def test_only_the_overviews_cards_and_the_covers_are_written_by_hand():
             assert text.count("{@html ") == 1 and "{@html figures[0]?.cover ?? ''}" in text
             continue
         assert "{@html" not in text, page
-        assert plain_tags == (COVER_TAGS if page == CHARTS else []), page
-    # The covers' tags are all in the Charts page's `items` query, and only there. A detail
-    # page's are all in its `covers` query.
+        assert plain_tags == [], page
+    # No query of the Charts page writes markup. A detail page's tags are all in its `covers`
+    # query.
     for name, sql in page_queries(CHARTS).items():
-        assert re.findall(r"<[a-z][^>]*>", sql) == (COVER_TAGS if name == "items" else []), name
+        assert re.findall(r"<[a-z][^>]*>", sql) == [], name
     for page in DETAILS:
         for name, sql in page_queries(page).items():
             written = re.findall(r"<[a-z][^>]*>", sql)
@@ -2840,11 +2860,21 @@ def _numbers_shown(markup, numbers):
                 if column in numbers[query]:
                     figure(f"<BigValue {query}.{column}>", _setting(attributes, setting))
         elif component == "RankedList":
-            # Our own list writes the rank and the plays. What it writes them with is read
-            # from the component itself, below.
-            for column in ("rank", "plays"):
-                if column in numbers[query]:
-                    figure(f"<RankedList {query}.{column}>", "num0")
+            # Our own list writes the plays, the rank unless a text column stands in for it,
+            # and the share when it is handed one. What it writes them with is read from the
+            # component itself, below.
+            written = [column for column in ("rank", "plays") if column in numbers[query]]
+            for column in written:
+                figure(f"<RankedList {query}.{column}>", "num0")
+            if share := _setting(attributes, "share"):
+                figure(f"<RankedList {query}.{share}>", "pct1" if share == "share" else None)
+            for name in ("above", "name", "detail"):
+                if _setting(attributes, name) in numbers[query]:
+                    figure(f"<RankedList {query}.{_setting(attributes, name)}>", None)
+        elif component == "BarList":
+            # Rows of our own too, whose plays and share the component writes.
+            figure(f"<BarList {query}.plays>", "num0")
+            figure(f"<BarList {query}.share>", "pct1")
         elif component in CHART_FORMAT:
             figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
         elif component == "ReferenceLine":
@@ -2854,18 +2884,22 @@ def _numbers_shown(markup, numbers):
             is_bare = _setting(attributes, "hideValue") != "true"
             if is_bare or _setting(attributes, "label") in numbers.get(query, ()):
                 figure(f"<ReferenceLine {query}>", None)
+        elif component == "Sparkline" and _setting(attributes, "interactive") == "false":
+            # A small line that stands still has no axis, no label and no tooltip.
+            continue
         elif query and component != "Dropdown":
             figure(f"<{component} {query}>", None)
 
     # What the cards write out themselves: `{song.plays}` is a number as the browser has
-    # it, so Evidence's own `fmt` is called on it. A number inside a style is not shown.
+    # it, so Evidence's own `fmt` is called on it. A number inside a style, or
+    # one that sets where a chart's scale ends, is not shown.
     each = {
         variable: re.match(r"\w+", source).group()
         for source, variable in re.findall(r"\{#each (.+?) as (\w+)(?: \([^)]*\))?\}", markup)
     }
     for found in WRITTEN_OUT.finditer(markup):
         expression = found.group(1)
-        if re.search(r'style="[^"]*$', markup[: found.start()].rsplit("\n", 1)[-1]):
+        if re.search(r'(?:style="[^"]*| max=)$', markup[: found.start()].rsplit("\n", 1)[-1]):
             continue
         read = [
             (f"{variable}.{column}", each.get(variable), column)
@@ -2895,7 +2929,7 @@ def test_every_number_a_page_shows_names_its_format():
     # day and chart, a card's rank and plays, the plays of last year's three, and the rank
     # and the plays of its three lists.
     # The Charts
-    # page's table, its chart, and the plays of its number ones.
+    # page's list, its chart, and the plays of its number ones.
     totals = [f"<BigValue totals.{name}>" for name, _ in FIVE_TOTALS]
     assert sorted(shown[OVERVIEW]) == sorted(
         [
@@ -2916,11 +2950,11 @@ def test_every_number_a_page_shows_names_its_format():
         ]
     )
     assert shown[CHARTS] == [
-        "<Column top.rank>",
-        "<Column top.plays>",
-        "<Column top.share>",
+        "<RankedList top.rank>",
+        "<RankedList top.plays>",
+        "<RankedList top.share>",
         "<Chart top_over_time>",
-        "<Column number_ones.plays>",
+        "<RankedList number_ones.plays>",
     ]
     # The Habits page: the sessions and the skipped plays, each twice over as the totals
     # are, its two grids, the starting places' plays and share, and the lengths' sessions.
@@ -2931,8 +2965,8 @@ def test_every_number_a_page_shows_names_its_format():
         "<BigValue session_totals.sessions>",
         "<Heatmap listening_clock>",
         "<Heatmap year_days>",
-        "<Column starts.plays>",
-        "<Column starts.share>",
+        "<BarList starts.plays>",
+        "<BarList starts.share>",
         "<BarChart session_lengths>",
         "<BigValue skips.skipped>",
         "<BigValue skips.skipped>",
@@ -2985,25 +3019,29 @@ def test_every_number_a_page_shows_names_its_format():
         "<Column matches.place>",
         "<Column matches.plays>",
     ]
-    # The components: the list writes a row's rank and plays with their format, and no other
+    # The components: the list writes a row's rank, plays and share with their format, and no other
     # component of ours is handed a number to write.
     for component in sorted((DASHBOARD / "components").glob("*.svelte")):
         markup = component.read_text(encoding="utf-8").rsplit("</script>", 1)[1]
-        shown_by_it, bare = _numbers_shown(markup, {"loaded": {"rank", "plays"}})
+        shown_by_it, bare = _numbers_shown(markup, {"loaded": {"rank", "plays", "share"}})
         assert bare == [], component.name
         assert shown_by_it == (
-            ["{row.rank}", "{row.plays}"] if component.stem == "RankedList" else []
+            {
+                "RankedList": ["{row.rank}", "{row.plays}"],
+                "BarList": ["{row.plays}", "{row.share}"],
+            }.get(component.stem, [])
         ), component.name
+        if component.stem == "RankedList":
+            # The share's column is named by the page, so it is read by its prop.
+            assert markup.count("row[share]") == markup.count("fmt(row[share], 'pct1')") == 1
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
         for page in COUNT_PAGES
     }
     assert set(formats[OVERVIEW]) == {"num0"}
-    assert sorted(formats[CHARTS]) == ["num0", "num0", "num0", "num0", "pct1"]
-    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(CHARTS)
-    assert sorted(formats[HABITS]) == [*["num0"] * 8, "pct1"]
-    assert '<Column id=share title="Share" fmt=pct1 />' in _page_text(HABITS)
+    assert formats[CHARTS] == ["num0"]
+    assert formats[HABITS] == ["num0"] * 7
     # The Data health page's chart names the format of its bars' labels too.
     assert formats[DATA_HEALTH] == ["num0"] * 10
     assert " yFmt=num0 " in _page_text(DATA_HEALTH) and " labelFmt=num0 " in _page_text(DATA_HEALTH)
@@ -3029,6 +3067,7 @@ def test_every_number_a_page_shows_names_its_format():
         ("<b>{fmt(top[0].share, 'num0')}</b>", ["{top[0].share}"]),
         ("<BarChart data={top} x=name y=plays />", ["<BarChart top>"]),
         ("<Chart data={top} x=name y=plays>", ["<Chart top>"]),
+        ("<Sparkline data={top} />", ["<Sparkline top>"]),
         ("<Heatmap data={top} x=name y=name value=plays />", ["<Heatmap top>"]),
         # A chart the rule has no setting for is refused, format or not.
         ("<AreaChart data={top} x=name y=plays yFmt=num0 />", ["<AreaChart top>"]),
@@ -3047,6 +3086,9 @@ def test_every_number_a_page_shows_names_its_format():
         ("<b>{top[0].plays}</b>", ["{top[0].plays}"]),
         ("<b>{fmt(top[0].plays, 'num1')}</b>", ["{top[0].plays}"]),
         ("{#each top as row (row[id])}\n<b>{row.plays}</b>\n{/each}", ["{row.plays}"]),
+        # Our list writes the share it is handed as one, and a name as it is.
+        ("<RankedList data={top} name=name share=plays />", ["<RankedList top.plays>"]),
+        ("<RankedList data={top} name=plays />", ["<RankedList top.plays>"]),
     ],
 )
 def test_a_number_shown_with_no_format_is_caught(markup, bare):
@@ -3271,14 +3313,14 @@ def test_the_strict_build_draws_the_new_favourites_cards_and_the_playlists(tmp_p
 
 @needs_node
 def test_the_strict_build_fails_when_a_component_has_no_rows_and_no_empty_state(tmp_path):
-    # The same quiet warehouse, with the empty state of the Charts page's table taken away.
+    # The same quiet warehouse, with the empty state of the Habits page's lengths taken away.
     def without_the_empty_state(page):
-        (table,) = re.findall(r"<DataTable data=\{top\} [^>]*>", page)
-        assert " emptySet=pass" in table
-        return page.replace(table, table.replace(" emptySet=pass", ""))
+        (chart,) = re.findall(r"<BarChart data=\{session_lengths\} [^>]*>", page)
+        assert " emptySet=pass" in chart
+        return page.replace(chart, chart.replace(" emptySet=pass", ""))
 
     result, build = strict_build(
-        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state, page=CHARTS
+        tmp_path, QUIET_PLAYS, LAST_DAY, change_page=without_the_empty_state, page=HABITS
     )
 
     assert result.returncode != 0
