@@ -100,6 +100,37 @@ html {
 	outline-color: #0f4a96;
 }
 
+/* A list's button for the rest of its rows, and its buttons to other pages of it. */
+#evidence-main-article .more {
+	height: 40px;
+	margin-top: 16px;
+	padding: 0 16px;
+	border: 1px solid #333333;
+	border-radius: 999px;
+	color: #c2c2c2;
+	font-size: 13px;
+}
+
+#evidence-main-article .more:hover {
+	border-color: #9c9c9c;
+	color: #efefef;
+}
+
+#evidence-main-article .pages .more {
+	height: 32px;
+	margin: 0;
+	padding: 0 12px;
+	font-size: 12px;
+}
+
+/* One that leads nowhere has a dashed edge, like a month with no data. */
+#evidence-main-article .more[aria-disabled='true'] {
+	border-color: #333333;
+	border-style: dashed;
+	color: #9c9c9c;
+	cursor: default;
+}
+
 /* The text boxes, at the pills' height. */
 #evidence-main-article input:not(.page-input) {
 	height: 40px;
@@ -109,7 +140,8 @@ html {
 }
 
 /* The parts of a page laid out in cards. A row of figures: five of them, or `four`, or a pair
-   that stays beside each other on a phone too, which is `two`. */
+   that stays beside each other on a phone too, which is `two`. A detail page's are `item`,
+   four or five: one of them is a month, which is wider than a count. */
 #evidence-main-article .stat-cards {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -160,6 +192,11 @@ html {
 @media (max-width: 1023px) {
 	#evidence-main-article .stat-cards:is(.four, .two) :is(.card, .tile) > div > div {
 		font-size: 26px;
+	}
+
+	/* So does "May 2026", the widest month, which is why these are smaller. */
+	#evidence-main-article .stat-cards.item :is(.card, .tile) > div > div {
+		font-size: 23px;
 	}
 }
 

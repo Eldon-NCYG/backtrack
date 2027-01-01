@@ -3,7 +3,7 @@
 	// figures stay on screen, dimmed, and all of them change at once when the last query has
 	// answered. So no figure stands beside another period's, or under another period's name.
 	// Before the page has read its address nothing is shown, so the period it opens on is
-	// never one that was not asked for.
+	// never one that was not asked for. On a detail page the item stands for the period.
 	//
 	// `queries` is every query that reads the period, by name, and any other whose rows must not
 	// change before theirs. The page takes each one back
@@ -11,12 +11,16 @@
 	//
 	// `tab` is the tab picked, on the page that has tabs. That page's queries write it as
 	// '...' as tab, so rows of the last tab are never drawn as rows of the next one.
+	//
+	// `stampAt` is how the page's `asked` query reads its address: a period, or on a detail page
+	// the item, which is `idAt` of item.js.
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
-	import { stampAt } from '$lib/period.js';
+	import { stampAt as periodAt } from '$lib/period.js';
 
 	export let queries;
 	export let tab = '';
+	export let stampAt = periodAt;
 
 	let mounted = false;
 	onMount(() => (mounted = true));

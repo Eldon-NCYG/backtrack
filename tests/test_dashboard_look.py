@@ -8,7 +8,9 @@ through `frame_problems` in tests/dashboard_pages.py.
 
 import colorsys
 import hashlib
+import json
 import re
+import subprocess
 
 import pytest
 from dashboard_pages import (
@@ -19,6 +21,7 @@ from dashboard_pages import (
     crafted_warehouse,
     frame_problems,
     load_sources,
+    needs_only_node,
     picked,
     run_page_query,
 )
@@ -256,6 +259,26 @@ def test_a_cover_is_a_link_with_its_image_over_its_initials_and_no_image_element
     assert "$: address = image ? inAStyle(image) : '';" in text
 
 
+@needs_only_node
+def test_nothing_in_an_images_address_ends_the_style_it_is_put_in(tmp_path):
+    # Every character a style reads as something else, in one address: both quotes, the angle
+    # and round brackets, the backslash, a space, a tab and the three line breaks. This runs the
+    # component's own code. An & is left alone: Svelte writes an attribute's own characters out.
+    module = _read(COMPONENTS / "Cover.svelte").split('<script context="module">')[1]
+    script = tmp_path / "cover.mjs"
+    script.write_text(
+        module.split("</script>")[0] + "\nconsole.log(inAStyle(JSON.parse(process.argv[2])));\n",
+        encoding="utf-8",
+    )
+    hostile = "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\\t6\n7\f8\r9"
+    done = subprocess.run(
+        ["node", str(script), json.dumps(hostile)], capture_output=True, text=True, check=True
+    )
+    assert done.stdout == (
+        "https://img.example/x?a=1&b=%222%22%3C3%3E%274%27%20%285%29%5C%096%0A7%0C8%0D9\n"
+    )
+
+
 def test_a_cover_is_square_and_has_a_link_only_with_something_to_open():
     file = COMPONENTS / "Cover.svelte"
     text, markup = _read(file), _markup(file)
@@ -298,7 +321,11 @@ def test_a_cover_is_square_and_has_a_link_only_with_something_to_open():
 def test_every_cover_is_handed_its_items_own_link_and_image():
     tags = [
         " ".join(tag.split())
-        for path in (PAGES / "index.md", COMPONENTS / "RankedList.svelte")
+        for path in (
+            PAGES / "index.md",
+            COMPONENTS / "RankedList.svelte",
+            *(PAGES / f"{kind}.md" for kind in ("artist", "song", "playlist")),
+        )
         for tag in re.findall(r"<Cover\b(.*?)/>", _read(path), re.DOTALL)
     ]
 
@@ -314,6 +341,15 @@ def test_every_cover_is_handed_its_items_own_link_and_image():
         # Last year's three have a list's cover: 40 px, the component's own size.
         props("item", ".name", ".item_id"),
         props("row", "[name]", "[id]", " {size}"),
+        # A detail page's: the ID and the name are the item's, and the cover is joined beside
+        # its figures.
+        *(
+            f"id={{chosen[0].{key}}} name={{chosen[0].{name}}} linkKind={{figures[0]?.cover_kind}} "
+            "linkId={figures[0]?.cover_id} image={figures[0]?.cover_image} size={200}"
+            for key, name in (
+                ("artist_id", "artist_name"), ("track_id", "name"), ("playlist_id", "name"),
+            )
+        ),
     ]
 
 
@@ -724,6 +760,8 @@ def test_a_chart_and_facts_sit_in_a_card_like_a_list():
         ".card > .body > .chart-container {\n\tmargin-bottom: -12px;",
         "@media (max-width: 1023px) {\n\t#evidence-main-article .stat-cards:is(.four, .two) "
         ":is(.card, .tile) > div > div {\n\t\tfont-size: 26px;",
+        "\n\t#evidence-main-article .stat-cards.item :is(.card, .tile) > div > div {\n"
+        "\t\tfont-size: 23px;",
     ):
         assert css.count(rule) == 1, rule
 
@@ -748,8 +786,11 @@ def test_a_list_links_only_a_name_with_an_address_and_counts_only_an_item():
 def test_a_bar_is_as_long_as_its_groups_share_and_in_the_charts_first_blue():
     file = COMPONENTS / "BarList.svelte"
     markup = " ".join(_markup(file).split())
-    # The rows are the query's, in its order. A name is text, and a link only with an address.
-    assert "{#each loaded as row (row[key])}" in markup
+    # The rows are the query's, in its order, and all of them unless the page says how many show
+    # at first. A name is text, and a link only with an address.
+    each = "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}"
+    assert markup.count("{#each") == markup.count(each) == 1
+    assert "\texport let rows = undefined;\n" in _read(file)
     assert (
         "{#if link && row[link]} <a href={row[link]}>{row[name]}</a> {:else} {row[name]} {/if}"
     ) in markup
@@ -808,14 +849,16 @@ def test_a_months_row_has_no_rank_and_a_month_with_nothing_is_muted_and_in_line(
 
 
 def test_the_button_that_gives_the_rest_shows_the_keyboards_focus():
-    # The stylesheet's ring is on every button of a page, and the list's own style leaves it.
+    # The stylesheet's ring is on every button of a page, and no list's own style changes it.
     ring = _rule(
         LOOK, "#evidence-main-article a:focus-visible, #evidence-main-article button:focus-visible"
     )
     assert ring == "outline: 2px solid #84b9f3; outline-offset: 2px;"
-    styles = _styles(COMPONENTS / "RankedList.svelte")
-    assert ".more" in [selector for _, selector, _ in styles]
-    assert not [selector for _, selector, body in styles if "outline" in body]
+    assert "#evidence-main-article .more" in [selector for _, selector, _ in _styles(LOOK)]
+    for name in ("RankedList", "BarList"):
+        assert 'class="more"' in _read(COMPONENTS / f"{name}.svelte")
+        styles = _styles(COMPONENTS / f"{name}.svelte")
+        assert not [selector for _, selector, body in styles if "outline" in body], name
 
 
 def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest():
@@ -823,8 +866,11 @@ def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest
     # The button says how many there are, is a real one, and tells a screen reader whether
     # the rest are shown. A list told no number shows every row and has no button.
     assert (
-        "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}" in markup
-    )
+        "{#each loaded.slice(start, start + (perPage ?? "
+        "(rows && !open ? rows : loaded.length))) as row (row[key])}"
+    ) in markup
+    # Only a list with pages moves from the first row.
+    assert markup.count("go(") == markup.split("{#if perPage && ")[1].count("go(") == 4
     assert (
         "{#if rows && loaded.length > rows} "
         '<button type="button" class="more" aria-expanded={open} '
@@ -836,6 +882,124 @@ def test_a_list_can_start_with_some_of_its_rows_and_a_button_that_gives_the_rest
     assert "\texport let rows = undefined;\n" in text and "\tlet open = false;\n" in text
     # A row is known by its item unless the list says by what else.
     assert "\texport let key = id;\n" in text
+    # The starting places have the same button, over the note the page puts under them.
+    bars = " ".join(_markup(COMPONENTS / "BarList.svelte").split())
+    assert "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row (row[key])}" in bars
+    assert "{#if rows && loaded.length > rows} <button" in bars
+    assert bars.index('class="more"') < bars.index("<slot")
+
+
+def test_a_list_of_thousands_has_pages_and_says_which_rows_show():
+    file = COMPONENTS / "RankedList.svelte"
+    text = _read(file)
+    markup = " ".join(_markup(file).split())
+    assert "{#if perPage && loaded.length > perPage} <div class=\"pages\">" in markup
+    # Which rows show is said in words, and to a screen reader when a button is pressed.
+    assert (
+        '<span class="shown" role="status"> {fmt(start + 1, \'num0\')} to '
+        "{fmt(Math.min(start + perPage, loaded.length), 'num0')} of {fmt(loaded.length, 'num0')} "
+        "</span>"
+    ) in markup
+    # Another query, as when a name is typed, starts at the top.
+    assert "\t$: asked = data?.originalText;\n\t$: asked, (start = 0);\n" in text
+    # What a page puts over the rows is there whatever the query gives.
+    assert markup.startswith('<Card {title} {note}> <slot name="before" /> <QueryLoad ')
+    # A button that leads nowhere is told by its edge and not by colour alone. Its rule is as
+    # strong as the one for a button under the mouse and comes after it, so it is the one that
+    # holds.
+    nowhere = "#evidence-main-article .more[aria-disabled='true']"
+    assert _rule(LOOK, nowhere) == (
+        "border-color: #333333; border-style: dashed; color: #9c9c9c; cursor: default;"
+    )
+    selectors = [selector for _, selector, _ in _styles(LOOK)]
+    assert selectors.index(nowhere) > selectors.index("#evidence-main-article .more:hover")
+
+
+def _pressed(component, count, presses, **props):
+    """What a list of `count` rows shows when it opens and after each press of a button.
+
+    Node runs the component's own script, the rows its `{#each}` takes and its buttons'
+    handlers, with no Svelte: the `$:` lines, which are for another query, are left out.
+    Each step is the first and last row shown, and each button's words with its state.
+    """
+    text = _read(COMPONENTS / f"{component}.svelte")
+    script = re.search(r"<script>(.*?)</script>", text, re.DOTALL)[1]
+    script = re.sub(r"^\s*(import|\$:) .*$", "", script, flags=re.MULTILINE)
+    script = script.replace("export let", "let")
+    markup = " ".join(_markup(COMPONENTS / f"{component}.svelte").split())
+    (rows,) = re.findall(r"\{#each (loaded\..*?) as row ", markup)
+    buttons = []
+    for state, press, words in re.findall(
+        r'<button type="button" class="more" aria-\w+=\{(.*?)\} on:click=\{(\(\) => .*?)\}\s?>'
+        r" ?(.*?) ?</button",
+        markup,
+    ):
+        words = words[1:-1] if words.startswith("{") else json.dumps(words)
+        buttons.append(f"{{ words: {words}, state: {state}, press: {press} }}")
+    # Every button is one of these, so none is `disabled`, which would lose the focus.
+    assert len(buttons) == markup.count("<button")
+    given = "".join(f"{name} = {json.dumps(value)};" for name, value in props.items())
+    program = f"""
+        const fmt = (value) => String(value);
+        const loaded = Array.from({{ length: {count} }}, (_, index) => index + 1);
+        {script}
+        {given}
+        const look = () => {{
+            const shown = {rows};
+            const buttons = [{", ".join(buttons)}];
+            return {{ shown: [shown[0], shown.at(-1)], buttons }};
+        }};
+        const steps = [look()];
+        for (const words of {json.dumps(presses)}) {{
+            steps.at(-1).buttons.find((button) => button.words === words).press();
+            steps.push(look());
+        }}
+        console.log(JSON.stringify(steps));
+    """
+    done = subprocess.run(
+        ["node", "--input-type=module", "-e", program], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    return [
+        (step["shown"], {button["words"]: button["state"] for button in step["buttons"]})
+        for step in json.loads(done.stdout)
+    ]
+
+
+@needs_only_node
+def test_a_list_opens_closed_and_its_button_gives_the_rest_and_takes_it_back():
+    for component in ("RankedList", "BarList"):
+        steps = _pressed(component, 23, ["Show all 23", "Show the first 8"], rows=8)
+        shown = [(rows, list(buttons.items())[0]) for rows, buttons in steps]
+        assert shown == [
+            ([1, 8], ("Show all 23", False)),
+            ([1, 23], ("Show the first 8", True)),
+            ([1, 8], ("Show all 23", False)),
+        ], component
+        # A list told no number opens with every row.
+        assert _pressed(component, 23, [])[0][0] == [1, 23], component
+
+
+@needs_only_node
+def test_a_list_with_pages_opens_on_the_first_and_its_buttons_stop_at_the_ends():
+    presses = [
+        "First", "Previous", "Next", "Previous", "Next", "Next", "Next", "Last", "Previous",
+        "Last", "First",
+    ]
+    steps = _pressed("RankedList", 120, presses, perPage=50)
+    one, two, three = [1, 50], [51, 100], [101, 120]
+    assert [rows for rows, _ in steps] == [
+        one, one, one, two, one, two, three, three, three, two, three, one,
+    ]
+    # The two that lead back say they are off on the first page, and the two that lead on
+    # say so on the last. Pressed there, they stay where they are and move nothing.
+    for rows, buttons in steps:
+        states = [buttons[words] for words in ("First", "Previous", "Next", "Last")]
+        assert states == [rows == one, rows == one, rows == three, rows == three]
+    # A list that ends with a full page has no empty one after it.
+    steps = _pressed("RankedList", 100, ["Last", "Next"], perPage=50)
+    assert [rows for rows, _ in steps] == [one, two, two]
+    assert (steps[0][1]["Next"], steps[1][1]["Next"], steps[1][1]["Last"]) == (False, True, True)
 
 
 def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():

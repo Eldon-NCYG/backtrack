@@ -14,13 +14,14 @@ import re
 import shutil
 import subprocess
 import time
-from html import escape, unescape
+from html import escape
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import duckdb
 import pytest
 from dashboard_pages import (
     ADDRESS,
+    DASHBOARD,
     PAGES,
     QUERY_BLOCK,
     QUERY_FAILED,
@@ -42,9 +43,10 @@ from dashboard_pages import (
     run_page_query,
     strict_build,
 )
-from test_dashboard import COVER_LINK, Table, _reads
+from test_dashboard import Table, _reads
 from test_dashboard_charts import LONG_PLAYS, PERIODS, long_history
 
+ITEM = DASHBOARD / "components" / "item.js"
 ARTIST = "artist.md"
 SONG = "song.md"
 PLAYLIST = "playlist.md"
@@ -168,6 +170,10 @@ def _site(zone, plays=PLAYS, last_day=LAST_DAY, **more):
 # The address: read in one place, and nothing drawn until every part is for it.
 
 
+# The one script a page holds: the function that reads the address, by its name.
+IMPORT = "<script>\n\timport { idAt } from '$lib/item.js';\n</script>\n"
+
+
 def test_each_page_reads_its_address_in_one_place():
     for page in DETAILS:
         text = _page_text(page)
@@ -176,10 +182,11 @@ def test_each_page_reads_its_address_in_one_place():
         # holds nothing else of the browser's.
         assert text.count(ADDRESS) == 1, page
         assert queries["asked"].count(ADDRESS) == 1, page
-        without = text.replace(ADDRESS, "")
+        assert text.count(IMPORT) == 1, page
+        without = text.replace(ADDRESS, "").replace(IMPORT, "")
         for word in ("$page", "_mounted", "searchParams", "browser &&", "window", "location"):
             assert word not in without, f"{page}: {word}"
-        assert "<script" not in text, page
+        assert "<script" not in without, page
         # Any other `${...}` on the page is another query's name, or what the text box
         # over the list holds.
         assert set(re.findall(r"\$\{[^}]*\}", without)) <= {
@@ -206,15 +213,22 @@ ADDRESSES = [
     ("?id=", ""),
     ("", ""),
     ("?other=ada", ""),
+    # Two IDs: the first. Percent signs that are no code are the text they are.
+    ("?id=ada&id=bob", "ada"),
+    ("?id=&id=bob", ""),
+    ("?id=%ZZ", "%ZZ"),
 ]
 RUN_ADDRESS = """
-const {query, searches} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+import { readFileSync } from 'node:fs';
+const { module, query, searches } = JSON.parse(readFileSync(0, 'utf8'));
+const { idAt } = await import(module);
 // Evidence puts a page's query in a template literal: its ${...} are JavaScript.
-const fill = new Function('_mounted', '$page', 'return `' + query + '`;');
+const fill = new Function('_mounted', '$page', 'idAt', 'return `' + query + '`;');
 const page = (search) => ({url: new URL('http://site.test/song/' + search)});
 const out = {
-    unread: fill(false, page('?id=ada')),
-    read: searches.map((search) => fill(true, page(search))),
+    unread: fill(false, page('?id=ada'), idAt),
+    read: searches.map((search) => fill(true, page(search), idAt)),
+    held: searches.map((search) => idAt(page(search))),
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -235,8 +249,14 @@ def test_the_pages_own_expression_turns_each_address_into_the_query_the_tests_ru
         # expression gives is checked by running it, not by its wording.
         before, after = re.fullmatch(r"(.*')\$\{.*\}(' as stamp\n?)", query, re.DOTALL).groups()
         ran = subprocess.run(
-            ["node", "-e", RUN_ADDRESS],
-            input=json.dumps({"query": query, "searches": [search for search, _ in ADDRESSES]}),
+            ["node", "--input-type=module", "-e", RUN_ADDRESS],
+            input=json.dumps(
+                {
+                    "module": ITEM.as_uri(),
+                    "query": query,
+                    "searches": [search for search, _ in ADDRESSES],
+                }
+            ),
             capture_output=True,
             text=True,
             check=True,
@@ -245,7 +265,10 @@ def test_the_pages_own_expression_turns_each_address_into_the_query_the_tests_ru
         # Until the page is up the stamp is empty, whatever the address.
         assert out["unread"] == before + not_read()["address"] + after, page
         assert con.execute(out["unread"]).fetchall() == [("",)], page
-        for (search, item), sql in zip(ADDRESSES, out["read"], strict=True):
+        for (search, item), sql, held in zip(ADDRESSES, out["read"], out["held"], strict=True):
+            # Settled is handed the same function, so the text it looks for in a query is
+            # the text the query has.
+            assert f"'{held}' as stamp" in sql, (page, search)
             assert sql == before + asked(item)["address"] + after, (page, search)
             assert "\0" not in sql, (page, search)
             assert con.execute(sql).fetchall() == [("id=" + item,)], (page, search)
@@ -261,15 +284,15 @@ def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(
         # it: it stays inside the text, and the ID is one nothing has.
         assert _q(con, page, "asked", "it's") == [{"stamp": "id=it's"}]
         assert _one(con, page, "chosen", "x' or ''='")["state"] == "missing"
-    # The page's own expression doubles the quote, in the address's text and nowhere else.
-    assert """.replaceAll("'", "''")""" in ADDRESS
+    # The page's one function doubles the quote, in the address's text and nowhere else.
+    reads = ITEM.read_text(encoding="utf-8")
+    assert """.replaceAll("'", "''")""" in reads
     assert asked("it's")["address"] == "id=it''s"
     # The browser's DuckDB cannot take a NUL inside a query: every query of the page would
     # fail and the page would have nothing to say. The expression reads a NUL as a space,
     # which no ID has either, so such an address is "not found" like any unknown ID.
-    assert ADDRESS.endswith(
-        """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
-    )
+    assert reads.count(".replaceAll(String.fromCharCode(0), ' ')") == 1
+    assert reads.count("searchParams") == 1 and "import" not in reads
     assert asked("a\0b'\0")["address"] == "id=a b'' "
     for page in DETAILS:
         for odd in ("\0", "ada\0", "\0'\0"):
@@ -278,99 +301,130 @@ def test_the_stamp_is_empty_until_the_address_is_read_and_a_quote_cannot_end_it(
             assert row["state"] == "missing" and row["note"].startswith("Not found: no "), page
 
 
-# The wrapper that keeps a page's figures out of sight until they are for its address. The
-# built page holds the most played item's rows, and a link can ask for another: nothing
-# is drawn until `chosen` has read the address and every query drawn inside has the same
-# stamp.
-#
-# A query that failed in the browser has no rows and so no stamp: waiting for one would
-# leave the page blank for good, with Evidence's own error out of sight inside. So a query
-# that has failed counts as settled, and `chosen` failing opens the wrapper by itself:
-# the error then shows where the query is drawn.
-def _wrapper(*queries):
-    settled = " && ".join(
-        f"({query}.error || {query}[0]?.stamp === chosen[0].stamp)" for query in queries
-    )
-    return (
-        "<div style=\"display: {chosen.error || (chosen[0]?.stamp && "
-        f"(chosen[0].state !== 'found' || ({settled}))) ? 'contents' : 'none'}}\">"
-    )
-
-
-WRAPPERS = {
-    ARTIST: _wrapper("figures", "months", "songs", "place_state", "places"),
-    SONG: _wrapper("figures", "months", "place_state", "places"),
-    PLAYLIST: _wrapper("figures", "months", "songs"),
-}
-STAMPED = {
-    ARTIST: ["chosen", "figures", "months", "songs", "place_state", "places"],
-    SONG: ["chosen", "figures", "months", "place_state", "places"],
+# What keeps a page's figures out of sight until they are for its address. The built page
+# holds the most played item's rows, and a link can ask for another. `Settled` draws nothing
+# until the page has read its address and every query it holds has answered for it, and on the
+# way from one item to the next it keeps the last one's figures until all of the next one's
+# are there. How it tells is in tests/test_dashboard_filter.py.
+HELD = {
+    ARTIST: ["chosen", "figures", "months", "songs", "albums", "place_state", "places"],
+    SONG: ["chosen", "figures", "months", "more", "place_state", "places"],
     PLAYLIST: ["chosen", "figures", "months", "songs"],
 }
 MOST_PLAYED = {ARTIST: "ada", SONG: "a1", PLAYLIST: "mine"}
 ANOTHER = {ARTIST: "dee", SONG: "old1", PLAYLIST: "made"}
 
 
-def test_a_failed_query_opens_the_wrapper_and_no_other_word_of_script_is_on_the_page():
+def _settled(page):
+    names = HELD[page]
+    lets = " ".join(f"let:{name}" for name in names)
+    return f"<Settled stampAt={{idAt}} queries={{{{{', '.join(names)}}}}} {lets}>"
+
+
+def _whole(page, name):
+    """A query's text as Evidence sends it, with the queries it reads written inside it."""
+    queries = page_queries(page)
+    return re.sub(r"\$\{(\w+)\}", lambda inner: _whole(page, inner[1]), queries[name])
+
+
+def test_no_other_word_of_script_is_on_the_page():
+    # What the page's own braces hold: a state, an item's words and links, a plural, and what
+    # a failed query says.
+    shared = {
+        # The warning every page holds, above everything else.
+        "{#if build_warning[0]?.failed > 0}",
+        "{#if chosen[0]?.state === 'found'}",
+        "{fmt(chosen[0].plays, 'num0')}",
+        "{#if chosen[0].plays === 1}",
+        "{#if figures.error}",
+        "{figures[0]?.first_day_label}",
+        "{figures[0]?.last_day_label}",
+        "{figures[0]?.cover_kind}",
+        "{figures[0]?.cover_id}",
+        "{figures[0]?.cover_image}",
+    }
+    places = {
+        "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}",
+        "{#if place_state[0]?.state === 'partly'}",
+    }
+    own = {
+        ARTIST: places
+        | {
+            "{chosen[0].artist_id}",
+            "{chosen[0].artist_name}",
+            "{#if figures[0]?.no_album_note}",
+            "{chosen[0]?.state === 'found' ? 'lg:grid-cols-2' : ''}",
+        },
+        SONG: places
+        | {
+            "{chosen[0].track_id}",
+            "{chosen[0].name}",
+            "{#if !figures.error}",
+            "{#if figures[0]?.artist_link}",
+            "{figures[0].artist_link}",
+            "{figures[0].artist}",
+            "{figures[0]?.artist}",
+            "{figures[0]?.album}",
+            "{#if more.error || more.length > 0}",
+            "{more.length > 0 ? 'lg:grid-cols-3' : chosen[0]?.state === 'found' ? "
+            "'lg:grid-cols-2' : ''}",
+        },
+        PLAYLIST: {
+            "{chosen[0].playlist_id}",
+            "{chosen[0].name}",
+            "{#if chosen[0].owner}",
+            "{chosen[0].owner}",
+            "{#if !figures.error}",
+            "{figures[0]?.since_label}",
+            "{chosen[0]?.state === 'found' ? 'lg:grid-cols-2' : ''}",
+        },
+    }
     for page in DETAILS:
-        wrapper = WRAPPERS[page]
-        # `chosen` and each query the wrapper waits for is asked whether it failed, once.
-        assert re.findall(r"(\w+)\.error", wrapper) == ["chosen", *STAMPED[page][1:]], page
-        # Nowhere else does the page ask: a failed query is drawn by the stock component
-        # that reads it, which shows Evidence's own error.
-        assert ".error" not in _page_text(page).replace(wrapper, ""), page
-        # What the page's own braces hold, wrapper aside: a state, a cover, a link.
-        rest = _drawn(page).replace(wrapper, "")
-        braces = set(re.findall(r"\{[#@:/]?[^{}\n]*\[0\][^{}\n]*\}", rest))
-        assert braces <= {
-            # The warning every page holds, above everything else.
-            "{#if build_warning[0]?.failed > 0}",
-            "{#if chosen[0]?.state === 'found'}",
-            "{@html figures[0]?.cover ?? ''}",
-            "{figures[0]?.artist_link}",
-            "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}",
-            "{#if place_state[0]?.state === 'partly'}",
-        }, page
+        braces = set(
+            re.findall(r"\{[^{}\n]*(?:\[0\]|\.error|\.length)[^{}\n]*\}", _drawn(page))
+        )
+        assert braces == shared | own[page], page
 
 
-def test_nothing_of_an_item_is_drawn_outside_the_wrapper(zone):
+def test_nothing_of_an_item_is_drawn_outside_what_holds_it_together(zone):
     for page in DETAILS:
         text = _page_text(page)
-        assert text.count(WRAPPERS[page]) == 1, page
-        before, rest = text.split(WRAPPERS[page] + "\n", 1)
-        inside, after = rest.split("\n</div>\n", 1)
-        drawn = r"(?:data=\{|\{#if |\{@html )(\w+)"
-        # Inside, every query that is drawn is `chosen` or one the wrapper waits for.
-        assert set(re.findall(drawn, inside)) == set(STAMPED[page]), page
-        # Outside it only the warning and the list are drawn: neither
-        # depends on the address, so the rows saved at build time are theirs for any
-        # address. The warning is above the wrapper, so it shows with an item and without.
-        assert set(re.findall(drawn, before.split("```")[-1] + after)) == {
-            "build_warning",
-            "matches",
-        }, page
+        tag = _settled(page)
+        assert text.count(tag) == text.count("<Settled") == 1, page
+        before, rest = text.split(tag + "\n", 1)
+        inside, after = rest.split("\n</Settled>\n", 1)
+        assert after == "", page
+        # Inside, every query that is drawn is one it holds, or the list to pick from: that
+        # depends on no address, so its rows are right beside any item.
+        drawn = {
+            name
+            for name in page_queries(page)
+            if re.search(rf"\b{name}(?:\[|\.error|\}})", inside)
+        }
+        assert drawn == {*HELD[page], "matches"}, page
+        # Before it the warning is drawn and nothing else, so it shows with an item and
+        # without one.
         assert before.split("```")[-1] == f"\n\n{WARNING_BLOCK}\n", page
+        # Each query it holds has the address's text in it, whole, which is how Settled knows
+        # the rows of this address from the last one's. The others never have.
+        for name in HELD[page]:
+            assert _whole(page, name).count(f"'{ADDRESS}' as stamp") >= 1, f"{page}: {name}"
         for name in ("build_warning", PICKER[page], "matches"):
-            sql = compiled(page_queries(page), name, {"find": ""})
-            assert "stamp" not in sql, f"{page}: {name}"
+            assert "stamp" not in _whole(page, name), f"{page}: {name}"
 
-    # Every row of every query drawn inside carries the stamp it was run with: empty while
-    # the site is built, and the address's own after. Each has a row to carry it whenever
-    # there is an item to show, so the wrapper never waits for a query with no rows.
-    con = _site(zone)
-    for page in DETAILS:
-        for name in STAMPED[page]:
-            built = run_page_query(con, page, name, not_read())
-            assert built and {row["stamp"] for row in built} == {""}, f"{page}: {name}"
-            for item in ("", MOST_PLAYED[page], ANOTHER[page]):
-                rows = _q(con, page, name, item)
-                assert rows and {row["stamp"] for row in rows} == {f"id={item}"}, (page, name)
     # The rows the site is built with are the most played item's: what the address with
     # no ID shows, so a page opened with none needs no other rows.
+    con = _site(zone)
     for page in DETAILS:
-        built = run_page_query(con, page, "chosen", not_read())[0]
-        assert built[ID_COLUMN[page]] == MOST_PLAYED[page]
-        assert {**built, "stamp": "id="} == _one(con, page, "chosen")
+        for name in HELD[page]:
+            built = run_page_query(con, page, name, not_read())
+            for row in built:
+                assert row.pop("stamp", "") == "", f"{page}: {name}"
+            asked_for = [{**row} for row in _q(con, page, name, "")]
+            for row in asked_for:
+                assert row.pop("stamp", "id=") == "id=", f"{page}: {name}"
+            assert built == asked_for and (built or name == "more"), f"{page}: {name}"
+        assert _one(con, page, "chosen")[ID_COLUMN[page]] == MOST_PLAYED[page]
 
 
 FIND_BOX = {
@@ -402,252 +456,308 @@ def test_the_pages_are_not_in_the_nav_and_have_no_picker_of_a_period():
         assert queries["matches"].count("'${inputs.find}'") == 1, page
 
 
-# The list under each page: a stock table whose name column is a link.
-LISTS = {
-    ARTIST: (
-        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-        'emptySet=pass emptyMessage="No artist to list.">\n'
-        '    <Column id=place title="#" align=left fmt=num0 />\n'
-        '    <Column id=link title="Artist" contentType=link linkLabel=artist_name '
-        'wrap=true />\n'
-        '    <Column id=plays title="Plays" fmt=num0 />\n'
-        '</DataTable>'
-    ),
-    SONG: (
-        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-        'emptySet=pass emptyMessage="No song to list.">\n'
-        '    <Column id=place title="#" align=left fmt=num0 />\n'
-        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
-        '    <Column id=artist title="By" wrap=true />\n'
-        '    <Column id=plays title="Plays" fmt=num0 />\n'
-        '</DataTable>'
-    ),
-    PLAYLIST: (
-        '<DataTable data={matches} rows=10 downloadable=false sortable=false '
-        'emptySet=pass emptyMessage="No playlist to list.">\n'
-        '    <Column id=place title="#" align=left fmt=num0 />\n'
-        '    <Column id=link title="Playlist" contentType=link linkLabel=name '
-        'wrap=true />\n'
-        '    <Column id=owner title="By" wrap=true />\n'
-        '    <Column id=plays title="Plays" fmt=num0 />\n'
-        '</DataTable>'
-    ),
-}
+# What each page draws, line by line, from the tag that holds it together to the end.
 
 
-# What each page draws for an item, between its wrapper's two tags, line by line.
+def _banner(kind, id_column, name, *rest):
+    """The top card: the cover, the words `rest` gives, and the plays per month."""
+    return [
+        "<Card>",
+        '<div class="flex flex-wrap items-center gap-6">',
+        (
+            f"<Cover id={{chosen[0].{id_column}}} name={{chosen[0].{name}}} "
+            "linkKind={figures[0]?.cover_kind} linkId={figures[0]?.cover_id} "
+            "image={figures[0]?.cover_image} size={200} />"
+        ),
+        '<div class="number-one">',
+        f'<div class="text-[13px] text-base-content-muted">{kind}</div>',
+        (
+            '<h2 class="mt-1 text-3xl font-semibold leading-tight">'
+            f"<Value data={{chosen}} column={name} /></h2>"
+        ),
+        *rest,
+        "</div>",
+        '<div class="number-one-chart">',
+        '<div class="text-[13px] text-base-content-muted">Plays per month</div>',
+        "",
+        (
+            "<BarChart data={months} x=month_label y=plays yFmt=num0 sort=false "
+            "showAllXAxisLabels=false chartAreaHeight=150 echartsOptions={{backgroundColor: "
+            "'transparent', xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, "
+            'yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to show." />'
+        ),
+        "",
+        "</div>",
+        "</div>",
+        "</Card>",
+    ]
+
+
+def _plays(since):
+    return (
+        '<div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl '
+        "font-semibold text-base-content\">{fmt(chosen[0].plays, 'num0')}</span> "
+        f"{{#if chosen[0].plays === 1}}play{{:else}}plays{{/if}}{since}</div>"
+    )
+
+
+def _facts(*more):
+    """The two days, or the words for a query that failed."""
+    return [
+        "",
+        "{#if figures.error}",
+        "",
+        (
+            '<p class="mt-4 text-[13px] text-base-content-muted" role="alert">These figures '
+            "could not be read.</p>"
+        ),
+        "",
+        "{:else}",
+        "",
+        '<div class="facts">',
+        "<span>First played</span>",
+        "<div>{figures[0]?.first_day_label}</div>",
+        "<span>Last played</span>",
+        "<div>{figures[0]?.last_day_label}</div>",
+        "</div>",
+        *more,
+        "",
+        "{/if}",
+        "",
+    ]
+
+
+def _figure(value, title, note="", fmt=""):
+    compared = f' comparison={note} comparisonDelta=false comparisonTitle=""' if note else ""
+    return (
+        f'<Card><BigValue data={{figures}} value={value} title="{title}"'
+        f"{fmt and f' fmt={fmt}'}{compared} /></Card>"
+    )
+
+
+FIGURES = [
+    _figure("plays", "Plays", fmt="num0"),
+    _figure("rank", "Rank", "rank_note"),
+    _figure("share", "Share", "share_note"),
+    _figure("top_month", "Most played month", "top_month_note"),
+]
+SONGS_FIGURE = _figure("songs", "Different songs", fmt="num0")
+SONGS_DRAWN = (
+    '<RankedList data={songs} title="Most played songs" id=track_id name=name link=link '
+)
 PLACES_DRAWN = [
-    "## Where the plays start",
-    "",
     "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}",
     "",
+    '<Card title="Where the plays start">',
+    "",
     "<Value data={place_state} column=note />",
+    "",
+    "</Card>",
     "",
     "{:else}",
     "",
     (
-        '<DataTable data={places} rows=all downloadable=false sortable=false emptySet=pass '
-        'emptyMessage="No plays to count.">'
+        '<BarList data={places} title="Where the plays start" key=place_id name=started_from '
+        'link=link detail=kind rows={8} empty="No plays to count.">'
     ),
-    '    <Column id=started_from title="Started from" wrap=true />',
-    '    <Column id=kind title="Kind" />',
-    '    <Column id=plays title="Plays" fmt=num0 />',
-    '    <Column id=share title="Share" fmt=pct1 />',
-    "</DataTable>",
     "",
     "{#if place_state[0]?.state === 'partly'}",
     "",
-    "<Value data={place_state} column=note />",
+    '<div class="list-note"><Value data={place_state} column=note /></div>',
     "",
     "{/if}",
     "",
-    (
-        'Spotify gives no starting place for Liked Songs, radio, search or the queue, so those '
-        'plays are under "Not recorded".'
-    ),
+    "</BarList>",
     "",
     "{/if}",
-    "",
 ]
 GONE_DRAWN = [
     "{:else}",
+    "",
+    "<Card>",
     "",
     "<Value data={chosen} column=note />",
     "",
     "<BackToCharts />",
     "",
+    "</Card>",
+    "",
     "{/if}",
 ]
+
+
+def _grid(columns):
+    return f'<div class="grid grid-cols-1 gap-6 {{{columns}}}">'
+
+
+TWO = "chosen[0]?.state === 'found' ? 'lg:grid-cols-2' : ''"
+# The list to pick from: the box that shortens it is over its rows, in the same card.
+LISTS = {
+    page: [
+        (
+            f'<RankedList data={{matches}} title="Every {KIND[page]}" note="{note}, most '
+            f'played first" id={ID_COLUMN[page]} name={name} link=link {detail}perPage={{10}} '
+            f'empty="No {KIND[page]} to list.">'
+        ),
+        '<div slot="before">',
+        "",
+        FIND_BOX[page],
+        "",
+        "</div>",
+        "</RankedList>",
+    ]
+    for page, name, note, detail in (
+        (ARTIST, "artist_name", "With a counted play", ""),
+        (SONG, "name", "With a counted play", "detail=artist "),
+        (PLAYLIST, "name", "With a counted play started from it", "detail=owner "),
+    )
+}
 DRAWN = {
     ARTIST: [
         "{#if chosen[0]?.state === 'found'}",
         "",
-        "## <Value data={chosen} column=artist_name />",
+        *_banner("Artist", "artist_id", "artist_name", _plays(", all time"), *_facts()),
         "",
-        "{@html figures[0]?.cover ?? ''}",
+        '<div class="stat-cards item">',
+        *FIGURES,
+        SONGS_FIGURE,
+        "</div>",
         "",
-        (
-            "First played on <Value data={figures} column=first_day_label /> and last played on "
-            "<Value data={figures} column=last_day_label />. Every figure is for all time and "
-            "counts plays in New Zealand days: a skipped or a short play is not one, and a play is "
-            "the artist's when they are the primary artist of its song."
-        ),
+        *GONE_DRAWN,
         "",
-        (
-            '<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 '
-            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
-        ),
-        (
-            '<BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note '
-            'comparisonDelta=false comparisonTitle="" />'
-        ),
-        '<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />',
-        (
-            '<BigValue data={figures} value=top_month title="Most played month" '
-            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
-        ),
+        _grid(TWO),
         "",
-        "## Plays per month",
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        SONGS_DRAWN + 'detail=detail empty="No songs to show." />',
         "",
         (
-            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 '
-            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
-            'show." />'
+            '<RankedList data={albums} title="Most played albums" id=album_id name=name '
+            'detail=detail empty="No album to show yet.">'
         ),
         "",
-        "## Most played songs",
+        "{#if figures[0]?.no_album_note}",
         "",
-        "The 7 most played. A tie goes to the name that sorts first.",
+        '<div class="list-note"><Value data={figures} column=no_album_note /></div>',
         "",
-        (
-            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
-            'emptyMessage="No songs to show.">'
-        ),
-        '    <Column id=place title="#" align=left fmt=num0 />',
-        '    <Column id=cover title="Cover" contentType=html />',
-        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
-        '    <Column id=album title="Album" wrap=true />',
-        '    <Column id=first_day_label title="First played" />',
-        '    <Column id=plays title="Plays" fmt=num0 />',
-        "</DataTable>",
+        "{/if}",
+        "",
+        "</RankedList>",
         "",
         *PLACES_DRAWN,
-        *GONE_DRAWN,
+        "",
+        "{/if}",
+        "",
     ],
     SONG: [
         "{#if chosen[0]?.state === 'found'}",
         "",
-        "## <Value data={chosen} column=name />",
-        "",
-        "{@html figures[0]?.cover ?? ''}",
-        "",
-        (
-            "On the album <Value data={figures} column=album />. First played on <Value "
-            "data={figures} column=first_day_label /> and last played on <Value data={figures} "
-            "column=last_day_label />. Every figure is for all time and counts plays in New "
-            "Zealand days: a skipped or a short play is not one."
+        *_banner(
+            "Song",
+            "track_id",
+            "name",
+            (
+                '{#if !figures.error}<div class="mt-1 text-base">{#if figures[0]?.artist_link}'
+                "<a href={figures[0].artist_link}>{figures[0].artist}</a>"
+                "{:else}{figures[0]?.artist}{/if}{' · '}{figures[0]?.album}</div>{/if}"
+            ),
+            _plays(", all time"),
+            *_facts(),
         ),
         "",
-        '<BigValue data={figures} value=artist title="Artist" link={figures[0]?.artist_link} />',
-        (
-            '<BigValue data={figures} value=plays title="Plays, all time" fmt=num0 '
-            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
-        ),
-        (
-            '<BigValue data={figures} value=rank title="Rank, all time" comparison=rank_note '
-            'comparisonDelta=false comparisonTitle="" />'
-        ),
-        (
-            '<BigValue data={figures} value=top_month title="Most played month" '
-            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
+        '<div class="stat-cards four item">',
+        *FIGURES,
+        "</div>",
+        "",
+        *GONE_DRAWN,
+        "",
+        _grid(
+            "more.length > 0 ? 'lg:grid-cols-3' : chosen[0]?.state === 'found' ? "
+            "'lg:grid-cols-2' : ''"
         ),
         "",
-        "## Plays per month",
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        "{#if more.error || more.length > 0}",
         "",
         (
-            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, all time" yAxisTitle="Plays" yFmt=num0 '
-            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
-            'show." />'
+            '<RankedList data={more} title="More by this artist" id=track_id name=name link=link '
+            'detail=album empty="No other song by this artist." />'
         ),
+        "",
+        "{/if}",
         "",
         *PLACES_DRAWN,
-        *GONE_DRAWN,
+        "",
+        "{/if}",
+        "",
     ],
     PLAYLIST: [
         "{#if chosen[0]?.state === 'found'}",
         "",
-        "## <Value data={chosen} column=name />",
-        "",
-        "{@html figures[0]?.cover ?? ''}",
-        "",
-        (
-            "<Value data={figures} column=owner_note /> <Value data={figures} column=since_note /> "
-            "Every figure counts plays in New Zealand days: a skipped or a short play is not one, "
-            "and a play is the playlist's when it was started from it."
+        *_banner(
+            "Playlist",
+            "playlist_id",
+            "name",
+            '{#if chosen[0].owner}<div class="mt-1 text-base">By {chosen[0].owner}</div>{/if}',
+            # Svelte drops a space that starts an `{#if}`, so this one is in quotes.
+            _plays("{#if !figures.error}{' since '}{figures[0]?.since_label}{/if}"),
+            *_facts(
+                '<div class="list-note"><Value data={figures} column=since_note /></div>',
+            ),
         ),
         "",
-        (
-            '<BigValue data={figures} value=plays title="Plays, since the first sync" fmt=num0 '
-            'comparison=share_note comparisonDelta=false comparisonTitle="" />'
-        ),
-        (
-            '<BigValue data={figures} value=rank title="Rank, since the first sync" '
-            'comparison=rank_note comparisonDelta=false comparisonTitle="" />'
-        ),
-        '<BigValue data={figures} value=songs title="Different songs played" fmt=num0 />',
-        (
-            '<BigValue data={figures} value=top_month title="Most played month" '
-            'comparison=top_month_note comparisonDelta=false comparisonTitle="" />'
-        ),
-        "",
-        "## Plays per month",
-        "",
-        (
-            '<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false '
-            'title="Plays per month, since the first sync" yAxisTitle="Plays" yFmt=num0 '
-            'echartsOptions={{yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No months to '
-            'show." />'
-        ),
-        "",
-        "## Most played songs",
-        "",
-        "The 7 most played from this playlist. A tie goes to the name that sorts first.",
-        "",
-        (
-            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
-            'emptyMessage="No songs to show.">'
-        ),
-        '    <Column id=place title="#" align=left fmt=num0 />',
-        '    <Column id=cover title="Cover" contentType=html />',
-        '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />',
-        '    <Column id=artist title="By" wrap=true />',
-        '    <Column id=plays title="Plays" fmt=num0 />',
-        "</DataTable>",
+        '<div class="stat-cards item">',
+        *FIGURES,
+        SONGS_FIGURE,
+        "</div>",
         "",
         *GONE_DRAWN,
+        "",
+        _grid(TWO),
+        "",
+        "{#if chosen[0]?.state === 'found'}",
+        "",
+        SONGS_DRAWN + 'detail=artist detailLink=artist_link empty="No songs to show." />',
+        "",
+        "{/if}",
+        "",
     ],
 }
-
-# The heading and the sentence over each page's list.
-EVERY = {
-    ARTIST: (
-        "## Every artist",
-        "Every artist with a counted play, most played first. Type part of a name to shorten "
-        "the list, and pick a name to open that artist here.",
-    ),
-    SONG: (
-        "## Every song",
-        "Every song with a counted play, most played first. Type part of a song's or an "
-        "artist's name to shorten the list, and pick a name to open that song here.",
-    ),
-    PLAYLIST: (
-        "## Every playlist",
-        "Every playlist a counted play was started from, most played first. Type part of a "
-        "playlist's or an owner's name to shorten the list, and pick a name to open that "
-        "playlist here.",
-    ),
+# The one closed section, whose words are the page's small print.
+HOW_IT_IS_COUNTED = {
+    ARTIST: [
+        "Every figure is for all time and counts plays in New Zealand days. A skipped or a short "
+        "play is not one.",
+        "An artist's plays are the plays of the songs they are the primary artist of. A featured "
+        "artist gets no play for the feature.",
+        "The rank is among every artist with a counted play. A tie goes to the name that sorts "
+        "first, and between two months to the earlier one.",
+        "The two lists hold the 7 most played. An album's plays are this artist's plays on it, and "
+        "a song is on one album.",
+        'Spotify gives no starting place for Liked Songs, radio, search or the queue, so those '
+        'plays are under "Not recorded".',
+        "An artist's cover is the cover of one of their albums: the warehouse holds no photo of an "
+        "artist.",
+    ],
+    SONG: [
+        "Every figure is for all time and counts plays in New Zealand days. A skipped or a short "
+        "play is not one.",
+        "The rank is among every song with a counted play. A tie goes to the name that sorts "
+        "first, and between two months to the earlier one.",
+        "The other songs by this artist are the 7 most played with the same primary artist.",
+        'Spotify gives no starting place for Liked Songs, radio, search or the queue, so those '
+        'plays are under "Not recorded".',
+    ],
+    PLAYLIST: [
+        "Every figure counts plays in New Zealand days, and a play is the playlist's when it was "
+        "started from it. A skipped or a short play is not one.",
+        "The share is out of every counted play since the first play that says where it was "
+        "started from.",
+        "The rank is among every playlist with a counted play. A tie goes to the name that sorts "
+        "first, and between two months to the earlier one.",
+        "The songs are the 7 most played from this playlist.",
+    ],
 }
 
 
@@ -657,37 +767,91 @@ def _drawn(page):
 
 
 def test_what_each_page_draws_is_pinned_word_for_word():
-    # Every card, every `<Value>`, the chart and every column, with the query and the
-    # column each one reads, its title and its format. A card that shows another column
-    # under its title, a column or a card that is gone, two days swapped: each is a line
-    # that differs here. What the columns hold is worked out by hand in the tests below.
+    # Every card, every figure, the chart and every list, with the query and the column each
+    # one reads, its title and its format. A figure that shows another column under its
+    # title, a list or a card that is gone, two days swapped: each is a line that differs
+    # here. What the columns hold is worked out by hand in the tests below.
     for page in DETAILS:
-        heading, sentence = EVERY[page]
         assert _drawn(page).split("\n") == [
             "",
             # The warning every page holds (tests/test_dashboard_pages.py).
             *WARNING_BLOCK.splitlines(),
             "",
-            WRAPPERS[page],
+            _settled(page),
+            "",
+            '<div class="flex flex-col gap-6 pt-2">',
             "",
             *DRAWN[page],
+            *LISTS[page],
             "",
             "</div>",
             "",
-            heading,
+            '<Details title="How this is counted">',
             "",
-            sentence,
+            *[line for said in HOW_IT_IS_COUNTED[page] for line in (said, "")],
+            "</Details>",
             "",
-            FIND_BOX[page],
+            "</div>",
             "",
-            *LISTS[page].split("\n"),
+            "</Settled>",
             "",
         ], page
 
 
+# A figure written out by hand, and the parts of an `{#if}`.
+FIGURE_OR_BRANCH = re.compile(
+    r"\{#if ([^{}]*)\}|(\{:else\})|(\{/if\})|(<Cover [^>]*>)"
+    r"|(\{figures\[0\][^{}]*\}|<Value data=\{figures\}[^>]*>)"
+)
+
+
+def _figures_unguarded(markup):
+    """Each figure drawn where nothing says the query of the figures has answered.
+
+    It has when it did not fail, or when one of its values is there. A cover with no
+    address shows the initials, and a `<BigValue>` says by itself that its query failed.
+    """
+    branches, unguarded = [], []
+    for condition, other, end, _, figure in FIGURE_OR_BRANCH.findall(markup):
+        if condition:
+            answered = condition == "!figures.error" or condition.startswith("figures[0]?.")
+            # Whether this branch, and its `{:else}`, is one where the query has answered.
+            branches.append((answered, condition == "figures.error"))
+        elif other:
+            branches[-1] = (branches[-1][1], False)
+        elif end:
+            branches.pop()
+        elif figure and not any(answered for answered, _ in branches):
+            unguarded.append(figure)
+    assert branches == []
+    return unguarded
+
+
+def test_no_figure_is_drawn_when_the_query_of_the_figures_failed():
+    # In the browser `figures` can fail while `chosen` answers. A value of it written out
+    # would then read "undefined", so each is behind a test that the query answered.
+    for page in DETAILS:
+        markup = _page_text(page).rpartition("\n```\n")[2]
+        assert markup.count("{figures[0]") >= 2, page
+        assert _figures_unguarded(markup) == [], page
+    # What the rule sees: a figure on its own, in the branch for a failure, and in the branch
+    # for a value that is not there.
+    drawn = "{figures[0]?.album}"
+    assert _figures_unguarded(drawn) == [drawn]
+    assert _figures_unguarded("{#if figures.error}" + drawn + "{:else}x{/if}") == [drawn]
+    assert _figures_unguarded("{#if figures[0]?.link}x{:else}" + drawn + "{/if}") == [drawn]
+    assert _figures_unguarded("{#if !figures.error}x{/if}" + drawn) == [drawn]
+    assert _figures_unguarded("{#if !figures.error}{#if a}x{/if}" + drawn + "{/if}") == []
+
+
 def test_every_column_a_page_draws_is_one_its_query_gives(zone):
     con = _site(zone)
-    read_by_a_tag = r"<(?:Value|BigValue|BarChart|DataTable) data=\{(\w+)\}([^>]*)>"
+    read_by_a_tag = r"<(?:Value|BigValue|BarChart|RankedList|BarList) data=\{(\w+)\}([^>]*)>"
+    # What our two lists read of every row without being told.
+    always = {
+        "RankedList": {"rank", "plays", "cover_kind", "cover_id", "cover_image"},
+        "BarList": {"plays", "share"},
+    }
     for page in DETAILS:
         drawn = _drawn(page)
         gives = {
@@ -697,70 +861,44 @@ def test_every_column_a_page_draws_is_one_its_query_gives(zone):
         }
         reads = set()
         for query, props in re.findall(read_by_a_tag, drawn):
+            props = re.sub(r'"[^"]*"', "", props)
             reads |= {
                 (query, column)
-                for column in re.findall(r" (?:column|value|comparison|x|y)=(\w+)", props)
+                for column in re.findall(
+                    r" (?:column|value|comparison|x|y|id|key|name|link|detail|detailLink)=(\w+)",
+                    props,
+                )
             }
-        tables = re.findall(r"<DataTable data=\{(\w+)\}[^>]*>\n(.*?)</DataTable>", drawn, re.DOTALL)
-        for query, columns in tables:
-            reads |= {
-                (query, column) for column in re.findall(r" (?:id|linkLabel)=(\w+)", columns)
-            }
-        # What the page reads in its own braces: a state, a stamp, a cover, a link.
+        for component, query in re.findall(r"<(RankedList|BarList) data=\{(\w+)\}", drawn):
+            reads |= {(query, column) for column in always[component]}
+        # What the page reads in its own braces: a state, a name, a day, a cover, a link.
         reads |= set(re.findall(r"(\w+)\[0\]\??\.(\w+)", drawn))
-        assert len(reads) > 20, page
+        assert len(reads) > 30, page
         for query, column in sorted(reads):
             assert column in gives[query], f"{page}: {query}.{column}"
         # And no tag is left that names no query: each one that draws rows reads one.
-        assert len(re.findall(r"<(?:Value|BigValue|BarChart|DataTable) ", drawn)) == len(
+        assert len(re.findall(r"<(?:Value|BigValue|BarChart|RankedList|BarList) ", drawn)) == len(
             re.findall(read_by_a_tag, drawn)
         ), page
 
 
-def test_a_name_in_a_table_is_a_link_in_the_tables_own_flow():
-    # The stock table can make each row a link (`link=`), and then writes a hidden link at
-    # the end of the row, outside the box the table scrolls in: on a phone, a table wider
-    # than the screen then makes the whole page scroll sideways. So a name is a link
-    # column instead, which stays inside that box. The stock search box (`search=`) would
-    # compare what is typed with the link's address too, so the list has a text box.
+def test_the_text_box_is_over_the_list_it_shortens_and_the_list_has_pages():
+    # The box is in the list's own card. The rows come 10 to a page: thousands of songs, each
+    # with a cover, would ask Spotify for as many images at once.
     for page in DETAILS:
         text = _page_text(page)
-        for word in ("link=link", "search=", "openInNewTab"):
-            assert word not in text, f"{page}: {word}"
-        # The text box is right over the list it shortens.
-        assert f"{FIND_BOX[page]}\n\n{LISTS[page]}\n" in text, page
-        # Every table: no row link, and any link column shows a name.
-        tables = re.findall(r"<DataTable ([^>]*)>\n(.*?)</DataTable>", text, re.DOTALL)
-        assert tables, page
-        for props, columns in tables:
-            assert " link=" not in f" {props}", page
-            assert "sortable=false" in props and "downloadable=false" in props, page
-            for column in re.findall(r"<Column ([^>]*) />", columns):
-                if "contentType=link" in column:
-                    assert re.fullmatch(
-                        r'id=link title="\w+" contentType=link linkLabel=(artist_name|name) '
-                        r"wrap=true",
-                        column,
-                    ), f"{page}: {column}"
-    # The songs of an artist and of a playlist are links to the song's page.
-    for page in (ARTIST, PLAYLIST):
-        assert (
-            '<DataTable data={songs} rows=7 downloadable=false sortable=false emptySet=pass '
-            'emptyMessage="No songs to show.">\n'
-            '    <Column id=place title="#" align=left fmt=num0 />\n'
-            '    <Column id=cover title="Cover" contentType=html />\n'
-            '    <Column id=link title="Song" contentType=link linkLabel=name wrap=true />\n'
-        ) in _page_text(page), page
+        assert "\n".join(LISTS[page]) in text, page
+        assert text.count("perPage=") == 1 and "<DataTable" not in text, page
 
 
 def test_every_query_of_the_three_pages_is_one_this_file_runs():
     # A query added to a page with no test here would count unchecked.
     assert sorted(page_queries(ARTIST)) == [
+        "albums",
         "artists",
         "asked",
         "build_warning",
         "chosen",
-        "covers",
         "figures",
         "matches",
         "months",
@@ -772,10 +910,10 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "asked",
         "build_warning",
         "chosen",
-        "covers",
         "figures",
         "matches",
         "months",
+        "more",
         "place_state",
         "places",
         "songs",
@@ -784,7 +922,6 @@ def test_every_query_of_the_three_pages_is_one_this_file_runs():
         "asked",
         "build_warning",
         "chosen",
-        "covers",
         "figures",
         "first_sync",
         "matches",
@@ -851,7 +988,13 @@ def test_the_pickers_list_what_has_a_counted_play_and_nothing_else(zone):
         assert _q(con, page, PICKER[page], "nope") == rows
         # With nothing typed the list under the page is all of it, in the same order.
         shown = _q(con, page, "matches")
-        assert shown == [{column: row[column] for column in shown[0]} for row in rows], page
+        assert len(shown) == len(rows), page
+        for line, row in zip(shown, rows, strict=True):
+            listed_as = {**row, "rank": row["place"]}
+            assert line == {
+                key: value if key.startswith("cover_") else listed_as[key]
+                for key, value in line.items()
+            }, page
         assert run_page_query(con, page, "matches", not_read()) == shown
         assert _q(con, page, "matches", "nope") == shown
         # Everything in the list has a page, and nothing else does.
@@ -897,10 +1040,14 @@ def test_the_text_box_shortens_the_list_to_the_names_that_hold_what_was_typed(zo
     # The place and the plays are the whole list's: a shorter list renumbers nothing.
     (dee,) = run_page_query(con, ARTIST, "matches", asked(find="dee"))
     assert dee == {
-        "place": 4,
+        "rank": 4,
+        "artist_id": "dee",
         "artist_name": "Dee",
         "plays": 1,
         "link": "/artist/?id=dee",
+        "cover_kind": "album",
+        "cover_id": "old-album",
+        "cover_image": "https://covers.example/old-album.jpg",
     }
     # What is typed changes the list and nothing else on the page.
     for page in DETAILS:
@@ -953,7 +1100,7 @@ def test_a_name_that_is_empty_shows_as_a_missing_one_does(zone):
         ("(no name)", None),
         ("Spotify-made playlist", None),
     ]
-    assert _one(con, PLAYLIST, "figures", "mine")["owner_note"] == ""
+    assert _one(con, PLAYLIST, "chosen", "mine")["owner"] is None
 
 
 # The words a detail page shows where a name is missing or empty. They are the Charts
@@ -1029,26 +1176,44 @@ def test_no_cell_and_no_link_is_blank_where_a_name_is_missing_or_empty(zone):
 
     # The artist's songs: every name and every album is a word.
     songs = _q(con, ARTIST, "songs", "ada")
-    shown = [(row["place"], row["name"], row["album"], row["plays"], row["link"]) for row in songs]
+    shown = [(row["rank"], row["name"], row["detail"], row["plays"], row["link"]) for row in songs]
     assert shown == [
-        (1, NO_NAME, "One", 4, "/song/?id=s-empty"),
-        (2, NO_NAME, "One", 3, "/song/?id=s-none"),
-        (3, "Named", NO_NAME, 2, "/song/?id=s-album"),
-        (4, "Bare", NO_ALBUM, 1, "/song/?id=s-bare"),
+        (1, NO_NAME, "One · first played 1 Mar 2026", 4, "/song/?id=s-empty"),
+        (2, NO_NAME, "One · first played 2 Mar 2026", 3, "/song/?id=s-none"),
+        (3, "Named", f"{NO_NAME} · first played 3 Mar 2026", 2, "/song/?id=s-album"),
+        (4, "Bare", f"{NO_ALBUM} · first played 4 Mar 2026", 1, "/song/?id=s-bare"),
     ]
-    assert not blanks(songs, ["name", "album", "cover", "first_day_label", "link"])
-    # A song on no album has the grey square, not an empty cell.
-    assert 'title="No cover"' in songs[3]["cover"]
+    # A song on no album has a cover with nothing to open.
+    assert (songs[3]["cover_id"], songs[3]["cover_image"]) == (None, None)
+
+    # Her albums: one with an empty name is a word, and her one play of a song on no album is
+    # said under the list.
+    albums = _q(con, ARTIST, "albums", "ada")
+    assert [(row["rank"], row["name"], row["detail"], row["plays"]) for row in albums] == [
+        (1, "One", "2 songs", 7),
+        (2, NO_NAME, "1 song", 2),
+    ]
+    assert _one(con, ARTIST, "figures", "ada")["no_album_note"] == (
+        "1 more play has no album yet."
+    )
+    # The other songs beside one of hers: every name and every album is a word.
+    more = _q(con, SONG, "more", "s-album")
+    assert [(row["rank"], row["name"], row["album"], row["plays"]) for row in more] == [
+        (1, NO_NAME, "One", 4),
+        (2, NO_NAME, "One", 3),
+        (3, "Bare", NO_ALBUM, 1),
+    ]
+    assert _q(con, SONG, "more", "s-other") == []
 
     # The playlist's songs: every name and every artist is a word.
     songs = _q(con, PLAYLIST, "songs", "blank")
-    assert [(row["place"], row["name"], row["artist"], row["plays"]) for row in songs] == [
+    assert [(row["rank"], row["name"], row["artist"], row["plays"]) for row in songs] == [
         (1, "Other", NO_NAME, 5),
         (2, NO_NAME, "Ada", 4),
         (3, NO_NAME, "Ada", 3),
         (4, "Bare", "Ada", 1),
     ]
-    assert not blanks(songs, ["name", "artist", "cover", "link"])
+    assert not blanks(songs, ["name", "artist", "artist_link", "link"])
 
     # A song's header: its album and its artist are words, and its own name too.
     assert _one(con, SONG, "figures", "s-album")["album"] == NO_NAME
@@ -1124,11 +1289,11 @@ def test_a_page_opens_on_the_most_played_and_an_unknown_id_is_not_found(zone):
         assert missing[ID_COLUMN[page]] is None and missing["plays"] is None
         figures = _one(con, page, "figures", "nope")
         assert {figures[column] for column in ("plays", "rank", "top_month")} == {None}
-        for name in set(STAMPED[page]) - {"chosen", "figures", "place_state"}:
+        for name in set(HELD[page]) - {"chosen", "figures", "place_state"}:
             assert _q(con, page, name, "nope") == [], f"{page}: {name}"
-        # The page says so and gives a way back, and neither is an empty state of a table.
+        # The page says so and gives a way back, in a card.
         text = _page_text(page)
-        assert "<Value data={chosen} column=note />\n\n<BackToCharts />\n" in text
+        assert "<Card>\n\n<Value data={chosen} column=note />\n\n<BackToCharts />\n" in text
 
 
 def test_a_warehouse_with_nothing_to_show_says_so(zone):
@@ -1150,11 +1315,18 @@ def test_a_warehouse_with_nothing_to_show_says_so(zone):
         assert _one(con, page, "chosen", "a1")["state"] == "missing"
         # Every query still gives what its component can take: one row, or none.
         assert len(_q(con, page, "figures")) == 1
-        for name in set(STAMPED[page]) - {"chosen", "figures", "place_state"}:
+        for name in set(HELD[page]) - {"chosen", "figures", "place_state"}:
             assert _q(con, page, name) == [], f"{page}: {name}"
     for page in (ARTIST, SONG):
         assert len(_q(con, page, "place_state")) == 1
 
+
+# What a page's `figures` gives that is a figure or a word, and not its cover.
+FIGURES_SHOWN = {
+    "artist", "artist_link", "album", "first_day_label", "last_day_label", "since_label",
+    "since_note", "plays", "rank", "rank_note", "share", "share_note", "songs", "top_month",
+    "top_month_note", "no_album_note",
+}
 
 # The artist's page.
 
@@ -1169,27 +1341,33 @@ def test_the_artists_header_and_totals_are_the_hand_worked_ones(zone):
     chosen = _one(con, ARTIST, "chosen", "ada")
     assert (chosen["artist_name"], chosen["plays"], chosen["place"]) == ("Ada", 11, 1)
     figures = _one(con, ARTIST, "figures", "ada")
-    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
+    assert {key: value for key, value in figures.items() if key in FIGURES_SHOWN} == {
         "first_day_label": "31 Jan 2026",
         "last_day_label": "4 Mar 2026",
         "plays": 11,
         # 11 of the 15 counted plays, to one decimal.
-        "share_note": "73.3% of all plays",
+        "share": "73.3%",
+        "share_note": "of all plays",
         "rank": "#1",
         "rank_note": "Among 4 artists",
         "songs": 3,
         # 1 in January, 3 in February and 7 in March.
-        "top_month": "March 2026",
+        "top_month": "Mar 2026",
         "top_month_note": "7 plays",
+        "no_album_note": "",
     }
     # Bob's one counted play is his Zed: Gamma, which he features on, is Ada's.
     bob = _one(con, ARTIST, "figures", "bob")
     assert (bob["plays"], bob["songs"], bob["rank"]) == (1, 1, "#2")
     assert (bob["first_day_label"], bob["last_day_label"]) == ("3 Mar 2026", "3 Mar 2026")
-    assert (bob["share_note"], bob["top_month_note"]) == ("6.7% of all plays", "1 play")
+    assert (bob["share"], bob["top_month_note"]) == ("6.7%", "1 play")
     # A rank tie goes to the name that sorts first, then to the ID: the two Bobs, then Dee.
     assert _one(con, ARTIST, "figures", "cy")["rank"] == "#3"
     assert _one(con, ARTIST, "figures", "dee")["rank"] == "#4"
+    # A month's name is cut to three letters, so it fits its card, and nothing else is.
+    assert set(_one(con, ARTIST, "figures", "ada")) - FIGURES_SHOWN == {
+        "cover_kind", "cover_id", "cover_image",
+    }
     # Nothing is compared, and the last day is a date.
     text = _page_text(ARTIST)
     assert "comparisonDelta=true" not in text and "yesterday" not in text.lower()
@@ -1257,7 +1435,7 @@ def test_the_most_played_month_goes_to_the_earlier_month_on_a_tie(zone):
     con = _site(zone, plays=plays)
     for page in DETAILS:
         figures = _one(con, page, "figures")
-        assert (figures["top_month"], figures["top_month_note"]) == ("February 2026", "2 plays")
+        assert (figures["top_month"], figures["top_month_note"]) == ("Feb 2026", "2 plays")
     assert "The most played month goes to the earlier month on a tie." in " ".join(
         page_queries(ARTIST)["figures"].replace("--", "").split()
     )
@@ -1292,7 +1470,8 @@ def test_plays_per_month_has_every_month_the_warehouse_holds_and_adds_up(zone):
             assert _one(con, page, "figures", item)["plays"] == row["plays"]
         # One bar with a tooltip for every month, in the order given.
         assert (
-            "<BarChart data={months} x=month_label y=plays sort=false showAllXAxisLabels=false "
+            "<BarChart data={months} x=month_label y=plays yFmt=num0 sort=false "
+            "showAllXAxisLabels=false "
         ) in _page_text(page)
 
     # A warehouse that holds more months than the item has plays in: every one is a bar.
@@ -1322,7 +1501,7 @@ def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zo
 
     def songs(artist):
         return [
-            (row["place"], row["name"], row["album"], row["first_day_label"], row["plays"])
+            (row["rank"], row["name"], *row["detail"].split(" · first played "), row["plays"])
             for row in _q(con, ARTIST, "songs", artist)
         ]
 
@@ -1348,7 +1527,7 @@ def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zo
     con.execute("update backtrack.first_plays set first_day = '2026-01-10' where track_id = 'a1'")
     assert songs("ada")[0] == (1, "Alpha", "Night", "10 Jan 2026", 6)
 
-    # Nine songs by one artist: the table holds 7, and a tie goes to the name that sorts
+    # Nine songs by one artist: the list holds 7, and a tie goes to the name that sorts
     # first, then to the ID.
     plays = [Play("2026-03-01", f"s{number}") for number in range(1, 10)]
     plays += [Play("2026-03-02", "s9"), Play("2026-03-02", "s8"), Play("2026-03-02", "s9")]
@@ -1359,7 +1538,7 @@ def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zo
         track_names={"s1": "Same", "s2": "Same", "s3": "A", **{"s8": "H", "s9": "I"}},
         albums={},
     )
-    found = [(row["place"], row["name"], row["plays"]) for row in _q(many, ARTIST, "songs")]
+    found = [(row["rank"], row["name"], row["plays"]) for row in _q(many, ARTIST, "songs")]
     assert found == [
         (1, "I", 3),
         (2, "H", 2),
@@ -1371,8 +1550,147 @@ def test_the_artists_most_played_songs_are_the_top_7_with_the_marts_first_day(zo
     ]
     assert _one(many, ARTIST, "figures")["songs"] == 9
     for page in (ARTIST, PLAYLIST):
-        assert "<DataTable data={songs} rows=7 " in _page_text(page)
         assert "where ranked.place between 1 and 7" in page_queries(page)["songs"]
+
+
+# The two new lists: an artist's albums, and the other songs of a song's artist.
+
+
+def _albums(con, artist):
+    return [
+        (row["rank"], row["name"], row["detail"], row["plays"])
+        for row in _q(con, ARTIST, "albums", artist)
+    ]
+
+
+def test_an_artists_albums_count_the_artists_own_plays(zone):
+    con = _site(zone)
+    # Alpha's 6 and Beta's 3 are on Night. Gamma's 2 are on the compilation, whose artist is
+    # Various: the album says so. Bob's Zed is on it too, and is in Bob's list and not Ada's.
+    assert _albums(con, "ada") == [
+        (1, "Night", "2 songs", 9),
+        (2, "Comp", "1 song · album by Various", 2),
+    ]
+    assert _albums(con, "bob") == [(1, "Comp", "1 song · album by Various", 1)]
+    # An artist whose every album is their own.
+    assert _albums(con, "cy") == [(1, "Cy Album", "1 song", 1)]
+
+
+def test_an_artists_albums_and_songs_with_none_add_up_to_the_artists_plays(zone):
+    for con in (_site(zone), _with_holes(zone)):
+        for artist in _q(con, ARTIST, "artists"):
+            item = artist["artist_id"]
+            note = _one(con, ARTIST, "figures", item)["no_album_note"]
+            with_none = int(note.split()[0]) if note else 0
+            listed = sum(plays for *_, plays in _albums(con, item))
+            assert listed + with_none == artist["plays"], item
+
+    # A song with no album is in no album's row: its plays are said under the list. With no
+    # album at all the list is empty, and the same line says how many plays there are.
+    plays = [Play("2026-03-01", "x1")] * 3 + [Play("2026-03-01", "x2")]
+    bare = _site(
+        zone,
+        plays=plays,
+        artists={"x1": ["ada"], "x2": ["ada"]},
+        albums={"x1": None, "x2": "night"},
+    )
+    assert _albums(bare, "ada") == [(1, "Night", "1 song", 1)]
+    assert _one(bare, ARTIST, "figures", "ada")["no_album_note"] == (
+        "3 more plays have no album yet."
+    )
+    none = _site(
+        zone, plays=plays, artists={"x1": ["ada"], "x2": ["ada"]}, albums={"x1": None, "x2": None}
+    )
+    assert _albums(none, "ada") == []
+    assert _one(none, ARTIST, "figures", "ada")["no_album_note"] == (
+        "4 plays have no album yet."
+    )
+
+
+def test_an_artists_albums_are_the_7_most_played_and_a_tie_is_the_charts_pages(zone):
+    # Nine albums with a song each. A tie goes to the name that sorts first, then to the ID.
+    # An empty name sorts first, as on the Charts page, and shows as "(no name)".
+    numbers = range(1, 10)
+    plays = [Play("2026-03-01", f"s{n}") for n in numbers] + [Play("2026-03-02", "s9")]
+    con = _site(
+        zone,
+        plays=plays,
+        artists={f"s{n}": ["ada"] for n in numbers},
+        albums={f"s{n}": f"al-{n}" for n in numbers},
+        album_names={
+            "al-1": "Twin", "al-2": "Twin", "al-3": "Zulu", "al-4": "", "al-5": "Beta",
+            "al-6": "Alpha", "al-7": "Yes", "al-8": "Xray", "al-9": "Zz",
+        },
+        album_artists={f"al-{n}": ["ada"] for n in numbers},
+    )
+    rows = _q(con, ARTIST, "albums", "ada")
+    assert [(row["album_id"], row["name"], row["plays"]) for row in rows] == [
+        ("al-9", "Zz", 2),
+        ("al-4", NO_NAME, 1),
+        ("al-6", "Alpha", 1),
+        ("al-5", "Beta", 1),
+        ("al-1", "Twin", 1),
+        ("al-2", "Twin", 1),
+        ("al-8", "Xray", 1),
+    ]
+    assert [row["rank"] for row in rows] == list(range(1, 8))
+    charts = run_page_query(con, CHARTS, "top", picked("all", tab="albums"))
+    assert [row["item_id"] for row in charts][:7] == [row["album_id"] for row in rows]
+
+
+def test_more_by_this_artist_is_the_artists_other_songs_as_their_own_pages_count_them(zone):
+    con = _site(zone)
+
+    def more(song):
+        return [
+            (row["rank"], row["name"], row["album"], row["plays"], row["link"])
+            for row in _q(con, SONG, "more", song)
+        ]
+
+    assert more("a1") == [
+        (1, "Beta", "Night", 3, "/song/?id=a2"),
+        (2, "Gamma", "Comp", 2, "/song/?id=a3"),
+    ]
+    assert [name for _, name, *_ in more("a2")] == ["Alpha", "Gamma"]
+    # The first Zed is Bob's and only features Ada, so it is in neither's list; the other
+    # Zed is by another artist called Bob. A song with no artist has no others, though
+    # `n1` is not the only song: none is said to share "no artist".
+    for alone in ("b1", "c1", "n1", "old1"):
+        assert more(alone) == [], alone
+    two = _site(zone, artists={**CATALOGUE["artists"], "old1": []})
+    assert _q(two, SONG, "more", "n1") == _q(two, SONG, "more", "old1") == []
+    # Each song's plays are the plays its own page shows.
+    for song in ("a1", "a2", "a3"):
+        for row in _q(con, SONG, "more", song):
+            own = _one(con, SONG, "figures", row["track_id"])
+            assert row["plays"] == own["plays"], (song, row["track_id"])
+
+
+def test_more_by_this_artist_is_the_7_most_played_and_a_tie_is_the_ranks(zone):
+    # Ten songs by Ada. The song's own place in the ranking is skipped, not counted.
+    numbers = range(1, 11)
+    plays = [Play("2026-03-01", f"s{n:02}") for n in numbers] + [Play("2026-03-02", "s10")]
+    names = {
+        "s01": "Same", "s02": "Same", "s03": "", "s04": "D", "s05": "C", "s06": "B",
+        "s07": "A", "s08": "Y", "s09": "Z", "s10": "Top",
+    }
+    con = _site(
+        zone, plays=plays, artists={f"s{n:02}": ["ada"] for n in numbers}, track_names=names,
+        albums={},
+    )
+    rows = _q(con, SONG, "more", "s05")
+    assert [(row["track_id"], row["name"]) for row in rows] == [
+        ("s10", "Top"),
+        ("s03", NO_NAME),
+        ("s07", "A"),
+        ("s06", "B"),
+        ("s04", "D"),
+        ("s01", "Same"),
+        ("s02", "Same"),
+    ]
+    assert [row["rank"] for row in rows] == list(range(1, 8))
+    ranks = [int(_one(con, SONG, "figures", row["track_id"])["rank"][1:]) for row in rows]
+    assert ranks == sorted(ranks)
 
 
 # Where an artist's and a song's plays start.
@@ -1430,7 +1748,7 @@ def test_a_skip_after_an_items_last_counted_play_moves_no_figure(zone):
         PLAYLIST: ["", "mine", "made"],
     }
     for page in DETAILS:
-        for name in [*STAMPED[page], PICKER[page], "matches"]:
+        for name in [*HELD[page], PICKER[page], "matches"]:
             for item in items[page]:
                 assert _q(con, page, name, item) == _q(without, page, name, item), (
                     page,
@@ -1476,7 +1794,13 @@ def test_each_play_since_the_first_sync_is_in_one_group_and_the_last_four_are_al
         ("Spotify-made playlists", "", 0, 0),
         ("Not recorded", "", 0, 0),
     ]
-    assert _places(con, SONG, "n1")[-1] == ("Not recorded", "", 1, 1)
+    # Most played first: the bars get shorter down the list, and a group with none is last.
+    assert _places(con, SONG, "n1") == [
+        ("Not recorded", "", 1, 1),
+        ("Albums", "", 0, 0),
+        ("Artist pages", "", 0, 0),
+        ("Spotify-made playlists", "", 0, 0),
+    ]
     # The counts add up to the item's counted plays since the first sync day, counted here
     # straight from the play rows.
     for page, column in ((ARTIST, "artist_id"), (SONG, "track_id")):
@@ -1489,7 +1813,8 @@ def test_each_play_since_the_first_sync_is_in_one_group_and_the_last_four_are_al
             ).fetchone()
             found = _places(con, page, item)
             assert sum(plays for _, _, plays, _ in found) == counted, (page, item)
-            assert [name for name, _, _, _ in found][-4:] == GROUPS
+            assert sorted(name for name, kind, _, _ in found if not kind) == sorted(GROUPS)
+            assert [row[2] for row in found] == sorted((row[2] for row in found), reverse=True)
             if counted:
                 assert sum(share for _, _, _, share in found) == pytest.approx(1)
             else:
@@ -1516,18 +1841,33 @@ def test_named_playlists_are_groups_of_their_own_most_played_first(zone):
         playlists={"twin-1": "Twin", "twin-2": "Twin", "made": None, "made-too": None},
     )
     for page in (ARTIST, SONG):
-        # Two playlists with one name are two groups. A tie goes to the name that sorts
-        # first, then to the ID. Both playlists with no name are in the one group.
+        # Two playlists with one name are two groups. A tie goes to a playlist with a name,
+        # then to the name that sorts first, then to the ID. Both playlists with no name are
+        # in the one group.
         assert [row[:3] for row in _places(con, page, "")] == [
             ("Twin", "Playlist", 2),
             ("Twin", "Playlist", 2),
+            ("Spotify-made playlists", "", 2),
             ("Alpha", "Playlist", 1),
             ("Zulu", "Playlist", 1),
             ("Albums", "", 0),
             ("Artist pages", "", 0),
-            ("Spotify-made playlists", "", 2),
             ("Not recorded", "", 0),
         ]
+        # Each row is told from the others by more than its name, and a playlist's opens its
+        # page. The four groups open nothing.
+        rows = _q(con, page, "places", "")
+        assert [row["link"] for row in rows] == [
+            "/playlist/?id=twin-1",
+            "/playlist/?id=twin-2",
+            None,
+            "/playlist/?id=alpha",
+            "/playlist/?id=zulu",
+            None,
+            None,
+            None,
+        ]
+        assert len({row["place_id"] for row in rows}) == len(rows)
         # No share comes from a join that could repeat a play: the same playlists listed
         # twice leave every count as it was.
         before = _places(con, page, "")
@@ -1568,7 +1908,7 @@ def test_every_context_type_staging_accepts_has_a_group_on_both_pages(zone):
         con.execute(
             "update backtrack.plays set context_type = 'made_up' where context_type is null"
         )
-        assert _places(con, page, "")[-1] == ("Not recorded", "", 1, 0.5)
+        assert ("Not recorded", "", 1, 0.5) in _places(con, page, "")
         # The page says what "Not recorded" holds.
         assert (
             "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
@@ -1609,7 +1949,7 @@ def test_the_starting_places_say_since_when_they_count_or_why_there_are_none(zon
     )
     assert _one(on_the_day, SONG, "place_state", "a2")["state"] == "since"
     assert _one(on_the_day, ARTIST, "place_state", "ada")["state"] == "since"
-    assert _places(on_the_day, SONG, "a2")[-1] == ("Not recorded", "", 1, 1)
+    assert _places(on_the_day, SONG, "a2")[0] == ("Not recorded", "", 1, 1)
     # No play says where it was started from: nothing is placed, and the page says why.
     never = _site(zone, plays=[Play("2026-03-01", "a1"), Play("2026-03-02", "a1")])
     for page in (ARTIST, SONG):
@@ -1619,16 +1959,17 @@ def test_the_starting_places_say_since_when_they_count_or_why_there_are_none(zon
             "Only the sync records what a play was started from, and no play here says yet.",
         )
         assert {share for _, _, _, share in _places(never, page, "")} == {None}
-        # The page draws the sentence in place of the table for both, and under the table
+        # The page draws the sentence in place of the bars for both, and under the bars
         # when the item was played before the first sync day too.
         text = _page_text(page)
         assert (
             "{#if place_state[0]?.state === 'never' || place_state[0]?.state === 'before'}\n\n"
-            "<Value data={place_state} column=note />\n\n{:else}\n\n<DataTable data={places} "
+            "<Card title=\"Where the plays start\">\n\n<Value data={place_state} column=note />\n\n"
+            "</Card>\n\n{:else}\n\n<BarList data={places} "
         ) in text
         assert (
             "{#if place_state[0]?.state === 'partly'}\n\n"
-            "<Value data={place_state} column=note />\n\n{/if}\n"
+            '<div class="list-note"><Value data={place_state} column=note /></div>\n\n{/if}\n'
         ) in text
 
 
@@ -1641,7 +1982,7 @@ def test_the_songs_header_and_totals_are_the_hand_worked_ones(zone):
     chosen = _one(con, SONG, "chosen", "a1")
     assert (chosen["name"], chosen["plays"], chosen["place"]) == ("Alpha", 6, 1)
     figures = _one(con, SONG, "figures", "a1")
-    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
+    assert {key: value for key, value in figures.items() if key in FIGURES_SHOWN} == {
         "artist": "Ada",
         "artist_link": "/artist/?id=ada",
         "album": "Night",
@@ -1649,11 +1990,12 @@ def test_the_songs_header_and_totals_are_the_hand_worked_ones(zone):
         "first_day_label": "31 Jan 2026",
         "last_day_label": "4 Mar 2026",
         "plays": 6,
-        "share_note": "40.0% of all plays",
+        "share": "40.0%",
+        "share_note": "of all plays",
         "rank": "#1",
         "rank_note": "Among 7 songs",
         # 1 in January, 1 in February and 4 in March.
-        "top_month": "March 2026",
+        "top_month": "Mar 2026",
         "top_month_note": "4 plays",
     }
     # Gamma features Bob: its artist is its primary artist, Ada.
@@ -1678,14 +2020,14 @@ def test_the_songs_header_and_totals_are_the_hand_worked_ones(zone):
         None,
         "(no album yet)",
     )
-    assert (bare["plays"], bare["share_note"]) == (1, "6.7% of all plays")
+    assert (bare["plays"], bare["share"]) == (1, "6.7%")
     # The first day is the mart's own, whatever the play rows say.
     con.execute("update backtrack.first_plays set first_day = '2026-01-10' where track_id = 'a1'")
     assert _one(con, SONG, "figures", "a1")["first_day_label"] == "10 Jan 2026"
-    # The artist's card is the link to the artist's page.
+    # The artist's name is the link to the artist's page, and plain words with no artist.
     assert (
-        "<BigValue data={figures} value=artist title=\"Artist\" "
-        "link={figures[0]?.artist_link} />"
+        "{#if figures[0]?.artist_link}<a href={figures[0].artist_link}>{figures[0].artist}</a>"
+        "{:else}{figures[0]?.artist}{/if}"
     ) in _page_text(SONG)
 
 
@@ -1704,19 +2046,22 @@ def test_the_playlists_figures_count_since_the_first_sync_and_say_so(zone):
         1,
     )
     figures = _one(con, PLAYLIST, "figures", "mine")
-    assert {key: value for key, value in figures.items() if key not in ("stamp", "cover")} == {
-        "owner_note": "By Me. ",
+    assert {key: value for key, value in figures.items() if key in FIGURES_SHOWN} == {
+        "first_day_label": "3 Mar 2026",
+        "last_day_label": "4 Mar 2026",
+        "since_label": "2 Mar 2026",
         "since_note": (
             "Counted since the first play that says where it was started from, on 2 Mar 2026. "
             "Older plays don't say which playlist they came from."
         ),
         "plays": 2,
         # 2 of the 9 counted plays from 2 March on.
-        "share_note": "22.2% of plays since then",
+        "share": "22.2%",
+        "share_note": "of plays since then",
         "rank": "#1",
         "rank_note": "Among 2 playlists",
         "songs": 1,
-        "top_month": "March 2026",
+        "top_month": "Mar 2026",
         "top_month_note": "2 plays",
     }
     # A playlist the warehouse has no name for is one Spotify made, with no owner.
@@ -1727,11 +2072,7 @@ def test_the_playlists_figures_count_since_the_first_sync_and_say_so(zone):
         1,
         2,
     )
-    made_figures = _one(con, PLAYLIST, "figures", "made")
-    assert (made_figures["owner_note"], made_figures["share_note"]) == (
-        "",
-        "11.1% of plays since then",
-    )
+    assert _one(con, PLAYLIST, "figures", "made")["share"] == "11.1%"
     # The first sync day is the first play that says where it was started from, counted
     # or not, and of anything.
     assert _q(con, PLAYLIST, "first_sync") == [
@@ -1758,7 +2099,7 @@ def test_the_playlists_most_played_songs_are_its_top_7(zone):
         albums={},
     )
     found = [
-        (row["place"], row["name"], row["artist"], row["plays"], row["link"])
+        (row["rank"], row["name"], row["artist"], row["plays"], row["link"])
         for row in _q(con, PLAYLIST, "songs", "mine")
     ]
     assert found == [
@@ -1770,6 +2111,9 @@ def test_the_playlists_most_played_songs_are_its_top_7(zone):
         (6, "S6", "S6 Artist", 1, "/song/?id=s6"),
         (7, "S7", "S7 Artist", 1, "/song/?id=s7"),
     ]
+    # The artist beside a song opens the artist's page, and one with no artist yet has none.
+    links = {row["name"]: row["artist_link"] for row in _q(con, PLAYLIST, "songs", "mine")}
+    assert (links["I"], links["H"]) == ("/artist/?id=ada", None)
     figures = _one(con, PLAYLIST, "figures", "mine")
     assert (figures["plays"], figures["songs"]) == (12, 9)
     assert _q(con, PLAYLIST, "songs", "other")[0]["plays"] == 1
@@ -1778,183 +2122,79 @@ def test_the_playlists_most_played_songs_are_its_top_7(zone):
 # Covers.
 
 
-def _cover_drawn(markup):
-    """(what a cover opens on Spotify, the address of its image), or None for a plain square."""
-    if markup.startswith('<span title="No cover"'):
-        return None
-    (link,) = re.findall(r'href="https://open\.spotify\.com/([^"]*)"', markup)
-    (image,) = re.findall(r"url\('([^']*)'\)", markup)
-    return unescape(link), unquote(unescape(image))
-
-
 def _cover_of(con, kind, item):
-    """The same for the row `backtrack.covers` has for an item, which the other pages draw."""
-    ((link_kind, link_id, image),) = con.execute(
+    """The row `backtrack.covers` has for an item, which the other pages draw."""
+    return con.execute(
         "select link_kind, link_id, image_url from backtrack.covers where kind = ? and item_id = ?",
         [kind, item],
     ).fetchall()
-    # With no image these three pages draw no link. The other pages' cover keeps its own.
-    return (f"{link_kind}/{link_id}", image) if image else None
 
 
-def test_the_three_pages_write_their_covers_in_one_block_each_word_for_word(zone):
-    blocks = {page_queries(page)["covers"] for page in DETAILS}
-    assert len(blocks) == 1
-    (block,) = blocks
-    for page in DETAILS:
-        text = _page_text(page)
-        # The one address a page holds is the cover's link to Spotify, once, in that block.
-        assert text.count(COVER_LINK) == 1 and COVER_LINK in page_queries(page)["covers"], page
-        assert text.count("http") == 1, page
-        for name, sql in page_queries(page).items():
-            if name != "covers":
-                assert not re.findall(r"<[a-z][^>]*>", sql), f"{page}: {name}"
-        # No image element: the cover is the linked square's background, as in Cover.svelte.
-        assert "<img" not in text and "referrerpolicy" not in text, page
+def _cover_in(row):
+    return [(row["cover_kind"], row["cover_id"], row["cover_image"])]
 
+
+def test_every_cover_is_the_one_the_other_pages_draw(zone):
+    # `mine` gives its first song an album whose ID and address hold every character that
+    # means something in markup: the page's queries hand them on as they are, and the
+    # component writes them (tests/test_dashboard_look.py).
+    odd = "al\"b<u>m&'s"
     con = _site(
         zone,
-        albums={**CATALOGUE["albums"], "a1": "al\"b<u>m&'s"},
+        albums={**CATALOGUE["albums"], "a1": odd},
         covers={
             **CATALOGUE["covers"],
-            "al\"b<u>m&'s": "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\\t6\n7\f8\r9",
-            "made": "https://img.example/made",
+            odd: "https://img.example/x?a=1&b=\"2\"<3>'4' (5)\\\t6\n7\f8\r9",
         },
     )
-    covers = {
-        (row["link_kind"], row["item_id"]): row["cover"] for row in _q(con, SONG, "covers")
-    }
-    grey = (
-        '<span title="No cover" style="display: block; width: 40px; height: 40px; '
-        'background: rgba(128, 128, 128, 0.25)"></span>'
-    )
-    # No image, and no album at all: the same plain square, and no link.
-    assert covers[("album", "cy-album")] == grey
-    assert covers[("none", None)] == grey
-    assert covers[("playlist", "mine")] == (
-        '<a href="https://open.spotify.com/playlist/mine" target="_blank" '
-        'rel="noopener noreferrer" title="Open on Spotify" '
-        'aria-label="Cover: open on Spotify" '
-        'style="display: block; width: 40px; height: 40px; '
-        "background: rgba(128, 128, 128, 0.25) url('https://img.example/mine') "
-        'center / contain no-repeat"></a>'
-    )
-    # Only the ID and the image's address go into the markup. The ID has what could end
-    # its attribute written out as entities, and the address what could end it inside
-    # url('…') written as percent codes.
-    hostile = covers[("album", "al\"b<u>m&'s")]
-    assert (
-        '<a href="https://open.spotify.com/album/al&quot;b&lt;u&gt;m&amp;&#39;s" target="_blank" '
-    ) in hostile
-    assert (
-        "url('https://img.example/x?a=1&amp;b=%222%22%3C3%3E%274%27%20%285%29%5C%096%0A7%0C8%0D9') "
-        'center / contain no-repeat"></a>'
-    ) in hostile
-    assert len(re.findall(r"<[a-z]", hostile)) == 1
-    # The same from each page's own copy of the block.
+    compared = set()
     for page in DETAILS:
-        rows = _q(con, page, "covers")
-        assert {(row["link_kind"], row["item_id"]): row["cover"] for row in rows} == covers, page
-    # A song's and a playlist's cover is the one `backtrack.covers` has for it, which every
-    # other page draws, for every one of them.
-    for page, tab, kind in ((SONG, "songs", "song"), (PLAYLIST, "playlists", "playlist")):
-        compared = 0
-        for row in run_page_query(con, CHARTS, "items", picked("all", tab=tab)):
-            item = row["item_id"]
-            if _one(con, page, "chosen", item)["state"] == "found":
-                assert _cover_drawn(_one(con, page, "figures", item)["cover"]) == _cover_of(
-                    con, kind, item
-                ), (page, item)
-                compared += 1
-        assert compared >= 2, page
-    # Every album and every playlist is in the list once, and the row for no album.
-    assert len(covers) == len(_q(con, SONG, "covers"))
-    # A song's cover is its album's, a playlist's is its own, and each list shows a song's.
-    assert _one(con, SONG, "figures", "a1")["cover"] == hostile
-    assert _one(con, SONG, "figures", "c1")["cover"] == grey
-    assert _one(con, SONG, "figures", "n1")["cover"] == grey
-    assert _one(con, PLAYLIST, "figures", "mine")["cover"] == covers[("playlist", "mine")]
-    assert _one(con, PLAYLIST, "figures", "made")["cover"] == covers[("playlist", "made")]
-    assert [row["cover"] for row in _q(con, ARTIST, "songs", "ada")] == [
-        hostile,
-        covers[("album", "night")],
-        covers[("album", "comp")],
-    ]
-    assert [row["cover"] for row in _q(con, PLAYLIST, "songs", "mine")] == [hostile]
-    for page in DETAILS:
-        assert "{@html figures[0]?.cover ?? ''}" in _page_text(page)
-
-
-def test_an_artists_cover_is_the_one_the_other_pages_draw(zone):
-    # Ada's own album `night` beats the compilation her Gamma is on. Bob's one song is on
-    # the compilation, which is not his: the most played album his songs are on. `cy` has
-    # an album with no image: a plain square here.
-    plays = [*PLAYS, Play("2026-03-05", "a3"), Play("2026-03-05", "a3"), Play("2026-03-05", "a3")]
-    plays += [Play("2026-03-06", "a3")] * 6
-    con = _site(zone, plays=plays)
-    rows = run_page_query(con, CHARTS, "items", picked("all", tab="artists"))
-    covers = {row["item_id"]: _cover_of(con, "artist", row["item_id"]) for row in rows}
-    assert len(covers) >= 4
-    for artist, cover in covers.items():
-        if _one(con, ARTIST, "chosen", artist)["state"] == "found":
-            assert _cover_drawn(_one(con, ARTIST, "figures", artist)["cover"]) == cover, artist
-    # Gamma, on the compilation, now has 11 plays to the 9 of the two songs on `night`:
-    # Ada's own album still wins.
-    assert covers["ada"][0] == "album/night"
-    assert covers["bob"][0] == "album/comp"
-    assert covers["cy"] is None
-
-
-def _artists_cover(zone, plays, **catalogue):
-    """An artist's cover on their own page, after checking it is the one the others draw."""
-    con = load_sources(crafted_warehouse(plays, "2026-03-31", time_zone=zone, **catalogue))
-    cover = _one(con, ARTIST, "figures", "ada")["cover"]
-    assert _cover_drawn(cover) == _cover_of(con, "artist", "ada")
-    return cover
-
-
-def test_an_artists_cover_is_their_most_played_own_album_that_has_an_image(zone):
-    # Ada has two albums of her own. Their IDs sort one way and their names the other, so
-    # each rule of the choice can be told from the next.
-    catalogue = {
-        "artists": {"x1": ["ada"], "x2": ["ada"], "x3": ["ada"]},
-        "albums": {"x1": "al-1", "x2": "al-2", "x3": "al-3"},
-        "album_names": {"al-1": "Zeta", "al-2": "Beta", "al-3": "Alpha"},
-        "album_artists": {"al-1": ["ada"], "al-2": ["ada"], "al-3": ["ada"]},
-        "covers": {
-            "al-1": "https://img.example/zeta",
-            "al-2": "https://img.example/beta",
-            "al-3": None,
-        },
+        own = "song" if page == SONG else KIND[page]
+        for row in _q(con, page, PICKER[page]):
+            item = row[ID_COLUMN[page]]
+            assert _cover_in(_one(con, page, "figures", item)) == _cover_of(con, own, item), item
+            for name, kind, key in (
+                ("songs", "song", "track_id"),
+                ("albums", "album", "album_id"),
+                ("more", "song", "track_id"),
+            ):
+                if name in HELD[page]:
+                    for listed in _q(con, page, name, item):
+                        assert _cover_in(listed) == _cover_of(con, kind, listed[key]), (page, name)
+                        compared.add((page, name))
+        for row in _q(con, page, "matches"):
+            assert _cover_in(row) == _cover_of(con, own, row[ID_COLUMN[page]]), page
+    assert compared == {
+        (ARTIST, "songs"), (ARTIST, "albums"), (SONG, "more"), (PLAYLIST, "songs"),
     }
-    zeta, beta = "https://open.spotify.com/album/al-1", "https://open.spotify.com/album/al-2"
+    # An album with no image keeps its link, and a song with no album has none.
+    assert _cover_in(_one(con, SONG, "figures", "c1")) == [("album", "cy-album", None)]
+    assert _cover_in(_one(con, SONG, "figures", "n1")) == [("album", None, None)]
+    assert _cover_in(_one(con, SONG, "figures", "a1"))[0][1] == odd
 
-    # More plays win, whatever the names: Zeta's 3 to Beta's 2.
-    plays = [Play("2026-03-01", "x1")] * 3 + [Play("2026-03-02", "x2")] * 2
-    cover = _artists_cover(zone, plays, **catalogue)
-    assert zeta in cover and "https://img.example/zeta" in cover
+    # A cover is joined to rows already counted: with every cover gone, or there twice, no
+    # figure moves on any page.
+    def figures():
+        return {
+            (page, name, row[ID_COLUMN[page]]): {
+                key: value
+                for line in _q(con, page, name, row[ID_COLUMN[page]])[:1]
+                for key, value in line.items()
+                if not key.startswith("cover_")
+            }
+            for page in DETAILS
+            for row in _q(con, page, PICKER[page])
+            for name in [*HELD[page], "matches"]
+        }
 
-    # On a tie the album whose name sorts first wins: Beta, though its ID sorts second.
-    plays = [Play("2026-03-01", "x1")] * 2 + [Play("2026-03-02", "x2")] * 2
-    cover = _artists_cover(zone, plays, **catalogue)
-    assert beta in cover and "https://img.example/beta" in cover
-
-    # Alpha is the most played and sorts first, and has no image: the cover is the most
-    # played album that has one, never a grey square while another album has a cover.
-    plays = (
-        [Play("2026-03-01", "x1")] * 2
-        + [Play("2026-03-02", "x2")] * 3
-        + [Play("2026-03-03", "x3")] * 9
-    )
-    cover = _artists_cover(zone, plays, **catalogue)
-    assert beta in cover and "https://img.example/beta" in cover
-    assert 'title="No cover"' not in cover
-
-    # With no image on any album it is the grey square, with no link.
-    bare = {**catalogue, "covers": {"al-1": None, "al-2": None, "al-3": None}}
-    cover = _artists_cover(zone, plays, **bare)
-    assert cover.startswith('<span title="No cover"')
-    assert "open.spotify.com" not in cover
+    before = figures()
+    con.execute("delete from backtrack.covers")
+    assert figures() == before
+    # No query writes markup, and the page draws none as it is.
+    for page in DETAILS:
+        assert "{@html" not in _page_text(page) and "http" not in _page_text(page), page
+        for name, sql in page_queries(page).items():
+            assert not re.findall(r"<[a-z][^>]*>", sql), f"{page}: {name}"
 
 
 # Links to a detail page, and counts inside sentences.
@@ -1982,6 +2222,9 @@ def test_an_id_is_percent_encoded_where_it_goes_into_a_link(zone):
         (ARTIST, "artists", "link"): ("artist", artist),
         (ARTIST, "matches", "link"): ("artist", artist),
         (ARTIST, "songs", "link"): ("song", song),
+        (ARTIST, "places", "link"): ("playlist", playlist),
+        (SONG, "places", "link"): ("playlist", playlist),
+        (PLAYLIST, "songs", "artist_link"): ("artist", artist),
         (SONG, "songs", "link"): ("song", song),
         (SONG, "matches", "link"): ("song", song),
         (SONG, "figures", "artist_link"): ("artist", artist),
@@ -1990,7 +2233,7 @@ def test_an_id_is_percent_encoded_where_it_goes_into_a_link(zone):
         (PLAYLIST, "songs", "link"): ("song", song),
     }
     for (page, name, column), (kind, item) in links.items():
-        link = _one(con, page, name)[column]
+        link = _q(con, page, name)[0][column]
         assert link == f"/{kind}/?id={quote(item, safe='')}", (page, name)
         # Only letters, digits and the four marks an address leaves alone, after `?id=`.
         assert re.fullmatch(r"/[a-z]+/\?id=[A-Za-z0-9._~%-]+", link), link
@@ -2096,7 +2339,7 @@ def test_a_play_on_the_first_sync_day_is_in_the_plays_a_playlists_share_is_out_o
     assert (listed["playlist_id"], listed["plays"], listed["share"]) == ("mine", 1, 0.5)
     assert _one(con, PLAYLIST, "chosen", "mine")["share"] == 0.5
     figures = _one(con, PLAYLIST, "figures", "mine")
-    assert (figures["plays"], figures["share_note"]) == (1, "50.0% of plays since then")
+    assert (figures["plays"], figures["share"]) == (1, "50.0%")
     # The Charts page's row for the same playlist, all time, has the same share.
     (row,) = run_page_query(con, CHARTS, "ranking", picked("all", tab="playlists"))
     assert (row["item_id"], row["plays"], row["share"]) == ("mine", 1, 0.5)
@@ -2110,12 +2353,12 @@ def test_a_share_that_lands_on_a_half_rounds_up_on_each_page(zone):
     con = _site(zone, plays=plays)
 
     assert _one(con, ARTIST, "chosen", "ada")["share"] == 1 / 16
-    assert _one(con, ARTIST, "figures", "ada")["share_note"] == "6.3% of all plays"
-    assert _one(con, SONG, "figures", "a1")["share_note"] == "6.3% of all plays"
-    assert _one(con, PLAYLIST, "figures", "mine")["share_note"] == "6.3% of plays since then"
+    assert _one(con, ARTIST, "figures", "ada")["share"] == "6.3%"
+    assert _one(con, SONG, "figures", "a1")["share"] == "6.3%"
+    assert _one(con, PLAYLIST, "figures", "mine")["share"] == "6.3%"
     # The rest: 15 in 16 is 93.75%, written 93.8%.
-    assert _one(con, ARTIST, "figures", "bob")["share_note"] == "93.8% of all plays"
-    assert _one(con, SONG, "figures", "b1")["share_note"] == "93.8% of all plays"
+    assert _one(con, ARTIST, "figures", "bob")["share"] == "93.8%"
+    assert _one(con, SONG, "figures", "b1")["share"] == "93.8%"
 
     # A share just under a half and just over one, so the rule is rounding and not cutting
     # off or always going up: 1 in 3 is 33.3% and 2 in 3 is 66.7%.
@@ -2127,12 +2370,12 @@ def test_a_share_that_lands_on_a_half_rounds_up_on_each_page(zone):
             Play("2026-03-03", "b1", playlist="made"),
         ],
     )
-    assert _one(thirds, ARTIST, "figures", "ada")["share_note"] == "33.3% of all plays"
-    assert _one(thirds, ARTIST, "figures", "bob")["share_note"] == "66.7% of all plays"
-    assert _one(thirds, SONG, "figures", "a1")["share_note"] == "33.3% of all plays"
-    assert _one(thirds, SONG, "figures", "b1")["share_note"] == "66.7% of all plays"
-    assert _one(thirds, PLAYLIST, "figures", "mine")["share_note"] == "33.3% of plays since then"
-    assert _one(thirds, PLAYLIST, "figures", "made")["share_note"] == "66.7% of plays since then"
+    assert _one(thirds, ARTIST, "figures", "ada")["share"] == "33.3%"
+    assert _one(thirds, ARTIST, "figures", "bob")["share"] == "66.7%"
+    assert _one(thirds, SONG, "figures", "a1")["share"] == "33.3%"
+    assert _one(thirds, SONG, "figures", "b1")["share"] == "66.7%"
+    assert _one(thirds, PLAYLIST, "figures", "mine")["share"] == "33.3%"
+    assert _one(thirds, PLAYLIST, "figures", "made")["share"] == "66.7%"
 
 
 # Real builds, with Evidence itself, on crafted warehouses. They need Node and the
@@ -2462,7 +2705,9 @@ def test_an_album_with_no_name_is_no_name_and_no_album_yet_is_only_a_song_with_n
     wanted = {"s-empty": NO_NAME, "s-none": NO_NAME, "s-named": "Named", "s-loose": NO_ALBUM}
     # The artist's page, in its table of songs.
     songs = _q(con, ARTIST, "songs", "ada")
-    assert {row["link"].split("?id=")[1]: row["album"] for row in songs} == wanted
+    assert {
+        row["link"].split("?id=")[1]: row["detail"].split(" · ")[0] for row in songs
+    } == wanted
     # Each song's own page, in its header.
     assert {song: _one(con, SONG, "figures", song)["album"] for song in wanted} == wanted
     # The Charts page: the two albums with no name are "(no name)" on the Albums tab, and a
@@ -2472,12 +2717,17 @@ def test_an_album_with_no_name_is_no_name_and_no_album_yet_is_only_a_song_with_n
     # The playlist's page names no album: its songs have their artist beside them.
     for row in _q(con, PLAYLIST, "songs", "mix"):
         assert "album" not in row and NO_ALBUM not in row.values()
-    # And "(no album yet)" is written once on each of the two pages that show an album,
-    # behind the one test of whether the song has one.
-    for page in (ARTIST, SONG):
+    # The song's page, in its list of the artist's other songs.
+    for song in wanted:
+        assert {row["track_id"]: row["album"] for row in _q(con, SONG, "more", song)} == {
+            other: album for other, album in wanted.items() if other != song
+        }
+    # And "(no album yet)" is written only behind the test of whether the song has one: once on
+    # the artist's page, and on the song's page for the song and for the list.
+    for page, times in ((ARTIST, 1), (SONG, 2)):
         text = (PAGES / page).read_text()
-        assert text.count(NO_ALBUM) == 1, page
-        assert f"album_id is null then '{NO_ALBUM}'" in text, page
+        assert text.count(NO_ALBUM) == times, page
+        assert text.count(f"album_id is null then '{NO_ALBUM}'") == times, page
     assert NO_ALBUM not in (PAGES / PLAYLIST).read_text()
 
 
@@ -2794,6 +3044,8 @@ def _passed(result):
     assert QUERY_FAILED not in result.stdout + result.stderr
 
 
+# What holds a page's figures, as it is built: out of sight.
+CLOSED = r'<div class="settled [^"]*\bclosed\b[^"]*"'
 MARKUP = "<b>x</b>"
 QUOTES = "It's \"the\" one"
 HOSTILE_PLAYS = [
@@ -2841,34 +3093,44 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
     result, build = strict_build(tmp_path, HOSTILE_PLAYS, "2026-03-02", **HOSTILE)
     _passed(result)
 
-    # Each name is on its page as the text it is: the heading, the sentences and the
+    # Each name is on its page as the text it is: the heading, the line under it and the
     # cards. The built files hold its `<` and its `&` written out, so it is never a tag.
     artist, artist_html = _built(build, ARTIST)
-    assert "Data to 2 March 2026 Artist &lt;b>x&lt;/b> First played on 1 Mar 2026" in artist
+    assert (
+        " B Artist &lt;b>x&lt;/b> 9 plays, all time "
+        "First played 1 Mar 2026 Last played 2 Mar 2026 Plays per month"
+    ) in artist
     song, song_html = _built(build, SONG)
-    assert "Data to 2 March 2026 Song A &amp; B On the album &lt;i>al&lt;/i> ." in song
-    assert "Artist &lt;b>x&lt;/b> Plays, all time 5 " in song
+    assert (
+        "Data to 2 March 2026 Song AB Song A &amp; B &lt;b>x&lt;/b> · &lt;i>al&lt;/i> "
+        "5 plays, all time First played 1 Mar 2026 Last played 1 Mar 2026 "
+    ) in song
     playlist, playlist_html = _built(build, PLAYLIST)
     assert (
-        'Data to 2 March 2026 Playlist It\'s "the" one By O\'Neil &amp; "Co". Counted since the '
-        "first play that says where it was started from, on 1 Mar 2026."
+        'Data to 2 March 2026 Playlist IT Playlist It\'s "the" one By O\'Neil &amp; "Co" 6 plays '
+        "since 1 Mar 2026 First played 1 Mar 2026 Last played 2 Mar 2026 Counted since the first "
+        "play that says where it was started from, on 1 Mar 2026."
     ) in playlist
     for page in DETAILS:
         text, html = _built(build, page)
         for tag in ("<b>x</b>", "<i>al</i>"):
             assert tag not in html, f"{page}: {tag}"
-        # The figures are in the file and out of sight: the wrapper is closed until the
+        # The figures are in the file and out of sight: what holds them is closed until the
         # browser has read the address.
-        assert html.count('<div style="display: none">') == 1, page
+        assert len(re.findall(CLOSED, html)) == 1, page
         assert "Not found" not in text and "Back to Charts" not in text, page
-    # The cover in each header is the markup the page's one block writes, as it is: the
-    # image's address with its `&` written out, and a plain square for no image.
-    background = "url('https://img.example/al?a=1&amp;b=2') center / contain no-repeat\"></a>"
-    assert background in artist_html
-    assert background in song_html
-    for html in (artist_html, song_html, playlist_html):
-        assert "<img" not in html.split('id="every-')[0].split("Data to ")[1]
-    assert '<span title="No cover" style="display: block; ' in playlist_html
+    # The cover in each header opens its album or playlist, with its name as text and the
+    # image's address with its `&` written out. The playlist has no image, and so its initials
+    # alone, and it still opens on Spotify.
+    background = "background-image: url('https://img.example/al?a=1&amp;b=2')"
+    for html, opens in (
+        (artist_html, "album/al"), (song_html, "album/al"), (playlist_html, "playlist/quo"),
+    ):
+        header = html.split('class="stat-cards')[0]
+        assert '<a class="cover ' in header, opens
+        assert f'href="https://open.spotify.com/{opens}"' in header, opens
+        assert (background in header) == (opens == "album/al"), opens
+        assert "<img" not in html.split("Data to ")[1].split("Names and covers from")[0], opens
 
     # No dead link: every link from any built page to another page of the site names a
     # page that was built, and an ID in it is one that page's picker lists.
@@ -2892,9 +3154,8 @@ def test_the_strict_build_draws_names_that_look_like_markup_and_no_link_is_dead(
             if item is not None:
                 assert item in listed[path], (folder.name, path, item)
             walked.add((path, item))
-    # A built page holds the nav's links, the artist of the song it was built with, and
-    # one hidden link for each row of each link column, which the stock table writes while
-    # the site is built: SvelteKit checks every one of them.
+    # A built page holds the nav's links, the artist of the song it was built with, and the
+    # link of each row of its lists: SvelteKit checks every one of them.
     assert ("artist", "tag") in walked
     assert ("charts", None) in walked
     # The links are read from the queries too, for every item and not only the one a page
@@ -3033,14 +3294,17 @@ def test_the_strict_build_passes_with_no_counted_play(tmp_path):
     a_kind = {ARTIST: "an artist", SONG: "a song", PLAYLIST: "a playlist"}
     for page in DETAILS:
         text, html = _built(build, page)
-        # The sentence, the way back, and the list's own empty state. No figure.
+        # The sentence and the way back, then the list's own empty state. No figure.
         top = f"Data to 2 March 2026 {SLUGS[page].title()} "
         assert f"{top}{sentences[page]} Back to Charts" in text, page
         # Two links to Charts: the header's, and the way back.
         assert html.count('<a href="/charts/"') == 2, page
-        end = f"Find {a_kind[page]} No {SLUGS[page]} to list. Names and covers from"
+        end = (
+            f"Find {a_kind[page]} No {SLUGS[page]} to list. How this is counted Names and covers "
+            "from"
+        )
         assert text.rstrip().endswith(end), page
-        for title in ("Plays per month", "Rank, all time", "Most played", "Where the plays"):
+        for title in ("Plays per month", "Rank", "Most played", "Where the plays", "More by"):
             assert title not in text, f"{page}: {title}"
 
 
@@ -3060,20 +3324,21 @@ def test_the_strict_build_passes_with_no_play_from_a_playlist(tmp_path):
     ) in playlist
     for page in (ARTIST, SONG):
         text, html = _built(build, page)
-        # The starting places: the sentence in place of the table, and never a zero.
+        # The starting places: the sentence in place of the bars, and never a zero.
         assert (
             "Where the plays start Only the sync records what a play was started from, and "
             "no play here says yet."
         ) in text, page
         assert "No plays to count." not in text and "Not recorded" not in text, page
-        # An album with no image: the plain square in the header.
-        assert '<span title="No cover" style="display: block; ' in html, page
-        assert "<img " not in html.split('id="every-')[0].split("Data to ")[1], page
+        # An album with no image: the song's initials in the header still open the album. An
+        # artist's cover is picked from the albums that have one, so theirs open nothing.
+        header = html.split('class="stat-cards')[0]
+        opens = 'href="https://open.spotify.com/album/night"' in header
+        assert opens == (page == SONG) and ('title="No cover"' in header) == (page == ARTIST)
+        assert 'class="image' not in header and "background-image" not in header, page
     artist, _ = _built(build, ARTIST)
-    assert "Data to 2 March 2026 Artist Ada First played on 1 Mar 2026 and last played" in artist
-    assert (
-        "Plays, all time 3 100.0% of all plays Rank, all time #1 The only artist with a play"
-    ) in artist
+    assert "Data to 2 March 2026 Artist A Artist Ada 3 plays, all time First played 1 Mar" in artist
+    assert "Plays 3 Rank #1 The only artist with a play Share 100.0% of all plays" in artist
 
 
 @needs_node
@@ -3098,19 +3363,23 @@ def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with
     artist, _ = _built(build, ARTIST)
     assert "Data to 2 March 2026 Artist No artist has a counted play yet. Back to Charts" in artist
     # The most played song has no name, no artist and no album: a plain word for each, a
-    # plain square for its cover, and a card with no link for its artist.
+    # tile with no link for its cover, no link for its artist, and no list of the artist's
+    # other songs.
     song, song_html = _built(build, SONG)
-    assert "Data to 2 March 2026 Song (no name) On the album (no album yet) . First played" in song
-    assert "Artist (no artist yet) Plays, all time 2 66.7% of all plays" in song
-    header = song_html.split("Data to ")[1].split('id="every-')[0]
-    assert '<span title="No cover" style="display: block; ' in header
-    assert "/artist/" not in header
+    assert (
+        "Data to 2 March 2026 Song ? Song (no name) (no artist yet) · (no album yet) 2 plays, "
+        "all time First played 1 Mar 2026 Last played 2 Mar 2026 "
+    ) in song
+    assert "Share 66.7% of all plays" in song and "More by this artist" not in song
+    header = song_html.split("Data to ")[1].split('class="stat-cards')[0]
+    assert re.search(r'<span class="cover [^"]*" title="No cover"', header)
+    assert "/artist/" not in header and "open.spotify.com" not in header
     # The playlist the warehouse has no name for.
     playlist, playlist_html = _built(build, PLAYLIST)
-    top = "Data to 2 March 2026 Playlist Spotify-made playlist"
-    assert f"{top} Counted since the first play" in playlist
-    assert "Plays, since the first sync 2 66.7% of plays since then" in playlist
-    assert '<span title="No cover" style="display: block; ' in playlist_html
+    top = "Data to 2 March 2026 Playlist SP Playlist Spotify-made playlist 2 plays since 1 Mar 2026"
+    assert f"{top} First played 1 Mar 2026" in playlist
+    assert "Share 66.7% of plays since then" in playlist
+    assert 'href="https://open.spotify.com/playlist/made"' in playlist_html
 
 
 # A column that is not there. Most queries of a detail page end up in something a
@@ -3124,7 +3393,12 @@ def test_the_strict_build_passes_with_no_artist_and_no_album_and_a_playlist_with
 # page's.
 BEHIND_A_TABLE = {
     ARTIST: {
-        "songs": ("    cast(ranked.plays as integer)", "ranked.plays", "ranked.plays_of_artist"),
+        "songs": (
+            "first_days.day_label as detail,\n    cast(ranked.plays as integer)",
+            "ranked.plays",
+            "ranked.plays_of_artist",
+        ),
+        "albums": ("format('{:,}', ranked.songs)", "ranked.songs", "ranked.songs_of_artist"),
         "place_state": (
             "when own_days.first_day < ",
             "own_days.first_day",
@@ -3141,9 +3415,14 @@ BEHIND_A_TABLE = {
         ),
         "places": ("    listed.kind,", "listed.kind", "listed.kind_of_song"),
         "matches": ("    everything.plays,\n", "everything.plays", "everything.plays_of_song"),
+        "more": ("    ranked.plays,\n    ranked.link", "ranked.plays", "ranked.plays_of_song"),
     },
     PLAYLIST: {
-        "songs": ("    ranked.artist,\n    cast(", "ranked.artist", "ranked.artist_of_playlist"),
+        "songs": (
+            "    ranked.artist,\n    '/artist/",
+            "ranked.artist",
+            "ranked.artist_of_playlist",
+        ),
         "matches": (
             "    everything.plays,\n",
             "everything.plays",
@@ -3173,7 +3452,8 @@ def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
         text = _page_text(page)
         # `chosen` is read by a Value whatever it holds: the name when there is an item,
         # the sentence when there is none. `figures` is read by one whenever there is.
-        assert "## <Value data={chosen} column=" in text, page
+        assert text.count("<Value data={chosen} column=") == 2, page
+        assert re.search(r"<h2 [^>]*><Value data=\{chosen\} column=\w+ /></h2>", text), page
         assert "<Value data={chosen} column=note />" in text, page
         assert "<BigValue data={figures} value=plays " in text, page
         behind_a_value = set().union(*(_reads_of(page, name) for name in BEHIND_A_VALUE))
@@ -3186,7 +3466,7 @@ def test_every_query_of_a_detail_page_fails_the_build_when_it_fails():
         assert not behind_a_value & set(BEHIND_A_TABLE[page]), page
 
 
-# One query of each page at a time: four builds plant every query a table shows. When
+# One query of each page at a time: five builds plant every query a table shows. When
 # several queries of one page fail in the same build, Evidence prints the line for the
 # first of them only, so each is planted with no other of its page.
 ROUNDS = [
@@ -3200,7 +3480,7 @@ def test_the_rounds_plant_every_query_a_table_shows_once():
     assert sorted(planted) == sorted(
         (page, name) for page, queries in BEHIND_A_TABLE.items() for name in queries
     )
-    assert len(ROUNDS) == 4 and ROUNDS[0] == {
+    assert len(ROUNDS) == 5 and ROUNDS[0] == {
         ARTIST: "songs",
         SONG: "place_state",
         PLAYLIST: "songs",
@@ -3242,12 +3522,12 @@ def test_a_bad_column_behind_a_table_of_a_detail_page_is_named_by_the_build(tmp_
 
 @needs_node
 def test_a_bad_column_far_from_a_value_still_stops_the_strict_build(tmp_path):
-    # The covers' query is read by `figures`, which a Value shows: a mistake in it stops
+    # The list of every artist is read by `chosen`, which a Value shows: a mistake in it stops
     # the strict build with no help from the Makefile.
     def plant(page):
-        good = "        nullif(image_url, '') as image_url\n    from backtrack.albums"
+        good = "    counted.plays / total.plays as share,"
         assert page.count(good) == 1
-        return page.replace(good, good.replace("nullif(image_url", "nullif(image_urll"))
+        return page.replace(good, good.replace("total.plays", "total.playss"))
 
     result, build = strict_build(
         tmp_path, PLAYS, LAST_DAY, change_page=plant, page=ARTIST, **CATALOGUE

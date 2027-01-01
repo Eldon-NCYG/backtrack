@@ -576,8 +576,9 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
     for path in COMPONENTS.glob("*.*"):
         text = path.read_text(encoding="utf-8")
         assert "goto(" not in text and "new Date" not in text and "Date.now" not in text, path
-        # Nothing reads an address but the one file with the patterns.
-        assert ("searchParams" in text) == (path.name == "period.js"), path
+        # Nothing reads an address but the file with the period's patterns, and the one that
+        # reads a detail page's item.
+        assert ("searchParams" in text) == (path.name in ("period.js", "item.js")), path
     # The last list of months stays while its query runs again.
     assert "if (months?.length > 0) {\n\t\theld = months" in filters
     settled = (COMPONENTS / "Settled.svelte").read_text(encoding="utf-8")
@@ -599,8 +600,11 @@ def test_the_filter_and_the_holding_component_keep_the_rules_the_browser_check_p
         ".closed {\n\t\tdisplay: none;\n\t}",
     ):
         assert settled.count(line) == 1, line
-    # The text it looks for is the one the pages' queries hold.
+    # The text it looks for is the one the pages' queries hold: a period's, unless the page
+    # says how else its address is read.
     assert "as stamp`" in settled
+    assert "\timport { stampAt as periodAt } from '$lib/period.js';\n" in settled
+    assert "\texport let stampAt = periodAt;\n" in settled
     for page in FILTERED:
         assert page_queries(page)["asked"].endswith(f"select '{PERIOD_ADDRESS}' as stamp")
 

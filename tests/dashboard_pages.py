@@ -686,17 +686,14 @@ def page_queries(page: str) -> dict[str, str]:
     return {name: sql.strip() for name, sql in QUERY_BLOCK.findall(text)}
 
 
-# How a detail page reads which artist, song or playlist its address asks for: the one
-# piece of JavaScript in a page's queries, in the page's `asked` query and nowhere else. It
-# is empty until the page has read its address, which is while the site is built and until
-# the page is up in the browser. After that it is `id=` and the ID in the address, with
-# every single quote doubled so it cannot end the text it is put in. A NUL, the one
+# How a detail page reads which item its address asks for: the one piece of JavaScript in a
+# page's queries, in the page's `asked` query and nowhere else. It is empty until the page
+# has read its address, which is while the site is built and until the page is up in the
+# browser. After that it is what components/item.js gives: `id=` and the ID in the address,
+# with every single quote doubled so it cannot end the text it is put in. A NUL, the one
 # character the browser's DuckDB can't take inside a query, is read as a space: no ID has
 # either, so the page says "not found" where its queries would fail.
-ADDRESS = (
-    "${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '')"
-    """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
-)
+ADDRESS = "${_mounted ? idAt($page) : ''}"
 
 # How the Overview, the Charts and the Habits pages read the period their address asks for,
 # in their `asked` query. components/period.js gives one of its exact forms or nothing, and

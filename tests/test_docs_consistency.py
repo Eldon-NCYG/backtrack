@@ -10126,8 +10126,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for piece in (
         "Spotify's API reference says the address of a playlist's image is temporary and "
         "expires in less than a day",
-        "A page opened later than that shows the playlist's initials, and a detail page a grey "
-        "square.",
+        "A page opened later than that shows the playlist's initials.",
         "An album's cover has no such note in the reference.",
     ):
         assert piece in expires, piece
@@ -10922,20 +10921,22 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
     }
 
     assert _table_row(so_far, "Artist")[2] == (
-        "One artist, for all time: the first and the last day played, plays with their share, "
-        "the rank among artists, different songs, the most played month, plays per month, the "
-        "7 most played songs, and where the plays start. Under them, the list of every artist "
-        "to pick from."
+        "One artist, for all time: a card with the cover, plays, the first and the last day "
+        "played and plays per month; the rank, the share, the most played month and different "
+        "songs; the 7 most played songs and the 7 most played albums; and where the plays "
+        "start. The last card is the list of every artist to pick from."
     )
     assert _table_row(so_far, "Song")[2] == (
-        "One song, for all time: its album and its artist, the first and the last day played, "
-        "plays with their share, the rank among songs, the most played month, plays per "
-        "month, and where the plays start. Under them, the list of every song to pick from."
+        "One song, for all time: a card with the cover, its artist and album, plays, the first "
+        "and the last day played and plays per month; the rank, the share and the most played "
+        "month; the 7 most played other songs of its artist; and where the plays start. The "
+        "last card is the list of every song to pick from."
     )
     assert _table_row(so_far, "Playlist")[2] == (
-        "One playlist, since the first sync: plays with their share, the rank among "
-        "playlists, different songs, the most played month, plays per month, and its 7 most "
-        "played songs. Under them, the list of every playlist to pick from."
+        "One playlist, since the first sync: a card with the cover, its owner, plays, the "
+        "first and the last day played and plays per month; the rank, the share, the most "
+        "played month and different songs; and its 7 most played songs. The last card is the "
+        "list of every playlist to pick from."
     )
     assert "\nHow the detail pages count, on top of that:\n" in so_far
     assert so_far.index("How the Habits page counts") < so_far.index(
@@ -10977,6 +10978,8 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         ),
         "Nothing is drawn until it is for the address.": (
             "a blank moment under the header, never another one's figures",
+            "Opening another one from the page has the same blank moment: Evidence takes the "
+            "page away during a move.",
             "Each page reads its address in one query, `asked`, which is the one piece of "
             "JavaScript in a page's queries.",
             "A query that fails in the browser, as when a data file does not load, counts as "
@@ -10994,6 +10997,7 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         "All time, with no filter.": (
             "A detail page has no period filter, and compares nothing.",
             'A day is shown as a date, never as "yesterday".',
+            'The most played month is cut to three letters, as in "Mar 2026", so it fits its card.',
         ),
         "The totals.": (
             "the most played month, which goes to the earlier month on a tie",
@@ -11008,12 +11012,25 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "bars add up to the plays.",
         ),
         "The 7 most played songs": ("A tie goes to the name that sorts first.",),
+        "An artist's 7 most played albums.": (
+            "An album's plays are this artist's own plays on it and not the album's",
+            "A play of a song with no album yet is in no album's row, and a line under the list "
+            "says how many those are",
+            "An album has no page, so its name is no link.",
+        ),
+        "More by this artist.": (
+            "the 7 most played of the other songs with the same primary artist, each with the "
+            "plays its own page shows.",
+            "A song with no artist, or whose artist has no other song with a counted play, has "
+            "no such card.",
+        ),
         "Where an artist's or a song's plays start.": (
-            "Each playlist the warehouse has a name for is a group under its own name, most "
-            "played first.",
-            'Then come four groups that are always listed, zero included: "Albums", "Artist '
-            'pages", "Spotify-made playlists" for a playlist with no name in `dim_playlist`, '
-            'and "Not recorded".',
+            "Each playlist the warehouse has a name for is a group under its own name, and "
+            "links to its page.",
+            'Four more groups are always listed, zero included: "Albums", "Artist pages", '
+            '"Spotify-made playlists" for a playlist with no name in `dim_playlist`, and "Not '
+            'recorded".',
+            "The most played group is first, and past the first eight a button shows the rest.",
             "Albums are one group and not named one by one.",
             "Something not played since the first sync day shows a sentence and never a zero, "
             "and something played before it too says since when the page counts.",
@@ -11024,11 +11041,11 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
         "Covers follow the same rule.": (
             "An artist has no photo, so an artist's page shows the cover the Overview and the "
             "Charts page show for that artist.",
-            "The cover is the background of a linked grey square, with no image element.",
+            "All of them come from `sources/backtrack/covers.sql`.",
         ),
-        "Stock components only": (
-            "A name in a table is a link column, not the stock table's row link",
+        "The list to pick from is ours and its text box is Evidence's.": (
             "so the list has a text box and its own query.",
+            "Typing goes back to the first ten.",
         ),
     }.items():
         bullet = _bullet(details, lead)
@@ -11047,10 +11064,13 @@ def test_the_dashboard_plan_says_how_the_detail_pages_count():
             "Spotify gives no starting place for Liked Songs, radio, search or the queue, so "
             'those plays are under "Not recorded".'
         ) in pages[kind], kind
-    assert "The 7 most played. A tie goes to the name that sorts first." in pages["artist"]
-    assert "The 7 most played from this playlist." in pages["playlist"]
+    assert "The two lists hold the 7 most played." in pages["artist"]
+    assert "The songs are the 7 most played from this playlist." in pages["playlist"]
+    assert "The other songs by this artist are the 7 most played" in pages["song"]
+    assert "A song with no album yet is in no" in pages["artist"]
     for kind, page in pages.items():
-        assert "contentType=link linkLabel=" in page and "link=link" not in page, kind
+        assert "<DataTable" not in page and "contentType=" not in page, kind
+        assert " perPage={10} " in page, kind
         assert "<TextInput name=find " in page and "search=" not in page, kind
         assert "\nsidebar_link: false\n" in page, kind
         assert "sidebar_position" not in page, kind
@@ -11081,10 +11101,8 @@ def test_the_dashboard_plan_says_how_a_name_links_to_its_page():
             "A song with no artist yet has no artist link.",
             'A name that is missing or empty shows as "(no name)", as on the detail pages, so '
             "a link always has a word to click.",
-            "On the detail pages the name is a table's link column, and in the cards and lists of "
-            "the Overview and the Charts page it is a plain link.",
-            "A table with a link column is not sorted by a click on a heading: Evidence would "
-            "sort the names by the address under them, which is by ID.",
+            "The detail pages' own lists link the same way, and so do the playlists among an "
+            "artist's or a song's starting places.",
         ),
         "Names are links, tab by tab.": (
             "In the top 15 and among the number ones, a song's, an artist's and a playlist's "
@@ -11204,7 +11222,7 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     # A cover with no image is linked on one page and not on the other, which a reader could
     # take for a mistake. tests/test_dashboard_look.py holds both.
     assert "has no image keeps its link on the Overview" in _section(adr, "## Consequences")
-    assert "An album or a playlist that has no image keeps its link here" in _bullet(
+    assert "An album or a playlist that has no image keeps its link: the initials" in _bullet(
         how, "A cover with no image shows the item's initials."
     )
     # Nothing here points at the mockup's address or at private notes.
