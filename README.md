@@ -14,9 +14,9 @@ What was I listening to in June 2022? Spotify can't tell me: its API only rememb
 
 I built it to answer that question, and to learn data engineering properly along the way.
 
-![The Overview page for one month: the most played song with its cover and a chart of its plays, five totals, new favourites, this time last year, and the top songs, artists and playlists](docs/images/overview.png)
+![The Overview page for 2026: the most played song with its cover and a chart of its plays, five totals, new favourites, this time last year, and the top five songs, artists and playlists](docs/images/overview.png)
 
-*The Overview page, filled with made-up music. The songs, artists and covers were all invented for this picture.*
+*The Overview page, on my own 2026, with each list cut to its first five. Names and covers from [Spotify](https://open.spotify.com).*
 
 ## What it shows
 
@@ -118,4 +118,4 @@ Every key and every link in the diagram is tested each time the data is built. T
 
 ## Privacy
 
-Listening history is personal, so none of mine is in this repo. Real data stays on my laptop and in private storage, and everything here runs on fake data, the picture at the top included.
+Listening history is personal, so the only piece of mine in this repo is the picture at the top, which I chose to share. Real data stays on my laptop and in private storage, and everything here runs on fake data.

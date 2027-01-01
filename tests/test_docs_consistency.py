@@ -1504,14 +1504,18 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert f"`{RUNNING}`" in _read("CLAUDE.md")
 
 
-def test_the_readme_opens_with_a_picture_of_the_overview_and_says_its_music_is_made_up():
+def test_the_readme_opens_with_a_picture_of_the_overview_and_says_whose_music_it_is():
     readme = _read("README.md")
     opening = readme.partition("## What it shows")[0]
     pictures = re.findall(r"^!\[([^\]]+)\]\((docs/[^)]+)\)$", readme, re.MULTILINE)
     assert [path for _, path in pictures] == ["docs/images/overview.png"]
     alt, path = pictures[0]
     # The picture is above the first heading, and the line under it says what it is of.
-    assert f"]({path})\n\n*The Overview page, filled with made-up music." in opening
+    caption = (
+        "*The Overview page, on my own 2026, with each list cut to its first five. "
+        "Names and covers from [Spotify]"
+    )
+    assert f"]({path})\n\n{caption}" in opening
     assert alt.startswith("The Overview page")
     # A real picture, sharp at twice the width GitHub shows it, and light enough to load.
     picture = (ROOT / path).read_bytes()
@@ -1525,7 +1529,13 @@ def test_the_readme_opens_with_a_picture_of_the_overview_and_says_its_music_is_m
         at += 12 + int.from_bytes(picture[at : at + 4], "big")
     assert at == len(picture) and kinds[-1] == b"IEND"
     assert set(kinds) <= {b"IHDR", b"sRGB", b"IDAT", b"IEND"}
-    assert "fake data, the picture at the top included" in _section(readme, "## Privacy")
+    # It is the one piece of real listening in the repo, and the rules say so in one place each.
+    assert "the only piece of mine in this repo is the picture at the top" in _section(
+        readme, "## Privacy"
+    )
+    assert f"The one exception is the README's picture of the Overview, `{path}`" in _section(
+        _read("CLAUDE.md"), "## Privacy rules"
+    )
 
 
 def test_the_readme_says_what_each_page_shows_today():
@@ -2844,10 +2854,11 @@ def test_adr_0019_sets_five_phases_and_every_doc_follows_it():
     assert "- The export's `ip_addr` field must be dropped before upload and never stored." in rules
     others = "\n".join(line for line in rules if "ip_addr" not in line)
     assert len(rules) == 7
-    # The hash moved once since: the raw zone's rule no longer lists `terraform apply`
-    # among the things to ask before, and points at the bounds it now runs inside.
+    # The hash moved twice since: the raw zone's rule no longer lists `terraform apply`
+    # among the things to ask before, and points at the bounds it now runs inside. And the
+    # rule on real listening names its one exception, the README's picture.
     assert hashlib.sha256(others.encode("utf-8")).hexdigest() == (
-        "7811b85af809e74741f1a0bd4660dc774a1c07abbf379ec1fec1d21ea2f0a01c"
+        "9fd65e0240ec4dddc170edb545c4ccc96af31a041ef100e749defd03b04e45bb"
     )
     assert "dashboard/     Evidence site (phase 4)" in _section(instructions, "## Folder map")
     # The Notion phase pages follow the phases: one per phase, not the old "API MVP" page.
