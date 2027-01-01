@@ -310,8 +310,9 @@ def test_with_no_run_at_all_the_status_is_one_row_and_the_page_says_no_run(zone)
     row = one(con, "sync")
     assert (row["word"], row["last_run"]) == ("✗ No run", "no run is saved")
     assert row["sentence"] == "The sync has saved no run, so there is nothing to judge."
-    assert (row["expected_runs"], row["expected_note"]) == (
+    assert (row["expected_runs"], row["runs_state"], row["expected_note"]) == (
         "No day to judge",
+        "– No verdict",
         "no day in the last 30 has a verdict",
     )
     assert rows(con, "run_days") == []
@@ -446,6 +447,7 @@ def test_when_the_sync_has_stopped_each_day_since_is_on_the_page_and_short(zone)
     row = one(con, "sync")
     assert row["word"] == "✗ Late"
     assert row["expected_runs"] == "108 of 252"
+    assert row["runs_state"] == "▲ Short days"
     assert row["expected_note"] == "expected runs, over 7 days with a verdict"
 
 
@@ -512,12 +514,14 @@ def test_one_short_day_is_said_in_the_singular_and_none_gets_a_tick(zone):
     con = site(zone, [], LAST_DAY, runs=runs, first_day="2027-01-08")
     assert one(con, "runs_note")["short"] == "▲ 1 short day in the days with a verdict."
     assert one(con, "sync")["expected_note"] == "expected runs, over 2 days with a verdict"
+    assert one(con, "sync")["runs_state"] == "▲ Short day"
 
     runs = [*day_runs("2027-01-09"), *day_runs("2027-01-10", 1)]
     con = site(zone, [], LAST_DAY, runs=runs, first_day="2027-01-09")
     assert one(con, "runs_note")["short"] == "✓ No short day in the days with a verdict."
     row = one(con, "sync")
     assert row["expected_runs"] == "36 of 36"
+    assert row["runs_state"] == "✓ No short day"
     assert row["expected_note"] == "expected runs, over 1 day with a verdict"
 
 
@@ -579,7 +583,7 @@ def test_the_gaps_are_listed_newest_first_with_both_run_times_and_a_status(zone,
         ("7 January 2027, 12:47", "7 January 2027, 13:17", what, "⚠ Open"),
         ("5 January 2027, 09:17", "5 January 2027, 09:47", what, "✓ Filled by the export"),
     ]
-    assert rows(con, "gap_totals") == [(1, "⚠ of 2 found, 1 filled by the export")]
+    assert rows(con, "gap_totals") == [(1, "⚠ Open", "of 2 found, 1 filled by the export")]
 
 
 def test_newest_first_is_by_the_instant_and_not_by_the_text(zone):
@@ -597,7 +601,7 @@ def test_newest_first_is_by_the_instant_and_not_by_the_text(zone):
         "31 December 2026, 09:47",
     ]
     assert "52 plays" in rows(con, "gap_rows")[0][2]
-    assert rows(con, "gap_totals") == [(2, "⚠ of 3 found, 1 filled by the export")]
+    assert rows(con, "gap_totals") == [(2, "⚠ Open", "of 3 found, 1 filled by the export")]
 
 
 def test_with_no_gap_the_source_gives_one_row_of_nulls_and_the_page_counts_none(zone):
@@ -613,7 +617,7 @@ def test_with_no_gap_the_source_gives_one_row_of_nulls_and_the_page_counts_none(
         }
     ]
     assert rows(con, "gap_rows") == []
-    assert rows(con, "gap_totals") == [(0, "✓ none found")]
+    assert rows(con, "gap_totals") == [(0, "✓ None open", "none found")]
 
 
 def test_gaps_that_the_export_all_fills_leave_none_open(zone):
@@ -623,7 +627,7 @@ def test_gaps_that_the_export_all_fills_leave_none_open(zone):
     ]
     con = site(zone, [], LAST_DAY, gaps=gaps)
 
-    assert rows(con, "gap_totals") == [(0, "✓ all 2 filled by the export")]
+    assert rows(con, "gap_totals") == [(0, "✓ None open", "all 2 filled by the export")]
     assert {row[3] for row in rows(con, "gap_rows")} == {"✓ Filled by the export"}
 
 
@@ -635,6 +639,8 @@ def test_playlists_with_no_name_are_counted_as_information(zone, tmp_path):
 
     assert one(con, "nameless") == {
         "no_name": 1,
+        # Information and not a fault, so its mark is neither a tick nor a warning.
+        "state": "ℹ Information",
         "note": "of 3 played from",
         "sentence": (
             "1 of the 3 playlists played from has no name. This is information, not a fault: "
@@ -654,7 +660,7 @@ def test_two_playlists_with_no_name_and_none(zone):
 
     con = site(zone, plays, LAST_DAY)
     row = one(con, "nameless")
-    assert (row["no_name"], row["note"]) == (0, "of 3 played from")
+    assert (row["no_name"], row["state"], row["note"]) == (0, "✓ All named", "of 3 played from")
     assert row["sentence"] == "Every playlist played from has a name: 3 in all."
 
 
@@ -665,6 +671,7 @@ def test_with_no_playlist_the_page_says_none_and_does_not_count_the_row_of_nulls
     assert [row["playlist_id"] for row in source_rows(con, "playlists")] == [None]
     assert one(con, "nameless") == {
         "no_name": 0,
+        "state": "– Nothing to judge",
         "note": "no playlist played from yet",
         "sentence": "No play has been started from a playlist yet.",
     }
@@ -838,8 +845,8 @@ def test_the_builds_time_is_new_zealand_text_under_any_session_zone(
 
 BUILD_COLUMNS = ["word", "finished", "sentence"]
 AFTER_THE_LOAD = (
-    "That build finished after the warehouse was last loaded: `make dashboard-build` makes "
-    "sure of that before it builds, and writes no site when a load came later."
+    "The last dbt build finished after the warehouse was last loaded: `make dashboard-build` "
+    "makes sure of that before it builds, and writes no site when a load came later."
 )
 
 
@@ -873,7 +880,9 @@ def test_the_page_does_not_judge_the_load_which_the_look_before_the_build_does(z
         assert gone not in text, gone
     for unknowable in ("of the rows this site shows", "Is it of this load"):
         assert unknowable not in text, unknowable
-    assert f"\n\nLast build: <Value data={{build}} column=sentence />\n\n{AFTER_THE_LOAD}\n" in text
+    titled = '<h3 class="sentence-title">Last build</h3>\n<Status data={build} column=sentence />'
+    assert f"\n{titled}\n" in text
+    assert f"\n\n{AFTER_THE_LOAD}\n\n" in text
 
 
 @pytest.mark.parametrize(
@@ -1049,7 +1058,7 @@ def test_on_the_fake_warehouse_the_counts_are_dbts_own_result_line(built, tmp_pa
     assert row["word"] == "✓ Passed"
     assert row["sentence"].endswith(", passed: no model or test failed.")
     # The page's other queries run on dbt's own marts too, and the fake week has no gap.
-    assert rows(con, "gap_totals") == [(0, "✓ none found")]
+    assert rows(con, "gap_totals") == [(0, "✓ None open", "none found")]
     assert one(con, "answers")["word"] == "✓ Kept up"
     # The fake sync's last run is in November 2026 and the warehouse is loaded today, so
     # the last 30 days have no run, and each under the schedule but today's is short.
@@ -1095,14 +1104,15 @@ def test_every_query_of_the_page_is_one_this_file_runs():
 def test_the_page_has_no_picker_and_says_its_times_are_new_zealands():
     text = page_text()
 
-    for picker in ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "inputs."):
+    pickers = ("ButtonGroup", "Dropdown", "TextInput", "DateRange", "DateInput", "PeriodFilter")
+    for picker in (*pickers, "inputs."):
         assert picker not in text, picker
     assert (
         "\nThis page is about the pipeline and not about a period, so it has no period "
-        "picker. Every time on it is New Zealand time.\n"
+        "filter. Every time on it is New Zealand time.\n"
     ) in text
     # The check block's first count is named for what it is counted from.
-    assert '<Column id=from_the_sites_rows fmt=num0 title="From the site\'s rows" />' in text
+    assert "from_the_sites_rows: \"From the site's rows\"" in text
     assert "On the pages" not in text and "on_the_pages" not in text
     # The page says what a short day means and that a failed run isn't counted, what a
     # gap is, and that a playlist with no name is no fault.
@@ -1156,6 +1166,13 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "'✗ Failed'",
         "'⚠ Warned'",
         "'– Skipped'",
+        "'✓ No short day'",
+        "'▲ Short days'",
+        "'– No verdict'",
+        "'✓ None open'",
+        "'ℹ Information'",
+        "'✓ All named'",
+        "'– Nothing to judge'",
     ):
         assert status in text, status
     # The chart: one bar a day in day order, each with its number, a whole-number axis,
@@ -1177,7 +1194,10 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         # enough for 30 lines of text, and the chart library leaves none out then.
         "chartAreaHeight=130",
         "swapXY=true",
-        "echartsOptions={{xAxis: {minInterval: 1}}}",
+        "echartsOptions={{backgroundColor: 'transparent', xAxis: {minInterval: 1}}}",
+        # A verdict keeps its colour whichever day is first.
+        "seriesColors={{'Full day': 'primary', '▲ Short day': 'accent', "
+        "'No verdict': 'base-content-muted'}}",
         # The line's name is under the title: on the line it sat on the bars' numbers.
         "subtitle={expected_line[0]?.label}",
         "yMax={Number(expected_line[0]?.axis_end) || undefined}",
@@ -1189,9 +1209,10 @@ def test_the_page_works_out_no_day_hour_or_time_and_every_status_has_an_icon_and
         "    <ReferenceLine data={expected_line} y=runs hideValue=true />\n"
         "{/if}\n</BarChart>"
     ) in text
-    # Every table and chart has an empty state, so a build with nothing to list passes.
-    for component in re.findall(r"<(?:DataTable|BarChart) [^>]*>", text):
-        assert "emptySet=pass" in component and "emptyMessage=" in component, component
+    # Every list and the chart have an empty state, so a build with nothing to list passes.
+    assert 'emptySet=pass emptyMessage="' in chart
+    for component in re.findall(r"<StatusList [^>]*>", text):
+        assert re.search(r' empty="[^"]+"', component), component
 
 
 def test_every_query_is_read_by_a_component_outside_any_if():
@@ -1209,129 +1230,105 @@ def test_every_query_is_read_by_a_component_outside_any_if():
     text = drawn_text.split(WARNING_BLOCK, 1)[1]
     assert drawn_text.count("{#if ") == 2 and text.count("{#if ") == 1
     assert "{:else" not in drawn_text
-    # A <Value> outside any {#if} reads each of these, so a mistake in one stops the
-    # strict build by itself. The warning's query is planted on every page at once, in
-    # tests/test_dashboard_pages.py.
-    assert set(re.findall(r"<Value data=\{(\w+)\}", text)) == VALUES
-    assert VALUES | set(PLANTED) == set(page_queries(PAGE)) - {"checks", WARNING}
-    # Each line that shows a value starts with words: a line that starts with a component
-    # runs on after whatever is above it.
-    for line in drawn_text.splitlines():
-        assert not line.startswith("<Value"), line
+    # What only the closed section reads is not drawn while the site is built, so a mistake
+    # there would pass: each query it reads is read above it too.
+    above, closed = text.split('<Details title="How this is counted">')
+    assert set(re.findall(r"data=\{(\w+)\}", closed)) == {"runs_note"}
+    assert set(re.findall(r"data=\{(\w+)\}", above)) >= set(page_queries(PAGE)) - {WARNING}
+    # No query is planted twice, and none but the check's and the warning's is left out. The
+    # warning's is planted on every page at once, in tests/test_dashboard_pages.py.
+    assert sorted(PLANTED) == sorted(set(page_queries(PAGE)) - {"checks", WARNING})
 
 
-# What draws each query. The queries are held above, and the built page can't hold what
-# a table or the chart shows of them: their rows are not in its text. So every tile,
-# every line with a <Value>, every table with its columns, and the chart are held here as
-# the page writes them, and each column one of them names is a column its query gives.
-WORDS = 'comparisonDelta=false comparisonTitle=""'
+# What draws each query. The queries are held above, and the built page can't hold all that a
+# list or the chart shows of them. So every tile, every line with a sentence, every list and
+# the chart are held here as the page writes them, and each column one of them names is a
+# column its query gives.
 TILES = [
-    f'<BigValue data={{sync}} value=word title="Sync, as of the last load" comparison=last_run '
-    f"{WORDS} />",
-    f'<BigValue data={{sync}} value=expected_runs title="Runs in the last 30 days" '
-    f"comparison=expected_note {WORDS} />",
-    f'<BigValue data={{build}} value=word title="Last build" comparison=finished {WORDS} />',
-    f'<BigValue data={{gap_totals}} value=open_gaps fmt=num0 title="Possible gaps still open" '
-    f"comparison=note {WORDS} />",
-    f'<BigValue data={{nameless}} value=no_name fmt=num0 title="Playlists with no name" '
-    f"comparison=note {WORDS} />",
-    f'<BigValue data={{answers}} value=word title="Playlist answers" comparison=last_saved '
-    f"{WORDS} />",
+    '<StatusTile data={sync} title="Sync, as of the last load" value=word note=last_run />',
+    '<StatusTile data={sync} title="Runs in the last 30 days" value=expected_runs '
+    "state=runs_state note=expected_note />",
+    '<StatusTile data={build} title="Last build" value=word note=finished />',
+    '<StatusTile data={gap_totals} title="Possible gaps still open" value=open_gaps state=state '
+    "note=note />",
+    '<StatusTile data={nameless} title="Playlists with no name" value=no_name state=state '
+    "note=note />",
+    '<StatusTile data={answers} title="Playlist answers" value=word note=last_saved />',
+]
+LABEL = '<h3 class="sentence-title">{}</h3>'
+SENTENCES = [
+    # Each under its own label, as it was after it: the label, then the sentence.
+    f"{LABEL.format('Sync status')}\n<Status data={{sync}} column=sentence />",
+    f"{LABEL.format('Playlists with no name')}\n<Status data={{nameless}} column=sentence />",
+    f"{LABEL.format('Playlist answers')}\n<Status data={{answers}} column=sentence />",
+    '<StatusList data={short_days} title="Short days" empty="No short day to list." name=day '
+    "facts={{runs: 'Runs saved', expected: 'Expected', missing: 'Missing'}} rows={8}>\n"
+    "<Status data={runs_note} column=short />",
+    '<StatusList data={result_counts} title="The last dbt build" '
+    'empty="The build gave no results." name=result count=models_and_tests '
+    'countTitle="Models and tests" countOne="model or test">\n'
+    f"{LABEL.format('Last build')}\n<Status data={{build}} column=sentence />",
 ]
 VALUE_LINES = [
     # The warning every page holds, above everything else.
     WARNING_BLOCK.splitlines()[4],
-    "Sync status: <Value data={sync} column=sentence />",
+    # And two in the closed section.
     "What the bars are: <Value data={runs_note} column=bars />",
     "What a verdict is: <Value data={runs_note} column=verdicts />",
-    "Short days: <Value data={runs_note} column=short />",
-    "Playlists with no name: <Value data={nameless} column=sentence />",
-    "Playlist answers: <Value data={answers} column=sentence />",
-    "Last build: <Value data={build} column=sentence />",
 ]
 CHART = (
     "<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false "
     "swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 "
-    'title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} '
+    "seriesColors={{'Full day': 'primary', '▲ Short day': 'accent', "
+    "'No verdict': 'base-content-muted'}} "
+    "subtitle={expected_line[0]?.label} "
     'yMax={Number(expected_line[0]?.axis_end) || undefined} yAxisTitle="Runs" '
-    "echartsOptions={{xAxis: {minInterval: 1}}} "
+    "echartsOptions={{backgroundColor: 'transparent', xAxis: {minInterval: 1}}} "
     'emptySet=pass emptyMessage="No run is saved yet.">'
 )
-# Each table: what it says when there is nothing to list, and its columns in order. Each
-# column is the query's column of that name, under the heading that says what it is.
-TABLES = {
-    "short_days": (
-        "No short day to list.",
-        [
-            '<Column id=day title="Short day" />',
-            '<Column id=runs fmt=num0 title="Runs saved" />',
-            '<Column id=expected fmt=num0 title="Expected" />',
-            '<Column id=missing fmt=num0 title="Missing" />',
-        ],
-    ),
-    "gap_rows": (
-        "No possible gap: no run brought back 50 plays it had not seen before.",
-        [
-            '<Column id=run_before title="Run before" />',
-            '<Column id=found_at title="Run that found it" />',
-            '<Column id=what title="What happened" wrap=true />',
-            '<Column id=status title="Status" />',
-        ],
-    ),
-    "result_counts": (
-        "The build gave no results.",
-        [
-            '<Column id=result title="Result" />',
-            '<Column id=models_and_tests fmt=num0 title="Models and tests" />',
-        ],
-    ),
-    "not_passed": (
-        "Every model and test passed.",
-        [
-            '<Column id=name title="Name" />',
-            '<Column id=kind title="Kind" />',
-            '<Column id=result title="Result" />',
-        ],
-    ),
-    "checks": (
-        "Nothing to check: the warehouse gave no figures.",
-        [
-            '<Column id=figure title="Figure" />',
-            '<Column id=from_the_sites_rows fmt=num0 title="From the site\'s rows" />',
-            '<Column id=in_the_marts fmt=num0 title="Counted again from the marts" />',
-            '<Column id=result title="Check" />',
-        ],
-    ),
-}
-
-
-def _table(name):
-    empty, columns = TABLES[name]
-    return "\n".join(
-        [
-            f"<DataTable data={{{name}}} rows=all downloadable=false sortable=false emptySet=pass "
-            f'emptyMessage="{empty}">',
-            *(f"    {column}" for column in columns),
-            "</DataTable>",
-        ]
-    )
+# Each list, whole: its title, what it says when there is nothing to list, and which column
+# is the name, the line under it, the figures with their words, and the mark at the end.
+LISTS = [
+    SENTENCES[3].split("\n")[0],
+    '<StatusList data={gap_rows} title="Possible gaps" '
+    'empty="No possible gap: no run brought back 50 plays it had not seen before." name=status '
+    "facts={{run_before: 'Run before', found_at: 'Run that found it'}} detail=what rows={8} />",
+    SENTENCES[4].split("\n")[0],
+    '<StatusList data={not_passed} title="What did not pass" '
+    'empty="Every model and test passed." name=name detail=kind status=result rows={10} />',
+    '<StatusList data={checks} title="The site\'s rows against the marts" '
+    'empty="Nothing to check: the warehouse gave no figures." name=figure '
+    "facts={{from_the_sites_rows: \"From the site's rows\", "
+    "in_the_marts: 'Counted again from the marts'}} status=result />",
+]
 
 
 AS_WRITTEN = {
     "tiles": TILES,
+    "sentences": SENTENCES,
     "values": VALUE_LINES,
     "charts": [CHART],
-    "tables": [_table(name) for name in TABLES],
+    "lists": LISTS,
 }
 
 
 def drawn(text):
-    """What a page's text draws: its tiles, its lines with a <Value>, its charts, its tables."""
+    """What a page's text draws: its tiles, its sentences with the line that names each, its
+    lines with a <Value>, its chart and its lists."""
+    lines = text.splitlines()
+    sentences = []
+    for number, line in enumerate(lines):
+        if line.startswith("<Status "):
+            above = lines[number - 1]
+            opens = lines[number - 2]
+            named = [opens, above] if opens.startswith("<StatusList ") else [above]
+            sentences.append("\n".join([*named, line]))
     return {
-        "tiles": re.findall(r"^<BigValue .*$", text, re.MULTILINE),
-        "values": [line for line in text.splitlines() if "<Value " in line],
-        "charts": re.findall(r"^<BarChart .*$", text, re.MULTILINE),
-        "tables": re.findall(r"^<DataTable .*?^</DataTable>$", text, re.MULTILINE | re.DOTALL),
+        "tiles": [line for line in lines if line.startswith("<StatusTile ")],
+        "sentences": sentences,
+        "values": [line for line in lines if "<Value " in line],
+        "charts": [line for line in lines if line.startswith("<BarChart ")],
+        "lists": [line for line in lines if line.startswith("<StatusList ")],
     }
 
 
@@ -1340,7 +1337,7 @@ def columns_of(con, name):
     return [column[0] for column in con.execute(compiled(page_queries(PAGE), name, {})).description]
 
 
-def test_every_tile_line_table_and_the_chart_is_drawn_as_written():
+def test_every_tile_sentence_list_and_the_chart_is_drawn_as_written():
     text = page_text()
 
     assert drawn(text) == AS_WRITTEN
@@ -1349,107 +1346,170 @@ def test_every_tile_line_table_and_the_chart_is_drawn_as_written():
     # the warning every page holds.
     assert VALUE_LINES[0].startswith("⚠ The last dbt build failed: <Value data={build_warning} ")
     components = re.findall(r"<([A-Z]\w+)[ >]", text)
-    assert sorted(set(components)) == [
-        "Alert",
-        "BarChart",
-        "BigValue",
-        "Column",
-        "DataTable",
-        "ReferenceLine",
-        "Value",
+    counted = {name: components.count(name) for name in set(components)}
+    assert counted == {
+        "Alert": 1,
+        "BarChart": 1,
+        "Card": 3,
+        "Details": 1,
+        "ReferenceLine": 1,
+        "Status": 5,
+        "StatusList": 5,
+        "StatusTile": 6,
+        "Value": 3,
+    }
+
+
+def test_every_part_is_in_a_titled_card_and_every_explanation_in_the_closed_section():
+    text = page_text().split(WARNING_BLOCK, 1)[1]
+    above, closed = text.split('\n<Details title="How this is counted">\n')
+    assert closed.count("</Details>") == 1
+    # Three cards of the page's own, and the five lists, which are cards themselves.
+    assert re.findall(r"<Card (.*)>", above) == [
+        'title="The sync"',
+        'title="Playlists"',
+        'title="Runs per day" note="Runs saved on each of the last 30 days"',
     ]
-    assert components.count("Column") == sum(len(columns) for _, columns in TABLES.values())
-    assert components.count("ReferenceLine") == 1
-    assert components.count("Alert") == 1
+    # The boxes in order, each by its columns. Each that holds a chart or a long name can be
+    # narrower than what is in it, and the chart is inside its card.
+    boxes = re.findall(
+        r'<(?:div class="(.*?)"|(/?(?:div|Card)|StatusTile|StatusList|BarChart)\b)', above
+    )
+    shape = " ".join(
+        f"[{columns}:" if columns else {"/div": "]", "Card": "Card(", "/Card": ")"}.get(tag, tag)
+        for columns, tag in boxes
+    )
+    assert shape == (
+        "[flex flex-col gap-6: "
+        f"[stat-cards six: {' '.join(['StatusTile'] * 6)} ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-3: "
+        "[grid min-w-0 grid-rows-[auto_1fr] gap-6: Card( ) Card( ) ] "
+        "[grid min-w-0 lg:col-span-2: Card( BarChart ) ] ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-2: StatusList StatusList ] "
+        "[grid grid-cols-1 gap-6 lg:grid-cols-3: StatusList StatusList StatusList ]"
+    )
+    # No Markdown heading, no stock table, and one line of text outside a card: the one under
+    # the page's title, where the other pages say which days they show.
+    assert not re.search(r"^#|DataTable|BigValue", above, re.MULTILINE)
+    said = [line for line in above.splitlines() if line and not line.startswith(("<", "{", " "))]
+    assert said == [
+        "This page is about the pipeline and not about a period, so it has no period filter. "
+        "Every time on it is New Zealand time."
+    ]
+    # What the page used to say under its figures, each still said once.
+    for sentence in (
+        "Nothing here knows the time now. The sync is judged as of the last load: the last time "
+        "`make load` filled the warehouse.",
+        "Spotify hands the sync the last 50 plays and no more. When a run brings back 50 plays "
+        "and has seen none of them before, plays older than those 50 may have been missed. Each "
+        "such run is listed under Possible gaps, newest first, with the run before it. Nothing "
+        "says a play was lost, only that one could have been. A gap is filled by the export when "
+        "the export's last play is at or after the run that found it: the export then holds every "
+        "play of that time.",
+        "Each run of the sync asks Spotify for the details of every playlist its plays were "
+        "started from. Only playlists that have had an answer are judged: a playlist Spotify made "
+        "never gets one. A playlist that was deleted or made private after its last play can't be "
+        "answered again, so it can stay behind for good, though every other answer keeps up.",
+        AFTER_THE_LOAD,
+        "A build failed when a model or a test failed. A warning alone is not a failure. A model "
+        "or a test is skipped when something it reads failed first. Each one that did not pass is "
+        "named under What did not pass.",
+        "Plays are counted plays: a skipped or a short play is not one. A session is counted when "
+        "it has a counted play.",
+    ):
+        assert closed.count(f"\n{sentence}\n") == 1, sentence
 
 
 def test_every_column_a_component_names_is_one_its_query_gives(zone, tmp_path):
     con = busy(zone, tmp_path)
     gives = {name: columns_of(con, name) for name in page_queries(PAGE)}
 
+    read = []
     for tile in TILES:
         (query,) = re.findall(r"data=\{(\w+)\}", tile)
-        (value,) = re.findall(r" value=(\w+) ", tile)
-        (comparison,) = re.findall(r" comparison=(\w+) ", tile)
-        assert {value, comparison} <= set(gives[query]) and value != comparison, tile
-    for line in VALUE_LINES:
-        ((query, column),) = re.findall(r"<Value data=\{(\w+)\} column=(\w+) />", line)
-        assert column in gives[query], line
-    # A table shows every column its query gives, in the query's order, each once.
-    for name, (_, columns) in TABLES.items():
-        shown = [re.match(r"<Column id=(\w+) ", column).group(1) for column in columns]
-        assert shown == gives[name], name
+        named = re.findall(r" (?:value|state|note)=(\w+)", tile)
+        assert set(named) <= set(gives[query]) and len(set(named)) == len(named), tile
+        read += [(query, column) for column in named]
+    for line in "\n".join([*SENTENCES, *VALUE_LINES]).splitlines():
+        for query, column in re.findall(r"<(?:Status|Value) data=\{(\w+)\} column=(\w+) />", line):
+            assert column in gives[query], line
+            read.append((query, column))
+    # Each tile and each line shows its own: no two read the same column of a query. The
+    # tiles' 15, five sentences, two in the closed section, and the warning every page holds.
+    assert len(read) == len(set(read)) == 23
+    assert (WARNING, "what_failed") in read
+    # A list shows every column its query gives, each once.
+    for line in LISTS:
+        (query,) = re.findall(r"data=\{(\w+)\}", line)
+        shown = re.findall(r" (?:name|detail|status|count)=(\w+)", line)
+        for facts in re.findall(r"facts=\{\{(.*?)\}\}", line):
+            shown += re.findall(r"(\w+): ['\"]", facts)
+        assert sorted(shown) == sorted(gives[query]), line
     # The chart: the day's label down the side, the runs along the top, a colour for each
     # verdict.
     assert {"day_label", "runs", "verdict"} <= set(gives["run_days"])
     assert gives["expected_line"] == ["runs", "label", "axis_end"]
-    # Each tile and each line shows one thing: no two read the same column of a query. Six
-    # tiles and nine lines, the first of them the warning every page holds.
-    read = [tuple(re.findall(r"data=\{(\w+)\} (?:value|column)=(\w+)", line)[0]) for line in TILES]
-    read += [tuple(re.findall(r"data=\{(\w+)\} column=(\w+)", line)[0]) for line in VALUE_LINES]
-    assert len(read) == len(set(read)) == 14
-    assert read[len(TILES)] == (WARNING, "what_failed")
+    assert "'Full day': " in CHART and "'▲ Short day': " in CHART and "'No verdict': " in CHART
+    assert {row[3] for row in rows(con, "run_days")} == {"Full day", "▲ Short day", "No verdict"}
 
 
 # Faults a review planted, one at a time, that every test passed, with more of the same
 # kind: each is one change to what draws a query, and each must now fail the test above.
 FAULTS = {
-    "the gap table loses its Status column": (
-        '    <Column id=status title="Status" />\n',
-        "",
+    "the gaps lose their status": (
+        " name=status facts={{run_before",
+        " name=found_at facts={{run_before",
     ),
-    "the gap table shows the run before as the run that found it": (
-        '<Column id=found_at title="Run that found it" />',
-        '<Column id=run_before title="Run that found it" />',
+    "the gaps show the run before as the run that found it": (
+        "found_at: 'Run that found it'",
+        "run_before: 'Run that found it'",
     ),
     "the short days show the expected runs as the runs saved": (
-        '<Column id=runs fmt=num0 title="Runs saved" />',
-        '<Column id=expected fmt=num0 title="Runs saved" />',
+        "facts={{runs: 'Runs saved'",
+        "facts={{expected: 'Runs saved'",
     ),
-    "the table of what did not pass loses its Result column": (
-        '    <Column id=kind title="Kind" />\n    <Column id=result title="Result" />\n',
-        '    <Column id=kind title="Kind" />\n',
+    "the list of what did not pass loses its result": (
+        "detail=kind status=result ",
+        "detail=kind ",
     ),
     "the counts of the build's results lose their count": (
-        '    <Column id=models_and_tests fmt=num0 title="Models and tests" />\n',
-        "",
+        "name=result count=models_and_tests ",
+        "name=result ",
     ),
     "the check shows the site's count twice": (
-        '<Column id=in_the_marts fmt=num0 title="Counted again from the marts" />',
-        '<Column id=from_the_sites_rows fmt=num0 title="Counted again from the marts" />',
+        "in_the_marts: 'Counted again",
+        "from_the_sites_rows: 'Counted again",
     ),
-    "a table lists ten rows and no more": (
-        "<DataTable data={gap_rows} rows=all ",
-        "<DataTable data={gap_rows} rows=10 ",
+    "a list says it is empty in another's words": (
+        'empty="No short day to list."',
+        'empty="Every model and test passed."',
     ),
     "the open-gaps tile shows its note": (
-        "<BigValue data={gap_totals} value=open_gaps ",
-        "<BigValue data={gap_totals} value=note ",
+        "value=open_gaps ",
+        "value=note ",
+    ),
+    "the runs tile loses its word": (
+        "value=expected_runs state=runs_state ",
+        "value=expected_runs ",
     ),
     "the Last build tile shows when and not how": (
-        '<BigValue data={build} value=word title="Last build" comparison=finished ',
-        '<BigValue data={build} value=finished title="Last build" comparison=finished ',
+        'title="Last build" value=word ',
+        'title="Last build" value=finished ',
     ),
     "the playlist tile reads the sync's word": (
-        "<BigValue data={answers} value=word ",
-        "<BigValue data={sync} value=word ",
+        '<StatusTile data={answers} title="Playlist answers" ',
+        '<StatusTile data={sync} title="Playlist answers" ',
     ),
-    "a tile is gone": (
-        f'<BigValue data={{nameless}} value=no_name fmt=num0 title="Playlists with no name" '
-        f"comparison=note {WORDS} />\n",
-        "",
-    ),
-    "the sync's sentence is gone": (
-        "Sync status: <Value data={sync} column=sentence />\n",
-        "",
-    ),
-    "the build's sentence is gone": (
-        "Last build: <Value data={build} column=sentence />\n",
-        "",
-    ),
+    "a tile is gone": (f"{TILES[4]}\n", ""),
+    "the sync's sentence is gone": ("<Status data={sync} column=sentence />\n", ""),
+    "the build's sentence is gone": ("<Status data={build} column=sentence />\n", ""),
     "the playlist line shows the tile's word": (
-        "Playlist answers: <Value data={answers} column=sentence />",
-        "Playlist answers: <Value data={answers} column=word />",
+        "<Status data={answers} column=sentence />",
+        "<Status data={answers} column=word />",
+    ),
+    "two sentences change places": (
+        '<h3 class="sentence-title">Playlist answers</h3>',
+        '<h3 class="sentence-title">Playlists with no name</h3>',
     ),
     "the chart has no tooltip": (
         "series=verdict sort=false swapXY=true labels=true ",
@@ -1568,7 +1628,8 @@ def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
     assert sync["expected_runs"] == "0 of 1,044"
     assert one(con, "gap_totals") == {
         "open_gaps": 5996,
-        "note": "⚠ of 6,000 found, 4 filled by the export",
+        "state": "⚠ Open",
+        "note": "of 6,000 found, 4 filled by the export",
     }
     assert one(con, "nameless")["no_name"] == 5012
     assert one(con, "nameless")["note"] == "of 10,016 played from"
@@ -1593,7 +1654,7 @@ def test_figures_in_the_thousands_are_whole_numbers_with_separators(tmp_path):
     assert bare_figures(con, PAGE, {}) == []
 
 
-# A tile, a <Value> or the {#if} reads each of these with no empty state, so each must
+# A tile, a sentence or the {#if} reads each of these with no empty state, so each must
 # give one row whatever the warehouse and the results file hold. The rule test in
 # tests/test_dashboard_pages.py lists them as queries that always give a row.
 ONE_ROW = (
@@ -1631,16 +1692,22 @@ def test_the_queries_read_with_no_empty_state_give_one_row_whatever_is_there(zon
         assert run_page_query(sites["no play and no run"], PAGE, query) == [], query
 
 
-VALUES = {"sync", "runs_note", "nameless", "answers", "build"}
-# The queries no <Value> reads: a table, a chart, a tile or the {#if} reads each.
+# Every query of the page but the check's, which its own test plants, and the warning's. No
+# <Value> outside the closed section reads one, so a mistake in any is told by what the
+# build prints.
 PLANTED = [
+    "answers",
+    "build",
     "expected_line",
     "gap_rows",
     "gap_totals",
+    "nameless",
     "not_passed",
     "result_counts",
     "run_days",
+    "runs_note",
     "short_days",
+    "sync",
 ]
 # A column that does not exist, for each query: the text as written, and with the mistake.
 SWAPS = {
@@ -1698,7 +1765,7 @@ def _planted(page: str, names) -> str:
     return page
 
 
-@pytest.mark.parametrize("name", sorted(VALUES) + sorted(PLANTED))
+@pytest.mark.parametrize("name", PLANTED)
 def test_each_planted_column_breaks_its_query_and_no_other(zone, tmp_path, monkeypatch, name):
     # The planted mistakes are real ones: with one in, that query fails here too.
     con = busy(zone, tmp_path)
@@ -2427,18 +2494,18 @@ def test_the_strict_build_passes_with_nothing_to_list_and_shows_each_empty_state
     text = _text(build)
     for said in (
         "Data to 10 January 2027 Data health",
-        "Sync, as of the last load ✓ On schedule last run 10 January 2027, 14:00",
-        "Runs in the last 30 days No day to judge no day in the last 30 has a verdict",
-        "Last build ✓ Passed finished 1 January 2030, 13:00",
-        "Possible gaps still open 0 ✓ none found",
-        "Playlists with no name 0 no playlist played from yet",
+        "Sync, as of the last load On schedule last run 10 January 2027, 14:00",
+        "Runs in the last 30 days No day to judge No verdict no day in the last 30 has a verdict",
+        "Last build Passed finished 1 January 2030, 13:00",
+        "Possible gaps still open 0 None open none found",
+        "Playlists with no name 0 Nothing to judge no playlist played from yet",
         "Playlist answers Nothing to judge no playlist has an answer",
-        "Short days: No day has a verdict, so there is none to call short.",
+        "Short days No day has a verdict, so there is none to call short.",
         "No short day to list.",
         "No possible gap: no run brought back 50 plays it had not seen before.",
-        "Playlists with no name: No play has been started from a playlist yet.",
-        "Playlist answers: No play has come from a playlist that has an answer",
-        "Last build: ✓ The last dbt build, finished on 1 January 2030, 13:00, passed",
+        "Playlists with no name No play has been started from a playlist yet.",
+        "Playlist answers No play has come from a playlist that has an answer",
+        "Last build The last dbt build, finished on 1 January 2030, 13:00, passed",
         "Every model and test passed.",
     ):
         assert said in text, said
@@ -2468,18 +2535,25 @@ def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
     assert QUERY_FAILED not in result.stdout + result.stderr
     text = _text(build)
     for said in (
-        "Sync, as of the last load ✓ On schedule last run 10 January 2027, 01:17",
-        "Runs in the last 30 days 179 of 216 expected runs, over 6 days with a verdict",
-        "Last build ✗ Failed finished 10 January 2027, 08:45",
-        "Possible gaps still open 1 ⚠ of 2 found, 1 filled by the export",
-        "Playlists with no name 1 of 3 played from",
-        "Playlist answers ✗ Behind last saved 10 January 2027, 03:30",
-        "Sync status: ✓ As of the last load, on 10 January 2027, 08:30, the sync was on schedule.",
-        "Short days: ▲ 2 short days in the days with a verdict.",
-        "Playlists with no name: 1 of the 3 playlists played from has no name.",
+        "Sync, as of the last load On schedule last run 10 January 2027, 01:17",
+        "Runs in the last 30 days 179 of 216 Short days expected runs, over 6 days with a verdict",
+        "Last build Failed finished 10 January 2027, 08:45",
+        "Possible gaps still open 1 Open of 2 found, 1 filled by the export",
+        "Playlists with no name 1 Information of 3 played from",
+        "Playlist answers Behind last saved 10 January 2027, 03:30",
+        "Sync status As of the last load, on 10 January 2027, 08:30, the sync was on schedule.",
+        "Short days 2 short days in the days with a verdict.",
+        "Playlists with no name 1 of the 3 playlists played from has no name.",
         "1 of the 2 playlists with an answer have one older than their own last play",
         "failed: 3 of its 7 models and tests failed.",
-        "That build finished after the warehouse was last loaded: make dashboard-build makes",
+        # The lists, whose rows are ours and so in the file.
+        "6 January 2027 Runs saved 35 Expected 36 Missing 1",
+        "Open Run before 7 January 2027, 12:47 Run that found it 7 January 2027, 13:17 This run",
+        # A screen reader hears one in the singular.
+        "Passed 2 models and tests Failed 3 models and tests Warned 1 model or test "
+        "Skipped 1 model or test",
+        "dim_track Model Failed some_new_status Test Failed unique_dim_track_track_id Test Failed",
+        "Plays From the site's rows 5 Counted again from the marts 5 Same",
     ):
         assert said in text, said
     # Nothing of dbt's messages, SQL or paths is in any file of the site.
@@ -2498,7 +2572,7 @@ def test_the_strict_build_of_the_busy_week_says_what_the_queries_give(tmp_path):
 
 
 @needs_node
-def test_a_bad_column_in_any_query_no_value_reads_is_named_by_the_build(tmp_path):
+def test_a_bad_column_in_any_query_is_named_by_the_build(tmp_path):
     result, _ = strict_build(
         tmp_path,
         PLAYS,
@@ -2516,20 +2590,6 @@ def test_a_bad_column_in_any_query_no_value_reads_is_named_by_the_build(tmp_path
     printed = (result.stdout + result.stderr).splitlines()
     named = {line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line}
     assert named >= set(PLANTED), (sorted(set(PLANTED) - named), printed[-40:])
-
-
-@needs_node
-@pytest.mark.parametrize("name", sorted(VALUES))
-def test_a_bad_column_in_a_query_a_value_reads_stops_the_strict_build(tmp_path, name):
-    result, _ = strict_build(
-        tmp_path,
-        [Play(LAST_DAY, "song-a")],
-        LAST_DAY,
-        change_page=lambda page: _planted(page, [name]),
-        page=PAGE,
-    )
-
-    assert result.returncode != 0
 
 
 @needs_node

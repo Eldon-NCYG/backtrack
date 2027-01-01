@@ -104,10 +104,16 @@ def test_git_ignores_what_the_dashboard_installs_writes_and_builds(path):
         "dashboard/sources/backtrack/check_totals.sql",
         "dashboard/sources/backtrack/calendar.sql",
         "dashboard/sources/backtrack/covers.sql",
+        "dashboard/components/BackToCharts.svelte",
+        "dashboard/components/BarList.svelte",
         "dashboard/components/Card.svelte",
         "dashboard/components/Cover.svelte",
         "dashboard/components/Header.svelte",
+        "dashboard/components/PeriodFilter.svelte",
         "dashboard/components/RankedList.svelte",
+        "dashboard/components/Settled.svelte",
+        "dashboard/components/item.js",
+        "dashboard/components/period.js",
         "dashboard/components/look.css",
         "dashboard/pages/+layout.svelte",
         "dashboard/static/spotify-logo.svg",
@@ -146,9 +152,7 @@ def test_a_file_named_env_under_any_ending_is_an_env_file(name, is_one):
     assert _is_an_env_file(name) is is_one
 
 
-# The start of a cover's link, as the Charts page's `items` query writes it and as the
-# Cover component does: the one address a page gives.
-COVER_LINK = "<a href=\"https://open.spotify.com/' || link_kind || '/' || link_id || '\""
+# The start of a cover's link, as the Cover component writes it: the one address a page gives.
 COVER_COMPONENT_LINK = 'href="https://open.spotify.com/{linkKind}/{encodeURIComponent(linkId)}"'
 # Spotify's logo is its own file, unaltered, and names the format it is written in, as every
 # SVG does. Nothing is fetched from that address.
@@ -171,28 +175,18 @@ def test_nothing_the_dashboard_writes_is_tracked_and_no_template_instructions_ca
         assert not _is_an_env_file(parts[-1]), path
         # Nothing links out: no template's links, no private notes. The lock file is left
         # out (it is package URLs), and the README gives one address, this laptop's own.
-        # The Charts page writes one more, once: each cover links to its album or playlist
-        # on Spotify, as docs/data-sources.md asks of anything that shows a cover. The
-        # three detail pages show covers too, and each writes the same link, once, and so
-        # does the component that draws the Overview's covers. Any other address in those
-        # files still fails here, and so does that link in any other file: the layout, the
-        # other components and the CSS are read here like the pages.
+        # The component that draws every cover writes one more, once: each cover links to its
+        # album or playlist on Spotify, as docs/data-sources.md asks of anything that shows a
+        # cover. Any other address in that file still fails here, and so does that link in any
+        # other file: the pages, the layout, the other components and the CSS are all read here.
         if path not in ("dashboard/package-lock.json", "dashboard/README.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
             assert _addresses(path, text) == [], path
 
 
-# The files that write a cover's link, by name, and how each writes it: the Charts page and
-# the three detail pages in a query, and the Overview's component.
-PAGES_WITH_COVERS = (
-    "dashboard/pages/charts.md",
-    "dashboard/pages/artist.md",
-    "dashboard/pages/song.md",
-    "dashboard/pages/playlist.md",
-)
+# The files that hold an address, by name, and the one each may hold. No page is among them.
 COVER_COMPONENT = "dashboard/components/Cover.svelte"
 THE_ONE_ADDRESS = {
-    **{page: COVER_LINK for page in PAGES_WITH_COVERS},
     COVER_COMPONENT: COVER_COMPONENT_LINK,
     "dashboard/static/spotify-logo.svg": SVG_FORMAT,
 }
@@ -209,45 +203,35 @@ def _addresses(path: str, text: str) -> list[str]:
     return re.findall(r"https?://[^\s\"']*|(?<=[\"'(])//\w[^\s\"')]*", text)
 
 
-def test_only_the_covers_link_gets_past_the_no_address_rule_and_only_on_the_pages_named():
-    cover = f"select {COVER_LINK} as cover"
-    for path in PAGES_WITH_COVERS:
-        assert _addresses(path, cover) == []
-        # The link twice, or not at all, is not what a page with covers holds.
-        for wrong in (cover + cover, "select 1"):
-            with pytest.raises(AssertionError):
-                _addresses(path, wrong)
-        # Any other address still fails, on a page with covers too: another site, another
-        # part of Spotify, and the plain http form of the same link.
-        for other in (
-            "https://example.com/x",
-            "https://open.spotify.com/track/abc",
-            "http://open.spotify.com/",
-        ):
-            assert _addresses(path, cover + f" -- {other}") == [other], (path, other)
-    # The component's link gets past in the component alone, and nothing else does there.
+def test_only_the_covers_link_gets_past_the_no_address_rule_and_only_in_its_component():
     link = f"<a {COVER_COMPONENT_LINK}>"
     assert _addresses(COVER_COMPONENT, link) == []
-    for other in ("https://example.com/x", "https://open.spotify.com/track/abc"):
+    # Any other address still fails there too: another site, another part of Spotify, and the
+    # plain http form of the same link.
+    for other in (
+        "https://example.com/x",
+        "https://open.spotify.com/track/abc",
+        "http://open.spotify.com/",
+    ):
         assert _addresses(COVER_COMPONENT, f'{link}<img src="{other}">') == [other]
-    for wrong in (link + link, cover):
+    # The link twice, or not at all, is not what the component holds.
+    for wrong in (link + link, "<a>"):
         with pytest.raises(AssertionError):
             _addresses(COVER_COMPONENT, wrong)
-    for path in ("dashboard/components/Header.svelte", "dashboard/pages/+layout.svelte"):
+    # In every other file the cover's link is an address like any other.
+    for path in (
+        "dashboard/components/Header.svelte",
+        "dashboard/pages/+layout.svelte",
+        "dashboard/pages/index.md",
+        "dashboard/pages/artist.md",
+        "dashboard/pages/song.md",
+        "dashboard/pages/playlist.md",
+    ):
         assert _addresses(path, link) == ["https://open.spotify.com/{linkKind}/{encodeURICompon"
                                           "ent(linkId)}"], path
     assert _addresses("dashboard/components/look.css", "url(//fonts.example/x.woff2)") == [
         "//fonts.example/x.woff2"
     ]
-    # On every other file the cover's link is an address like any other.
-    for path in (
-        "dashboard/pages/index.md",
-        "dashboard/pages/habits.md",
-        "dashboard/pages/data-health.md",
-        "dashboard/sources/backtrack/albums.sql",
-        "dashboard/pages/artists.md",
-    ):
-        assert _addresses(path, cover) == ["https://open.spotify.com/"], path
     # The files named are the ones that are there, and each holds its one address.
     for path in THE_ONE_ADDRESS:
         assert _addresses(path, (ROOT / path).read_text(encoding="utf-8")) == [], path

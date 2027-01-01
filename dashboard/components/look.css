@@ -19,7 +19,7 @@ html {
 	margin-bottom: 0;
 }
 
-/* Links: every link in a page, a stock table's too, is in the colour of the text. */
+/* Links: every link in a page is in the colour of the text. */
 #evidence-main-article a {
 	color: hsl(var(--twc-base-content)) !important;
 	text-decoration: none !important;
@@ -33,8 +33,8 @@ html {
 	font-size: 12px;
 }
 
-/* A stock table writes a name with no page as a link with no address: it is no link, so it
-   gets no underline. Nor does a cover, whose initials show when it has no image. */
+/* Only a link with an address is underlined. A cover is not, whose initials show when it has no
+   image. */
 #evidence-main-article a[href]:not(.cover):hover,
 #evidence-main-article a[href]:not(.cover):focus-visible {
 	text-decoration: underline !important;
@@ -56,9 +56,8 @@ html {
 	text-underline-offset: 3px;
 }
 
-/* The pickers: Evidence's joined buttons, and its row of tabs, as separate pills. The one
-   picked has no attribute that says so: a button has the class text-primary, and a tab has
-   border-b-2. */
+/* Evidence's row of tabs, as separate pills. The one picked has no attribute that says so: it
+   has the class border-b-2. */
 #evidence-main-article [role='group'] {
 	display: flex;
 	flex-wrap: wrap;
@@ -86,25 +85,53 @@ html {
 	color: #efefef;
 }
 
-#evidence-main-article [role='group'] > button.text-primary,
 #evidence-main-article [role='group'] > button.border-b-2 {
 	border-color: #efefef;
 	background: #efefef;
 	color: #0b0b0b;
 }
 
-/* Inside the pill: the picker's own box cuts off what is outside it. */
+/* Inside the pill: the tabs' own box cuts off what is outside it. */
 #evidence-main-article [role='group'] > button:focus-visible {
 	outline-offset: -4px;
 }
 
-#evidence-main-article [role='group'] > button.text-primary:focus-visible,
 #evidence-main-article [role='group'] > button.border-b-2:focus-visible {
 	outline-color: #0f4a96;
 }
 
-/* The month list's button and the text boxes, at the pills' height. */
-#evidence-main-article button[role='combobox'],
+/* A list's button for the rest of its rows, and its buttons to other pages of it. */
+#evidence-main-article .more {
+	height: 40px;
+	margin-top: 16px;
+	padding: 0 16px;
+	border: 1px solid #333333;
+	border-radius: 999px;
+	color: #c2c2c2;
+	font-size: 13px;
+}
+
+#evidence-main-article .more:hover {
+	border-color: #9c9c9c;
+	color: #efefef;
+}
+
+#evidence-main-article .pages .more {
+	height: 32px;
+	margin: 0;
+	padding: 0 12px;
+	font-size: 12px;
+}
+
+/* One that leads nowhere has a dashed edge, like a month with no data. */
+#evidence-main-article .more[aria-disabled='true'] {
+	border-color: #333333;
+	border-style: dashed;
+	color: #9c9c9c;
+	cursor: default;
+}
+
+/* The text boxes, at the pills' height. */
 #evidence-main-article input:not(.page-input) {
 	height: 40px;
 	border-color: #333333;
@@ -112,43 +139,86 @@ html {
 	font-size: 13px;
 }
 
-/* The Overview's own parts. */
+/* The parts of a page laid out in cards. A row of figures: five of them, or `four`, or a pair
+   that stays beside each other on a phone too, which is `two`. A detail page's are `item`,
+   four or five: one of them is a month, which is wider than a count. The Data health page's are
+   `six`, whose figures are words, so a phone has room for one in a row. */
 #evidence-main-article .stat-cards {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 20px;
 }
 
+#evidence-main-article .stat-cards.six {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 640px) {
+	#evidence-main-article .stat-cards.six {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
 @media (min-width: 1024px) {
+	#evidence-main-article .stat-cards.six {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
 	#evidence-main-article .stat-cards {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+
+	#evidence-main-article .stat-cards.four {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+
+	#evidence-main-article .stat-cards.two {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 }
 
 /* Evidence's BigValue has a class for neither its title nor its line of comparison that a
    page could count on, so the parts are named by where they are in it. */
-#evidence-main-article .stat-cards .card > div {
+#evidence-main-article .stat-cards :is(.card, .tile) > div {
 	margin: 0;
 	padding: 0;
 }
 
-#evidence-main-article .stat-cards .card > div > p:first-child {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > p:first-child {
 	color: hsl(var(--twc-base-content-muted));
 	font-size: 13px;
 	font-weight: 400;
 	line-height: 1.4;
 }
 
-#evidence-main-article .stat-cards .card > div > div {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > div {
 	font-size: 30px;
 	font-weight: 600;
 	line-height: 1.2;
 }
 
-#evidence-main-article .stat-cards .card > div > p:last-child:not(:first-child) {
+#evidence-main-article .stat-cards :is(.card, .tile) > div > p:last-child:not(:first-child) {
 	margin-top: 6px;
 	color: #c2c2c2;
 	font-size: 12px;
+}
+
+/* "11h 00m" fits in half a phone's width. */
+@media (max-width: 1023px) {
+	#evidence-main-article .stat-cards:is(.four, .two) :is(.card, .tile) > div > div {
+		font-size: 26px;
+	}
+
+	/* So does "May 2026", the widest month, which is why these are smaller. */
+	#evidence-main-article .stat-cards.item :is(.card, .tile) > div > div {
+		font-size: 23px;
+	}
+}
+
+/* A stock chart keeps room under it for a button that shows when it is pointed at. In a card with
+   a title that room is the card's own padding. */
+#evidence-main-article .card > .body > .chart-container {
+	margin-bottom: -12px;
 }
 
 #evidence-main-article .tile {
@@ -173,10 +243,56 @@ html {
 	flex-basis: 220px;
 }
 
-/* The banner's and the favourites' space while a new period's rows are on their way. It is as
-   high as the banner's cover, so the page under the banner doesn't jump. */
-#evidence-main-article .waiting {
-	min-height: 200px;
+/* The number one's chart takes the room beside the words, or a line of its own under them. */
+#evidence-main-article .number-one-chart {
+	flex: 1 1 340px;
+	min-width: 0;
+}
+
+#evidence-main-article .facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 6px 16px;
+	margin-top: 16px;
+	font-size: 13px;
+}
+
+#evidence-main-article .card > .body > .facts:first-child {
+	margin-top: 0;
+}
+
+#evidence-main-article .facts > span {
+	color: hsl(var(--twc-base-content-muted));
+}
+
+#evidence-main-article .tag {
+	display: inline-block;
+	margin-left: 4px;
+	padding: 0 8px;
+	border: 1px solid #333333;
+	border-radius: 999px;
+	color: #efefef;
+	font-size: 12px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+/* What a sentence in a card is about, over it. */
+#evidence-main-article .sentence-title {
+	margin: 0 0 4px;
+	color: hsl(var(--twc-base-content-muted));
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.4;
+}
+
+#evidence-main-article .sentence-title ~ .sentence-title {
+	margin-top: 16px;
+}
+
+/* A tile's word has the row's gap beside it, and stands under a long figure on a phone. */
+#evidence-main-article .stat-cards .tag {
+	margin-left: 0;
 }
 
 #evidence-main-article .mini-bar {
@@ -190,4 +306,61 @@ html {
 	color: hsl(var(--twc-base-content-muted));
 	font-size: 12px;
 	line-height: 1.5;
+}
+
+/* This time last year: one row on a laptop, with the card's title and note beside the three
+   and not over them. A long name is cut, and is whole in its title. */
+#evidence-main-article .last-year .three {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px 24px;
+}
+
+#evidence-main-article .last-year .one {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+
+#evidence-main-article .last-year .two-lines {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+
+#evidence-main-article .last-year .one-line {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	overflow: hidden;
+}
+
+/* Inside the words: the box that cuts a name would cut the ring too. */
+#evidence-main-article .last-year .names a:focus-visible {
+	outline-offset: -2px;
+}
+
+@media (min-width: 1024px) {
+	#evidence-main-article .last-year .card {
+		display: grid;
+		grid-template-columns: 160px minmax(0, 1fr);
+		column-gap: 24px;
+	}
+
+	#evidence-main-article .last-year .card > .title {
+		align-self: end;
+	}
+
+	#evidence-main-article .last-year .card > .body {
+		grid-column: 2;
+		grid-row: 1 / span 2;
+		align-self: center;
+		margin: 0;
+	}
+
+	#evidence-main-article .last-year .three {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
 }

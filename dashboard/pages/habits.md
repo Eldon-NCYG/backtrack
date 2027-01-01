@@ -2,6 +2,10 @@
 title: Habits
 ---
 
+<script>
+	import { stampAt } from '$lib/period.js';
+</script>
+
 ```sql build_warning
 with counted as (
     select
@@ -19,138 +23,211 @@ from counted
 ```
 
 ```sql months
-select distinct
+select
     year_month,
-    month_label
+    min(day) as first_day,
+    max(day) as last_day
 from backtrack.days
+group by year_month
 order by year_month desc
+```
+
+```sql asked
+-- Which period the address asks for: the one place this page reads its address, and the one
+-- piece of JavaScript in its queries.
+--
+-- The stamp is the address's period in one of the exact forms components/period.js takes,
+-- such as 'period=2025-06', written out again and never copied. It is empty when the address
+-- has none or anything else, and until the page has read its address, as while the site is
+-- built. Every query that reads the period holds this text, so components/Settled.svelte can
+-- tell the rows of this address from the rows of the last one.
+select '${_mounted ? stampAt($page) : ''}' as stamp
 ```
 
 ```sql period
 with edges as (
     select
         min(day_number) as first_number,
-        max(day_number) as last_number
+        max(day_number) as last_number,
+        max(year_month) as last_month,
+        arg_max(year_before_number, day_number) as year_before_number,
+        arg_max(two_years_before_number, day_number) as two_years_before_number
     from backtrack.days
 ),
 
-last_day as (
+-- The period asked for. A stamp in none of the forms has no kind here, whatever the page let
+-- through, and its text is only ever compared. A year, a month and a range of months are two
+-- texts to compare each day with, like the two ends of a custom range. A range is two
+-- different months of one year, the earlier one first. An end of a custom range is a year, a
+-- month, a day or nothing. A day its month does not have, such as '2026-02-31', is well
+-- formed and is compared as text like any day. The digits are written out, so the patterns
+-- have no curly bracket for the page's own markup to read. It is materialized, which is worked
+-- out once: the patterns are the dear part, and every query of the page holds this one.
+asked_for as materialized (
     select
-        days.year_before_number,
-        days.two_years_before_number
+        case
+            when stamp in ('period=7d', 'period=30d', 'period=12m', 'period=all')
+                then substr(stamp, 8)
+            when regexp_full_match(stamp, 'period=[0-9][0-9][0-9][0-9]') then 'year'
+            when
+                regexp_full_match(stamp, 'period=[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])')
+                then 'months'
+            when
+                regexp_full_match(
+                    stamp,
+                    'period=[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])'
+                    || '_[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])'
+                )
+                and substr(stamp, 8, 4) = substr(stamp, 16, 4)
+                and substr(stamp, 8, 7) < substr(stamp, 16, 7)
+                then 'months'
+            when
+                regexp_full_match(
+                    stamp,
+                    'period=custom'
+                    || '&from=([0-9][0-9][0-9][0-9]'
+                    || '(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?'
+                    || '&to=([0-9][0-9][0-9][0-9]'
+                    || '(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?'
+                )
+                then 'custom'
+        end as kind,
+        case
+            when stamp like 'period=custom&%'
+                then split_part(split_part(stamp, '&from=', 2), '&to=', 1)
+            else substr(stamp, 8, 7)
+        end as from_text,
+        case
+            when stamp like 'period=custom&%' then split_part(stamp, '&to=', 2)
+            else split_part(substr(stamp, 8), '_', -1)
+        end as to_text
+    from ${asked}
+),
+
+-- The days between two texts. A month or a year in place of a day is all of it ('~' sorts
+-- after every digit), and an empty text is the first or the last day.
+asked_days as (
+    select count(*) as days
     from backtrack.days as days
-    inner join edges
-        on days.day_number = edges.last_number
+    cross join asked_for
+    where
+        asked_for.kind in ('7d', '30d', '12m', 'all')
+        or (
+            asked_for.kind in ('year', 'months', 'custom')
+            and days.day >= asked_for.from_text
+            and (asked_for.to_text = '' or days.day <= asked_for.to_text || '~')
+        )
 ),
 
--- The month before a calendar month is the whole of it, from its first day to its last,
--- as the warehouse worked them out: not the days of it the warehouse happens to hold.
-month_picked as (
+-- With no kind, or no day of it held, the period is the month of the last day held.
+choice as (
     select
-        min(day_number) as start_number,
-        max(day_number) as end_number,
-        min(month_before_start_number) as before_start_number,
-        min(month_before_end_number) as before_end_number,
-        min(month_before_label) as before_label
-    from backtrack.days
-    where year_month = '${inputs.month.value}'
+        case when asked_days.days > 0 then asked_for.kind else 'months' end as kind,
+        case when asked_days.days > 0 then asked_for.from_text else edges.last_month end
+            as from_text,
+        case when asked_days.days > 0 then asked_for.to_text else edges.last_month end
+            as to_text
+    from asked_for
+    cross join asked_days
+    cross join edges
 ),
 
--- A custom range's two ends are typed, and compared with each day as text. A month or a
--- year in place of a day is all of it ('~' sorts after every digit), and an empty box is
--- the first or the last day. Each box takes those four forms only: nothing, YYYY, YYYY-MM
--- or YYYY-MM-DD, with a month from 01 to 12 and a day from 01 to 31. Anything else picks
--- no days: as text, a day half typed such as '2026-12-5' would sort after every day of
--- its month and pick them all, and so would month 13 after every day of its year. A day
--- its month does not have, such as '2026-02-31', is well formed and is compared as text
--- like any day. The digits are written out, so the pattern has no curly bracket for the
--- page's own markup to read.
-custom_typed as (
-    select
-        '${inputs.custom_from}' as from_text,
-        '${inputs.custom_to}' as to_text
-),
-
-custom_picked as (
+-- What the two texts pick: the first and last day held, and for a year or months the whole of
+-- them, from the calendar and not from the days held. The months of a range that are not held
+-- are cut from it.
+picked as (
     select
         min(days.day_number) as start_number,
-        max(days.day_number) as end_number
+        max(days.day_number) as end_number,
+        case
+            when choice.kind = 'year' then min(days.year_start_number)
+            else min(days.month_start_number)
+        end as whole_start_number,
+        case
+            when choice.kind = 'year' then max(days.year_end_number)
+            else max(days.month_end_number)
+        end as whole_end_number,
+        case
+            when choice.kind = 'year' then min(days.january_number)
+            else min(days.month_number)
+        end as first_month_number,
+        case
+            when choice.kind = 'year' then 12
+            else max(days.month_number) - min(days.month_number) + 1
+        end as months
     from backtrack.days as days
-    cross join custom_typed
+    cross join choice
     where
-        regexp_matches(
-            custom_typed.from_text,
-            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
-        )
-        and regexp_matches(
-            custom_typed.to_text,
-            '^([0-9][0-9][0-9][0-9](-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?)?$'
-        )
-        and days.day >= custom_typed.from_text
-        and (custom_typed.to_text = '' or days.day <= custom_typed.to_text || '~')
+        days.day >= choice.from_text
+        and (choice.to_text = '' or days.day <= choice.to_text || '~')
+    group by choice.kind
 ),
 
+-- The first day of as many months just before. It is null when the warehouse holds no day of
+-- the first of them, and nothing is compared then.
+months_before as (
+    select min(days.month_start_number) as start_number
+    from backtrack.days as days
+    inner join picked
+        on days.month_number = picked.first_month_number - picked.months
+),
+
+-- A year, a month or a range that runs past the last day held is not over. It is compared
+-- with as many days from the start of the one before, and never past that one's end.
 numbers as (
     select
-        case '${inputs.period}'
+        choice.kind,
+        picked.months,
+        choice.kind in ('year', 'months') and picked.whole_end_number > edges.last_number
+            as is_unfinished,
+        case choice.kind
             when '7d' then edges.last_number - 6
             when '30d' then edges.last_number - 29
-            when '12m' then last_day.year_before_number + 1
-            when 'month' then month_picked.start_number
-            when 'custom' then custom_picked.start_number
-            else edges.first_number
+            when '12m' then edges.year_before_number + 1
+            when 'all' then edges.first_number
+            else picked.start_number
         end as start_number,
-        case '${inputs.period}'
-            when 'month' then month_picked.end_number
-            when 'custom' then custom_picked.end_number
-            else edges.last_number
+        case
+            when choice.kind in ('7d', '30d', '12m', 'all') then edges.last_number
+            else picked.end_number
         end as end_number,
-        case '${inputs.period}'
+        case choice.kind
             when '7d' then edges.last_number - 13
             when '30d' then edges.last_number - 59
-            when '12m' then last_day.two_years_before_number + 1
-            when 'month' then month_picked.before_start_number
-            when 'custom' then 2 * custom_picked.start_number - custom_picked.end_number - 1
+            when '12m' then edges.two_years_before_number + 1
+            when 'custom' then 2 * picked.start_number - picked.end_number - 1
+            when 'year' then months_before.start_number
+            when 'months' then months_before.start_number
         end as previous_start_number,
-        case '${inputs.period}'
-            when '7d' then edges.last_number - 7
-            when '30d' then edges.last_number - 30
-            when '12m' then last_day.year_before_number
-            when 'month' then month_picked.before_end_number
-            when 'custom' then custom_picked.start_number - 1
-        end as previous_end_number,
-        case '${inputs.period}'
-            when '7d' then 'the 7 days before'
-            when '30d' then 'the 30 days before'
-            when '12m' then 'the 12 months before'
-            when 'month' then month_picked.before_label
-            when 'custom' then
-                case
-                    when custom_picked.end_number = custom_picked.start_number then 'the day before'
-                    else
-                        'the '
-                        || format(
-                            '{:,}',
-                            cast(
-                                custom_picked.end_number - custom_picked.start_number + 1
-                                as integer
-                            )
-                        )
-                        || ' days before'
-                end
-        end as compared_with
-    from edges
-    cross join last_day
-    cross join month_picked
-    cross join custom_picked
+        case
+            when choice.kind = 'all' then null
+            when choice.kind = '7d' then edges.last_number - 7
+            when choice.kind = '30d' then edges.last_number - 30
+            when choice.kind = '12m' then edges.year_before_number
+            when choice.kind = 'custom' then picked.start_number - 1
+            when picked.whole_end_number > edges.last_number then
+                least(
+                    picked.whole_start_number - 1,
+                    months_before.start_number + edges.last_number - picked.whole_start_number
+                )
+            else picked.whole_start_number - 1
+        end as previous_end_number
+    from choice
+    cross join edges
+    cross join months_before
+    left join picked
+        on true
 ),
 
 marked as (
     select
         days.day,
         days.day_label,
+        days.month_label,
         days.day_number,
-        numbers.compared_with,
+        numbers.kind,
+        numbers.months,
+        numbers.is_unfinished,
         numbers.previous_end_number - numbers.previous_start_number + 1 as previous_length,
         coalesce(
             days.day_number between numbers.start_number and numbers.end_number, false
@@ -163,38 +240,77 @@ marked as (
     cross join numbers
 ),
 
--- A period is compared only with a whole period before it: every day of the days before
--- must be in the warehouse. Seven days against the three the warehouse happens to hold
--- would show as a rise.
+-- A period is compared only with a whole one: every day of the days before must be in the
+-- warehouse. Seven days against the three the warehouse happens to hold would show as a
+-- rise.
 found as (
     select
+        kind,
+        months,
+        is_unfinished,
         min(day) filter (where in_period) as start_day,
         max(day) filter (where in_period) as end_day,
+        arg_min(day_label, day) filter (where in_period) as start_label,
+        arg_max(day_label, day) filter (where in_period) as end_label,
         cast(count(*) filter (where in_period) as integer) as days,
-        coalesce(
-            arg_min(day_label, day_number) filter (where in_period)
-            || ' to '
-            || arg_max(day_label, day_number) filter (where in_period),
-            'no days'
-        ) as range_label,
         min(day) filter (where in_previous) as previous_start_day,
         max(day) filter (where in_previous) as previous_end_day,
+        arg_min(day_label, day) filter (where in_previous) as previous_start_label,
+        arg_max(day_label, day) filter (where in_previous) as previous_end_label,
+        arg_min(month_label, day) filter (where in_previous) as previous_first_month,
+        arg_max(month_label, day) filter (where in_previous) as previous_last_month,
         coalesce(count(*) filter (where in_previous) = min(previous_length), false)
-            as has_comparison,
-        min(compared_with) as compared_with
+            as has_comparison
     from marked
+    group by
+        kind,
+        months,
+        is_unfinished
 )
 
+-- Two days are written as short as they can be: "1 to 30 Jun 2025", "1 Jan to 5 Nov 2025" or
+-- "20 Dec 2025 to 5 Jan 2026". The first day leaves out the month and the year it shares with
+-- the last one, and so does the first of two months. A chart over time draws up to 92 days by
+-- day, and more by month.
 select
-    '${inputs.period}' as period,
+    kind,
     start_day,
     end_day,
     days,
-    range_label,
+    case
+        when start_day = end_day then ''
+        when left(start_day, 7) = left(end_day, 7) then split_part(start_label, ' ', 1) || ' to '
+        when left(start_day, 4) = left(end_day, 4) then left(start_label, -5) || ' to '
+        else start_label || ' to '
+    end
+    || end_label as range_label,
+    case when days <= 92 then 'day' else 'month' end as grain,
     case when has_comparison then previous_start_day end as previous_start_day,
     case when has_comparison then previous_end_day end as previous_end_day,
     has_comparison,
-    case when has_comparison then compared_with end as compared_with
+    case
+        when not has_comparison then null
+        when kind = '7d' then 'the 7 days before'
+        when kind = '30d' then 'the 30 days before'
+        when kind = '12m' then 'the 12 months before'
+        when kind = 'custom' and days = 1 then 'the day before'
+        when kind = 'custom' then 'the ' || format('{:,}', days) || ' days before'
+        when is_unfinished then
+            case
+                when previous_start_day = previous_end_day then ''
+                when left(previous_start_day, 7) = left(previous_end_day, 7)
+                    then split_part(previous_start_label, ' ', 1) || ' to '
+                when left(previous_start_day, 4) = left(previous_end_day, 4)
+                    then left(previous_start_label, -5) || ' to '
+                else previous_start_label || ' to '
+            end
+            || previous_end_label
+        when kind = 'year' then left(previous_start_day, 4)
+        when months = 1 then previous_last_month
+        when left(previous_start_day, 4) = left(previous_end_day, 4)
+            then left(previous_first_month, -5) || ' to ' || previous_last_month
+        else previous_first_month || ' to ' || previous_last_month
+    end as compared_with
 from found
 ```
 
@@ -620,35 +736,30 @@ edges as (
 )
 
 select
-    coalesce(edges.days, 0) as days,
-    case
-        when edges.days is null then 'The year that ends on the period''s last day.'
+    edges.days,
+    'The '
+    || edges.days
+    || ' days from '
+    || edges.first_label
+    || ' to '
+    || edges.last_label
+    || ', the period''s last day.'
+    || case
+        when edges.has_gap then
+            ' The days right of the gap are in the period, which starts on '
+            || edges.period_start_label
+            || '.'
+        else ' Every day shown is in the period.'
+    end
+    || case
+        when edges.first_is_held then ''
         else
-            'The '
-            || edges.days
-            || ' days from '
-            || edges.first_label
-            || ' to '
-            || edges.last_label
-            || ', the period''s last day. Each column is a week, with Monday at the top.'
-            || case
-                when edges.has_gap then
-                    ' The days right of the gap are in the period, which starts on '
-                    || edges.period_start_label
-                    || '.'
-                else ' Every day shown is in the period.'
-            end
-            || case
-                when edges.first_is_held then ''
-                else
-                    ' The data starts on '
-                    || first_held.day_label
-                    || ', so the days before it are blank.'
-            end
+            ' The data starts on '
+            || first_held.day_label
+            || ', so the days before it are blank.'
     end as note
 from first_held
-left join edges
-    on true
+cross join edges
 ```
 
 ```sql start_state
@@ -950,11 +1061,11 @@ select
     -- here: '{:,}' gives one at each thousand.
     case
         when shared.recorded = 1 then
-            'out of the 1 play in this period that says whether it was skipped.'
+            'Out of the 1 play that says whether it was skipped.'
         when shared.recorded > 1 then
-            'out of the '
+            'Out of the '
             || format('{:,}', cast(shared.recorded as integer))
-            || ' plays in this period that say whether they were skipped.'
+            || ' plays that say whether they were skipped.'
     end as out_of,
     case
         when labelled.last_day_label is null then 'No play here says yet.'
@@ -975,68 +1086,56 @@ cross join ${period} as period
 
 {/if}
 
-<ButtonGroup name=period title="Period">
-    <ButtonGroupItem valueLabel="Last 7 days" value="7d" />
-    <ButtonGroupItem valueLabel="Last 30 days" value="30d" default />
-    <ButtonGroupItem valueLabel="A month" value="month" />
-    <ButtonGroupItem valueLabel="Last 12 months" value="12m" />
-    <ButtonGroupItem valueLabel="All time" value="all" />
-    <ButtonGroupItem valueLabel="Custom range" value="custom" />
-</ButtonGroup>
+<PeriodFilter {months} {period} />
 
-<div style="display: {inputs.period === 'month' ? 'contents' : 'none'}">
-<Dropdown name=month title="Month" data={months} value=year_month label=month_label order="year_month desc" />
-</div>
+<Settled queries={{period, session_totals, busiest, listening_clock, year, year_days, year_note, start_state, starts, session_lengths, skips}} let:period let:session_totals let:busiest let:listening_clock let:year let:year_days let:year_note let:start_state let:starts let:session_lengths let:skips>
 
-<div style="display: {inputs.period === 'custom' ? 'contents' : 'none'}">
-<TextInput name=custom_from title="From" placeholder="2026-12-25" defaultValue="" />
-<TextInput name=custom_to title="To" placeholder="2026-12-25" defaultValue="" />
-</div>
+Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
-{#if inputs.period === 'custom'}
-
-Type each end as a day, like 2026-12-25. A month (2026-12) or a year (2026) stands for all of it, and an empty box is the first or the last day. Anything else, such as a day half typed, picks no days.
-
-{/if}
-
-Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not one, and is counted only under Skips. Showing **<Value data={period} column=range_label />**
-
-## Sessions
-
-A session is a run of plays with no more than 30 minutes between one and the next. It belongs to the day it started, and counts when one of its plays does. Its length runs from the end of its first play to the end of its last, skipped plays included, so a session of one play is 0 minutes long.
+<div class="flex flex-col gap-6">
 
 {#if session_totals[0]?.sessions > 0}
 
-{#if inputs.period === 'all'}
+{#if period[0]?.kind === 'all'}
 
-<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 />
-<BigValue data={session_totals} value=typical title="Typical session" />
-<BigValue data={session_totals} value=longest title="Longest session" />
-<BigValue data={session_totals} value=plays_per_session title="Plays per session" />
+<div class="stat-cards four">
+<Card><BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 /></Card>
+<Card><BigValue data={session_totals} value=typical title="Typical session" /></Card>
+<Card><BigValue data={session_totals} value=longest title="Longest session" /></Card>
+<Card><BigValue data={session_totals} value=plays_per_session title="Plays per session" /></Card>
+</div>
 
 {:else}
 
-<BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" />
+<div class="stat-cards four">
+<Card><BigValue data={session_totals} value=sessions title="Sessions" fmt=num0 comparison=sessions_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=typical title="Typical session" comparison=typical_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=longest title="Longest session" comparison=longest_change comparisonDelta=false comparisonTitle="" /></Card>
+<Card><BigValue data={session_totals} value=plays_per_session title="Plays per session" comparison=plays_per_session_change comparisonDelta=false comparisonTitle="" /></Card>
+</div>
 
 {/if}
-
-The typical session is the median: half the period's sessions are shorter and half are longer.
 
 {:else if session_totals.dataLoaded}
 
+<Card title="Sessions">
+
 No session started in this period.
+
+</Card>
 
 {/if}
 
-## When I listen
+<Card title="When I listen" note="Plays by weekday and hour, New Zealand time">
 
 {#if busiest[0]?.plays > 0}
 
-<BigValue data={busiest} value=hour title="Busiest hour" />
-<BigValue data={busiest} value=day title="Busiest day" comparison=day_share comparisonDelta=false comparisonTitle="" />
+<div class="facts">
+<span>Busiest hour</span>
+<div><Value data={busiest} column=hour /></div>
+<span>Busiest day</span>
+<div><Value data={busiest} column=day />{' · '}<Value data={busiest} column=day_share /></div>
+</div>
 
 {:else if busiest.dataLoaded}
 
@@ -1044,56 +1143,84 @@ No plays in this period.
 
 {/if}
 
-<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 title="Plays by weekday and hour, New Zealand time" valueLabels=false emptySet=pass emptyMessage="No plays in this period." />
+<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 valueLabels=false max={busiest[0]?.plays ? undefined : 1} echartsOptions={{backgroundColor: 'transparent', xAxis: {axisLabel: {fontFamily: 'Inter'}}, yAxis: {axisLabel: {fontFamily: 'Inter'}}}} emptySet=pass emptyMessage="No plays in this period." />
 
-## Every day for a year
+</Card>
 
-<Value data={year_note} column=note />
+<Card title="Every day for a year" note={year_note[0]?.note}>
 
-<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 title="Plays on each day" echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} emptySet=pass emptyMessage="No days in this period." />
+<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 cellHeight=20 leftPadding=24 rightPadding=32 emptySet=pass emptyMessage="No days in this period." echartsOptions={{backgroundColor: 'transparent', xAxis: {splitArea: {show: false}, axisLine: {show: false}, axisLabel: {interval: 'auto', fontFamily: 'Inter', formatter: (week) => week.replace('Week of ', '').replace(', in the period', '').replace('The period starts', '')}}, yAxis: {splitArea: {show: false}, axisLine: {show: false}, axisLabel: {fontFamily: 'Inter'}}}} />
 
-## Where plays start
+</Card>
 
-What each counted play was started from. Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 
-<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass emptyMessage="No plays to count in this period.">
-    <Column id=started_from title="Started from" />
-    <Column id=plays title="Plays" contentType=bar fmt=num0 />
-    <Column id=share title="Share" fmt=pct1 />
-</DataTable>
+<BarList data={starts} title="Where plays start" name=started_from empty="No plays to count in this period.">
 
 {#if start_state[0]?.state !== 'since'}
 
-<Value data={start_state} column=note />
+<div class="list-note"><Value data={start_state} column=note /></div>
 
 {/if}
 
-## How long sessions last
+</BarList>
 
-<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No session started in this period." />
+<Card title="How long sessions last">
 
-## Skips
+<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true yFmt=num0 yAxisLabels=false yGridlines=false leftPadding=8 rightPadding=44 echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass emptyMessage="No session started in this period." />
+
+</Card>
+
+<Card title="Skips">
 
 {#if skips[0]?.recorded > 0}
 
-{#if inputs.period === 'all'}
+{#if period[0]?.kind === 'all'}
 
-<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 />
-<BigValue data={skips} value=share title="Share skipped" />
+<div class="stat-cards two">
+<div class="tile"><BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 /></div>
+<div class="tile"><BigValue data={skips} value=share title="Share skipped" /></div>
+</div>
 
 {:else}
 
-<BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" />
-<BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" />
+<div class="stat-cards two">
+<div class="tile"><BigValue data={skips} value=skipped title="Skipped plays" fmt=num0 comparison=skipped_change comparisonDelta=false comparisonTitle="" /></div>
+<div class="tile"><BigValue data={skips} value=share title="Share skipped" comparison=share_change comparisonDelta=false comparisonTitle="" /></div>
+</div>
 
 {/if}
 
-The share is <Value data={skips} column=out_of />
+<div class="list-note"><Value data={skips} column=out_of /> Only the export says.</div>
 
 {:else if skips.dataLoaded}
 
 No play in this period says whether it was skipped.
 
+<div class="list-note">Only the export says whether a play was skipped.</div>
+
 {/if}
 
-Only the export says whether a play was skipped. <Value data={skips} column=note />
+</Card>
+
+</div>
+
+<Details title="How this is counted">
+
+Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not one, and is counted only under Skips.
+
+A session is a run of plays with no more than 30 minutes between one and the next. It belongs to the day it started, and counts when one of its plays does. Its length runs from the end of its first play to the end of its last, skipped plays included, so a session of one play is 0 minutes long.
+
+The typical session is the median: half the period's sessions are shorter and half are longer.
+
+In the year, each column is a week, with Monday at the top.
+
+Where plays start is what each counted play was started from. Spotify gives no starting place for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+
+Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} column=note />
+
+</Details>
+
+</div>
+
+</Settled>

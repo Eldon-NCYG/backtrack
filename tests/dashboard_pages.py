@@ -686,17 +686,19 @@ def page_queries(page: str) -> dict[str, str]:
     return {name: sql.strip() for name, sql in QUERY_BLOCK.findall(text)}
 
 
-# How a detail page reads which artist, song or playlist its address asks for: the one
-# piece of JavaScript in a page's queries, in the page's `asked` query and nowhere else. It
-# is empty until the page has read its address, which is while the site is built and until
-# the page is up in the browser. After that it is `id=` and the ID in the address, with
-# every single quote doubled so it cannot end the text it is put in. A NUL, the one
+# How a detail page reads which item its address asks for: the one piece of JavaScript in a
+# page's queries, in the page's `asked` query and nowhere else. It is empty until the page
+# has read its address, which is while the site is built and until the page is up in the
+# browser. After that it is what components/item.js gives: `id=` and the ID in the address,
+# with every single quote doubled so it cannot end the text it is put in. A NUL, the one
 # character the browser's DuckDB can't take inside a query, is read as a space: no ID has
 # either, so the page says "not found" where its queries would fail.
-ADDRESS = (
-    "${_mounted ? 'id=' + ($page.url.searchParams.get('id') ?? '')"
-    """.replaceAll("'", "''").replaceAll(String.fromCharCode(0), ' ') : ''}"""
-)
+ADDRESS = "${_mounted ? idAt($page) : ''}"
+
+# How the Overview, the Charts and the Habits pages read the period their address asks for,
+# in their `asked` query. components/period.js gives one of its exact forms or nothing, and
+# nothing before the page has read its address.
+PERIOD_ADDRESS = "${_mounted ? stampAt($page) : ''}"
 
 
 def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> str:
@@ -705,7 +707,8 @@ def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> s
     Evidence puts another query's whole text, in brackets, where `${its_name}` stands, and
     a picker's value where `${inputs...}` stands. An input the test did not give is an
     error here: in the browser a query with an unset input never runs. A detail page's
-    `ADDRESS` is filled in the same way, from `asked` or `not_read`.
+    `ADDRESS` is filled in the same way, from `asked` or `not_read`, and the period's
+    `PERIOD_ADDRESS` from `picked`.
     """
 
     def another_query(match: re.Match) -> str:
@@ -718,7 +721,9 @@ def compiled(queries: dict[str, str], name: str, inputs: dict[str, object]) -> s
     if ADDRESS in sql:
         sql = sql.replace(ADDRESS, str(inputs["address"]))
     sql = re.sub(r"\$\{(\w+)\}", another_query, sql)
-    return re.sub(r"\$\{inputs\.([\w.]+)\}", a_value, sql)
+    sql = re.sub(r"\$\{inputs\.([\w.]+)\}", a_value, sql)
+    # Last, so that no text an address holds is read as markup.
+    return sql.replace(PERIOD_ADDRESS, str(inputs["stamp"])) if PERIOD_ADDRESS in sql else sql
 
 
 def asked(item_id: str = "", find: str = "") -> dict[str, object]:
@@ -753,27 +758,24 @@ def picked(
     month: str = "",
     custom_from: str = "",
     custom_to: str = "",
-    grain: str = "day",
     tab: str = "songs",
 ) -> dict[str, object]:
-    """The pickers' values as a page's queries read them: `${inputs.period}` and so on.
+    """What a page's queries read when this period is picked: the address's text, and the tab.
 
-    The two ends of a custom range are typed, and Evidence's text box doubles every single
-    quote in what was typed before it puts it in a query (`replaceAll("'", "''")` in its
-    TextInput component, unless the box is marked `unsafe`, which the page's are not). The
-    same is done here. Without it a typed quote would end the text in this harness and
-    break the query, which it does not do in the browser.
+    `period` is "7d", "30d", "12m" or "all", a year ("2025"), a month ("2025-06"), a range of
+    months ("2025-01_2025-06"), "month" with `month`, or "custom" with its two ends. "" is an
+    address with no period.
 
+    components/period.js lets only its exact forms through. Here any text goes into the
+    query, with its quotes doubled so it stays one text: the SQL has to hold on its own.
     `tab` is the Charts page's own picker: which kind its three cards rank.
     """
-    return {
-        "period": period,
-        "month.value": month,
-        "custom_from": custom_from.replace("'", "''"),
-        "custom_to": custom_to.replace("'", "''"),
-        "grain": grain,
-        "tab": tab,
-    }
+    if period == "custom":
+        period = f"custom&from={custom_from}&to={custom_to}"
+    elif period == "month":
+        period = month
+    stamp = f"period={period}" if period else ""
+    return {"stamp": stamp.replace("'", "''"), "tab": tab}
 
 
 # A history whose figures reach the thousands, for the rule that a count is shown as a whole
@@ -858,6 +860,11 @@ EVIDENCE = DASHBOARD / "node_modules" / ".bin" / "evidence"
 needs_node = pytest.mark.skipif(
     not EVIDENCE.exists() or shutil.which("node") is None,
     reason="needs Node and dashboard/node_modules: run `make dashboard-build` once",
+)
+# components/period.js needs node and no package, so its own tests run in CI too, whose
+# machines come with a node.
+needs_only_node = pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node: install Node 24"
 )
 # What Evidence prints when a page's query fails, as the Makefile has it: the text
 # `make dashboard-build` looks for in the build's output.

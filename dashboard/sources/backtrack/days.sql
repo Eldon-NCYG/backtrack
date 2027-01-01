@@ -1,4 +1,4 @@
--- Every New Zealand day the warehouse holds: dim_date, one row per day. The period picker
+-- Every New Zealand day the warehouse holds: dim_date, one row per day. The period filter
 -- takes its days from here, and so does every chart over time.
 --
 -- Each day is made text here, as in freshness.sql: a DATE reaches the browser as a
@@ -8,26 +8,31 @@
 -- A page does no date arithmetic. What it needs is worked out here, once, by the warehouse:
 -- - day_number counts days, so "the 7 days before" is day numbers and never a date;
 -- - year_before_number and two_years_before_number are the day numbers of the same date
---   one and two years before, for "last 12 months" (29 February takes the 28th);
--- - month_before_start_number and month_before_end_number are the day numbers of the first
---   and the last day of the calendar month before, and month_before_label is its name,
---   for a month's comparison. They are that month's own, whether or not the warehouse
---   holds its days: a page compares with the month before only when it holds them all.
+--   one and two years before, for "last 12 months" and the Overview's "this time last
+--   year" (29 February takes the 28th);
+-- - month_number counts months, so "the three months before" is month numbers, and
+--   january_number is the month number of the day's year's January;
+-- - month_start_number, month_end_number, year_start_number and year_end_number are the day
+--   numbers of the first and the last day of the day's calendar month and year. They are the
+--   calendar's own, whether or not the warehouse holds those days: that is how a page knows
+--   that a month or a year is not over, and that it does not hold all of the one before.
 select
     strftime(date_day, '%Y-%m-%d') as day,
     strftime(date_day, '%-d %b %Y') as day_label,
     cast(date_day - date '1970-01-01' as integer) as day_number,
-    strftime(week_start, '%Y-%m-%d') as week_start,
-    'Week of ' || strftime(week_start, '%-d %b %Y') as week_label,
     year_month,
     strftime(date_day, '%B %Y') as month_label,
-    strftime(date_trunc('month', date_day) - interval '1 month', '%B %Y') as month_before_label,
+    cast(12 * year(date_day) + month(date_day) as integer) as month_number,
+    cast(12 * year(date_day) + 1 as integer) as january_number,
+    cast(cast(date_trunc('month', date_day) as date) - date '1970-01-01' as integer)
+        as month_start_number,
+    cast(last_day(date_day) - date '1970-01-01' as integer) as month_end_number,
+    cast(cast(date_trunc('year', date_day) as date) - date '1970-01-01' as integer)
+        as year_start_number,
     cast(
-        cast(date_trunc('month', date_day) - interval '1 month' as date) - date '1970-01-01'
+        cast(date_trunc('year', date_day) + interval '1 year' as date) - date '1970-01-01'
         as integer
-    ) as month_before_start_number,
-    cast(cast(date_trunc('month', date_day) as date) - date '1970-01-01' as integer) - 1
-        as month_before_end_number,
+    ) - 1 as year_end_number,
     day_of_week,
     cast(cast(date_day - interval '1 year' as date) - date '1970-01-01' as integer)
         as year_before_number,

@@ -18,6 +18,7 @@ import duckdb
 import pytest
 from dashboard_pages import (
     PAGES,
+    QUERY_BLOCK,
     QUERY_FAILED,
     ROOT,
     THOUSANDS_FIRST_DAY,
@@ -201,66 +202,25 @@ def test_the_calendar_goes_back_to_the_28th_when_the_first_day_is_a_29_february(
     assert (first, last, days) == ("2027-02-28", "2028-03-01", 368)
 
 
-# The period picker: the Overview's own, word for word, and no grain picker.
+# The period. tests/test_dashboard_filter.py holds the filter's own three queries equal to the
+# Overview's, word for word.
 
-SHARED_QUERIES = ["months", "period"]
-GRAIN_PICKER = '<ButtonGroup name=grain title="Group by">'
-SHOWING = "Showing **<Value data={period} column=range_label />**"
-
-
-def _period_picker(page):
-    """A page's period picker: from the period's buttons to the custom range's note."""
-    text = _page_text(page)
-    start = text.index("<ButtonGroup name=period ")
-    note = text.index("{#if inputs.period === 'custom'}", start)
-    return text[start : text.index("{/if}\n", note) + len("{/if}\n")]
+SHOWING = (
+    "Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}"
+    "{' · '}compared with <Value data={period} column=compared_with />{/if}"
+)
 
 
-def test_the_habits_page_carries_the_overviews_period_picker_word_for_word():
-    # Done the Charts page's way: a copy, held equal here. A query shared through a file
-    # would be one the rule tests could not see and the tests could not run.
-    overview, habits = page_queries(OVERVIEW), page_queries(HABITS)
-    for name in SHARED_QUERIES:
-        assert habits[name] == overview[name], name
-    assert _period_picker(HABITS) == _period_picker(OVERVIEW)
-    # The copy is the picker itself, and not an empty stretch of page.
-    for held in (
-        '<ButtonGroup name=period title="Period">',
-        "<div style=\"display: {inputs.period === 'month' ? 'contents' : 'none'}\">",
-        "<Dropdown name=month ",
-        "<div style=\"display: {inputs.period === 'custom' ? 'contents' : 'none'}\">",
-        "<TextInput name=custom_from ",
-        "<TextInput name=custom_to ",
-    ):
-        assert _period_picker(HABITS).count(held) == 1, held
-    # On the Overview the grain picker comes next. Here the line that says what is shown
-    # does: nothing stands between the picker and it.
-    overview_text, habits_text = _page_text(OVERVIEW), _page_text(HABITS)
-    after = overview_text.split(_period_picker(OVERVIEW), 1)[1]
-    assert after.startswith(f"\n{GRAIN_PICKER}\n")
-    after = habits_text.split(_period_picker(HABITS), 1)[1]
-    (showing,) = [line for line in habits_text.splitlines() if SHOWING in line]
-    assert after.startswith(f"\n{showing}\n")
-    assert showing.endswith(SHOWING)
-
-
-def test_the_page_has_no_grain_picker_and_no_query_reads_a_grain():
+def test_the_page_has_no_other_picker_and_no_chart_by_day_or_month():
     text = _page_text(HABITS)
-    assert "name=grain" not in text and "grain" not in text
-    # One row of buttons, the period's, and every picker is outside any `{#if}`: a picker
-    # inside one that is off stops every query that reads it.
-    assert text.count("<ButtonGroup ") == 1
-    assert (text.count("<Dropdown "), text.count("<TextInput ")) == (1, 2)
-    for picker in ("<ButtonGroup", "<Dropdown", "<TextInput"):
-        assert picker not in text.split(_period_picker(HABITS), 1)[1], picker
-    # The page's queries read the period picker's four values and nothing else, so each
-    # runs with those alone.
-    names = set(re.findall(r"\$\{inputs\.([\w.]+)\}", text))
-    assert names == {"custom_from", "custom_to", "month.value", "period"}
+    for picker in ("<ButtonGroup", "<Dropdown", "<TextInput", "inputs."):
+        assert picker not in text, picker
+    # Nothing on the page is drawn by days or months, so no query but the period's own names
+    # a grain, and each runs with the address alone.
     queries = page_queries(HABITS)
-    inputs = {"period": "7d", "month.value": "", "custom_from": "", "custom_to": ""}
+    assert [name for name, sql in queries.items() if "grain" in sql] == ["period"]
     for name in queries:
-        assert "${" not in compiled(queries, name, inputs), name
+        assert "${" not in compiled(queries, name, {"stamp": "period=7d"}), name
 
 
 def test_each_of_the_six_periods_picks_the_overviews_own_days(zone):
@@ -499,13 +459,13 @@ def _sessions_of(day, counted):
 #
 #   the last 7 days   14 to 20 Mar 2026        before: 7 to 13 Mar 2026
 #   the last 30 days  19 Feb to 20 Mar 2026    before: 20 Jan to 18 Feb 2026
-#   March 2026                                 before: February 2026
+#   March 2026, to the 20th                    before: 1 to 20 February 2026
 #   the last 12 months, from 21 Mar 2025       before: 21 Mar 2024 to 20 Mar 2025
 PERIODS_START = "2024-01-01"
 COMPARED = {
     "the 7 days before": picked("7d"),
     "the 30 days before": picked("30d"),
-    "February 2026": picked("month", month="2026-03"),
+    "1 to 20 Feb 2026": picked("month", month="2026-03"),
     "the 12 months before": picked("12m"),
 }
 # One session a day: its length in minutes and its counted plays.
@@ -579,14 +539,14 @@ def test_the_session_totals_are_compared_for_every_period_that_has_one_before_it
         ("2h 30m", f"▲ 150% vs {before}"),
         ("3.5", f"▲ 52% vs {before}"),
     ]
-    # March: 25, 50, 75 and 150 minutes with 14 plays, so 62.5 rounded down. February:
-    # 45, 60, 80 and 120 minutes with 12 plays, so 70.
-    before = "February 2026"
+    # March: 25, 50, 75 and 150 minutes with 14 plays, so 62.5 rounded down. February to the
+    # 20th: 45, 60 and 80 minutes with 10 plays, which is 3.3 each. The 28th is left out.
+    before = "1 to 20 Feb 2026"
     assert totals(before) == [
-        (4, f"Same as {before}"),
-        ("1h 02m", f"▼ 11% vs {before}"),
-        ("2h 30m", f"▲ 25% vs {before}"),
-        ("3.5", f"▲ 17% vs {before}"),
+        (4, f"▲ 33% vs {before}"),
+        ("1h 02m", f"▲ 3% vs {before}"),
+        ("2h 30m", f"▲ 88% vs {before}"),
+        ("3.5", f"▲ 6% vs {before}"),
     ]
     # Ten sessions with 32 plays, the middle two of 60 and 75 minutes. Before: 10 and 30
     # minutes with 4 plays.
@@ -617,9 +577,9 @@ def test_skips_are_compared_for_every_period_that_has_one_before_it(zone):
     # 13 of 30, after 4 of 12.
     before = "the 30 days before"
     assert skips(before) == [13, "43.3%", f"▲ 225% vs {before}", f"Up from 33.3% in {before}"]
-    # March has 9 of 20, and February 7 of 17.
-    before = "February 2026"
-    assert skips(before) == [9, "45.0%", f"▲ 29% vs {before}", f"Up from 41.2% in {before}"]
+    # March has 9 of 20, and February 6 of 11 to the 20th.
+    before = "1 to 20 Feb 2026"
+    assert skips(before) == [9, "45.0%", f"▲ 50% vs {before}", f"Down from 54.5% in {before}"]
     # 19 of 46, after 2 of 6.
     before = "the 12 months before"
     assert skips(before) == [19, "41.3%", f"▲ 850% vs {before}", f"Up from 33.3% in {before}"]
@@ -711,13 +671,38 @@ def test_every_weekday_has_its_name_and_every_hour_its_two_digits(zone):
 # The listening clock.
 
 
-def test_the_listening_clock_is_the_overviews_query_and_gives_its_counts(zone):
-    # One query, kept on both pages: a copy, held equal here.
-    assert page_queries(HABITS)["listening_clock"] == page_queries(OVERVIEW)["listening_clock"]
+def test_the_listening_clock_has_every_cell_and_counts_only_the_periods_counted_plays(zone):
+    in_order = [(weekday, f"{hour:02}") for weekday in WEEKDAYS for hour in range(24)]
+    plays = [
+        # Sunday 8 November at 11 pm, twice, and once skipped. Monday 2 November at midnight.
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23),
+        Play("2026-11-08", hour=23, counted=False, skipped=True),
+        Play("2026-11-02", hour=0),
+        # A Sunday outside the last 7 days.
+        Play("2026-11-01", hour=23),
+    ]
+    con = _site(plays, "2026-11-08", zone)
 
+    cells = _q(con, "listening_clock", picked("7d"))
+
+    assert [(cell["weekday"], cell["hour"]) for cell in cells] == in_order
+    played = {(cell["weekday"], cell["hour"]): cell["plays"] for cell in cells if cell["plays"]}
+    assert played == {("Mon", "00"): 1, ("Sun", "23"): 2}
+    assert all(
+        cell["plays"] == 0 for cell in cells if (cell["weekday"], cell["hour"]) not in played
+    )
+
+    # With nothing played at all, every cell is still there, at zero.
+    empty = _q(_site([], "2026-11-08", zone), "listening_clock", picked("7d"))
+    assert [(cell["weekday"], cell["hour"], cell["plays"]) for cell in empty] == [
+        (weekday, hour, 0) for weekday, hour in in_order
+    ]
+
+
+def test_the_listening_clock_gives_the_weeks_counts(zone):
     con = _session_site(zone)
     cells = _q(con, "listening_clock", WEEK)
-    assert cells == run_page_query(con, OVERVIEW, "listening_clock", WEEK)
     # All 7 by 24 cells, Monday first and each day's hours in order, whatever was played.
     assert [(cell["weekday"], cell["hour"]) for cell in cells] == [
         (weekday, f"{hour:02d}") for weekday in WEEKDAYS for hour in range(24)
@@ -929,16 +914,15 @@ def test_the_note_above_the_year_says_which_days_it_shows_and_which_are_the_peri
     assert note(WEEK) == {
         "days": 365,
         "note": (
-            "The 365 days from 9 Mar 2025 to 8 Mar 2026, the period's last day. Each column "
-            "is a week, with Monday at the top. The days right of the gap are in the period, "
-            "which starts on 2 Mar 2026."
+            "The 365 days from 9 Mar 2025 to 8 Mar 2026, the period's last day. The days "
+            "right of the gap are in the period, which starts on 2 Mar 2026."
         ),
     }
     assert note(picked("12m")) == {
         "days": 365,
         "note": (
-            "The 365 days from 1 Jan 2026 to 31 Dec 2026, the period's last day. Each column "
-            "is a week, with Monday at the top. Every day shown is in the period."
+            "The 365 days from 1 Jan 2026 to 31 Dec 2026, the period's last day. Every "
+            "day shown is in the period."
         ),
     }
     # All time starts before the year does: every day shown is in the period here too.
@@ -946,18 +930,11 @@ def test_the_note_above_the_year_says_which_days_it_shows_and_which_are_the_peri
     assert note(_custom("2024-02-29", "2024-02-29")) == {
         "days": 366,
         "note": (
-            "The 366 days from 1 Mar 2023 to 29 Feb 2024, the period's last day. Each column "
-            "is a week, with Monday at the top. The days right of the gap are in the period, "
-            "which starts on 29 Feb 2024. The data starts on 1 Jun 2023, so the days before "
-            "it are blank."
+            "The 366 days from 1 Mar 2023 to 29 Feb 2024, the period's last day. The days "
+            "right of the gap are in the period, which starts on 29 Feb 2024. The data starts "
+            "on 1 Jun 2023, so the days before it are blank."
         ),
     }
-    # A period with no days has no last day, so there is no year: no rows for the chart,
-    # which then says so, and the note says only what the chart is.
-    nothing = picked("month", month="1999-01")
-    assert _q(con, "year", nothing) == []
-    assert _q(con, "year_days", nothing) == []
-    assert note(nothing) == {"days": 0, "note": "The year that ends on the period's last day."}
 
 
 def test_the_years_first_day_is_the_day_after_the_same_date_a_year_before(zone):
@@ -1062,7 +1039,6 @@ def test_a_period_with_no_counted_play_since_the_first_sync_has_no_group_at_all(
     # 7 March has no play, and 10 to 16 March none either: no rows, and so no zero.
     assert _starts(con, _custom("2026-03-07", "2026-03-07")) == []
     assert _starts(con, _custom("2026-03-10", "2026-03-16")) == []
-    assert _starts(con, picked("month", month="1999-01")) == []
 
 
 def _accepted_context_types():
@@ -1149,8 +1125,6 @@ def test_where_plays_start_counts_only_since_the_first_sync_and_says_so(zone):
     assert state("2026-02-10", "2026-03-03")["state"] == "partly"
     # It starts on that day or later: nothing to add.
     assert state("2026-03-03", "2026-03-08") == {"state": "since", "note": ""}
-    # A period with no days is not before anything.
-    assert _one(con, "start_state", picked("month", month="1999-01"))["state"] == "since"
 
     # A warehouse where no play says where it was started from, as before the first sync.
     never = _session_site(zone, [Play("2026-03-03"), Play("2026-03-04")])
@@ -1266,7 +1240,7 @@ SKIP_PLAYS = [
     Play("2026-03-11", skipped=False),
     *[Play("2026-03-12")] * 2,
 ]
-# The page says "Only the export says whether a play was skipped." and then this.
+# The closed section says that only the export says, and then this.
 SKIPS_NOTE = "The last play that says is on 11 Mar 2026."
 
 
@@ -1282,8 +1256,8 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
         # skips for sure, and 3 against 1 would compare a part with a part.
         "skipped_change": "Not compared: not every play in this period says",
         "share_change": "Up from 25.0% in the 7 days before",
-        # The page says "The share is" and then this.
-        "out_of": "out of the 8 plays in this period that say whether they were skipped.",
+        # The line under the two figures: this, and "Only the export says."
+        "out_of": "Out of the 8 plays that say whether they were skipped.",
         # The last day a play says, read from the plays: a day after the period, and the
         # day after the last skip.
         "note": SKIPS_NOTE,
@@ -1291,13 +1265,11 @@ def test_skips_are_counted_out_of_the_plays_that_say_whether_they_were_skipped(z
     # All time: 14 plays say, and 5 were skipped. The 5 that don't say are left out.
     whole = _one(con, "skips", picked("all"))
     assert (whole["recorded"], whole["skipped"], whole["share"]) == (14, 5, "35.7%")
-    assert whole["out_of"] == (
-        "out of the 14 plays in this period that say whether they were skipped."
-    )
+    assert whole["out_of"] == "Out of the 14 plays that say whether they were skipped."
     # One play that says, and it was skipped.
     one = _one(con, "skips", _custom("2026-03-10", "2026-03-10"))
     assert (one["recorded"], one["skipped"], one["share"]) == (1, 1, "100.0%")
-    assert one["out_of"] == "out of the 1 play in this period that says whether it was skipped."
+    assert one["out_of"] == "Out of the 1 play that says whether it was skipped."
     # One that says, and it was not: none skipped is a figure here, of a play that says.
     none = _one(con, "skips", _custom("2026-03-11", "2026-03-11"))
     assert (none["recorded"], none["skipped"], none["share"]) == (1, 0, "0.0%")
@@ -1356,9 +1328,6 @@ def test_a_period_with_no_play_that_says_has_neither_a_zero_nor_a_share(zone):
             assert skips[column] is None, column
         # The sentence about where skips come from is still there.
         assert skips["note"] == SKIPS_NOTE
-    # A period with no days at all.
-    skips = _one(con, "skips", picked("month", month="1999-01"))
-    assert (skips["recorded"], skips["skipped"], skips["share"]) == (0, None, None)
     # A warehouse where no play says at all, as one the export has not reached.
     never = _session_site(zone, [Play("2026-03-03"), Play("2026-03-04")])
     skips = _one(never, "skips", picked("all"))
@@ -1674,43 +1643,58 @@ SESSION_VALUES = [
 ]
 SKIP_VALUES = [("skipped", "Skipped plays", " fmt=num0"), ("share", "Share skipped", "")]
 WORDS = 'comparisonDelta=false comparisonTitle=""'
+# A period with no plays has a scale that ends at 1. Left alone it runs from 0 to 0, and Evidence
+# then draws every empty cell in the middle blue, as if each hour had plays.
 CLOCK = (
     "<Heatmap data={listening_clock} x=hour y=weekday value=plays valueFmt=num0 "
-    'title="Plays by weekday and hour, New Zealand time" valueLabels=false '
+    "valueLabels=false max={busiest[0]?.plays ? undefined : 1} "
+    "echartsOptions={{backgroundColor: 'transparent', "
+    "xAxis: {axisLabel: {fontFamily: 'Inter'}}, yAxis: {axisLabel: {fontFamily: 'Inter'}}}} "
     'emptySet=pass emptyMessage="No plays in this period." />\n'
 )
+# The labels over the year are the days its weeks start on, "3 Mar 2025", in place of the
+# names the tooltip shows, "Week of 3 Mar 2025, in the period". The empty column that sets the
+# period apart has none. Evidence asks for every label and leaves out the ones that would lie
+# over another, which lets two touch. `auto` is the chart library's own spacing: every so many
+# weeks, by how wide a label is, with room between. The room right of the grid is
+# for half a label, so that the last one is not cut. The type is the page's own, where Evidence
+# sets the browser's. It draws light bands behind a heatmap, brighter than its cells. The first
+# and the last week have days with no cell, where the bands would show.
+WEEK_LABELS = (
+    "axisLabel: {interval: 'auto', fontFamily: 'Inter', "
+    "formatter: (week) => week.replace('Week of ', '')"
+    ".replace(', in the period', '').replace('The period starts', '')}"
+)
 YEAR = (
-    "<Value data={year_note} column=note />\n"
-    "\n"
     "<Heatmap data={year_days} x=week y=weekday value=plays xSort=column_order "
     "ySort=day_of_week nullsZero=false zeroDisplay=0 valueLabels=false valueFmt=num0 "
-    'cellHeight=20 leftPadding=24 title="Plays on each day" '
-    # Evidence draws light bands behind a heatmap, brighter than its cells. The first and the
-    # last week have days with no cell, where the bands would show.
-    "echartsOptions={{xAxis: {splitArea: {show: false}}, yAxis: {splitArea: {show: false}}}} "
-    'emptySet=pass emptyMessage="No days in this period." />\n'
+    'cellHeight=20 leftPadding=24 rightPadding=32 emptySet=pass '
+    'emptyMessage="No days in this period." '
+    "echartsOptions={{backgroundColor: 'transparent', "
+    f"xAxis: {{splitArea: {{show: false}}, axisLine: {{show: false}}, {WEEK_LABELS}}}, "
+    "yAxis: {splitArea: {show: false}, axisLine: {show: false}, "
+    "axisLabel: {fontFamily: 'Inter'}}}} />\n"
 )
+# Our own BarList: it writes each group's plays and share and draws the bar.
 STARTS = (
-    "<DataTable data={starts} rows=5 downloadable=false sortable=false emptySet=pass "
-    'emptyMessage="No plays to count in this period.">\n'
-    '    <Column id=started_from title="Started from" />\n'
-    '    <Column id=plays title="Plays" contentType=bar fmt=num0 />\n'
-    '    <Column id=share title="Share" fmt=pct1 />\n'
-    "</DataTable>\n"
+    '<BarList data={starts} title="Where plays start" name=started_from '
+    'empty="No plays to count in this period.">\n'
     "\n"
     "{#if start_state[0]?.state !== 'since'}\n"
     "\n"
-    "<Value data={start_state} column=note />\n"
+    '<div class="list-note"><Value data={start_state} column=note /></div>\n'
     "\n"
     "{/if}\n"
+    "\n"
+    "</BarList>\n"
 )
-# The bars lie on their sides, so the axis that counts sessions is the chart library's x
-# axis. Left alone it splits a count of one into fifths and labels them "0 0 0 1 1 1", so
-# the chart's own `echartsOptions` hands it the one option that keeps its steps whole.
+# Each bar has its count beside it, so the axis that counts sessions has no labels and no
+# lines. Its labels ran into each other on a phone, and the last was cut. The room on the right
+# is for the count beside the longest bar.
 LENGTHS_CHART = (
     "<BarChart data={session_lengths} x=length y=sessions sort=false labels=true swapXY=true "
-    'title="Sessions by length" yAxisTitle="Sessions" yFmt=num0 '
-    "echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass "
+    "yFmt=num0 yAxisLabels=false yGridlines=false leftPadding=8 rightPadding=44 "
+    "echartsOptions={{backgroundColor: 'transparent'}} emptySet=pass "
     'emptyMessage="No session started in this period." />\n'
 )
 NOT_RECORDED = (
@@ -1719,117 +1703,134 @@ NOT_RECORDED = (
 )
 
 
-def _sections(page=HABITS):
-    """The page's sections by heading, each as the text under it."""
-    _, *parts = re.split(r"^## (.+)\n", _page_text(page), flags=re.MULTILINE)
-    return dict(zip(parts[::2], parts[1::2], strict=True))
+# What each card says under its title.
+CARDS = {
+    "When I listen": "Plays by weekday and hour, New Zealand time",
+    "Every day for a year": "{year_note[0]?.note}",
+    "Where plays start": "",
+    "How long sessions last": "",
+    "Skips": "",
+}
+# The explanations, in one section that starts closed.
+HOW_IT_IS_COUNTED = """\
+<Details title="How this is counted">
+
+Every day and hour is New Zealand's. A play is one that counts: a skipped or a short play is not \
+one, and is counted only under Skips.
+
+A session is a run of plays with no more than 30 minutes between one and the next. It belongs to \
+the day it started, and counts when one of its plays does. Its length runs from the end of its \
+first play to the end of its last, skipped plays included, so a session of one play is 0 minutes \
+long.
+
+The typical session is the median: half the period's sessions are shorter and half are longer.
+
+In the year, each column is a week, with Monday at the top.
+
+Where plays start is what each counted play was started from. Spotify gives no starting place \
+for Liked Songs, radio, search or the queue, so those plays are under "Not recorded".
+
+Only Spotify's export says whether a play was skipped, not the sync. <Value data={skips} \
+column=note />
+
+</Details>
+"""
 
 
-def _big_values(branch):
-    return [line for line in branch.splitlines() if line.startswith("<BigValue ")]
-
-
-def test_the_page_has_six_sections_in_the_order_of_the_spec():
-    assert list(_sections()) == [
-        "Sessions",
-        "When I listen",
-        "Every day for a year",
-        "Where plays start",
-        "How long sessions last",
-        "Skips",
-    ]
-    # One line above them says what a day and a play are here, and which days are shown.
-    text = _page_text(HABITS)
-    (showing,) = [line for line in text.splitlines() if SHOWING in line]
-    assert showing == (
-        "Every day and hour is New Zealand's. A play is one that counts: a skipped or a "
-        f"short play is not one, and is counted only under Skips. {SHOWING}"
-    )
-    assert text.index(showing) < text.index("## Sessions")
-
-
-def test_the_session_totals_are_four_big_values_or_one_sentence():
-    section = _sections()["Sessions"]
-    # With no session in the period there is no typical or longest one to show: one
-    # sentence stands in place of all four.
-    (shown, sentence) = re.findall(
-        r"^\{#if session_totals\[0\]\?\.sessions > 0\}\n(.*)"
-        r"^\{:else if session_totals\.dataLoaded\}\n(.*?)^\{/if\}\n",
-        section,
+def _cards():
+    """The page's titled cards, each as what is in it, without the sessions' empty one."""
+    found = re.findall(
+        r'^<(Card|BarList data=\{\w+\}) title="([^"]+)"(?: note=(?:"([^"]*)"|(\{[^\n]*?\})))?'
+        r'(?: name=\w+ empty="[^"]+")?>\n(.*?)^</(?:Card|BarList)>\n',
+        _page_text(HABITS),
         re.MULTILINE | re.DOTALL,
-    )[0]
-    assert sentence.strip() == "No session started in this period."
+    )
+    assert found[0][1] == "Sessions"
+    assert {title: words or value for _, title, words, value, _ in found[1:]} == CARDS
+    return {title: inside for _, title, _, _, inside in found[1:]}
+
+
+def _boxes(name, query, values):
+    """The block of figures that stands in a period with something to count: one box each."""
+    before, after = ("<Card>", "</Card>") if name == "four" else ('<div class="tile">', "</div>")
+
+    def boxes(with_words):
+        lines = [
+            f'{before}<BigValue data={{{query}}} value={value} title="{title}"{fmt}'
+            + (f" comparison={value}_change {WORDS}" if with_words else "")
+            + f" />{after}\n"
+            for value, title, fmt in values
+        ]
+        return f'<div class="stat-cards {name}">\n{"".join(lines)}</div>\n'
+
     # All time has no period before it, so no comparison. Otherwise each figure has its
     # own line of words, the query's own: Evidence adds no arrow or colour to them.
-    ((all_time, compared),) = re.findall(
-        r"^\{#if inputs\.period === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
-        shown,
-        re.MULTILINE | re.DOTALL,
+    return (
+        "{#if period[0]?.kind === 'all'}\n\n"
+        f"{boxes(False)}\n{{:else}}\n\n{boxes(True)}\n{{/if}}\n"
     )
-    assert _big_values(all_time) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} />'
-        for name, title, fmt in SESSION_VALUES
-    ]
-    assert _big_values(compared) == [
-        f'<BigValue data={{session_totals}} value={name} title="{title}"{fmt} '
-        f"comparison={name}_change {WORDS} />"
-        for name, title, fmt in SESSION_VALUES
-    ]
-    assert section.count("<BigValue ") == 8
+
+
+def test_the_page_is_six_sections_in_cards_in_the_order_of_the_spec():
+    text = _page_text(HABITS)
+    _, opening, page = text.partition(f"\n{SHOWING}\n\n<div class=\"flex flex-col gap-6\">\n\n")
+    # Which days are shown is over everything, and each thing under it is in a card.
+    assert opening and re.search(r"<Settled [^>]*>\n$", text.partition(opening)[0])
+    assert list(_cards()) == list(CARDS)
+    assert page.startswith("{#if session_totals[0]?.sessions > 0}\n")
+    assert not re.search(r"^#", QUERY_BLOCK.sub("", text), re.MULTILINE)
+    # The three last ones stand beside each other on a laptop.
+    row = page.split('<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">\n', 1)[1]
+    assert re.findall(r'<(?:Card|BarList)[^>]* title="([^"]+)"', row) == list(CARDS)[2:]
+    # The explanations are the last thing on the page, each of them once.
+    assert row.endswith(f"</Card>\n\n</div>\n\n{HOW_IT_IS_COUNTED}\n</div>\n\n</Settled>\n")
+    for line in HOW_IT_IS_COUNTED.splitlines()[2:-1]:
+        assert not line or line[0] == "{" or text.count(line) == 1, line
+
+
+def test_the_session_totals_are_four_cards_or_one_sentence():
+    # With no session in the period there is no typical or longest one to show: one
+    # sentence stands in place of all four.
+    assert (
+        "{#if session_totals[0]?.sessions > 0}\n\n"
+        + _boxes("four", "session_totals", SESSION_VALUES)
+        + "\n{:else if session_totals.dataLoaded}\n\n"
+        '<Card title="Sessions">\n\nNo session started in this period.\n\n</Card>\n\n{/if}\n'
+    ) in _page_text(HABITS)
     # Each column they read is one the query gives.
     totals = _one(_site([], LAST_DAY, "UTC"), "session_totals", picked("all"))
     assert list(totals) == [
         column for name, _, _ in SESSION_VALUES for column in (name, f"{name}_change")
     ]
-    # The page says what a session and its length are, where the README says it too.
-    assert (
-        "A session is a run of plays with no more than 30 minutes between one and the next."
-        in section
-    )
-    assert "so a session of one play is 0 minutes long." in section
-    assert "The typical session is the median" in shown
 
 
-def test_the_busiest_hour_and_day_stand_above_the_overviews_clock():
-    section = _sections()["When I listen"]
-    ((shown, sentence),) = re.findall(
-        r"^\{#if busiest\[0\]\?\.plays > 0\}\n(.*?)^\{:else if busiest\.dataLoaded\}\n(.*?)"
-        r"^\{/if\}\n",
-        section,
-        re.MULTILINE | re.DOTALL,
+def test_the_busiest_hour_and_day_stand_above_the_clock():
+    # Two lines, as the facts of the Overview's number one are, with the day's share of the
+    # period's plays beside it. The clock is outside the `{#if}`: it is drawn, and its query
+    # run, whatever the period holds.
+    assert _cards()["When I listen"] == (
+        "\n{#if busiest[0]?.plays > 0}\n\n"
+        '<div class="facts">\n'
+        "<span>Busiest hour</span>\n"
+        "<div><Value data={busiest} column=hour /></div>\n"
+        "<span>Busiest day</span>\n"
+        "<div><Value data={busiest} column=day />{' · '}<Value data={busiest} "
+        "column=day_share /></div>\n"
+        "</div>\n\n"
+        "{:else if busiest.dataLoaded}\n\nNo plays in this period.\n\n{/if}\n\n" + CLOCK + "\n"
     )
-    # The day's share of the period's plays is the line under it. It is words, and no
-    # comparison with anything.
-    assert _big_values(shown) == [
-        '<BigValue data={busiest} value=hour title="Busiest hour" />',
-        f'<BigValue data={{busiest}} value=day title="Busiest day" comparison=day_share {WORDS} />',
-    ]
-    assert sentence.strip() == "No plays in this period."
-    # The clock is outside the `{#if}`: it is drawn, and its query run, whatever the period
-    # holds. It is drawn as the Overview draws it, where the title is the card's and the
-    # chart has the card's colour behind it.
-    assert section.endswith("{/if}\n\n" + CLOCK + "\n")
-    title = ' title="Plays by weekday and hour, New Zealand time"'
-    on_a_card = " echartsOptions={{backgroundColor: 'transparent'}}"
-    in_the_card = CLOCK.replace(title, "").replace(" emptySet", on_a_card + " emptySet")
-    assert (
-        '<Card title="Listening clock" note="Plays by weekday and hour, New Zealand time">\n\n'
-        f"{in_the_card}\n</Card>\n"
-    ) in _page_text(OVERVIEW)
     assert _page_text(HABITS).count("<Heatmap ") == 2
 
 
-def test_the_year_the_starts_and_the_lengths_are_each_one_stock_component():
-    sections = _sections()
-    assert sections["Every day for a year"] == f"\n{YEAR}\n"
-    assert sections["How long sessions last"] == f"\n{LENGTHS_CHART}\n"
-    # Where plays start: what the table counts, the sentence about what Spotify does not
-    # say, the table, and the note for a period that starts before the first sync day.
-    assert sections["Where plays start"] == (
-        f"\nWhat each counted play was started from. {NOT_RECORDED}\n\n{STARTS}\n"
-    )
-    # The table's rows are in the query's order, and stay in it: its columns can't be
-    # sorted. Each column is one the query gives.
+def test_the_year_the_starts_and_the_lengths_are_each_one_component():
+    cards = _cards()
+    assert cards["Every day for a year"] == f"\n{YEAR}\n"
+    assert cards["How long sessions last"] == f"\n{LENGTHS_CHART}\n"
+    # Where plays start: the rows, and the note for a period that starts before the first
+    # sync day, which stays in sight.
+    assert STARTS in _page_text(HABITS)
+    assert HOW_IT_IS_COUNTED.count(NOT_RECORDED) == 1
+    # The rows are in the query's order. Each column is one the query gives.
     con = _starts_site("UTC")
     assert list(_q(con, "starts", WEEK)[0]) == ["position", "started_from", "plays", "share"]
     assert list(_q(con, "session_lengths", WEEK)[0]) == ["position", "length", "sessions"]
@@ -1844,40 +1845,41 @@ def test_the_year_the_starts_and_the_lengths_are_each_one_stock_component():
     ]
 
 
-def test_the_skips_are_two_big_values_or_one_sentence_and_always_say_where_they_come_from():
-    section = _sections()["Skips"]
-    ((shown, sentence),) = re.findall(
-        r"^\{#if skips\[0\]\?\.recorded > 0\}\n(.*)^\{:else if skips\.dataLoaded\}\n(.*?)"
-        r"^\{/if\}\n",
-        section,
-        re.MULTILINE | re.DOTALL,
-    )
+def test_the_labels_under_the_year_are_its_weeks_days_and_the_gap_has_none(zone):
+    # The same three replacements, on every week the query gives.
+    swaps = re.findall(r"\.replace\('([^']*)', '([^']*)'\)", WEEK_LABELS)
+    assert len(swaps) == 3
+    con = _year_site(zone)
+    for inputs in (WEEK, picked("12m"), picked("all")):
+        weeks = {row["week"] for row in _q(con, "year_days", inputs)}
+        for week in weeks:
+            label = week
+            for old, new in swaps:
+                label = label.replace(old, new, 1)
+            wanted = r"" if week == GAP else r"\d{1,2} [A-Z][a-z]{2} \d{4}"
+            assert re.fullmatch(wanted, label), week
+
+
+def test_the_skips_are_two_figures_or_one_sentence_and_always_say_where_they_come_from():
     # A period with no play that says whether it was skipped has a sentence: no zero and
-    # no share.
-    assert sentence.strip() == "No play in this period says whether it was skipped."
-    ((all_time, compared),) = re.findall(
-        r"^\{#if inputs\.period === 'all'\}\n(.*?)^\{:else\}\n(.*?)^\{/if\}\n",
-        shown,
-        re.MULTILINE | re.DOTALL,
+    # no share. What the share is out of and where skips come from are one line, in sight: on
+    # All time the figures alone read as a share of every play. The last day a play says is in
+    # the closed section.
+    assert _cards()["Skips"] == (
+        "\n{#if skips[0]?.recorded > 0}\n\n"
+        + _boxes("two", "skips", SKIP_VALUES)
+        + '\n<div class="list-note"><Value data={skips} column=out_of /> '
+        "Only the export says.</div>\n\n"
+        "{:else if skips.dataLoaded}\n\n"
+        "No play in this period says whether it was skipped.\n\n"
+        '<div class="list-note">Only the export says whether a play was skipped.</div>\n\n'
+        "{/if}\n\n"
     )
-    assert _big_values(all_time) == [
-        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} />'
-        for name, title, fmt in SKIP_VALUES
-    ]
-    assert _big_values(compared) == [
-        f'<BigValue data={{skips}} value={name} title="{title}"{fmt} '
-        f"comparison={name}_change {WORDS} />"
-        for name, title, fmt in SKIP_VALUES
-    ]
-    # What the share is out of, under the two figures. The line starts with words, so it
-    # is a paragraph of its own and not run on after the figures.
-    assert shown.rstrip().endswith("\n\nThe share is <Value data={skips} column=out_of />")
-    # Where skips come from, and the last day a play says, is outside the `{#if}`.
-    assert section.endswith(
-        "{/if}\n\nOnly the export says whether a play was skipped. "
+    assert (
+        "Only Spotify's export says whether a play was skipped, not the sync. "
         "<Value data={skips} column=note />\n"
-    )
-    assert _page_text(HABITS).count("<BigValue ") == 8 + 2 + 4
+    ) in HOW_IT_IS_COUNTED
+    assert _page_text(HABITS).count("<BigValue ") == 8 + 4
 
 
 # A count is a whole number with a comma at each thousand, whatever its size. That every
@@ -1908,9 +1910,7 @@ def test_a_figure_in_one_of_the_pages_sentences_has_its_thousands_separated():
     assert (totals["sessions"], totals["sessions_change"]) == (1500, f"▲ 149,900% vs {before}")
     skips = _one(con, "skips", inputs)
     assert (skips["skipped"], skips["skipped_change"]) == (1200, f"▲ 119,900% vs {before}")
-    assert skips["out_of"] == (
-        "out of the 2,700 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 2,700 plays that say whether they were skipped."
     # And no text any of the page's queries gives holds four digits in a row but a year.
     assert bare_figures(con, HABITS, inputs) == []
 
@@ -1921,14 +1921,10 @@ def test_a_count_in_a_sentence_has_a_comma_at_each_thousand(zone):
     plays += [Play("2026-03-03", skipped=False)] * 234
     skips = _one(_session_site(zone, plays), "skips", picked("all"))
     assert (skips["recorded"], skips["skipped"]) == (1234, 1000)
-    assert skips["out_of"] == (
-        "out of the 1,234 plays in this period that say whether they were skipped."
-    )
+    assert skips["out_of"] == "Out of the 1,234 plays that say whether they were skipped."
     # Under a thousand there is none.
     few = _one(_session_site(zone, plays[:999]), "skips", picked("all"))
-    assert few["out_of"] == (
-        "out of the 999 plays in this period that say whether they were skipped."
-    )
+    assert few["out_of"] == "Out of the 999 plays that say whether they were skipped."
 
 
 def test_no_query_is_read_only_inside_a_block_that_can_be_off():
@@ -1936,10 +1932,13 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
     # and a mistake in it would pass. Each query here is read by a component or by an
     # `{#if}` that is outside every other `{#if}`: at the top level of the page.
     # What the page draws starts with the warning every page holds, whose `{#if}` reads
-    # its query, and then the period picker.
+    # its query, and then the period filter.
     text = _page_text(HABITS).rpartition("\n```\n")[2]
     assert text.startswith("\n{#if build_warning[0]?.failed > 0}\n")
-    assert "{/if}\n\n<ButtonGroup name=period " in text
+    assert "{/if}\n\n<PeriodFilter {months} {period} />\n\n<Settled " in text
+    # A closed section is not drawn at all, so nothing in it counts.
+    assert text.count(HOW_IT_IS_COUNTED) == 1
+    text = text.replace(HOW_IT_IS_COUNTED, "")
     depth = 0
     read_at_top = set()
     values_at_top = set()
@@ -1949,19 +1948,21 @@ def test_no_query_is_read_only_inside_a_block_that_can_be_off():
         if depth == 0:
             read_at_top.update(re.findall(r"data=\{(\w+)\}", line))
             read_at_top.update(re.findall(r"^\{#if (\w+)\[0\]", line))
+            read_at_top.update(re.findall(r" note=\{(\w+)\[0\]", line))
             values_at_top.update(re.findall(r"<Value data=\{(\w+)\}", line))
         if line.startswith("{#if "):
             depth += 1
     assert depth == 0
-    # `year` is the one query no component reads: the two queries that draw the year do.
-    assert read_at_top == set(page_queries(HABITS)) - {"year"}
+    # Two are read by no component of Evidence's: `year`, by the two queries that draw the
+    # year, and `asked`, by the period's. The filter reads the months.
+    assert read_at_top == set(page_queries(HABITS)) - {"year", "asked", "months"}
     # A `<Value>` reads the period there, so a mistake in that query stops the strict build
     # by itself: it is the one the build of planted mistakes below leaves out.
     assert "period" in values_at_top
     # The warning's query gets its planted mistake on every page at once, in
     # tests/test_dashboard_pages.py.
-    planted = set(PLANTED) | set(PLANTED_IN_THE_MONTH_LIST)
-    assert set(page_queries(HABITS)) - planted == {"build_warning", "period", "year"}
+    left_out = {"build_warning", "period", "year", "asked"}
+    assert set(page_queries(HABITS)) - set(PLANTED) == left_out
     assert "${year}" in page_queries(HABITS)["year_days"]
     assert "${year}" in page_queries(HABITS)["year_note"]
 
@@ -2012,10 +2013,6 @@ def test_a_period_with_no_plays_has_a_sentence_for_every_section(zone):
         days = [row for row in _q(con, "year_days", inputs) if row["day"]]
         assert {row["plays"] for row in days} == {0, None}, period
         assert [row["day"] for row in days if row["plays"] == 0] == [LAST_DAY], period
-    # A month the warehouse does not hold picks no days: no year either, and its card says so.
-    nothing = picked("month", month="1999-01")
-    assert _q(con, "year_days", nothing) == []
-    assert _one(con, "year_note", nothing)["days"] == 0
 
 
 # The whole page on the warehouse dbt builds from the fake data.
@@ -2148,6 +2145,7 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
     # here, and each is run above by its name.
     queries = sorted(page_queries(HABITS))
     assert queries == [
+        "asked",
         "build_warning",
         "busiest",
         "listening_clock",
@@ -2163,10 +2161,10 @@ def test_every_query_of_the_habits_page_is_one_this_file_runs():
         "year_note",
     ]
     this_file = Path(__file__).read_text(encoding="utf-8")
-    for name in queries:
+    # `asked` is the address's one line, the same on three pages: the filter's tests hold it.
+    for name in queries[1:]:
         assert re.search(rf'_(?:q|one)\(\s*\w+,\s*"{name}"', this_file), name
-    # Each compiles with the period picker alone: none reads a value the page has no
-    # picker for.
+    # Each compiles with the address alone: none reads a value the page has no picker for.
     for name in queries:
         assert "${" not in compiled(page_queries(HABITS), name, picked("7d"))
     # Each reads the site's own rows, or another query of the page, and nothing else.
@@ -2211,19 +2209,19 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     # No query of any page failed: the build printed no line that says one did.
     assert QUERY_FAILED not in result.stdout + result.stderr
     habits = built_text(build, "habits").replace("&#39;", "'").replace("&quot;", '"')
-    # The page as it first loads, on the last 30 days: a sentence in every section. A chart
+    # The page as it first loads, on the month of the last day: a sentence in every section. A chart
     # is drawn in the browser, so the built file holds a card only when it is empty.
     assert "Data to 8 November 2026 Habits" in habits
-    assert "Showing 10 Oct 2026 to 8 Nov 2026" in habits
+    assert "Showing 1 to 8 Nov 2026" in habits
     # Sessions, and how long they last: the sentence, and the chart's own.
     assert habits.count("No session started in this period.") == 2
     # When I listen. The clock is drawn all the same, with nothing played in any cell.
     assert "No plays in this period." in habits
     # Every day for a year: the year is drawn, and the sentence above it says which days.
     assert (
-        "The 365 days from 9 Nov 2025 to 8 Nov 2026, the period's last day. Each column is a "
-        "week, with Monday at the top. The days right of the gap are in the period, which "
-        "starts on 10 Oct 2026. The data starts on 1 Jan 2026, so the days before it are blank."
+        "The 365 days from 9 Nov 2025 to 8 Nov 2026, the period's last day. "
+        "The days right of the gap are in the period, which "
+        "starts on 1 Nov 2026. The data starts on 1 Jan 2026, so the days before it are blank."
     ) in habits
     assert "No days in this period." not in habits
     # Where plays start: no rows and so no zero, and why.
@@ -2231,10 +2229,12 @@ def test_the_strict_build_draws_the_habits_page_on_a_period_with_no_plays_at_all
     assert (
         "Only the sync records what a play was started from, and no play here says yet."
     ) in habits
-    assert NOT_RECORDED in habits
+    # The explanations are in a section that starts closed, which is not built.
+    assert "How this is counted" in habits
+    assert NOT_RECORDED not in habits
     # Skips.
     assert "No play in this period says whether it was skipped." in habits
-    assert "Only the export says whether a play was skipped. No play here says yet." in habits
+    assert "Only the export says whether a play was skipped." in habits
     # No figure is drawn for a period with nothing in it.
     for title in ("Typical session", "Busiest hour", "Skipped plays", "Share skipped"):
         assert title not in habits, title
@@ -2252,24 +2252,16 @@ PLANTED = {
     "starts": ("plays.date_nz >= first_sync.first_day", "plays.date_nz >= first_sync.first_dayy"),
     "session_lengths": ("found.minutes >= lengths.at_least", "found.minutes >= lengths.at_leastt"),
     "skips": ("count(plays.skipped) as recorded", "count(plays.skippedd) as recorded"),
-}
-# The month list's query has a build of its own. When it fails the month has no value, so
-# no query that reads the period is run, and the build names this one alone: planted with
-# the rest, it would hide them.
-PLANTED_IN_THE_MONTH_LIST = {
-    "months": ("    month_label\nfrom backtrack.days", "    month_labell\nfrom backtrack.days"),
+    "months": ("    max(day) as last_day\nfrom", "    max(dayy) as last_day\nfrom"),
 }
 # The query left is `period`. A `<Value>` reads it, and a failed query a Value reads stops
 # Evidence's strict build by itself (tests/test_dashboard_pages.py).
 
 
 @needs_node
-@pytest.mark.parametrize(
-    "planted", [PLANTED, PLANTED_IN_THE_MONTH_LIST], ids=["its own queries", "the month list"]
-)
-def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path, planted):
+def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path):
     def plant(page):
-        for good, bad in planted.values():
+        for good, bad in PLANTED.values():
             assert page.count(good) == 1, good
             page = page.replace(good, bad)
         return page
@@ -2283,4 +2275,4 @@ def test_a_bad_column_in_any_habits_query_is_named_by_the_build(tmp_path, plante
     # fails and removes the site (tests/test_dashboard_make.py).
     printed = (result.stdout + result.stderr).splitlines()
     named = {line.strip().split(" |")[0] for line in printed if QUERY_FAILED in line}
-    assert named >= set(planted), (sorted(set(planted) - named), printed[-40:])
+    assert named >= set(PLANTED), (sorted(set(PLANTED) - named), printed[-40:])

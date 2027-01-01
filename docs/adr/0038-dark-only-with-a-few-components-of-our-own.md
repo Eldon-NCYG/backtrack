@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-30
+- **Changed by:** [ADR 0039](0039-the-period-lives-in-the-address.md). The period filter is a component of our own, and so is the one that keeps a page's figures on one period.
 
 ## Context
 
@@ -50,4 +51,7 @@ Until now a page could use nothing but stock components, with two exceptions: th
 - A query that fails in the layout stops the build, as one behind a `<Value>` does. What the build prints then is "Internal Error", with no word of which query.
 - The frame, the width and the colours are on every page. Only the Overview is laid out in cards so far, and only it takes its covers from the new query. The Charts page and the detail pages still write theirs in their own queries, and a test holds the Charts page's picks and the new query's equal.
 - One thing differs for now. An item whose album or playlist has no image keeps its link on the Overview, where the cover shows its initials. The Charts page draws a plain square with no link.
+- Since 31 December 2026 the Charts and the Habits pages are laid out in cards too, and the Charts page takes its covers from the new query. So the two lines above are now about the detail pages alone. Where plays start on the Habits page is rows of our own, `BarList`, with a thin bar under each group's plays and share. The bar shows the share again and has no axis, so it is part of a list and not a chart of our own.
+- The three detail pages followed the same day. They are laid out in cards and take their covers from the new query, so no page writes a cover in its own queries, and an item whose album or playlist has no image keeps its link everywhere. Only Data health still has the frame and the colours alone.
+- Data health came last, also on 31 December 2026, so every page is laid out in cards. It has three more components: `Status`, a status in words behind an icon drawn in the component, `StatusTile`, a status figure in a card, and `StatusList`, a list in a card whose rows have a status. Its five stock tables became such lists: with their own lines, widths and scroll box they were the last part of the site that looked different, and on a phone their last column was out of sight. So the third point of the decision is now about charts, tabs and text boxes: no page has a stock table.
 - The site still asks no other server for a font, a script or a style. A cover's image and DuckDB's Parquet reader are the only requests that leave it, as before.

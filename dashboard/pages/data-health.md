@@ -23,7 +23,8 @@ with judged as (
     select
         count(*) as days,
         coalesce(sum(least(runs, expected_runs)), 0) as runs_there,
-        coalesce(sum(expected_runs), 0) as runs_expected
+        coalesce(sum(expected_runs), 0) as runs_expected,
+        count(*) filter (where is_short) as short_days
     from backtrack.sync_days
     where
         day is not null
@@ -68,6 +69,13 @@ select
         else printf('%,d', cast(judged.runs_there as integer))
             || ' of ' || printf('%,d', cast(judged.runs_expected as integer))
     end as expected_runs,
+    -- The same verdict as the short days' own sentence.
+    case
+        when judged.days = 0 then '– No verdict'
+        when judged.short_days = 0 then '✓ No short day'
+        when judged.short_days = 1 then '▲ Short day'
+        else '▲ Short days'
+    end as runs_state,
     case
         when judged.days = 0 then 'no day in the last 30 has a verdict'
         when judged.days = 1 then 'expected runs, over 1 day with a verdict'
@@ -140,7 +148,7 @@ select
                 || ' has a verdict: each shows its count and no more.'
         else 'A whole day has ' || printf('%,d', cast(expected as integer))
             || ' runs, on the two days the clocks change too. A day with fewer is short:'
-            || ' it is marked ▲ and listed below with its number. More is no fault. A day'
+            || ' it is marked ▲ and listed under Short days with its number. More is no fault. A day'
             || ' before the schedule began has no verdict, and neither has the day of the'
             || ' last load, which was not over.'
     end as verdicts,
@@ -182,10 +190,14 @@ with counted as (
 select
     cast(open_gaps as integer) as open_gaps,
     case
-        when gaps = 0 then '✓ none found'
-        when open_gaps = 0 then '✓ all ' || printf('%,d', cast(gaps as integer))
+        when open_gaps = 0 then '✓ None open'
+        else '⚠ Open'
+    end as state,
+    case
+        when gaps = 0 then 'none found'
+        when open_gaps = 0 then 'all ' || printf('%,d', cast(gaps as integer))
             || ' filled by the export'
-        else '⚠ of ' || printf('%,d', cast(gaps as integer)) || ' found, '
+        else 'of ' || printf('%,d', cast(gaps as integer)) || ' found, '
             || printf('%,d', cast(filled as integer)) || ' filled by the export'
     end as note
 from counted
@@ -217,6 +229,11 @@ with counted as (
 
 select
     cast(no_name as integer) as no_name,
+    case
+        when played_from = 0 then '– Nothing to judge'
+        when no_name = 0 then '✓ All named'
+        else 'ℹ Information'
+    end as state,
     case
         when played_from = 0 then 'no playlist played from yet'
         else 'of ' || printf('%,d', cast(played_from as integer)) || ' played from'
@@ -461,89 +478,81 @@ order by position
 
 {/if}
 
-This page is about the pipeline and not about a period, so it has no period picker. Every time on it is New Zealand time.
+This page is about the pipeline and not about a period, so it has no period filter. Every time on it is New Zealand time.
 
-<BigValue data={sync} value=word title="Sync, as of the last load" comparison=last_run comparisonDelta=false comparisonTitle="" />
-<BigValue data={sync} value=expected_runs title="Runs in the last 30 days" comparison=expected_note comparisonDelta=false comparisonTitle="" />
-<BigValue data={build} value=word title="Last build" comparison=finished comparisonDelta=false comparisonTitle="" />
-<BigValue data={gap_totals} value=open_gaps fmt=num0 title="Possible gaps still open" comparison=note comparisonDelta=false comparisonTitle="" />
-<BigValue data={nameless} value=no_name fmt=num0 title="Playlists with no name" comparison=note comparisonDelta=false comparisonTitle="" />
-<BigValue data={answers} value=word title="Playlist answers" comparison=last_saved comparisonDelta=false comparisonTitle="" />
+<div class="flex flex-col gap-6">
 
-## The sync
+<div class="stat-cards six">
+<StatusTile data={sync} title="Sync, as of the last load" value=word note=last_run />
+<StatusTile data={sync} title="Runs in the last 30 days" value=expected_runs state=runs_state note=expected_note />
+<StatusTile data={build} title="Last build" value=word note=finished />
+<StatusTile data={gap_totals} title="Possible gaps still open" value=open_gaps state=state note=note />
+<StatusTile data={nameless} title="Playlists with no name" value=no_name state=state note=note />
+<StatusTile data={answers} title="Playlist answers" value=word note=last_saved />
+</div>
 
-Sync status: <Value data={sync} column=sentence />
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+<div class="grid min-w-0 grid-rows-[auto_1fr] gap-6">
+<Card title="The sync">
+<h3 class="sentence-title">Sync status</h3>
+<Status data={sync} column=sentence />
+</Card>
+<Card title="Playlists">
+<h3 class="sentence-title">Playlists with no name</h3>
+<Status data={nameless} column=sentence />
+<h3 class="sentence-title">Playlist answers</h3>
+<Status data={answers} column=sentence />
+</Card>
+</div>
+<div class="grid min-w-0 lg:col-span-2">
+<Card title="Runs per day" note="Runs saved on each of the last 30 days">
 
-Nothing here knows the time now. The sync is judged as of the last load: the last time `make load` filled the warehouse.
-
-### Runs per day
-
-<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 title="Runs saved on each of the last 30 days" subtitle={expected_line[0]?.label} yMax={Number(expected_line[0]?.axis_end) || undefined} yAxisTitle="Runs" echartsOptions={{xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
+<BarChart data={run_days} x=day_label y=runs yFmt=num0 series=verdict sort=false swapXY=true labels=true seriesLabels=false labelFmt=num0 chartAreaHeight=130 seriesColors={{'Full day': 'primary', '▲ Short day': 'accent', 'No verdict': 'base-content-muted'}} subtitle={expected_line[0]?.label} yMax={Number(expected_line[0]?.axis_end) || undefined} yAxisTitle="Runs" echartsOptions={{backgroundColor: 'transparent', xAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No run is saved yet.">
 {#if expected_line[0]?.runs > 0}
     <ReferenceLine data={expected_line} y=runs hideValue=true />
 {/if}
 </BarChart>
 
+</Card>
+</div>
+</div>
+
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+<StatusList data={short_days} title="Short days" empty="No short day to list." name=day facts={{runs: 'Runs saved', expected: 'Expected', missing: 'Missing'}} rows={8}>
+<Status data={runs_note} column=short />
+</StatusList>
+<StatusList data={gap_rows} title="Possible gaps" empty="No possible gap: no run brought back 50 plays it had not seen before." name=status facts={{run_before: 'Run before', found_at: 'Run that found it'}} detail=what rows={8} />
+</div>
+
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+<StatusList data={result_counts} title="The last dbt build" empty="The build gave no results." name=result count=models_and_tests countTitle="Models and tests" countOne="model or test">
+<h3 class="sentence-title">Last build</h3>
+<Status data={build} column=sentence />
+</StatusList>
+<StatusList data={not_passed} title="What did not pass" empty="Every model and test passed." name=name detail=kind status=result rows={10} />
+<StatusList data={checks} title="The site's rows against the marts" empty="Nothing to check: the warehouse gave no figures." name=figure facts={{from_the_sites_rows: "From the site's rows", in_the_marts: 'Counted again from the marts'}} status=result />
+</div>
+
+<Details title="How this is counted">
+
+Nothing here knows the time now. The sync is judged as of the last load: the last time `make load` filled the warehouse.
+
 What the bars are: <Value data={runs_note} column=bars />
 
 What a verdict is: <Value data={runs_note} column=verdicts />
 
-Short days: <Value data={runs_note} column=short />
-
-<DataTable data={short_days} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No short day to list.">
-    <Column id=day title="Short day" />
-    <Column id=runs fmt=num0 title="Runs saved" />
-    <Column id=expected fmt=num0 title="Expected" />
-    <Column id=missing fmt=num0 title="Missing" />
-</DataTable>
-
-## Possible gaps
-
-Spotify hands the sync the last 50 plays and no more. When a run brings back 50 plays and has seen none of them before, plays older than those 50 may have been missed. Each such run is listed here, newest first, with the run before it. Nothing says a play was lost, only that one could have been. A gap is filled by the export when the export's last play is at or after the run that found it: the export then holds every play of that time.
-
-<DataTable data={gap_rows} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="No possible gap: no run brought back 50 plays it had not seen before.">
-    <Column id=run_before title="Run before" />
-    <Column id=found_at title="Run that found it" />
-    <Column id=what title="What happened" wrap=true />
-    <Column id=status title="Status" />
-</DataTable>
-
-## Playlists
-
-Playlists with no name: <Value data={nameless} column=sentence />
-
-Playlist answers: <Value data={answers} column=sentence />
+Spotify hands the sync the last 50 plays and no more. When a run brings back 50 plays and has seen none of them before, plays older than those 50 may have been missed. Each such run is listed under Possible gaps, newest first, with the run before it. Nothing says a play was lost, only that one could have been. A gap is filled by the export when the export's last play is at or after the run that found it: the export then holds every play of that time.
 
 Each run of the sync asks Spotify for the details of every playlist its plays were started from. Only playlists that have had an answer are judged: a playlist Spotify made never gets one. A playlist that was deleted or made private after its last play can't be answered again, so it can stay behind for good, though every other answer keeps up.
 
-## The last dbt build
+The last dbt build finished after the warehouse was last loaded: `make dashboard-build` makes sure of that before it builds, and writes no site when a load came later.
 
-Last build: <Value data={build} column=sentence />
+A build failed when a model or a test failed. A warning alone is not a failure. A model or a test is skipped when something it reads failed first. Each one that did not pass is named under What did not pass.
 
-That build finished after the warehouse was last loaded: `make dashboard-build` makes sure of that before it builds, and writes no site when a load came later.
-
-<DataTable data={result_counts} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="The build gave no results.">
-    <Column id=result title="Result" />
-    <Column id=models_and_tests fmt=num0 title="Models and tests" />
-</DataTable>
-
-A build failed when a model or a test failed. A warning alone is not a failure. A model or a test is skipped when something it reads failed first. Each one that did not pass is named here:
-
-<DataTable data={not_passed} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Every model and test passed.">
-    <Column id=name title="Name" />
-    <Column id=kind title="Kind" />
-    <Column id=result title="Result" />
-</DataTable>
-
-## The site's rows against the marts
-
-Each figure below is counted twice, for all time: once in the browser, from the rows the site was built with, counted the way the pages count, and once by the warehouse, straight from the marts. A difference means the site's rows don't match the marts. It is not a check of each page's own queries.
-
-<DataTable data={checks} rows=all downloadable=false sortable=false emptySet=pass emptyMessage="Nothing to check: the warehouse gave no figures.">
-    <Column id=figure title="Figure" />
-    <Column id=from_the_sites_rows fmt=num0 title="From the site's rows" />
-    <Column id=in_the_marts fmt=num0 title="Counted again from the marts" />
-    <Column id=result title="Check" />
-</DataTable>
+Each figure under The site's rows against the marts is counted twice, for all time: once in the browser, from the rows the site was built with, counted the way the pages count, and once by the warehouse, straight from the marts. A difference means the site's rows don't match the marts. It is not a check of each page's own queries.
 
 Plays are counted plays: a skipped or a short play is not one. A session is counted when it has a counted play.
+
+</Details>
+
+</div>
