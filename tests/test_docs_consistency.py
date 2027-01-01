@@ -370,16 +370,6 @@ def test_docs_agree_on_which_source_belongs_to_which_phase():
 
     assert "**Phase 1 is the scheduled sync**" in _read("CLAUDE.md")
 
-    sources = _read("docs/data-sources.md")
-    headings = [line for line in sources.splitlines() if line.startswith("## ")]
-    api_heading = next(line for line in headings if "Web API" in line)
-    export_heading = next(line for line in headings if "export" in line)
-    assert "phase 1" in api_heading
-    assert "phase 3" in export_heading
-    assert "| | API (phase 1) | Export (phase 3) |" in sources.splitlines()
-    # Spotify can take up to 30 days to deliver it, which is why it waits (ADR 0020).
-    assert _table_row(sources, "Arrives")[2] == "Up to 30 days after asking"
-
 
 def test_no_doc_still_carries_the_export_first_wording():
     # Phrases the export-first plan used. The ADRs are left out: they describe the old plan.
@@ -582,16 +572,6 @@ def test_adr_0008_records_that_the_sync_fetches_playlist_details_and_the_docs_ag
         "details of each playlist the plays were started from. A failed lookup never fails "
         "the run."
     ) in _read(ADR_INDEX)
-
-    sources = _section(
-        _read("docs/data-sources.md"), "## Spotify Web API: playlist details (phase 1)"
-    )
-    assert f"after the plays are saved ([ADR 0008]({link}))" in sources
-    assert "`GET /v1/playlists/{id}`" in sources
-    assert "leaves out the track list" in sources
-    assert "`playlist-read-private` and `playlist-read-collaborative`" in sources
-    assert "A playlist made by Spotify answers 404." in sources
-    assert "`make fake` writes playlist answers with these same fields" in sources
 
     # The rule the ADR overrides was the old phase 2 plan's. Since ADR 0019 it is phase 3's,
     # which builds the first lookups (ADR 0020 kept them there, with the export), and it
@@ -1661,17 +1641,7 @@ def test_no_tracked_file_carries_a_notion_address():
             assert address not in text, f"{name}: {address}"
 
 
-def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
-    sources = _read("docs/data-sources.md")
-    api = sources[sources.index("## Spotify Web API") : sources.index("## Spotify extended")]
-    assert "last 50 plays" in api
-    assert "`user-read-recently-played`" in api
-    assert "doesn't return podcast" in api
-    assert "needs Spotify Premium" in api
-    assert "refresh token lasts 6 months" in api
-    assert "`http://127.0.0.1:<port>`" in api
-    assert "`localhost` is rejected" in api
-
+def test_the_spotify_runbook_states_the_limits_and_the_redirect_the_template_uses():
     runbook = _read("docs/runbooks/spotify-api-setup.md")
     assert "Premium" in runbook
     assert "6 months" in runbook
@@ -1682,51 +1652,8 @@ def test_docs_state_the_spotify_limits_checked_on_2026_11_25():
     assert redirect and redirect.group(1) == "http://127.0.0.1:8888/callback"
 
 
-def test_docs_record_what_the_live_response_showed():
-    # The fake generator and the loader's key both rest on these findings.
-    live = _section(_read("docs/data-sources.md"), "### What a live response showed")
-    assert "`after` is exclusive" in live
-    assert "`cursors.after` equals the newest `played_at`" in live
-    assert '`"cursors": null`' in live
-    assert "Two different tracks can carry the same `played_at`" in live
-    assert "`context` is null on some plays" in live
-    assert "`played_at` alone can't identify a play. `played_at` plus the track ID can." in live
-    assert "Refreshing the access token doesn't return a new refresh token" in live
-    assert "Checked against my own account on 2026-11-28" in live
-    assert "`make fake`" in live
-
-    # The phase spec must not still ask a question the live check answered.
-    questions = _section(_read(PHASE_2), "## Open questions")
-    assert "Check on real data before choosing the key" not in questions
-
-
-def test_the_first_real_load_showed_the_key_of_a_play_holds_and_the_question_is_closed():
-    # The key waited on real data. The first real load, on 2026-12-18, is what answered it.
-    sources = _read("docs/data-sources.md")
-    showed = _section(sources, "### What the first real load showed")
-    # The whole section, word for word: a count written in words, a track's name or a
-    # sentence taking the finding back would each pass a check of phrases alone.
-    assert showed.strip().split("\n\n") == [
-        "The key of a play waited on real data. `make load` checks it every time it runs: "
-        "it counts the responses that hold the same `played_at` and track ID twice. The "
-        "first real load ran on 2026-12-18, across every response saved so far. It found "
-        "none, as in the fake data: within a response, no two plays share the pair.",
-        "So `played_at` plus the track ID is the key of a play, and the one `stg_plays` "
-        f"removes the repeats on ([ADR 0021](adr/{ADR_0021})). The same pair in two "
-        "responses is one play, seen twice.",
-    ]
-    # Nothing about the plays themselves: no count of plays, rows, files or responses. The
-    # only digits are the date and the ADR's number.
-    assert not re.search(r"\d", showed.replace("2026-12-18", "").replace("0021", ""))
-    assert "\u2014" not in showed
-    assert "://" not in showed
-    # It sits after what the first live response showed, which is still there.
-    assert (
-        sources.index("### What a live response showed")
-        < sources.index("### What the first real load showed")
-        < sources.index("### Access and limits")
-    )
-
+def test_phase_2_asks_nothing_more_about_the_key_of_a_play():
+    # The key waited on real data. The first real load, on 2026-12-18, answered it.
     # The phase 2 spec no longer asks. One question is left: the start or end of a play.
     questions = _section(_read(PHASE_2), "## Open questions")
     assert "key of a play" not in questions
@@ -3427,16 +3354,6 @@ def test_every_other_doc_names_the_adr_0020_phase_of_each_piece_it_mentions():
             "Evidence site, set up in phase 4, step 1, after phases 2 and 3 build the marts on "
             "the whole history.",
             "Phase 3 loads the export before the dashboard is built",
-        ),
-        "docs/data-sources.md": (
-            "Phase 2 loads the API plays into the warehouse, and phase 3 uploads the export to "
-            "the same raw zone and loads it as the backfill",
-            "## Spotify extended streaming history (export, phase 3)",
-            "Spotify says it can take up to 30 days to arrive",
-            "Phase 4's MusicBrainz genre fallback looks recordings up by it.",
-            "`ip_addr` (dropped by the uploader before anything leaves the laptop, and never "
-            "stored)",
-            "the union in `stg_plays` (phase 3)",
         ),
         ".env.example": (
             "# The DuckDB file the loader writes and dbt builds in (phase 2).",
@@ -5937,10 +5854,6 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
     assert "Every audio file of the export is in the raw zone" in _read(PHASES_INDEX)
     for path in (PHASE_3, PHASES_INDEX):
         assert "Every file of the" not in _read(path), path
-    # What the ADR says about the download was read off names, sizes and types, by nobody
-    # in particular, and what fills which fields is still to be checked on the values.
-    assert "Only file names, sizes, field names and types were read, never values" in adr
-    assert "the profile in phase 3, step 5 checks it" in _read("docs/data-sources.md")
     # What it changes in ADR 0003: the table is rebuilt, the raw zone folder is not.
     rebuilt = _bullet(decision, "The loader rebuilds the table, not the raw zone.")
     for phrase in ("`raw.plays_export`", "write-once", "tops up its local copy"):
@@ -6082,13 +5995,6 @@ def test_adr_0027_puts_the_export_in_one_folder_per_delivery_and_the_docs_follow
         "the export is loaded with the row count and date range the dry run printed."
     )
     assert original.endswith("([the runbook](../runbooks/request-spotify-export.md)).")
-    # The format doc says how a cleaned file is written too, in the same words.
-    assert (
-        "A cleaned file, fake or real, is written as compact JSON: the same records and "
-        "fields in the same order, text that isn't ASCII kept as text, and no spacing "
-        "between them."
-    ) in " ".join(_read("docs/data-sources.md").split())
-
     # No doc says the export is not loaded: `raw.plays_export` is.
     for path in _non_adr_docs():
         assert "Nothing loads the export yet" not in path.read_text(encoding="utf-8"), path.name
@@ -6171,13 +6077,6 @@ def test_the_docs_say_the_uploader_is_built_and_nothing_of_phase_3_is_still_to_c
     )
     assert (ROOT / "ingestion" / "export" / "upload_export.py").is_file()
     assert upload_export.DROPPED == "ip_addr"
-
-    # The data sources doc: the fake raw zone's copy is the cleaned one.
-    assert (
-        "The fake raw zone gets the cleaned copy: `make fake` then lands each file there "
-        "with `ip_addr` dropped, using the uploader's own cleaning and its proof of it "
-        "(`ingestion/export/upload_export.py`)."
-    ) in _read("docs/data-sources.md").splitlines()
 
 
 def test_the_export_runbook_gives_the_upload_as_numbered_steps_and_the_way_back():
@@ -6365,125 +6264,133 @@ EXPORT_FIELD_TYPES = {
 }
 
 
-def test_data_sources_lists_the_exports_23_fields_and_the_generator_writes_the_same():
+# What each source gives, as the models rest on it.
+SOURCES_COMPARED = [
+    ["Web API", "Export"],
+    ["Reach", "Last 50 plays", "Account lifetime"],
+    ["Arrives", "On request", "Up to 30 days after asking"],
+    [
+        "Play time, in UTC",
+        "`played_at` (the play's end, to the millisecond)",
+        "`ts` (the play's end, to the second)",
+    ],
+    ["How long I listened", "No, only the track's full length", "`ms_played`"],
+    ["Skips, shuffle, start and end reasons", "No", "Yes"],
+    ["Track, artist and album IDs, ISRC", "Yes", "Track URI and names only"],
+    ["Playlist it was played from", "Yes", "No"],
+    ["Podcasts", "No", "Yes, and audiobooks (left out in staging)"],
+]
+
+
+def test_data_sources_is_short_and_agrees_with_what_the_code_asks_for_and_reads():
+    """The page is what Spotify gives us and what to watch out for. Reasons are in the ADRs."""
     from ingestion.api import fake_api
+    from ingestion.api import sync_recently_played as sync
     from ingestion.export import fake_export
+    from ingestion.lookups import enrich_tracks
 
-    sources = _read("docs/data-sources.md")
-    export = _section(sources, "## Spotify extended streaming history (export, phase 3)")
+    text = _read("docs/data-sources.md")
+    assert re.findall(r"^## (.+)$", text, re.MULTILINE) == [
+        "The two sources",
+        "Recently played",
+        "Playlists",
+        "Track lookups",
+        "The export",
+        "Access and limits",
+        "Images",
+        "Fake data",
+    ]
+    # It was 3,000 words, with its answered questions and the fake data's every case.
+    words = len(re.sub(r"```.*?```", "", text, flags=re.DOTALL).split())
+    assert words <= 1100, f"{words} words: keep the page an overview"
 
-    # The table: one row per field, in the order a record carries them.
-    fields = _section(export, "### The fields of a record")
-    rows = re.findall(r"^\| `(\w+)` \| ([^|]+?) \|$", fields, re.MULTILINE)
-    listed = [name for name, _ in rows]
-    assert len(listed) == len(set(listed)) == 23
-    assert listed == list(fake_export.FIELDS)
-    assert "Every record has the same 23 fields" in export
+    # The facts a model or the loader rests on.
+    sources = _section(text, "## The two sources")
+    rows = [line.strip("| ").split(" | ") for line in sources.splitlines() if line[:2] == "| "]
+    assert rows == SOURCES_COMPARED
+    for section, phrase in (
+        ("The two sources", "only plays of 30 seconds or more that weren't skipped are counted"),
+        ("The two sources", f"([ADR 0032](adr/{ADR_0032}))"),
+        ("Recently played", f"The sync asks for all {sync.PAGE_SIZE}."),
+        ("Recently played", "so they can't reach further back. `after` is exclusive."),
+        ("Recently played", "`items` is empty and `cursors` is null. It is not an error."),
+        ("Recently played", "Two different tracks can have the same `played_at`."),
+        ("Recently played", f"`played_at` plus the track ID ([ADR 0021](adr/{ADR_0021}))"),
+        ("Recently played", "sometimes twice in one, so `stg_plays` keeps one of each"),
+        ("Recently played", "a playlist, an album, an artist, or null"),
+        ("Playlists", "a `fields` filter that leaves out the track list"),
+        ("Playlists", "Private and shared ones need `playlist-read-private`"),
+        ("Playlists", "Playlists made by Spotify answer 404"),
+        ("Track lookups", "It needs no scope."),
+        ("Track lookups", "That is saved too, so it isn't asked for again."),
+        ("Track lookups", "each answer is saved under the ID that was asked for"),
+        ("Track lookups", '`"reason": "QUOTA_EXCEEDED"`'),
+        ("Track lookups", "Spotify says not to retry until the `Retry-After` time has passed"),
+        ("Track lookups", f"([ADR 0031](adr/{ADR_0031}))"),
+        ("The export", "It also holds video files and a PDF, which are left out"),
+        ("The export", f"([ADR 0027](adr/{ADR_0027}))"),
+        ("The export", "not byte for byte the delivered file"),
+        ("Access and limits", "It needs Spotify Premium, and stops working if Premium lapses."),
+        ("Access and limits", "An access token lasts 1 hour."),
+        ("Access and limits", "**refresh token lasts 6 months**"),
+        ("Access and limits", "refreshing neither extends it nor returns a new one"),
+        ("Access and limits", "ISRCs are still returned"),
+        ("Access and limits", "`http://127.0.0.1:<port>`. `localhost` is rejected."),
+        ("Access and limits", "the sync and the lookups share it"),
+        ("Images", "never download the image"),
+        ("Images", "uncropped with nothing on top"),
+        ("Images", "link it to its page on Spotify, and show the Spotify logo"),
+        ("Images", "the logo is the white one, unaltered, at least 70 px wide"),
+        ("Images", "Small covers get corners of 4 px and large ones 8 px."),
+        ("Images", "expires in less than a day"),
+    ):
+        assert phrase in _section(text, f"## {section}"), phrase
 
-    # Each type the doc gives is the type the fake export writes: every kind of value
-    # the doc lists shows up in the fake records, and no other kind does.
+    # The requests it names are the ones the code makes, and the example is the shape read.
+    for section, url, base in (
+        ("Recently played", "/v1/me/player/recently-played", sync.RECENTLY_PLAYED_URL),
+        ("Playlists", "/v1/playlists/", sync.PLAYLIST_URL),
+        ("Track lookups", "/v1/tracks/", enrich_tracks.TRACK_URL),
+    ):
+        assert f"`GET {url}" in _section(text, f"## {section}"), url
+        assert base.startswith(f"https://api.spotify.com{url}"), base
+    (example,) = re.findall(r"```json\n(.*?)\n```", text, re.DOTALL)
+    (item,) = json.loads(example)["items"]
+    assert item["track"]["name"] == "Never Gonna Give You Up"
+    assert set(item) == {"played_at", "track", "context"}
+
+    # The export's fields, in the order a record carries them, each with the types the fake
+    # export writes: every kind of value listed shows up in its records, and no other does.
+    export = _section(text, "## The export")
+    rows = re.findall(r"^\| `(\w+)` \| ([^|]+?) \|$", export, re.MULTILINE)
+    assert [name for name, _ in rows] == list(fake_export.FIELDS)
+    assert f"the same {len(fake_export.FIELDS)} fields" in export
     files = fake_export.build_export(1, fake_api.build_responses(1, 7))
     records = [record for _, file_records in files for record in file_records]
     for name, said in rows:
         kind = said.partition(" (")[0]
-        assert kind in EXPORT_FIELD_TYPES, (name, said)
         assert {type(record[name]) for record in records} == EXPORT_FIELD_TYPES[kind], name
-    # The one field with a note: it is listed because it arrives, and never kept.
-    (ip_addr,) = [said for name, said in rows if name == "ip_addr"]
-    assert ip_addr == "text (dropped before the upload, never stored)"
-    assert [said for _, said in rows if "(" in said] == [ip_addr]
+    assert dict(rows)["ip_addr"] == "text (dropped before the upload, never stored)"
 
-    # What the download holds beyond the audio files, and what it doesn't hold.
-    assert "There is no user agent field." in export
-    assert "`Streaming_History_Video_*.json`" in export
-    (left_out,) = [line for line in export.splitlines() if "a PDF" in line]
-    assert "Both are left out" in left_out
-    assert f"([ADR 0027](adr/{ADR_0027}))" in left_out
+    # Nothing counted or dated from my real data: every number in the prose is one of these,
+    # and the only dates are the example's and the two days Spotify's docs were read.
+    limits = ["50", "50", "30", "30", "50", "50"]  # the plays, the days and the seconds
+    answers = ["218", "700", "404", "403", "404", "429"]  # the sizes and the statuses
+    dates = ["2026", "11", "25", "2026", "12", "24", "2026"]
+    rest = ["23", "1", "6", "70", "4", "8"]  # the fields, the tokens' lives and the pixels
+    assert _numbers_in_prose(text) == sorted([*limits, *answers, *dates, *rest])
+    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", text)) == {
+        "2026-11-24",
+        "2026-11-25",
+        "2026-12-24",
+    }
 
-    # Nothing counted or dated from the real export. Every number in the section's prose
-    # is one of these and appears this many times, so a count can't come in under any
-    # wording, with any noun or none, or by matching a number the section already uses.
-    assert _numbers_in_prose(export) == sorted(
-        [
-            "30",  # Spotify says an export can take up to 30 days to arrive
-            *("2026", "12", "22"),  # the day the download was looked at
-            "23",  # "Every record has the same 23 fields"
-            *("3", "5"),  # "the profile in phase 3, step 5 checks it"
-            "23",  # the fake export has "these same 23 fields"
-            "30",  # the fake export holds "a play under 30 seconds"
-            # Two more since the union (ADR 0032), both the rule for a counted play and
-            # neither a count of anything: the fake week's shared plays each "ran 30
-            # seconds or more", and the fake week holds "a play under 30 seconds that the
-            # fake API never returned".
-            *("30", "30"),
-        ]
-    )
-    # The section says what the fake export holds for the union, as rules and never as a
-    # number of records: what the two sources share, what only one has, and the repeats.
-    fake = _section(export, "### The fake export")
-    for said in (
-        "so the union can prove the export wins where the two overlap.",
-        f"The overlap follows what the real one showed ([ADR 0032](adr/{ADR_0032})):",
-        "The fake export stops before the fake API's week does, so the week's last plays are "
-        "the API's alone.",
-        "a skipped play and a play under 30 seconds that the fake API never returned, and "
-        "whole plays from a gap in the fake sync.",
-        "One play of the week is recorded twice at the same `ts`, with two listen times, and "
-        "the longer one is the one to keep.",
-        "tied on `ms_played`, so only the file name and the position can pick between them.",
-        "Both mark the end of a play, so the `ts` is at or just before the `played_at`, less "
-        "than a second apart.",
-        "That was an assumption when the fake export was first built, and the real overlap "
-        "confirmed it.",
-    ):
-        assert said in fake, said
-    # Until the union this section said the `ts` rule was an assumption "the union has to
-    # revisit". It was revisited, so that is gone.
-    assert "has to revisit" not in export
-    # No month is named anywhere in it, so no date is written in words, with or without
-    # its day, its year, an ordinal or an "of".
-    assert not re.findall(MONTH_NAME, _prose(export))
-    # No year but the one the invented example and the check date share, and no full
-    # date but those two: the day the download was looked at, and the example's own.
-    assert set(re.findall(r"\b(?:19|20)\d{2}\b", export)) == {"2026"}
-    assert (
-        "Checked on 2026-12-22, looking at file names, sizes, field names and types only. "
-        "No values were read."
-    ) in export
-    assert sorted(set(re.findall(r"\d{4}-\d{2}-\d{2}", export))) == ["2026-11-24", "2026-12-22"]
-    assert export.count("2026-12-22") == 1
-    assert export.count("2026-11-24") == 1
-    # The older line no longer states which fields are null as a fact: the paragraph
-    # under the table says it is only what the field names suggest.
-    (real_files,) = [line for line in export.splitlines() if line.startswith("- Real files")]
-    assert real_files.endswith("podcast and audiobook fields, and `offline_timestamp`.")
-    assert "null track fields" not in export
-
-    # The invented example is still there, and every field it shows is one of the 23.
-    example = json.loads(re.search(r"```json\n(.*?)\n```", export, re.DOTALL).group(1))
-    assert example["ts"] == "2026-11-24T21:05:00Z"
-    assert example["master_metadata_track_name"] == "Never Gonna Give You Up"
-    assert set(example) < set(listed)
-    assert "ip_addr" not in example
-
-    # The fake export: where it is, that its address is made up, and what it holds.
-    (fake,) = [line for line in export.splitlines() if line.startswith("`make fake` writes a fake")]
-    for phrase in (
-        "`data/fake/export/`",
-        "beside the fake raw zone, never in it",
-        "a made-up `ip_addr`",
-        "192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24",
-        "`ingestion/export/fake_export.py`",
-    ):
-        assert phrase in fake, phrase
-    (overlap,) = [line for line in export.splitlines() if "`overlap_ts`" in line]
-    # It was "an assumption, and the union has to revisit it" until the real overlap was
-    # compared. The line still says it was one, and now that it was confirmed.
-    assert "an assumption" in overlap
-    assert "the real overlap confirmed it" in overlap
-    # The rule the doc gives is the one the function follows: the end, cut, not rounded.
-    assert "read as the play's end and cut to whole seconds" in overlap
-    assert fake_export.overlap_ts("2031-02-03T04:05:06.999Z") == "2031-02-03T04:05:06Z"
+    # Every link inside the repo goes to a file that is there.
+    for target in re.findall(r"\]\((?!http)([^)#]+)", text):
+        assert (ROOT / "docs" / target).is_file(), target
+    # Where the fake data is described.
+    generators = re.findall(r"\]\(\.\./(ingestion/[\w/]+\.py)\)", _section(text, "## Fake data"))
+    assert len(generators) == 3
 
 
 # The two rows the upload role added to the AWS runbook's Checks table (ADR 0028), by
@@ -8024,65 +7931,6 @@ def test_adr_0031_keeps_the_track_lookups_on_the_laptop_and_the_docs_follow_it()
     ):
         assert piece in how, piece
 
-    # data-sources.md: the docs check, dated, with what it found.
-    sources = _read("docs/data-sources.md")
-    lookups = _section(sources, "## Spotify Web API: track lookups (phase 3)")
-    said = _section(sources, "### What the docs say")
-    assert said.lstrip().startswith("Checked against Spotify's developer docs on 2026-12-24.")
-    for piece in (
-        '`GET /v1/tracks/{id}` ("Get Track"): "Get Spotify catalog information for a single '
-        'track identified by its unique Spotify ID."',
-        'The batch endpoints ("Get Several ...") were removed in February 2026.',
-        "the country associated with the user account will take priority over this parameter",
-        "\"can only call endpoints that don't access user information, such as search and "
-        'artist, album and track metadata"',
-        "This project reuses the user token the sync already has.",
-        "`album` (`id`, `name`, `album_type`, `total_tracks`, `images`, `release_date`, "
-        "`artists`), `artists` (`id`, `name`), `duration_ms`, `external_ids` (`isrc`, `ean`, "
-        "`upc`), `is_playable` and `restrictions`",
-        "The reference marks `external_ids` and `available_markets` as Deprecated.",
-        "The February 2026 changelog removed `available_markets`, `linked_from` and "
-        "`popularity` from the Track object.",
-        "It removed `external_ids` too, and that was reverted in March 2026.",
-        "So an answer can still carry the ISRC.",
-        "That is why each answer is saved under the ID that was asked for.",
-        "A rate limit and a quota error both return HTTP 429 with a `Retry-After` header.",
-        "A quota error's body holds `\"reason\": \"QUOTA_EXCEEDED\"`. "
-        "A rate limit's has no `reason`.",
-        '"Personal apps are subject to a quota system that limits the total number of '
-        'requests made across all apps belonging to a single developer account."',
-        "\"stop sending requests to the affected endpoints and don't retry automatically. "
-        "Wait until the time specified in the Retry-After header has passed, which can be "
-        'much longer than for a rate limit."',
-        "The quota's size is not published, and the lookups share it with the sync.",
-        "Checked on 2026-12-24 against the project's recent recently-played responses, as a "
-        "yes-or-no check of field names only.",
-        "A track in them still carries `external_ids.isrc`, `album.id` and `artists`.",
-        "None carries `linked_from`.",
-        f"or {enrich_tracks.DEFAULT_WAIT} seconds when the header is missing or isn't a whole "
-        "number of seconds",
-        f"The wait is never shorter than the {pause} second pause.",
-        "The third in a row stops the run.",
-        f"a wait of more than {enrich_tracks.MAX_RETRY_AFTER} seconds",
-        "Each of these stops says how long Spotify asked for, when it said.",
-        "A 401 gets one new access token, and the same track is asked for again. A second "
-        "401 for that track stops the run.",
-        "An answer is saved only if it is one JSON object in UTF-8, which is what the load "
-        "can read.",
-        "It prints the status or the kind of error, never the body.",
-        f"It pauses {pause} seconds between requests.",
-    ):
-        assert piece in lookups, piece
-    assert enrich_tracks.DEFAULT_WAIT == 30
-    assert enrich_tracks.TRACK_URL == "https://api.spotify.com/v1/tracks/"
-    assert f"[ADR 0031](adr/{ADR_0031})" in lookups
-    # The earlier check keeps its own date, and points at the newer one.
-    limits = _section(sources, "### Access and limits")
-    assert "Checked against Spotify's developer docs on 2026-11-25." in limits
-    assert "Checked again on 2026-12-24 for the track lookups" in limits
-    # The section's only dates are the day of the check and the months of the changelog.
-    assert set(re.findall(r"\d{4}-\d{2}-\d{2}", lookups)) == {"2026-12-24"}
-
     # The line the load prints names the table the docs name.
     assert load_tracks.TRACKS_LINE.startswith("Rows in raw.tracks: ")
 
@@ -8436,41 +8284,6 @@ def test_adr_0032_makes_a_play_both_sources_have_one_row_and_the_docs_follow_it(
         "**Answered** in phase 3: the end, as the export's `ts` is. The session rule is "
         f"unchanged ([ADR 0032](../adr/{ADR_0032}))."
     )
-
-    # data-sources.md: both sources' times are the play's end, and its two questions on
-    # the overlap are answered in place, with no share.
-    sources = _read("docs/data-sources.md")
-    assert _table_row(sources, "Play time") == [
-        "Play time",
-        "`played_at` (the play's end, to the millisecond)",
-        "`ts` (the play's end, to the second)",
-    ]
-    asked = [
-        line
-        for line in _section(sources, "## Open questions").splitlines()
-        if line.startswith("- ")
-    ]
-    (end, short) = [line for line in asked if "**Answered:**" in line and ADR_0032 in line]
-    assert end.startswith(
-        "- Does API `played_at` mark the start or the end of a play? The docs only say when "
-        "the track was played."
-    )
-    assert (
-        "**Answered:** the end. I compared the plays both sources have on 2026-12-24, and "
-        "`played_at` lines up with the export's `ts`, not with `ts` minus `ms_played`."
-    ) in end
-    assert short.startswith(
-        "- Does the API leave out very short plays that the export keeps? Check the same "
-        "way. **Answered:** yes, and skipped plays too, however long they ran."
-    )
-    assert (
-        "So a counted play is 30 seconds or more and not skipped, and every other music "
-        "record stays in `fct_plays` uncounted"
-    ) in short
-    for line in (end, short):
-        assert line.count("**Answered:**") == 1
-        assert line.endswith(f"([ADR 0032](adr/{ADR_0032})).")
-        assert "%" not in line
 
     # No doc still says the union, or its answers, are to come.
     for path in _non_adr_docs():
@@ -10143,15 +9956,6 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     # Both charts hold the setting the limit is about.
     assert " showAllXAxisLabels=false " in page
     assert " showAllXAxisLabels=false " in _read("dashboard/pages/index.md")
-    sources = _read("docs/data-sources.md")
-    assert (
-        "- The playlist's image is a link, like an album cover. The same rules apply: store "
-        "the URL, don't download it. Unlike an album cover's, the address is temporary: "
-        "Spotify's API reference says it expires in less than a day. The warehouse holds the "
-        "address the last sync saved for the playlist, so the dashboard shows a playlist's "
-        "cover only while that address still works.\n"
-    ) in sources
-
     # The rules every page keeps: what is not built of the covers' rule, and what the stock
     # chart does about a line's colour.
     rules = _section(plan, "## Rules for every page")
@@ -10178,12 +9982,6 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     for name in ("index.md", "charts.md"):
         page = _read(f"dashboard/pages/{name}")
         assert "mt=num0" in page and "format('{:,}', " in page, name
-    # The data sources page asks for the logo, and says where the site shows it.
-    sources = _read("docs/data-sources.md")
-    assert "and show the Spotify logo" in sources
-    assert (
-        "The dashboard shows the logo at the foot of every page, from Spotify's own file, unaltered"
-    ) in sources
 
 
 # ADR 0036: a session's length is the time from its first play to its last.
