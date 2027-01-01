@@ -1975,9 +1975,9 @@ def test_the_check_block_says_so_when_a_figure_differs(zone):
 # the marts. It does not prove that each page's own queries are right, and the page must
 # not say the other pages can be trusted on the strength of it.
 WHAT_THE_CHECK_PROVES = (
-    "Each figure below is counted twice, for all time: once in the browser, from the rows the "
-    "site was built with, counted the way the pages count, and once by the warehouse, straight "
-    "from the marts.",
+    "Each figure under The site's rows against the marts is counted twice, for all time: once "
+    "in the browser, from the rows the site was built with, counted the way the pages count, "
+    "and once by the warehouse, straight from the marts.",
     "A difference means the site's rows don't match the marts.",
     "It is not a check of each page's own queries.",
 )
@@ -2628,7 +2628,7 @@ def test_every_component_that_can_be_handed_no_rows_says_what_to_show_then(zone)
             if query in ALWAYS_A_ROW:
                 continue
             attributes = before + after
-            if component in ("RankedList", "BarList"):
+            if component in ("RankedList", "BarList", "StatusList"):
                 # Our own lists, whose `empty` is the sentence they show then.
                 assert re.search(r' empty="[^"]+"', attributes), f"{page}: {component} {query}"
                 continue
@@ -2691,6 +2691,9 @@ OUR_COMPONENTS = {
     "PeriodFilter",
     "RankedList",
     "Settled",
+    "Status",
+    "StatusList",
+    "StatusTile",
 }
 # The two every page with a period has: the filter, and what holds its figures together.
 PERIOD_COMPONENTS = {"PeriodFilter", "Settled"}
@@ -2699,6 +2702,8 @@ OUR_PARTS = {CHARTS: {"Card", "RankedList"}, HABITS: {"Card", "BarList"}}
 # What the detail pages are made of: the same parts, with the way back when there is nothing
 # to show. A playlist's page has no starting places.
 DETAIL_PARTS = {"BackToCharts", "Card", "Cover", "RankedList", "Settled"}
+# And the Data health page: a status is an icon and its words, in a tile, a list or a line.
+HEALTH_PARTS = {"Card", "Status", "StatusList", "StatusTile"}
 # The one script a page may hold: the import of the function that reads the address, and
 # nothing that runs. A detail page's reads an item and not a period.
 IMPORT = "<script>\n\timport { stampAt } from '$lib/period.js';\n</script>\n"
@@ -2709,8 +2714,8 @@ HANDLER = re.compile(r"\son:?\w+=|\s(?:on|bind|use):\w+")
 
 
 def test_only_our_cards_and_the_covers_are_written_by_hand():
-    # Every other part of a page is one of Evidence's own components (ADR 0038). Every page but
-    # Data health is laid out by hand, in our cards.
+    # Every other part of a page is one of Evidence's own components (ADR 0038). Every page is
+    # laid out by hand, in our cards.
     assert {path.stem for path in (DASHBOARD / "components").glob("*.svelte")} == OUR_COMPONENTS
     for page in _all_pages():
         text = _page_text(page)
@@ -2770,10 +2775,12 @@ def test_only_our_cards_and_the_covers_are_written_by_hand():
             links = ["{figures[0].artist_link}"] if page == "song.md" else []
             assert re.findall(r"href=(\S+?)>", markup) == links, page
             continue
-        # Data health has none of ours.
-        assert used & OUR_COMPONENTS == set(), page
-        assert "class=" not in text, page
-        assert re.findall(r"<[a-z][^>]*>", text) == [], page
+        assert page == DATA_HEALTH
+        assert used & OUR_COMPONENTS == HEALTH_PARTS
+        # Boxes alone around them, and the label over each of four sentences.
+        tags = re.findall(r"<[a-z][^>]*>", QUERY_BLOCK.sub("", text))
+        boxes = [tag for tag in tags if not re.fullmatch(r'<div class="[\w :.\[\]-]+">', tag)]
+        assert boxes == ['<h3 class="sentence-title">'] * 4
     # No query of a page writes markup.
     for page in (CHARTS, *DETAILS):
         for name, sql in page_queries(page).items():
@@ -2858,6 +2865,26 @@ def _numbers_shown(markup, numbers):
             # Rows of our own too, whose plays and share the component writes.
             figure(f"<BarList {query}.plays>", "num0")
             figure(f"<BarList {query}.share>", "pct1")
+        elif component == "StatusTile":
+            # Ours: its figure is written by the component when it is a number, and its word
+            # and its note as they are.
+            if _setting(attributes, "value") in numbers[query]:
+                figure(f"<StatusTile {query}.{_setting(attributes, 'value')}>", "num0")
+            for name in ("state", "note"):
+                if _setting(attributes, name) in numbers[query]:
+                    figure(f"<StatusTile {query}.{_setting(attributes, name)}>", None)
+        elif component == "StatusList":
+            # Ours too: it writes its count, and each figure that has words beside it.
+            facts = "".join(re.findall(r"facts=\{\{(.*?)\}\}", attributes))
+            for column in [*re.findall(r"(\w+): ['\"]", facts), _setting(attributes, "count")]:
+                if column in numbers[query]:
+                    figure(f"<StatusList {query}.{column}>", "num0")
+            for name in ("name", "detail", "status"):
+                if _setting(attributes, name) in numbers[query]:
+                    figure(f"<StatusList {query}.{_setting(attributes, name)}>", None)
+        elif component == "Status" and query:
+            if _setting(attributes, "column") in numbers[query]:
+                figure(f"<Status {query}.{_setting(attributes, 'column')}>", None)
         elif component in CHART_FORMAT:
             figure(f"<{component} {query}>", _setting(attributes, CHART_FORMAT[component]))
         elif component == "ReferenceLine":
@@ -2955,18 +2982,18 @@ def test_every_number_a_page_shows_names_its_format():
         "<BigValue skips.skipped>",
     ]
     # The Data health page: the open gaps and the playlists with no name, the chart of
-    # the runs, and each count in its tables. The line across the chart hides its value,
+    # the runs, and each count in its lists. The line across the chart hides its value,
     # so it shows no number. Every other figure is text its queries have already written.
     assert shown[DATA_HEALTH] == [
-        "<BigValue gap_totals.open_gaps>",
-        "<BigValue nameless.no_name>",
+        "<StatusTile gap_totals.open_gaps>",
+        "<StatusTile nameless.no_name>",
         "<BarChart run_days>",
-        "<Column short_days.runs>",
-        "<Column short_days.expected>",
-        "<Column short_days.missing>",
-        "<Column result_counts.models_and_tests>",
-        "<Column checks.from_the_sites_rows>",
-        "<Column checks.in_the_marts>",
+        "<StatusList short_days.runs>",
+        "<StatusList short_days.expected>",
+        "<StatusList short_days.missing>",
+        "<StatusList result_counts.models_and_tests>",
+        "<StatusList checks.from_the_sites_rows>",
+        "<StatusList checks.in_the_marts>",
     ]
     assert "<ReferenceLine data={expected_line} y=runs hideValue=true />" in (
         _page_text(DATA_HEALTH)
@@ -3004,6 +3031,22 @@ def test_every_number_a_page_shows_names_its_format():
         if component.stem == "RankedList":
             # The share's column is named by the page, so it is read by its prop.
             assert markup.count("row[share]") == markup.count("fmt(row[share], 'pct1')") == 1
+        if component.stem == "StatusList":
+            # So are the figures and the count here. A fact can be text, which is left as it is.
+            # The count is read once more, to pick the word a screen reader hears.
+            assert markup.count("row[count]") == 2
+            assert markup.count("fmt(row[count], 'num0')") == 1
+            assert markup.count("{row[count] === 1 ? ") == 1
+            assert markup.count("row[column]") == markup.count("written(row[column])") == 1
+        if component.stem == "StatusTile":
+            assert markup.count("[value]") == markup.count("written(loaded[0]?.[value])") == 1
+    # What both write a figure with: a number whole, with separators, and text as it is.
+    for name in ("StatusList", "StatusTile"):
+        script = (DASHBOARD / "components" / f"{name}.svelte").read_text(encoding="utf-8")
+        assert (
+            "\tconst written = (value) => "
+            "(typeof value === 'number' ? fmt(value, 'num0') : value);\n"
+        ) in script, name
     # One format is not `num0`: the share, to one decimal.
     formats = {
         page: re.findall(r"\b\w*[fF]mt=(\S+)", QUERY_BLOCK.sub("", _page_text(page)))
@@ -3013,7 +3056,7 @@ def test_every_number_a_page_shows_names_its_format():
     assert formats[CHARTS] == ["num0"]
     assert formats[HABITS] == ["num0"] * 7
     # The Data health page's chart names the format of its bars' labels too.
-    assert formats[DATA_HEALTH] == ["num0"] * 10
+    assert formats[DATA_HEALTH] == ["num0"] * 2
     assert " yFmt=num0 " in _page_text(DATA_HEALTH) and " labelFmt=num0 " in _page_text(DATA_HEALTH)
     assert formats["artist.md"] == formats["playlist.md"] == ["num0"] * 3
     assert formats["song.md"] == ["num0"] * 2
@@ -3156,8 +3199,10 @@ def test_the_strict_build_passes_on_a_period_with_no_plays_at_all(tmp_path):
     # The Data health page is built too.
     health = built_text(build, "data-health").replace("&#39;", "'")
     assert "Data to 8 November 2026 Data health" in health
+    # What its check proves is in the closed section, like every page's explanations.
+    assert "How this is counted" in health
     for sentence in WHAT_THE_CHECK_PROVES:
-        assert sentence in health, sentence
+        assert sentence not in health, sentence
     assert "Can the other pages be trusted?" not in health
 
 

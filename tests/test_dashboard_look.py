@@ -480,6 +480,7 @@ def test_nothing_is_wider_than_a_phone():
         (COMPONENTS / "RankedList.svelte", "li"),
         (COMPONENTS / "RankedList.svelte", ".names"),
         (COMPONENTS / "BarList.svelte", ".names"),
+        (COMPONENTS / "StatusList.svelte", ".names"),
     ):
         body = _rule(file, selector)
         assert "min-width: 0;" in body, selector
@@ -603,6 +604,33 @@ def _contrast(one, other):
     return (lighter + 0.05) / (darker + 0.05)
 
 
+# The components with no words of their own to colour.
+NO_COLOUR = ("BackToCharts.svelte", "Cover.svelte", "Settled.svelte", "StatusTile.svelte")
+
+
+def test_the_stylesheet_reaches_into_a_component_only_where_it_means_to():
+    # Its rules are stronger than a component's own, so a class with the same name by chance
+    # would change that component on every page, as "label" once did to the period filter.
+    def classes(path):
+        return {
+            name
+            for _, selector, _ in _styles(path)
+            for name in re.findall(r"\.([A-Za-z][\w-]*)", selector)
+        }
+
+    shared = {path.name: classes(path) & classes(LOOK) for path in STYLED[1:]}
+    assert {name: found for name, found in shared.items() if found} == {
+        # The parts of a card, which a row of figures and last year's strip lay out their way.
+        "Card.svelte": {"card", "title", "body"},
+        # A cover's link gets no underline.
+        "Cover.svelte": {"cover"},
+        # A name and the line under it are the same in every list and in the pages' own rows.
+        "BarList.svelte": {"names", "second-line"},
+        "RankedList.svelte": {"names", "second-line", "pages"},
+        "StatusList.svelte": {"names"},
+    }
+
+
 def test_all_text_stands_out_from_what_is_behind_it():
     # At least 4.5 to 1, the least WCAG asks of small text. What Evidence colours itself, and
     # a colour one of its own rules gives in place of ours, only a browser shows.
@@ -634,7 +662,7 @@ def test_all_text_stands_out_from_what_is_behind_it():
                 pairs.append((f"{file.name} {selector}", colour_of(said["color"]), one))
     assert {file for file in STYLED if any(where.startswith(file.name) for where, *_ in pairs)} == {
         *STYLED
-    } - {COMPONENTS / name for name in ("BackToCharts.svelte", "Cover.svelte", "Settled.svelte")}
+    } - {COMPONENTS / name for name in NO_COLOUR}
     # A cover's initials, on the tile of every hue an ID can give.
     cover = _read(COMPONENTS / "Cover.svelte")
     (saturation, lightness) = re.findall(r"return `hsl\(\$\{hash\}, (\d+)%, (\d+)%\)`;", cover)[0]
@@ -855,7 +883,7 @@ def test_the_button_that_gives_the_rest_shows_the_keyboards_focus():
     )
     assert ring == "outline: 2px solid #84b9f3; outline-offset: 2px;"
     assert "#evidence-main-article .more" in [selector for _, selector, _ in _styles(LOOK)]
-    for name in ("RankedList", "BarList"):
+    for name in ("RankedList", "BarList", "StatusList"):
         assert 'class="more"' in _read(COMPONENTS / f"{name}.svelte")
         styles = _styles(COMPONENTS / f"{name}.svelte")
         assert not [selector for _, selector, body in styles if "outline" in body], name
@@ -927,7 +955,7 @@ def _pressed(component, count, presses, **props):
     script = re.sub(r"^\s*(import|\$:) .*$", "", script, flags=re.MULTILINE)
     script = script.replace("export let", "let")
     markup = " ".join(_markup(COMPONENTS / f"{component}.svelte").split())
-    (rows,) = re.findall(r"\{#each (loaded\..*?) as row ", markup)
+    (rows,) = re.findall(r"\{#each (loaded\..*?) as row\b", markup)
     buttons = []
     for state, press, words in re.findall(
         r'<button type="button" class="more" aria-\w+=\{(.*?)\} on:click=\{(\(\) => .*?)\}\s?>'
@@ -968,7 +996,7 @@ def _pressed(component, count, presses, **props):
 
 @needs_only_node
 def test_a_list_opens_closed_and_its_button_gives_the_rest_and_takes_it_back():
-    for component in ("RankedList", "BarList"):
+    for component in ("RankedList", "BarList", "StatusList"):
         steps = _pressed(component, 23, ["Show all 23", "Show the first 8"], rows=8)
         shown = [(rows, list(buttons.items())[0]) for rows, buttons in steps]
         assert shown == [
@@ -1010,3 +1038,146 @@ def test_a_lists_trend_is_evidences_own_small_line_and_shows_no_date():
         "height={19} interactive={false} />"
     ) in markup
     assert markup.count("<Sparkline") == 1
+
+
+@needs_only_node
+def test_a_status_is_an_icon_and_its_words_and_each_mark_has_a_shape_of_its_own():
+    file = COMPONENTS / "Status.svelte"
+    text, markup = _read(file), " ".join(_markup(file).split())
+    # The marks a query writes, each its own kind.
+    kinds = dict(re.findall(r"^\t\t'(.)': '(\w+)',?$", text, re.MULTILINE))
+    assert kinds == {
+        "✓": "good",
+        "✗": "bad",
+        "⚠": "warning",
+        "▲": "short",
+        "–": "none",
+        "ℹ": "information",
+    }
+    # The Data health page writes no other mark in front of a word, and uses each.
+    page = _read(PAGES / "data-health.md").split("{#if", 1)[0]
+    used = set(re.findall(r"'([^a-zA-Z0-9\s'%,.;:()_-]) ", page))
+    assert used == set(kinds)
+    # Each is drawn in a shape of its own, so none is told by its colour alone, and the
+    # words stand beside it. The drawing says nothing the words don't, so it is hidden.
+    drawn = re.findall(r"\{(?:#|:else )if kind === '(\w+)'\} (.*?)(?= \{(?::else|/if))", markup)
+    assert sorted(kind for kind, _ in drawn) == sorted(kinds.values())
+    assert len({shape for _, shape in drawn}) == len(kinds)
+    # Every kind has one, and no style takes it away or leaves it no size.
+    assert (
+        '<span class="status"> {#if kind} '
+        '<svg class="icon {kind}" viewBox="0 0 16 16" aria-hidden="true"> {#if kind === '
+    ) in markup
+    assert markup.count("<svg") == 1
+    assert "{/if} </svg> {/if} <span>{words}</span> </span>" in markup
+    assert _rule(file, ".icon") == (
+        "flex: none; width: 1em; height: 1lh; fill: none; stroke: currentColor; "
+        "stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;"
+    )
+    for _, selector, body in _styles(file) + _styles(LOOK):
+        if re.search(r"\bsvg\b|\.(icon|status)\b", selector):
+            assert not re.search(r"display: none|visibility|opacity|clip", body), selector
+    # A long name with no space breaks, where it would push a phone's page sideways.
+    assert _rule(file, ".status").endswith("min-width: 0; overflow-wrap: anywhere;")
+    # The words a mark leaves, and the kind it is, as the component's own code has them. Only a
+    # tile, which always has an icon, gives the dash to words with no mark.
+    script = re.search(r"<script>(.*?)</script>", text, re.DOTALL)[1]
+    script = re.sub(r"^\s*import .*$", "", script, flags=re.MULTILINE)
+    script = script.replace("export let", "let").replace("$: ", "let ")
+    for given, always, wanted in (
+        ("✓ Passed", False, ["good", "Passed"]),
+        ("✗ Late", False, ["bad", "Late"]),
+        ("– Skipped", True, ["none", "Skipped"]),
+        ("Nothing to judge", True, ["none", "Nothing to judge"]),
+        ("some_test_name", False, ["", "some_test_name"]),
+        (None, False, ["", ""]),
+    ):
+        said = script.replace("let text = '';", f"let text = {json.dumps(given)};")
+        said = said.replace("let always = false;", f"let always = {json.dumps(always)};")
+        done = subprocess.run(
+            ["node", "-e", said + "console.log(JSON.stringify([kind, words]))"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout) == wanted, given
+    # A drawing of our own, in the page: no file, no letters, and no name as markup.
+    for fetched in ("<img", "href=", "url(", "{@html", "<text"):
+        assert fetched not in text, fetched
+    # Each kind has a colour, which stands out from a card and a tile as text has to.
+    for kind in kinds.values():
+        (colour,) = re.findall(r"^color: (#\w{6});$", _rule(file, f".{kind}"))
+        assert _contrast(colour, "#191919") >= 4.5, kind
+    # A query that failed says so, and never nothing.
+    assert '<span slot="error" role="alert">This could not be read.</span>' in markup
+
+
+def test_a_tile_has_its_title_its_mark_its_figure_its_word_and_one_muted_line():
+    markup = " ".join(_markup(COMPONENTS / "StatusTile.svelte").split())
+    # In a card like every figure's, with the same three parts as Evidence's BigValue, so the
+    # stylesheet's rules for a row of figures reach it.
+    assert markup.startswith("<Card> <QueryLoad {data} height={80} let:loaded>")
+    assert "<div> <p>{title}</p> <div class=\"figure\">" in markup
+    # With a word of its own the mark is there, and else it is the figure's.
+    assert "{@const figure = written(loaded[0]?.[value])}" in markup
+    assert (
+        "{#if state} <span>{figure}</span> "
+        '<span class="tag"><Status text={loaded[0]?.[state]} always /></span> '
+        "{:else} <Status text={figure} always /> {/if}"
+    ) in markup
+    # A time that is missing leaves the line empty, and never reads "null".
+    assert "<p>{loaded[0]?.[note] ?? ''}</p>" in markup
+    # The word goes under its figure where a phone has no room beside it.
+    figure = _rule(COMPONENTS / "StatusTile.svelte", ".figure")
+    assert figure.startswith("display: flex; flex-wrap: wrap;")
+    assert '<p slot="error" role="alert">' in markup and "{@html" not in markup
+    # One with no mark, as when there is nothing to judge, has the dash: never no icon.
+    status = _read(COMPONENTS / "Status.svelte")
+    assert "$: kind = KINDS[mark] ?? (always ? 'none' : '');" in status
+    # Three in a row on a laptop, two on a tablet and one on a phone, where "No day to judge"
+    # needs the width.
+    six = "#evidence-main-article .stat-cards.six"
+    assert _rule(LOOK, six) == "grid-template-columns: minmax(0, 1fr);"
+    for media, columns in (("(min-width: 640px)", 2), ("(min-width: 1024px)", 3)):
+        assert _rule(LOOK, six, media) == (
+            f"grid-template-columns: repeat({columns}, minmax(0, 1fr));"
+        )
+    # There the word can stand under its figure, in line with it.
+    assert _rule(LOOK, "#evidence-main-article .stat-cards .tag") == "margin-left: 0;"
+    assert _read(PAGES / "data-health.md").count('<div class="stat-cards six">') == 1
+
+
+def test_a_status_list_says_its_figures_in_words_and_when_it_has_none():
+    markup = " ".join(_markup(COMPONENTS / "StatusList.svelte").split())
+    # What the page puts inside stands over the rows, whatever the query gives.
+    assert markup.startswith(
+        '<Card {title}> {#if $$slots.default} <div class="over"><slot /></div> {/if} <QueryLoad '
+    )
+    # A name, a kind and a message are text, and the mark in front of one is its icon.
+    assert '<div class="name"><Status text={row[name]} /></div>' in markup
+    # The line under it and the status at the end are there when the page names their column,
+    # and for a screen reader too.
+    assert '{#if detail} <div class="second-line">{row[detail]}</div> {/if} </div>' in markup
+    assert '{#if status} <div class="end"><Status text={row[status]} /></div> {/if}' in markup
+    assert markup.count("aria-hidden") == 1
+    assert "{@html" not in markup
+    assert "{label} <b>{written(row[column])}</b>" in markup
+    # The count's title is for the eye, over the numbers, and a screen reader hears it after
+    # each number.
+    assert '<div class="titles" aria-hidden="true">{countTitle}</div>' in markup
+    assert (
+        "{#if count} <div class=\"end\"> {fmt(row[count], 'num0')} "
+        '<span class="sr-only" >{row[count] === 1 ? countOne : countTitle.toLowerCase()}</span >'
+    ) in markup
+    # The button says how many there are, and a list told no number shows every row.
+    assert "{#each loaded.slice(0, rows && !open ? rows : loaded.length) as row}" in markup
+    assert (
+        '{#if rows && loaded.length > rows} <button type="button" class="more" '
+        "aria-expanded={open} on:click={() => (open = !open)}> "
+        "{open ? `Show the first ${rows}` : `Show all ${fmt(loaded.length, 'num0')}`} "
+        "</button> {/if}"
+    ) in markup
+    # Nothing to list and a query that failed are told apart.
+    assert '<p slot="empty" class="message">{empty}</p>' in markup
+    assert '<p slot="error" class="message" role="alert">These rows could not be read.' in markup
