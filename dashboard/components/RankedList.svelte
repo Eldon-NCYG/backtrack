@@ -1,5 +1,5 @@
 <script>
-	// A top list in a card: rank, cover, name over a muted second line, and plays. `data` is a
+	// A top list in a card: rank, cover, name over a muted second line, and plays under their title. `data` is a
 	// page's query. The other props name its columns, but for `title` and `empty`, the sentence
 	// shown when the query has answered with no rows.
 	import { QueryLoad } from '@evidence-dev/core-components';
@@ -19,6 +19,7 @@
 
 <Card {title}>
 	<QueryLoad {data} height={400} let:loaded>
+		<div class="plays-title" aria-hidden="true">Plays</div>
 		<ol>
 			{#each loaded as row (row[id])}
 				<li>
@@ -100,6 +101,15 @@
 		flex: none;
 		font-size: 14px;
 		font-variant-numeric: tabular-nums;
+	}
+
+	/* The numbers end at the right edge of the card, and so does their title. */
+	.plays-title {
+		margin-bottom: 8px;
+		color: #9c9c9c;
+		font-size: 12px;
+		line-height: 1.4;
+		text-align: right;
 	}
 
 	.message {

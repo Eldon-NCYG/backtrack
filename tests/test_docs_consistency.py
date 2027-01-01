@@ -9473,10 +9473,10 @@ def test_the_docs_say_how_the_dashboard_is_built_and_opened():
     ]
     for piece in (
         "the Evidence project in `dashboard/`, with the Overview page (the period "
-        "filter, the most played song, five totals, new favourites, the top lists, plays over "
-        "time and the listening clock, with covers), the Charts page (tabs for songs, artists, "
-        "albums and playlists, each with a top 15, the top 4 over time and the number one of "
-        "every month), the Habits page "
+        "filter, the most played song with its plays over the period, five totals, new "
+        "favourites, the top lists, plays over time and the listening clock, with covers), the "
+        "Charts page (tabs for songs, artists, albums and playlists, each with a top "
+        "15, the top 4 over time and the number one of every month), the Habits page "
         "(session totals, the busiest hour and day, the listening clock, every day for a year, "
         "where plays start, how long sessions last and skips), the Data health page (the "
         "sync's status and its runs per day, possible gaps, playlists with no name, the "
@@ -9689,11 +9689,11 @@ def test_the_dashboard_plan_says_how_the_overview_and_data_health_pages_count():
     # What each of the two pages holds, and what it does not hold yet.
     overview = _table_row(so_far, "Overview")[2]
     assert overview == (
-        "The period filter, the number one song, the five totals, new "
-        "favourites, top songs, artists and playlists, plays over time, and the listening "
-        "clock. The number one, the new favourites and the three lists show covers. How each "
-        "figure is counted is in one closed section at the end. Rank movement and the genre mix "
-        "are not built."
+        "The period filter, the number one song with its plays over the period, the five "
+        "totals, new favourites, top songs, artists and playlists, plays over time, and the "
+        "listening clock. The number one, the new favourites and the three lists show covers. "
+        "How each figure is counted is in one closed section at the end. Rank movement and the "
+        "genre mix are not built."
     )
     health = _table_row(so_far, "Data health")[2]
     assert health == (
@@ -10133,7 +10133,7 @@ def test_the_dashboard_plan_says_how_the_charts_page_counts():
     labels = _bullet(limits, "A chart's axis shows every label after the page is printed.")
     for piece in (
         'each cut down to a character or two, such as "1…", until another period or tab is picked.',
-        "The Charts page's line chart and the Overview's bar chart both do it.",
+        "The Charts page's line chart and the Overview's bar charts all do it.",
         "`showAllXAxisLabels=false`",
     ):
         assert piece in labels, piece
@@ -11175,6 +11175,25 @@ def test_adr_0038_makes_the_dashboard_dark_with_a_few_components_and_the_docs_fo
     ]
     for name in components:
         assert f"`{name}` is " in _bullet(how, "Seven components of our own,"), name
+    # The number one's card, whose rules tests/test_dashboard_pages.py runs.
+    for lead, pieces in {
+        "The number one is row 1 of the top songs.": (
+            "its two queries, `number_one` and `number_one_over_time`, each start from that row "
+            "and rank nothing",
+            "A period with no plays has no such card.",
+        ),
+        "What the number one's card says.": (
+            "Its share is its plays out of all the period's counted plays, to one decimal",
+            "the earlier one on a tie.",
+            "the day of its first counted play ever, with the words \"New to you\" when that day "
+            "is in the period. All time never has them",
+            "a bar for every day or month of the period, 0 included",
+            "The bars add up to the plays the card says.",
+        ),
+    }.items():
+        for piece in pieces:
+            assert piece in _bullet(how, lead), piece
+    assert 'with the title "Plays" over the numbers when there are any.' in how
     for path in (
         "pages/+layout.svelte",
         "components/look.css",

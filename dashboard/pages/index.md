@@ -703,6 +703,117 @@ left join backtrack.covers as covers
 order by ranked.rank
 ```
 
+```sql number_one
+-- Three facts about the most played song. It is row 1 of the top songs, read from that list
+-- and never ranked again here, so the card and the list can't name two songs.
+with song as materialized (
+    select
+        track_id,
+        plays
+    from ${top_songs}
+    where rank = 1
+),
+
+picked as materialized (
+    select
+        kind,
+        start_day,
+        end_day
+    from ${period}
+),
+
+-- The biggest day is the song's day with the most plays. A tie goes to the earliest.
+biggest_day as (
+    select
+        plays.date_nz as day,
+        count(*) as plays
+    from backtrack.plays as plays
+    inner join song
+        on plays.track_id = song.track_id
+    cross join picked as period
+    where
+        plays.is_counted
+        and plays.date_nz between period.start_day and period.end_day
+    group by plays.date_nz
+    order by
+        plays desc,
+        day
+    limit 1
+),
+
+total as (
+    select count(*) as plays
+    from backtrack.plays as plays
+    cross join picked as period
+    where
+        plays.is_counted
+        and plays.date_nz between period.start_day and period.end_day
+)
+
+-- Every song was first played in all time, so "new" is not said there.
+select
+    song.track_id,
+    song.plays / total.plays as share,
+    biggest_days.day_label as biggest_day_label,
+    cast(biggest_day.plays as integer) as biggest_day_plays,
+    first_days.day_label as first_day_label,
+    period.kind <> 'all'
+    and first_plays.first_day between period.start_day and period.end_day as is_new
+from song
+cross join picked as period
+cross join total
+cross join biggest_day
+inner join backtrack.days as biggest_days
+    on biggest_day.day = biggest_days.day
+inner join backtrack.first_plays as first_plays
+    on song.track_id = first_plays.track_id
+inner join backtrack.days as first_days
+    on first_plays.first_day = first_days.day
+```
+
+```sql number_one_over_time
+-- The same song's plays for every day or month of the period, 0 where it has none. The
+-- query stands on its own: it reads no other chart's rows.
+with song as materialized (
+    select track_id
+    from ${top_songs}
+    where rank = 1
+),
+
+buckets as (
+    select
+        days.day,
+        case when period.grain = 'month' then days.year_month else days.day end as bucket,
+        case when period.grain = 'month' then days.month_label else days.day_label end as label
+    from backtrack.days as days
+    cross join ${period} as period
+    where days.day between period.start_day and period.end_day
+),
+
+plays_per_day as (
+    select
+        plays.date_nz,
+        count(*) as plays
+    from backtrack.plays as plays
+    inner join song
+        on plays.track_id = song.track_id
+    where plays.is_counted
+    group by plays.date_nz
+)
+
+select
+    buckets.bucket,
+    buckets.label,
+    cast(coalesce(sum(plays_per_day.plays), 0) as integer) as plays
+from buckets
+left join plays_per_day
+    on buckets.day = plays_per_day.date_nz
+group by
+    buckets.bucket,
+    buckets.label
+order by buckets.bucket
+```
+
 ```sql top_artists
 -- The order is by the name as the warehouse has it, with a missing one ordered as
 -- "(no name)", as the Charts page and the artist's own page do, so an artist has one rank
@@ -965,7 +1076,7 @@ order by
 
 <PeriodFilter {months} {period} />
 
-<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, top_artists, playlist_state, top_playlists, plays_over_time, listening_clock}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:top_artists let:playlist_state let:top_playlists let:plays_over_time let:listening_clock>
+<Settled queries={{period, totals, new_favourites, new_favourite_days, top_songs, number_one, number_one_over_time, top_artists, playlist_state, top_playlists, plays_over_time, listening_clock}} let:period let:totals let:new_favourites let:new_favourite_days let:top_songs let:number_one let:number_one_over_time let:top_artists let:playlist_state let:top_playlists let:plays_over_time let:listening_clock>
 
 Showing **<Value data={period} column=range_label />**{#if period[0]?.has_comparison}{' · '}compared with <Value data={period} column=compared_with />{/if}
 
@@ -981,6 +1092,30 @@ Showing **<Value data={period} column=range_label />**{#if period[0]?.has_compar
 <div class="mt-1 text-3xl font-semibold leading-tight"><a href={top_songs[0].song_link}>{top_songs[0].song}</a></div>
 <div class="mt-1 text-base">{#if top_songs[0].artist_link}<a href={top_songs[0].artist_link}>{top_songs[0].artist}</a>{:else}{top_songs[0].artist}{/if}</div>
 <div class="mt-4 text-[13px] text-base-content-muted"><span class="text-xl font-semibold text-base-content">{fmt(top_songs[0].plays, 'num0')}</span> {#if top_songs[0].plays === 1}play{:else}plays{/if} in this period</div>
+
+{#if number_one.error}
+
+<p class="mt-4 text-[13px] text-base-content-muted" role="alert">These figures could not be read.</p>
+
+{:else if number_one.length > 0}
+
+<div class="facts">
+<span>Share of plays</span>
+<div>{fmt(number_one[0].share, 'pct1')}</div>
+<span>Biggest day</span>
+<div>{number_one[0].biggest_day_label}{' · '}{fmt(number_one[0].biggest_day_plays, 'num0')} {#if number_one[0].biggest_day_plays === 1}play{:else}plays{/if}</div>
+<span>First played</span>
+<div>{number_one[0].first_day_label}{#if number_one[0].is_new}{' '}<b class="tag">New to you</b>{/if}</div>
+</div>
+
+{/if}
+
+</div>
+<div class="number-one-chart">
+<div class="text-[13px] text-base-content-muted">This song's plays per {period[0]?.grain}</div>
+
+<BarChart data={number_one_over_time} x=label y=plays yFmt=num0 sort=false showAllXAxisLabels=false chartAreaHeight=150 echartsOptions={{backgroundColor: 'transparent', xAxis: {axisLabel: {alignMinLabel: 'left', alignMaxLabel: 'right'}}, yAxis: {minInterval: 1}}} emptySet=pass emptyMessage="No days in this period." />
+
 </div>
 </div>
 </Card>
@@ -1099,6 +1234,8 @@ No song first played in this period reached 3 plays in its first 14 days.
 Every figure counts plays in New Zealand days, and a skipped or a short play is not one.
 
 New favourites are the songs first played in this period, ranked by their plays in the 14 days from that first play. A song needs 3 plays to make the list.
+
+The most played song's share is out of every play in the period. When two of its days tie, its biggest day is the earlier one.
 
 An artist's plays are the plays of the songs they are the primary artist of. A featured artist gets no play for the feature.
 
