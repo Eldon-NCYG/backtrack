@@ -14,12 +14,16 @@ What was I listening to in June 2022? Spotify can't tell me: its API only rememb
 
 I built it to answer that question, and to learn data engineering properly along the way.
 
+![The Overview page for one month: the most played song with its cover and a chart of its plays, five totals, new favourites, this time last year, and the top songs, artists and playlists](docs/images/overview.png)
+
+*The Overview page, filled with made-up music. The songs, artists and covers were all invented for this picture.*
+
 ## What it shows
 
-The dashboard answers the questions Spotify Wrapped only gets to once a year, for any period I pick.
+The dashboard answers the questions Spotify Wrapped only gets to once a year, for any year, month or range I pick.
 
-- **Overview:** top songs and artists for any period, top playlists since collecting began, new favourites, and when I listen.
-- **Charts:** a personal top 15 that moves up and down, and the number one of every month.
+- **Overview:** the song I played most, new favourites, what I had on this time last year, and the top 15 songs, artists and playlists.
+- **Charts:** a top 15 for songs, artists, albums or playlists, how the leaders rose and fell, and the number one of every month.
 - **Habits:** listening sessions, busiest hours and days, and what I skip.
 - **Detail pages:** the full story of one artist, song or playlist.
 - **Data health:** whether the data behind it all is complete and up to date.
@@ -114,4 +118,4 @@ Every key and every link in the diagram is tested each time the data is built. T
 
 ## Privacy
 
-Listening history is personal, so none of mine is in this repo. Real data stays on my laptop and in private storage, and everything here runs on fake data.
+Listening history is personal, so none of mine is in this repo. Real data stays on my laptop and in private storage, and everything here runs on fake data, the picture at the top included.

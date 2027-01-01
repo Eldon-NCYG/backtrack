@@ -1504,6 +1504,45 @@ def test_the_readme_is_a_showcase_with_no_status_no_phases_and_no_commands():
     assert f"`{RUNNING}`" in _read("CLAUDE.md")
 
 
+def test_the_readme_opens_with_a_picture_of_the_overview_and_says_its_music_is_made_up():
+    readme = _read("README.md")
+    opening = readme.partition("## What it shows")[0]
+    pictures = re.findall(r"^!\[([^\]]+)\]\((docs/[^)]+)\)$", readme, re.MULTILINE)
+    assert [path for _, path in pictures] == ["docs/images/overview.png"]
+    alt, path = pictures[0]
+    # The picture is above the first heading, and the line under it says what it is of.
+    assert f"]({path})\n\n*The Overview page, filled with made-up music." in opening
+    assert alt.startswith("The Overview page")
+    # A real picture, sharp at twice the width GitHub shows it, and light enough to load.
+    picture = (ROOT / path).read_bytes()
+    assert picture.startswith(b"\x89PNG\r\n\x1a\n")
+    assert int.from_bytes(picture[16:20], "big") >= 1800
+    assert len(picture) < 1_500_000
+    assert "fake data, the picture at the top included" in _section(readme, "## Privacy")
+
+
+def test_the_readme_says_what_each_page_shows_today():
+    shows = _section(_read("README.md"), "## What it shows")
+    for page, said, drawn in (
+        ("index", "the song I played most", "Most played song"),
+        ("index", "new favourites", 'title="New favourites"'),
+        ("index", "this time last year", 'title="This time last year"'),
+        ("index", "top 15 songs, artists and playlists", 'title="Top playlists"'),
+        ("charts", "a top 15 for songs, artists, albums or playlists", 'title="Top 15 '),
+        ("charts", "how the leaders rose and fell", 'title="The top 4 over time"'),
+        ("charts", "the number one of every month", 'title="The number one of every month"'),
+        ("habits", "listening sessions", 'title="Sessions"'),
+        ("habits", "busiest hours and days", 'title="When I listen"'),
+        ("habits", "what I skip", 'title="Skips"'),
+    ):
+        name = "Overview" if page == "index" else page.title()
+        line = next(x for x in shows.splitlines() if x.startswith(f"- **{name}:**"))
+        assert said in line, said
+        assert drawn in _read(f"dashboard/pages/{page}.md"), drawn
+    # When I listen is on Habits only, since the Overview lost its clock.
+    assert "when I listen" not in shows
+
+
 def test_the_rules_the_readme_gives_are_the_ones_the_adrs_decided():
     # The README says these in plain words, so a rule that changes has to change here too.
     hood = _section(_read("README.md"), "## Under the hood")
